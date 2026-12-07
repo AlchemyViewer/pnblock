@@ -302,6 +302,22 @@ pub(crate) fn fit(
     weights: &[u32; 4],
     tuning: &Tuning,
 ) -> Fitted {
+    fit_under(texels, stats, choice, weights, tuning, u64::MAX)
+}
+
+/// [`fit`], given up as soon as the error reaches `bound`: past the plane
+/// that takes it there, nothing more is fitted, and what is returned is an
+/// unfinished block with an error at or over `bound`. A choice is kept
+/// only where its error is under the best so far, so one fitted under
+/// that bound is kept where, and as, it would be fitted whole.
+fn fit_under(
+    texels: &Texels,
+    stats: &Stats,
+    choice: Choice,
+    weights: &[u32; 4],
+    tuning: &Tuning,
+    bound: u64,
+) -> Fitted {
     let mode = choice.mode();
     let m = mode.info();
     let mut block = Block::new(mode);
@@ -325,6 +341,9 @@ pub(crate) fn fit(
         for texel in texels.present() {
             let difference = u64::from(255 - texel[3]);
             error += u64::from(weights[3]) * difference * difference;
+        }
+        if error >= bound {
+            return Fitted { block, error };
         }
     }
 
@@ -438,6 +457,9 @@ pub(crate) fn fit(
                 *index = (*index & !own) | ((fitted.indices[pixel] ^ flip) & own);
             }
             error += fitted.error;
+            if error >= bound {
+                return Fitted { block, error };
+            }
         }
     }
     debug_assert!(
@@ -722,7 +744,10 @@ pub(crate) fn encode_with(
     let mut has_six = false;
     for candidate in &list[..count] {
         has_six |= candidate.choice == six;
-        let fitted = fit(texels, stats, candidate.choice, weights, tuning);
+        // A choice need only be fitted while it may still beat the best:
+        // it is given up as soon as its error reaches that.
+        let bound = best.map_or(u64::MAX, |best| best.error);
+        let fitted = fit_under(texels, stats, candidate.choice, weights, tuning, bound);
         if best.is_none_or(|best| fitted.error < best.error) {
             best = Some(fitted);
         }
