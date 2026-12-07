@@ -1,0 +1,818 @@
+//! The encoder through the crate's own interface: what it writes is
+//! always a valid block, its report is the error of the blocks as they
+//! decode, it never does worse than the plainest encode there is, and the
+//! same pixels always make the same bytes.
+//!
+//! The reference effort takes milliseconds a block optimised and a good
+//! part of a second unoptimised, so the tests that run it take few and
+//! small images in a debug build and more in a release build. Those
+//! marked ignored are the long ones: run them in release.
+
+use pnblock::block::{Block, Mode};
+use pnblock::{
+    Choice, Decoder, Effort, Encoder, Error, Metric, PixelFormat, Pixels, PixelsMut, Report,
+    Settings,
+};
+use proptest::prelude::*;
+
+/// The reference encoder with the uniform metric.
+fn reference() -> Encoder {
+    Encoder::new(&Settings::new(Effort::Reference))
+}
+
+/// `debug` cases in a build with debug assertions, which is many times
+/// slower, and `release` otherwise.
+fn cases(debug: u32, release: u32) -> ProptestConfig {
+    ProptestConfig::with_cases(if cfg!(debug_assertions) {
+        debug
+    } else {
+        release
+    })
+}
+
+/// SplitMix64.
+struct Random(u64);
+
+impl Random {
+    fn next(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^ (z >> 31)
+    }
+}
+
+/// An image as RGBA, four bytes a pixel, with no gap between its rows.
+#[derive(Clone, Debug)]
+struct Image {
+    width: u32,
+    height: u32,
+    rgba: Vec<u8>,
+}
+
+impl Image {
+    fn pixels(&self) -> Pixels<'_> {
+        Pixels::rgba8(&self.rgba, self.width, self.height, 4 * self.width as usize)
+    }
+
+    fn across(&self) -> usize {
+        self.width.div_ceil(4) as usize
+    }
+
+    fn blocks(&self) -> usize {
+        self.across() * self.height.div_ceil(4) as usize
+    }
+
+    /// The pixels of block `n` that the image has: each one's place in the
+    /// block, 0 to 15, and where its four bytes begin.
+    fn block(&self, n: usize) -> Vec<(usize, usize)> {
+        let (left, top) = (4 * (n % self.across()), 4 * (n / self.across()));
+        let (width, height) = (self.width as usize, self.height as usize);
+        let mut all = Vec::new();
+        for y in top..height.min(top + 4) {
+            for x in left..width.min(left + 4) {
+                all.push((4 * (y - top) + (x - left), 4 * (y * width + x)));
+            }
+        }
+        all
+    }
+
+    /// Whether every pixel the image has in block `n` is opaque.
+    fn opaque(&self, n: usize) -> bool {
+        self.block(n)
+            .iter()
+            .all(|&(_, at)| self.rgba[at + 3] == 255)
+    }
+
+    /// A made-up image: `color` and `alpha` each pick a kind of content,
+    /// and `seed` the rest.
+    fn made(width: u32, height: u32, color: u8, alpha: u8, seed: u64) -> Self {
+        let mut random = Random(seed);
+        let ends: [[u8; 4]; 2] = [random.next().to_le_bytes(), random.next().to_le_bytes()]
+            .map(|bytes| [bytes[0], bytes[1], bytes[2], bytes[3]]);
+        let mut rgba = Vec::with_capacity(4 * (width * height) as usize);
+        for y in 0..height {
+            for x in 0..width {
+                let noise = random.next().to_le_bytes();
+                let mut pixel = [0u8; 4];
+                for channel in 0..4 {
+                    let [low, high] = [ends[0][channel], ends[1][channel]].map(i32::from);
+                    let kind = if channel < 3 { color } else { alpha };
+                    pixel[channel] = match kind {
+                        // Noise.
+                        0 => noise[channel],
+                        // Two colours with a hard edge between them.
+                        1 => ends[usize::from(noise[4] & 1)][channel],
+                        // A ramp from one colour to the other, a little
+                        // rough.
+                        2 => {
+                            let along = (x + y) as i32;
+                            let span = (width + height - 1).max(2) as i32 - 1;
+                            let value = low + (high - low) * along / span;
+                            (value + i32::from(noise[channel] % 5) - 2).clamp(0, 255) as u8
+                        }
+                        // One colour, or nearly.
+                        _ => (low + i32::from(noise[channel] % 3) - 1).clamp(0, 255) as u8,
+                    };
+                }
+                match alpha {
+                    4 => pixel[3] = 255,
+                    5 => pixel[3] = if noise[5].is_multiple_of(4) { 0 } else { 255 },
+                    _ => {}
+                }
+                rgba.extend_from_slice(&pixel);
+            }
+        }
+        Self {
+            width,
+            height,
+            rgba,
+        }
+    }
+}
+
+/// Made-up images of up to `side` pixels a side: every kind of colour
+/// with every kind of alpha, opaque ones most often.
+fn images(side: u32) -> impl Strategy<Value = Image> {
+    let alpha = prop_oneof![4 => Just(4u8), 1 => Just(5u8), 2 => 0..4u8];
+    (1..=side, 1..=side, 0..4u8, alpha, any::<u64>()).prop_map(
+        |(width, height, color, alpha, seed)| Image::made(width, height, color, alpha, seed),
+    )
+}
+
+/// `blocks` as both decoders give them, which agree: RGBA with no gap
+/// between the rows.
+fn decode(blocks: &[u8], width: u32, height: u32) -> Vec<u8> {
+    let len = 4 * (width * height) as usize;
+    let mut pixels = [vec![0u8; len], vec![0u8; len]];
+    for (out, decoder) in pixels
+        .iter_mut()
+        .zip([Decoder::reference(), Decoder::new()])
+    {
+        let out = PixelsMut::new(out, 4 * width as usize, PixelFormat::Rgba8);
+        decoder
+            .decode(blocks, width, height, out)
+            .expect("the image's own blocks");
+    }
+    assert_eq!(
+        pixels[0], pixels[1],
+        "the fast decoder against the reference"
+    );
+    let [decoded, _] = pixels;
+    decoded
+}
+
+/// The squared error of each block of `image` as `decoded`, a unit in
+/// each channel counted as `weights`.
+fn errors(image: &Image, decoded: &[u8], weights: [u64; 4]) -> Vec<u64> {
+    (0..image.blocks())
+        .map(|n| {
+            let mut error = 0;
+            for (_, at) in image.block(n) {
+                for channel in 0..4 {
+                    let d = u64::from(image.rgba[at + channel].abs_diff(decoded[at + channel]));
+                    error += weights[channel] * d * d;
+                }
+            }
+            error
+        })
+        .collect()
+}
+
+/// Holds `blocks`, an encode of `image`, to everything an encode
+/// promises of any blocks it writes, and `report` to what they decode to.
+fn check(image: &Image, blocks: &[u8], report: &Report, weights: [u64; 4]) {
+    assert_eq!(blocks.len(), 16 * image.blocks());
+    let decoded = decode(blocks, image.width, image.height);
+    let errors = errors(image, &decoded, weights);
+    let mut modes = [0u64; 8];
+    for (n, bytes) in blocks.as_chunks::<16>().0.iter().enumerate() {
+        assert_ne!(bytes[0], 0, "block {n} is the reserved one");
+        let block = Block::parse(bytes).expect("a first byte that is not 0");
+        // The fields are in range, and each anchor's index is short of
+        // its top bit: the block packs to the same bytes.
+        assert_eq!(block.pack(), Ok(*bytes), "block {n}");
+        assert!(Choice::of(&block).is_some(), "block {n}");
+        modes[usize::from(block.mode.number())] += 1;
+        if !image.opaque(n) {
+            assert_ne!(block.mode.alpha_bits(), 0, "block {n} has alpha");
+        } else if weights[3] != 0 {
+            // Opaque at every pixel, those beyond the image too, wherever
+            // alpha counts.
+            let texels = block.decode();
+            assert!(texels.iter().all(|texel| texel[3] == 255), "block {n}");
+        }
+    }
+    assert_eq!(report.error(), errors.iter().sum::<u64>());
+    assert_eq!(report.worst(), errors.iter().copied().max().unwrap_or(0));
+    assert_eq!(
+        report.pixels(),
+        u64::from(image.width) * u64::from(image.height)
+    );
+    assert_eq!(report.blocks(), image.blocks() as u64);
+    for mode in Mode::ALL {
+        assert_eq!(report.blocks_of(mode), modes[usize::from(mode.number())]);
+    }
+}
+
+/// The error of the plainest encode of block `n` of `image`: mode 6, each
+/// channel's least and greatest values cut to seven bits as the two
+/// endpoints, both P-bits set, and each pixel at the index that decodes
+/// nearest it.
+fn trivial_mode_6(image: &Image, n: usize) -> u64 {
+    let present = image.block(n);
+    let mut block = Block::new(Mode::new(6).expect("a mode"));
+    for channel in 0..4 {
+        let values = present.iter().map(|&(_, at)| image.rgba[at + channel]);
+        block.endpoints[0][0][channel] = values.clone().min().expect("a pixel") >> 1;
+        block.endpoints[0][1][channel] = values.max().expect("a pixel") >> 1;
+    }
+    block.p_bits[0] = [1, 1];
+    let palette: Vec<[u8; 4]> = (0..16)
+        .map(|index| {
+            block.indices = [index; 16];
+            block.decode()[0]
+        })
+        .collect();
+    let distance = |texel: &[u8; 4], at: usize| -> u64 {
+        (0..4)
+            .map(|channel| u64::from(texel[channel].abs_diff(image.rgba[at + channel])).pow(2))
+            .sum()
+    };
+    block.indices = [0; 16];
+    for &(pixel, at) in &present {
+        let nearest = (0..16).min_by_key(|&index| distance(&palette[index], at));
+        block.indices[pixel] = nearest.expect("sixteen indices") as u8;
+    }
+    block.order_anchors();
+    let texels = Block::parse(&block.pack().expect("fields in range"))
+        .expect("a block")
+        .decode();
+    present
+        .iter()
+        .map(|&(pixel, at)| distance(&texels[pixel], at))
+        .sum()
+}
+
+/// The choice of each of `blocks`.
+fn choices(blocks: &[u8]) -> Vec<Choice> {
+    blocks
+        .as_chunks::<16>()
+        .0
+        .iter()
+        .map(|bytes| {
+            let block = Block::parse(bytes).expect("a block");
+            Choice::of(&block).expect("a block's own choice")
+        })
+        .collect()
+}
+
+/// Everything an encode with the reference effort promises, of one image.
+fn the_reference_effort_keeps_its_promises(image: &Image) {
+    let encoder = reference();
+    let mut blocks = vec![0xE7u8; 16 * image.blocks()];
+    let report = encoder
+        .encode(image.pixels(), &mut blocks)
+        .expect("sizes that agree");
+    check(image, &blocks, &report, [1; 4]);
+
+    // No block worse than the plainest encode of it.
+    let decoded = decode(&blocks, image.width, image.height);
+    for (n, &error) in errors(image, &decoded, [1; 4]).iter().enumerate() {
+        let floor = trivial_mode_6(image, n);
+        assert!(error <= floor, "block {n}: {error} over {floor}");
+    }
+
+    // The same bytes again, and from the same pixels in another order of
+    // bytes, behind a stride with other bytes in its gaps.
+    let (width, height) = (image.width as usize, image.height as usize);
+    let stride = 4 * width + 5;
+    let mut bgra = vec![0x5Au8; stride * height];
+    for y in 0..height {
+        for x in 0..width {
+            let [r, g, b, a]: [u8; 4] = image.rgba[4 * (y * width + x)..][..4]
+                .try_into()
+                .expect("four bytes");
+            bgra[y * stride + 4 * x..][..4].copy_from_slice(&[b, g, r, a]);
+        }
+    }
+    let pixels = Pixels::bgra8(&bgra, image.width, image.height, stride);
+    let mut again = vec![0u8; blocks.len()];
+    assert_eq!(encoder.encode(pixels, &mut again), Ok(report));
+    assert_eq!(again, blocks, "the same pixels as BGRA");
+
+    // Its own choices make its blocks again.
+    let choices = choices(&blocks);
+    let mut told = vec![0u8; blocks.len()];
+    let retold = encoder.encode_as(image.pixels(), &choices, &mut told);
+    assert_eq!(retold, Ok(report));
+    assert_eq!(told, blocks, "an encode's own choices");
+}
+
+proptest! {
+    #![proptest_config(cases(5, 64))]
+
+    #[test]
+    fn the_reference_effort_keeps_its_promises_of_small_images(image in images(6)) {
+        the_reference_effort_keeps_its_promises(&image);
+    }
+}
+
+proptest! {
+    #![proptest_config(cases(8, 400))]
+
+    #[test]
+    #[ignore = "minutes unoptimised: run it in release"]
+    fn the_reference_effort_keeps_its_promises_at_length(image in images(13)) {
+        the_reference_effort_keeps_its_promises(&image);
+    }
+}
+
+/// Every choice, obeyed for one block, and the reference effort as the
+/// best of those the block's alpha allows.
+fn every_choice_is_obeyed(image: &Image) {
+    assert_eq!(image.blocks(), 1);
+    let encoder = reference();
+    let opaque = image.opaque(0);
+    let solid = image
+        .block(0)
+        .windows(2)
+        .all(|pair| image.rgba[pair[0].1..pair[0].1 + 4] == image.rgba[pair[1].1..pair[1].1 + 4]);
+    let mut least = u64::MAX;
+    let mut count = 0;
+    for choice in Choice::all() {
+        let mut bytes = [0u8; 16];
+        let report = encoder
+            .encode_as(image.pixels(), &[choice], &mut bytes)
+            .expect("sizes that agree");
+        // Told a mode without alpha, a block with alpha decodes opaque,
+        // which `check` would take for a fault.
+        if opaque || choice.mode().alpha_bits() != 0 {
+            check(image, &bytes, &report, [1; 4]);
+            least = least.min(report.error());
+        } else {
+            let decoded = decode(&bytes, image.width, image.height);
+            assert!(
+                decoded
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .all(|pixel| pixel[3] == 255)
+            );
+            assert_eq!(
+                report.error(),
+                errors(image, &decoded, [1; 4]).iter().sum::<u64>()
+            );
+        }
+        let block = Block::parse(&bytes).expect("a block");
+        assert_eq!(Choice::of(&block), Some(choice));
+        assert_eq!(block.pack(), Ok(bytes));
+        assert_eq!(report.blocks_of(choice.mode()), 1);
+        count += 1;
+    }
+    assert_eq!(count, Choice::COUNT);
+
+    // The search stops fits that cannot win short; it must find the same
+    // least all the same. One colour is coded by rule, and exactly.
+    let mut bytes = [0u8; 16];
+    let report = encoder
+        .encode(image.pixels(), &mut bytes)
+        .expect("sizes that agree");
+    assert_eq!(report.error(), if solid { 0 } else { least });
+    assert!(report.error() <= least);
+}
+
+proptest! {
+    #![proptest_config(cases(3, 48))]
+
+    #[test]
+    fn every_choice_is_obeyed_and_the_reference_effort_is_the_best_of_them(
+        (width, height) in (1..=4u32, 1..=4u32),
+        color in 0..4u8,
+        alpha in prop_oneof![3 => Just(4u8), 1 => Just(5u8), 2 => 0..4u8],
+        seed in any::<u64>(),
+    ) {
+        every_choice_is_obeyed(&Image::made(width, height, color, alpha, seed));
+    }
+}
+
+#[test]
+fn a_block_of_one_colour_comes_back_exactly_and_always_as_the_same_bytes() {
+    let encoder = reference();
+    // The channels are coded apart, so every value of each beside a few
+    // of the others is every case there is.
+    for others in [0u8, 127, 128, 255] {
+        for channel in 0..4 {
+            for value in 0..=255u8 {
+                let mut color = [others; 4];
+                color[channel] = value;
+                let image = Image {
+                    width: 4,
+                    height: 4,
+                    rgba: color.repeat(16),
+                };
+                let mut bytes = [0u8; 16];
+                let report = encoder
+                    .encode(image.pixels(), &mut bytes)
+                    .expect("sizes that agree");
+                assert_eq!(report.error(), 0, "{color:?}");
+                assert_eq!(report.blocks_of(Mode::new(5).expect("a mode")), 1);
+                assert_eq!(decode(&bytes, 4, 4), image.rgba, "{color:?}");
+                check(&image, &bytes, &report, [1; 4]);
+                // Every block of one colour is the same block, whatever
+                // the image's size leaves of it.
+                for (width, height) in [(1, 1), (3, 2), (9, 6)] {
+                    let image = Image {
+                        width,
+                        height,
+                        rgba: color.repeat((width * height) as usize),
+                    };
+                    let mut blocks = vec![0u8; 16 * image.blocks()];
+                    let report = encoder
+                        .encode(image.pixels(), &mut blocks)
+                        .expect("sizes that agree");
+                    assert_eq!(report.error(), 0);
+                    assert!(
+                        blocks
+                            .as_chunks::<16>()
+                            .0
+                            .iter()
+                            .all(|block| *block == bytes)
+                    );
+                    // Told the rule's own choice, the fitter gives the
+                    // rule's block.
+                    let told = choices(&blocks);
+                    let mut again = vec![0u8; blocks.len()];
+                    assert_eq!(
+                        encoder.encode_as(image.pixels(), &told, &mut again),
+                        Ok(report)
+                    );
+                    assert_eq!(again, blocks);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn pixels_without_alpha_are_opaque_ones() {
+    let encoder = reference();
+    let image = Image::made(7, 5, 2, 4, 11);
+    let rgb: Vec<u8> = image
+        .rgba
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .flat_map(|pixel| [pixel[0], pixel[1], pixel[2]])
+        .collect();
+    let choices =
+        vec![Choice::new(Mode::new(6).expect("a mode"), 0, 0, false).expect("a choice"); 4];
+    let mut from_rgba = vec![0u8; 64];
+    let mut from_rgb = vec![1u8; 64];
+    let report = encoder.encode_as(image.pixels(), &choices, &mut from_rgba);
+    // Three bytes a pixel, and a stride with two bytes over.
+    let stride = 3 * 7 + 2;
+    let mut padded = vec![0xA5u8; stride * 5];
+    for y in 0..5 {
+        padded[y * stride..][..21].copy_from_slice(&rgb[21 * y..][..21]);
+    }
+    let pixels = Pixels::rgb8(&padded, 7, 5, stride);
+    assert_eq!((pixels.width(), pixels.height()), (7, 5));
+    assert_eq!(encoder.encode_as(pixels, &choices, &mut from_rgb), report);
+    assert_eq!(from_rgb, from_rgba);
+    check(
+        &image,
+        &from_rgb,
+        &report.expect("sizes that agree"),
+        [1; 4],
+    );
+}
+
+proptest! {
+    #![proptest_config(cases(24, 256))]
+
+    #[test]
+    fn pixels_beyond_the_image_and_bytes_between_its_rows_change_nothing(
+        (width, height) in (1..=9u32, 1..=9u32),
+        (color, alpha) in (0..4u8, 0..6u8),
+        seed in any::<u64>(),
+        over in 0..7usize,
+        fill in any::<[u8; 2]>(),
+        choice in (0..512u16).prop_filter_map("a choice", Choice::from_bits),
+    ) {
+        // The image is the top left of a larger one of other pixels: an
+        // edge block must be fitted to the image's own.
+        let image = Image::made(width, height, color, alpha, seed);
+        let encoder = reference();
+        let choices = vec![choice; image.blocks()];
+        let mut blocks = vec![0u8; 16 * image.blocks()];
+        let report = encoder
+            .encode_as(image.pixels(), &choices, &mut blocks)
+            .expect("sizes that agree");
+        let (w, h) = (width as usize, height as usize);
+        for fill in fill {
+            let stride = 4 * (w + 4) + over;
+            let mut wide = vec![fill; stride * (h + 4)];
+            for y in 0..h {
+                wide[y * stride..][..4 * w].copy_from_slice(&image.rgba[4 * w * y..][..4 * w]);
+            }
+            let pixels = Pixels::rgba8(&wide, width, height, stride);
+            let mut again = vec![0u8; blocks.len()];
+            prop_assert_eq!(encoder.encode_as(pixels, &choices, &mut again), Ok(report));
+            prop_assert_eq!(&again, &blocks);
+        }
+        // The last row need not run on to a whole stride.
+        let stride = 4 * w + over;
+        let mut short = vec![0u8; stride * (h - 1) + 4 * w];
+        for y in 0..h {
+            short[y * stride..][..4 * w].copy_from_slice(&image.rgba[4 * w * y..][..4 * w]);
+        }
+        let pixels = Pixels::rgba8(&short, width, height, stride);
+        let mut again = vec![0u8; blocks.len()];
+        prop_assert_eq!(encoder.encode_as(pixels, &choices, &mut again), Ok(report));
+        prop_assert_eq!(&again, &blocks);
+
+        // And the error is of the image's own pixels, whatever the mode.
+        let decoded = decode(&blocks, width, height);
+        prop_assert_eq!(report.error(), errors(&image, &decoded, [1; 4]).iter().sum::<u64>());
+        prop_assert_eq!(report.pixels(), u64::from(width * height));
+    }
+
+    #[test]
+    fn a_metric_of_weights_counts_each_channel_by_its_weight(
+        (color, alpha) in (0..4u8, 0..6u8),
+        seed in any::<u64>(),
+        weights in prop_oneof![
+            any::<[u16; 4]>(),
+            prop::array::uniform4(0..3u16),
+        ],
+        choice in (0..512u16).prop_filter_map("a choice", Choice::from_bits),
+    ) {
+        let image = Image::made(4, 4, color, alpha, seed);
+        let settings = Settings::new(Effort::Reference).with_metric(Metric::Weights(weights));
+        let encoder = Encoder::new(&settings);
+        prop_assert_eq!(encoder.settings(), &settings);
+        let mut bytes = [0u8; 16];
+        let report = encoder
+            .encode_as(image.pixels(), &[choice], &mut bytes)
+            .expect("sizes that agree");
+        let decoded = decode(&bytes, 4, 4);
+        let weighted = errors(&image, &decoded, weights.map(u64::from));
+        prop_assert_eq!(report.error(), weighted[0]);
+        prop_assert_eq!(report.worst(), weighted[0]);
+        let block = Block::parse(&bytes).expect("a block");
+        prop_assert_eq!(block.pack(), Ok(bytes));
+        prop_assert_eq!(Choice::of(&block), Some(choice));
+        // An opaque block stays opaque wherever alpha counts, and is
+        // never far from it where alpha does not.
+        if image.opaque(0) {
+            let least = if weights[3] != 0 || choice.mode().alpha_bits() == 0 { 255 } else { 247 };
+            prop_assert!(decoded.as_chunks::<4>().0.iter().all(|pixel| pixel[3] >= least));
+        }
+        // Weights of one are the uniform metric.
+        if weights == [1; 4] {
+            let mut uniform = [0u8; 16];
+            reference()
+                .encode_as(image.pixels(), &[choice], &mut uniform)
+                .expect("sizes that agree");
+            prop_assert_eq!(uniform, bytes);
+        }
+    }
+}
+
+#[test]
+fn weights_of_one_are_the_uniform_metric_and_weights_of_none_count_nothing() {
+    let image = Image::made(8, 4, 2, 2, 5);
+    let mut uniform = [0u8; 32];
+    let report = reference().encode(image.pixels(), &mut uniform);
+    let ones = Encoder::new(&Settings::new(Effort::Reference).with_metric(Metric::Weights([1; 4])));
+    let mut weighted = [0u8; 32];
+    assert_eq!(ones.encode(image.pixels(), &mut weighted), report);
+    assert_eq!(weighted, uniform);
+
+    let none = Encoder::new(&Settings::new(Effort::Reference).with_metric(Metric::Weights([0; 4])));
+    let report = none
+        .encode(image.pixels(), &mut weighted)
+        .expect("sizes that agree");
+    assert_eq!((report.error(), report.worst()), (0, 0));
+    check(&image, &weighted, &report, [0; 4]);
+
+    // Alpha alone: the colours cost nothing, so the alpha is fitted as
+    // well as a block can fit it.
+    let alpha =
+        Encoder::new(&Settings::new(Effort::Reference).with_metric(Metric::Weights([0, 0, 0, 1])));
+    let weighed = alpha
+        .encode(image.pixels(), &mut weighted)
+        .expect("sizes that agree");
+    check(&image, &weighted, &weighed, [0, 0, 0, 1]);
+    let uniform_alpha: u64 = errors(&image, &decode(&uniform, 8, 4), [0, 0, 0, 1])
+        .iter()
+        .sum();
+    assert!(weighed.error() <= uniform_alpha);
+}
+
+#[test]
+fn bands_of_an_image_encode_apart_and_their_reports_add_up() {
+    let image = Image::made(10, 12, 2, 0, 3);
+    let encoder = reference();
+    let choice = Choice::new(Mode::new(6).expect("a mode"), 0, 0, false).expect("a choice");
+    let choices = vec![choice; image.blocks()];
+    let mut whole = vec![0u8; 16 * image.blocks()];
+    let report = encoder
+        .encode_as(image.pixels(), &choices, &mut whole)
+        .expect("sizes that agree");
+    // Three rows of blocks, each a band of four rows of pixels.
+    let mut bands = vec![0u8; whole.len()];
+    let mut merged = Report::default();
+    for (band, blocks) in bands.as_chunks_mut::<48>().0.iter_mut().enumerate() {
+        let rows = &image.rgba[4 * 10 * 4 * band..][..4 * 10 * 4];
+        let pixels = Pixels::rgba8(rows, 10, 4, 40);
+        let part = encoder
+            .encode_as(pixels, &choices[..3], blocks)
+            .expect("sizes that agree");
+        merged.merge(&part);
+    }
+    assert_eq!(bands, whole);
+    assert_eq!(merged, report);
+    assert_eq!(merged.blocks(), 9);
+}
+
+#[test]
+fn sizes_that_do_not_agree_are_refused_and_nothing_is_written() {
+    let encoder = reference();
+    let image = Image::made(5, 9, 0, 0, 1);
+    let choice = Choice::new(Mode::new(6).expect("a mode"), 0, 0, false).expect("a choice");
+    // Five pixels by nine are two blocks by three.
+    for found in [0, 16, 95, 97, 112] {
+        let mut blocks = vec![7u8; found];
+        let error = Error::Blocks {
+            width: 5,
+            height: 9,
+            expected: 96,
+            found,
+        };
+        assert_eq!(encoder.encode(image.pixels(), &mut blocks), Err(error));
+        assert_eq!(
+            encoder.encode_as(image.pixels(), &[choice; 6], &mut blocks),
+            Err(error)
+        );
+        assert!(blocks.iter().all(|&byte| byte == 7), "nothing is written");
+    }
+    let mut blocks = vec![7u8; 96];
+    for found in [0, 5, 7] {
+        let error = Error::Choices { expected: 6, found };
+        let choices = vec![choice; found];
+        assert_eq!(
+            encoder.encode_as(image.pixels(), &choices, &mut blocks),
+            Err(error)
+        );
+        assert!(error.to_string().contains("6 blocks"));
+    }
+    for (pixels, bytes) in [
+        (Pixels::rgba8(&image.rgba, 5, 9, 19), 4),
+        (Pixels::bgra8(&image.rgba, 5, 9, 19), 4),
+        (Pixels::rgb8(&image.rgba, 5, 9, 14), 3),
+    ] {
+        let stride = 5 * bytes - 1;
+        let error = Error::Stride { width: 5, stride };
+        assert_eq!(encoder.encode(pixels, &mut blocks), Err(error));
+    }
+    // Eight strides and the last row's twenty bytes.
+    for stride in [20, 33] {
+        let expected = 8 * stride + 20;
+        let data = vec![0u8; expected];
+        let pixels = Pixels::rgba8(&data[..expected - 1], 5, 9, stride);
+        let error = Error::Pixels {
+            expected,
+            found: expected - 1,
+        };
+        assert_eq!(encoder.encode(pixels, &mut blocks), Err(error));
+        assert!(error.to_string().contains("bytes of pixels"));
+        assert!(blocks.iter().all(|&byte| byte == 7), "nothing is written");
+        let pixels = Pixels::rgba8(&data, 5, 9, stride);
+        encoder
+            .encode_as(pixels, &[choice; 6], &mut blocks)
+            .expect("pixels enough for the image");
+        blocks.fill(7);
+    }
+    // Three bytes a pixel: eight strides and fifteen bytes.
+    let data = vec![0u8; 8 * 16 + 15];
+    let pixels = Pixels::rgb8(&data[..data.len() - 1], 5, 9, 16);
+    let error = Error::Pixels {
+        expected: 143,
+        found: 142,
+    };
+    assert_eq!(encoder.encode(pixels, &mut blocks), Err(error));
+    let pixels = Pixels::rgb8(&data, 5, 9, 16);
+    encoder
+        .encode_as(pixels, &[choice; 6], &mut blocks)
+        .expect("pixels enough for the image");
+}
+
+#[test]
+fn an_image_of_no_pixels_takes_no_blocks() {
+    let encoder = reference();
+    for (width, height) in [(0, 0), (0, 7), (7, 0)] {
+        let pixels = Pixels::rgba8(&[], width, height, 0);
+        assert_eq!(encoder.encode(pixels, &mut []), Ok(Report::default()));
+        assert_eq!(
+            encoder.encode_as(pixels, &[], &mut []),
+            Ok(Report::default())
+        );
+        let mut blocks = [7u8; 16];
+        assert!(matches!(
+            encoder.encode(pixels, &mut blocks),
+            Err(Error::Blocks {
+                expected: 0,
+                found: 16,
+                ..
+            })
+        ));
+        assert_eq!(blocks, [7; 16]);
+    }
+    let report = Report::default();
+    assert_eq!((report.error(), report.worst(), report.pixels()), (0, 0, 0));
+    assert_eq!(report.blocks(), 0);
+}
+
+#[test]
+fn an_image_past_what_can_be_addressed_is_refused() {
+    let pixels = Pixels::rgba8(&[], u32::MAX, u32::MAX, 0);
+    let too_large = Error::TooLarge {
+        width: u32::MAX,
+        height: u32::MAX,
+    };
+    assert_eq!(reference().encode(pixels, &mut []), Err(too_large));
+}
+
+#[test]
+fn there_are_285_choices_and_each_is_nine_bits() {
+    let all: Vec<Choice> = Choice::all().collect();
+    assert_eq!(all.len(), Choice::COUNT);
+    assert_eq!(Choice::COUNT, 285);
+    assert!(all.windows(2).all(|pair| pair[0] < pair[1]), "in order");
+    // Table.M of the ARB extension: the partitions of each mode, or its
+    // rotations and index selections.
+    let counts = [16, 64, 64, 64, 8, 4, 1, 64];
+    for (mode, count) in Mode::ALL.into_iter().zip(counts) {
+        let of_mode: Vec<Choice> = Choice::of_mode(mode).collect();
+        assert_eq!(of_mode.len(), count, "{mode:?}");
+        assert!(of_mode.iter().all(|choice| choice.mode() == mode));
+        let filtered: Vec<Choice> = all.iter().copied().filter(|c| c.mode() == mode).collect();
+        assert_eq!(of_mode, filtered);
+    }
+    for choice in &all {
+        assert!(choice.bits() < 512);
+        assert_eq!(Choice::from_bits(choice.bits()), Some(*choice));
+        let (mode, partition) = (choice.mode(), choice.partition());
+        let (rotation, selector) = (choice.rotation(), choice.index_selector());
+        assert_eq!(
+            Choice::new(mode, partition, rotation, selector),
+            Some(*choice)
+        );
+        assert!(partition < mode.partitions());
+        assert!(rotation == 0 || mode.rotates());
+        assert!(!selector || mode.selects_indices());
+        // The choice of a block of those fields.
+        let mut block = Block::new(mode);
+        block.partition = partition;
+        block.rotation = rotation;
+        block.index_selector = selector;
+        assert_eq!(Choice::of(&block), Some(*choice));
+    }
+    let valid = (0..=u16::MAX).filter(|&bits| Choice::from_bits(bits).is_some());
+    assert_eq!(valid.count(), 285);
+}
+
+#[test]
+fn a_choice_holds_only_what_its_mode_has() {
+    let mode = |number| Mode::new(number).expect("a mode");
+    assert!(Choice::new(mode(0), 15, 0, false).is_some());
+    assert!(Choice::new(mode(0), 16, 0, false).is_none());
+    assert!(Choice::new(mode(1), 63, 0, false).is_some());
+    assert!(Choice::new(mode(1), 64, 0, false).is_none());
+    assert!(Choice::new(mode(1), 0, 1, false).is_none());
+    assert!(Choice::new(mode(6), 1, 0, false).is_none());
+    assert!(Choice::new(mode(6), 0, 0, true).is_none());
+    assert!(Choice::new(mode(4), 0, 3, true).is_some());
+    assert!(Choice::new(mode(4), 0, 4, false).is_none());
+    assert!(Choice::new(mode(4), 1, 0, false).is_none());
+    assert!(Choice::new(mode(5), 0, 3, false).is_some());
+    assert!(Choice::new(mode(5), 0, 0, true).is_none());
+    // A block whose fields do not fit its mode has no choice.
+    let mut block = Block::new(mode(6));
+    block.partition = 3;
+    assert_eq!(Choice::of(&block), None);
+
+    let choice = Choice::new(mode(4), 0, 2, true).expect("a choice");
+    assert_eq!(
+        format!("{choice:?}"),
+        "Choice { mode: 4, rotation: 2, index_selector: true }"
+    );
+    let choice = Choice::new(mode(7), 41, 0, false).expect("a choice");
+    assert_eq!(format!("{choice:?}"), "Choice { mode: 7, partition: 41 }");
+    let choice = Choice::new(mode(6), 0, 0, false).expect("a choice");
+    assert_eq!(format!("{choice:?}"), "Choice { mode: 6 }");
+    assert_eq!(choice.bits(), 6);
+}

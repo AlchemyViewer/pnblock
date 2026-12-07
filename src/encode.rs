@@ -1,0 +1,339 @@
+//! Encoding an image: [`Encoder`] cuts a caller's pixels into blocks,
+//! decides how each is coded and fits it.
+//!
+//! The deciding and the fitting are apart. Whatever decides makes a
+//! [`Choice`] a block, and one fitter obeys it, so [`Encoder::encode`],
+//! which decides for itself, and [`Encoder::encode_as`], which is told,
+//! differ in nothing else. Every block either of them writes has been
+//! decoded again with the crate's own decoder, and the [`Report`] holds
+//! the error measured so.
+//!
+//! One effort exists so far, [`Effort::Reference`]: every choice a block
+//! allows, each fitted as well as scalar code can fit it. It is the
+//! oracle the faster efforts will be held to, and many thousands of times
+//! too slow for anything else.
+
+mod exhaustive;
+mod fit;
+mod plane;
+mod solid;
+#[cfg(test)]
+mod tests;
+mod texels;
+
+use crate::block::Mode;
+use crate::choice::Choice;
+use crate::error::Error;
+use crate::pixels::Pixels;
+use fit::Fitted;
+use texels::Texels;
+
+/// How much work an encode does for its quality.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum Effort {
+    /// Everything: every mode a block's alpha allows, every partition,
+    /// every rotation and index selection, each fitted by least squares,
+    /// by every ordered grouping of the pixels where those are few, and by
+    /// a search of the stored endpoints until no step lowers the error,
+    /// always judged by the error of the block as it decodes.
+    ///
+    /// It is scalar and takes milliseconds a block. It is there to say
+    /// what the format can do for a block, which the faster efforts are
+    /// measured against.
+    Reference,
+}
+
+/// What an encode counts as error.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum Metric {
+    /// Squared error, every channel alike. It is right for data (normal
+    /// maps, masks) and it is what PSNR scores.
+    Uniform,
+    /// Squared error with a unit in each channel counted as its weight:
+    /// red, green, blue, alpha. A channel of weight 0 is not fitted at
+    /// all.
+    ///
+    /// A weight of 0 on alpha says the alpha is not looked at, as that of
+    /// an image without any is not. An opaque block is then no longer
+    /// held opaque: its alpha may decode to 254, and its colours gain the
+    /// low bit that holding it costs them in modes 6 and 7.
+    Weights([u16; 4]),
+}
+
+impl Metric {
+    /// What a unit of squared error counts for in each channel.
+    const fn weights(self) -> [u32; 4] {
+        match self {
+            Self::Uniform => [1; 4],
+            Self::Weights([red, green, blue, alpha]) => {
+                [red as u32, green as u32, blue as u32, alpha as u32]
+            }
+        }
+    }
+}
+
+/// How an [`Encoder`] encodes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub struct Settings {
+    /// How much work an encode does for its quality.
+    pub effort: Effort,
+    /// What an encode counts as error.
+    pub metric: Metric,
+}
+
+impl Settings {
+    /// The settings of `effort`, with [`Metric::Uniform`].
+    #[must_use]
+    pub const fn new(effort: Effort) -> Self {
+        Self {
+            effort,
+            metric: Metric::Uniform,
+        }
+    }
+
+    /// These settings with `metric`.
+    #[must_use]
+    pub const fn with_metric(mut self, metric: Metric) -> Self {
+        self.metric = metric;
+        self
+    }
+}
+
+/// What an encode did: the error of its blocks as they decode, and how
+/// many it coded in each mode.
+///
+/// The error is squared error against the image's pixels, each channel's
+/// counted by the encoder's [`Metric`], measured by decoding every block
+/// written. Pixels a block at the image's edge has beyond the image are
+/// not counted. Reports of separate bands of an image add up with
+/// [`Report::merge`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Report {
+    error: u64,
+    worst: u64,
+    pixels: u64,
+    modes: [u64; 8],
+}
+
+impl Report {
+    /// The squared error of every block, summed.
+    #[must_use]
+    pub const fn error(&self) -> u64 {
+        self.error
+    }
+
+    /// The squared error of the block that has most.
+    #[must_use]
+    pub const fn worst(&self) -> u64 {
+        self.worst
+    }
+
+    /// The pixels encoded: the image's own, which is what the error is
+    /// over.
+    #[must_use]
+    pub const fn pixels(&self) -> u64 {
+        self.pixels
+    }
+
+    /// The blocks encoded.
+    #[must_use]
+    pub fn blocks(&self) -> u64 {
+        self.modes.iter().sum()
+    }
+
+    /// The blocks coded in `mode`.
+    #[must_use]
+    pub const fn blocks_of(&self, mode: Mode) -> u64 {
+        self.modes[mode.number() as usize]
+    }
+
+    /// Adds what `other` reports to this: the blocks of two encodes as
+    /// those of one.
+    pub fn merge(&mut self, other: &Self) {
+        self.error = self.error.saturating_add(other.error);
+        self.worst = self.worst.max(other.worst);
+        self.pixels += other.pixels;
+        for (count, other) in self.modes.iter_mut().zip(other.modes) {
+            *count += other;
+        }
+    }
+
+    /// Counts one block of `mode` with `pixels` of the image's pixels and
+    /// the squared error `error`.
+    fn count(&mut self, mode: Mode, pixels: u32, error: u64) {
+        self.error = self.error.saturating_add(error);
+        self.worst = self.worst.max(error);
+        self.pixels += u64::from(pixels);
+        self.modes[usize::from(mode.number())] += 1;
+    }
+}
+
+/// A BC7 encoder: how it encodes, chosen once and used for any number of
+/// images.
+///
+/// The same pixels and settings make the same blocks on every machine. An
+/// encode starts no threads and allocates nothing, and encodes of separate
+/// rows of blocks are independent, so a caller that wants threads can give
+/// each a band of the image and [merge](Report::merge) the reports.
+#[derive(Clone, Copy, Debug)]
+pub struct Encoder {
+    settings: Settings,
+    weights: [u32; 4],
+}
+
+impl Encoder {
+    /// An encoder with `settings`.
+    #[must_use]
+    pub const fn new(settings: &Settings) -> Self {
+        Self {
+            settings: *settings,
+            weights: settings.metric.weights(),
+        }
+    }
+
+    /// The settings the encoder was made with.
+    #[must_use]
+    pub const fn settings(&self) -> &Settings {
+        &self.settings
+    }
+
+    /// Encodes the image `pixels` into `blocks`.
+    ///
+    /// `blocks` takes the image's blocks in rows from the top, sixteen
+    /// bytes each: one for every four pixels across and every four down,
+    /// both rounded up. A block that reaches past the right or the bottom
+    /// edge is fitted to the pixels the image has there and to nothing
+    /// else.
+    ///
+    /// No block is the reserved one, whose first byte is 0. A block whose
+    /// pixels are all opaque decodes opaque at every pixel, unless the
+    /// [`Metric`] gives alpha no weight, and only such a block is coded in
+    /// modes 0 to 3, which store no alpha. A block of one colour decodes
+    /// to it exactly, and one colour always makes the same bytes.
+    ///
+    /// # Errors
+    ///
+    /// An [`Error`] where `blocks` is not the image's size, the image's
+    /// stride is less than a row of its pixels, or its buffer is too
+    /// short; nothing has been written then.
+    pub fn encode(&self, pixels: Pixels<'_>, blocks: &mut [u8]) -> Result<Report, Error> {
+        self.run(&pixels, None, blocks)
+    }
+
+    /// Encodes the image `pixels` into `blocks` as [`Encoder::encode`]
+    /// does, with each block coded as `choices` says: one choice a block,
+    /// in the order of the blocks.
+    ///
+    /// A choice is obeyed, whatever it costs. A block with alpha that is
+    /// told a mode without any decodes opaque, and the report counts the
+    /// error. The choices of the blocks an encode made (each is
+    /// [`Choice::of`] the block) make the same blocks again.
+    ///
+    /// # Errors
+    ///
+    /// As [`Encoder::encode`], and where `choices` is not one for each
+    /// block.
+    pub fn encode_as(
+        &self,
+        pixels: Pixels<'_>,
+        choices: &[Choice],
+        blocks: &mut [u8],
+    ) -> Result<Report, Error> {
+        self.run(&pixels, Some(choices), blocks)
+    }
+
+    fn run(
+        &self,
+        pixels: &Pixels<'_>,
+        choices: Option<&[Choice]>,
+        blocks: &mut [u8],
+    ) -> Result<Report, Error> {
+        let (width, height) = (pixels.width, pixels.height);
+        let too_large = Error::TooLarge { width, height };
+        let (w, h) = (
+            usize::try_from(width).map_err(|_| too_large)?,
+            usize::try_from(height).map_err(|_| too_large)?,
+        );
+        let across = w.div_ceil(4);
+        let count = across.checked_mul(h.div_ceil(4)).ok_or(too_large)?;
+        let expected = count.checked_mul(16).ok_or(too_large)?;
+        if blocks.len() != expected {
+            return Err(Error::Blocks {
+                width,
+                height,
+                expected,
+                found: blocks.len(),
+            });
+        }
+        if let Some(choices) = choices
+            && choices.len() != count
+        {
+            return Err(Error::Choices {
+                expected: count,
+                found: choices.len(),
+            });
+        }
+        if count == 0 {
+            return Ok(Report::default());
+        }
+        let row = w.checked_mul(pixels.order.bytes()).ok_or(too_large)?;
+        if pixels.stride < row {
+            return Err(Error::Stride {
+                width,
+                stride: pixels.stride,
+            });
+        }
+        let expected = pixels
+            .stride
+            .checked_mul(h - 1)
+            .and_then(|above| above.checked_add(row))
+            .ok_or(too_large)?;
+        if pixels.data.len() < expected {
+            return Err(Error::Pixels {
+                expected,
+                found: pixels.data.len(),
+            });
+        }
+
+        let mut report = Report::default();
+        let (blocks, _) = blocks.as_chunks_mut::<16>();
+        for (n, bytes) in blocks.iter_mut().enumerate() {
+            let texels = Texels::cut(pixels, 4 * (n % across), 4 * (n / across));
+            let fitted = match choices {
+                None => match self.settings.effort {
+                    Effort::Reference => exhaustive::best(&texels, &self.weights),
+                },
+                Some(choices) => self.fit_as(&texels, choices[n]),
+            };
+            let (packed, error) = fit::pack(&texels, &fitted.block, &self.weights);
+            debug_assert_eq!(
+                error, fitted.error,
+                "the fit's account against the decoder's"
+            );
+            *bytes = packed;
+            report.count(fitted.block.mode, texels.mask.count_ones(), error);
+        }
+        Ok(report)
+    }
+
+    /// The block for `texels` coded as `choice` says.
+    fn fit_as(&self, texels: &Texels, choice: Choice) -> Fitted {
+        // The rule for a block of one colour is the fit of its choice, so
+        // that an encode's own choices make its blocks again.
+        if choice == solid::CHOICE
+            && let Some(color) = texels.solid()
+        {
+            return Fitted {
+                block: solid::block(color),
+                error: 0,
+            };
+        }
+        let Some(fitted) = fit::fit(texels, choice, &self.weights, u64::MAX) else {
+            unreachable!("no error reaches a limit of the greatest number");
+        };
+        fitted
+    }
+}

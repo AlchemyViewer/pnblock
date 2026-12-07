@@ -1,6 +1,6 @@
 [package]
 name = "pnblock"
-description = "BC7 (BPTC) texture blocks: the format's tables, a block's fields, and an exact decoder in safe SIMD"
+description = "BC7 (BPTC) texture blocks: the format's tables, a block's fields, an exact decoder in safe SIMD, and a reference encoder"
 version = "0.1.0"
 edition.workspace = true
 rust-version.workspace = true
@@ -9,7 +9,8 @@ repository.workspace = true
 readme = "README.md"
 keywords = ["bc7", "bptc", "texture", "compression", "simd"]
 categories = ["graphics", "compression", "no-std"]
-# Not for crates.io until it encodes: the release is a later phase.
+# Not for crates.io until it encodes at speed: the release is a later
+# phase.
 publish = false
 
 [package.metadata.docs.rs]
@@ -34,6 +35,8 @@ thiserror.workspace = true
 # AArch64 build leaves out unless asked for, for the tests that hold every
 # level to the reference decoder's bytes.
 fearless_simd = { workspace = true, features = ["force_support_fallback"] }
+# The example that scores encodes reads its images from PNG files.
+png.workspace = true
 proptest.workspace = true
 
 [lints]

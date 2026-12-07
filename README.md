@@ -1,13 +1,16 @@
 # pnblock
 
-BC7 texture blocks in Rust: the format's tables, one block's fields, and
-an exact decoder in safe SIMD. BC7 is BPTC in OpenGL's name for it,
+BC7 texture blocks in Rust: the format's tables, one block's fields, an
+exact decoder in safe SIMD, and a reference encoder. BC7 is BPTC in
+OpenGL's name for it,
 defined by [`ARB_texture_compression_bptc`] and the BPTC chapter of the
 [Khronos Data Format Specification]; the crate is written from those two
 and from nothing else.
 
-Version 0.1.0 decodes BC7. A BC7 encoder is planned, then BC4 and BC5,
-and the crate is not on crates.io until it encodes.
+Version 0.1.0 decodes BC7 and has the encoder's reference effort: every
+way a block can be coded, each fitted as well as scalar code can fit it,
+at milliseconds a block. The fast efforts are planned, then BC4 and BC5,
+and the crate is not on crates.io until it encodes at speed.
 
 ```rust
 use pnblock::block::{Block, Mode};
@@ -35,6 +38,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
   specification, and every instruction set gives the same bytes.
   `Decoder::reference` is the specification's decoder, a field at a time,
   which the fast one is held to.
+- `Encoder` turns RGBA8, BGRA8 or RGB8 pixels (`Pixels`) into blocks, at
+  any width and height; a block at an edge is fitted to the pixels the
+  image has. A `Choice` says how a block is coded (its mode, and the
+  mode's partition, or its rotation and index selection):
+  `Encoder::encode` decides for itself and `Encoder::encode_as` is told.
+  Every block written is decoded again, and the `Report` holds the error
+  measured so, the worst block and the count of blocks by mode. The same
+  pixels make the same bytes on every machine. An opaque block decodes
+  opaque (unless the metric gives alpha no weight), and a block of one
+  colour decodes to it exactly.
 - `block::Block` holds a block's fields, with `parse` and `pack` between
   them and the sixteen bytes.
 

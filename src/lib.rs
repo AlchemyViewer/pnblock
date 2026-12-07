@@ -1,5 +1,5 @@
-//! BC7 texture blocks: the format's tables, one block's fields, and an
-//! exact decoder.
+//! BC7 texture blocks: the format's tables, one block's fields, an exact
+//! decoder, and a reference encoder.
 //!
 //! BC7 (BPTC in OpenGL's name for it) stores each 4x4 block of an RGBA8
 //! image in sixteen bytes, in one of eight modes. The format here is
@@ -14,6 +14,16 @@
 //!   edges are cut to the image. [`Decoder::new`] is the fast decoder,
 //!   vector code through `fearless_simd` for the instruction set it finds,
 //!   and [`Decoder::reference`] the specification's, one field at a time.
+//! - [`Encoder`] turns pixels into rows of blocks: RGBA8, BGRA8 or RGB8
+//!   ([`Pixels`]) at any width and height. What decides how a block is
+//!   coded makes a [`Choice`] (a mode, and its partition, or its rotation
+//!   and index selection), and one fitter obeys it:
+//!   [`Encoder::encode`] decides for itself and
+//!   [`Encoder::encode_as`] is told. Every block written is decoded again
+//!   and its error measured, which the [`Report`] holds. The one
+//!   [`Effort`] so far is the reference: every choice a block allows,
+//!   fitted as well as scalar code can, at milliseconds a block. It is
+//!   what faster efforts will be measured against.
 //! - [`block::Block`] holds a block's fields, with
 //!   [`parse`](block::Block::parse) and [`pack`](block::Block::pack)
 //!   between them and the sixteen bytes.
@@ -36,12 +46,32 @@
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 //!
+//! An encode, with the reference effort: a block of one colour is coded
+//! by rule and comes back exactly.
+//!
+//! ```
+//! use pnblock::{Effort, Encoder, PixelFormat, Pixels, PixelsMut, Settings};
+//!
+//! let pixels = [200u8, 100, 50, 255].repeat(16);
+//! let encoder = Encoder::new(&Settings::new(Effort::Reference));
+//! let mut block = [0u8; 16];
+//! let report = encoder.encode(Pixels::rgba8(&pixels, 4, 4, 16), &mut block)?;
+//! assert_eq!(report.error(), 0);
+//!
+//! let mut decoded = [0u8; 64];
+//! let out = PixelsMut::new(&mut decoded, 16, PixelFormat::Rgba8);
+//! pnblock::decode(&block, 4, 4, out)?;
+//! assert_eq!(decoded[..], pixels[..]);
+//! # Ok::<(), pnblock::Error>(())
+//! ```
+//!
 //! # Features
 //!
 //! `std`, on by default, finds the machine's instruction sets when a
 //! [`Decoder`] is made. Without it the crate is `no_std` and cannot ask
 //! the machine, so a decoder has what the build's target has: build for
-//! the instruction set that is wanted.
+//! the instruction set that is wanted. The encoder is the same with it
+//! and without.
 //!
 //! The crate has no `unsafe` code, starts no threads and allocates nothing.
 #![no_std]
@@ -59,7 +89,9 @@ compile_error!("pnblock builds for little-endian targets only");
 extern crate std;
 
 pub mod block;
+mod choice;
 mod decode;
+mod encode;
 mod error;
 mod fast;
 mod pixels;
@@ -67,11 +99,15 @@ mod reference;
 mod tables;
 
 #[doc(inline)]
+pub use choice::Choice;
+#[doc(inline)]
 pub use decode::{Decoder, Level, decode};
+#[doc(inline)]
+pub use encode::{Effort, Encoder, Metric, Report, Settings};
 #[doc(inline)]
 pub use error::Error;
 #[doc(inline)]
-pub use pixels::{PixelFormat, PixelsMut};
+pub use pixels::{PixelFormat, Pixels, PixelsMut};
 
 /// The example in `README.md`, compiled and run with the doctests.
 #[cfg(doctest)]
