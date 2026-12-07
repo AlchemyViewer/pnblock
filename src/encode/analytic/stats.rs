@@ -121,23 +121,25 @@ impl Stats {
     }
 
     /// The moments of the pixels of `mask` that the image has.
+    ///
+    /// The sums are of whole numbers, so their order does not matter: a
+    /// pixel at a time, of the mask's pixels only.
     pub(crate) fn subset(&self, mask: u16) -> Moments {
         let mask = mask & self.mask;
-        let under = |values: &[u8; 16]| -> u32 {
-            let mut sum = 0;
-            for (pixel, &value) in values.iter().enumerate() {
-                sum += u32::from(value) * u32::from(mask >> pixel & 1);
-            }
-            sum
-        };
         let mut moments = Moments {
             n: mask.count_ones(),
-            sum: core::array::from_fn(|channel| under(&self.x[channel])),
+            sum: [0; 4],
             products: [0; 10],
         };
-        for (sum, products) in moments.products.iter_mut().zip(&self.products) {
-            for (pixel, &product) in products.iter().enumerate() {
-                *sum += u32::from(product) * u32::from(mask >> pixel & 1);
+        let mut bits = mask;
+        while bits != 0 {
+            let pixel = bits.trailing_zeros() as usize;
+            bits &= bits - 1;
+            for (sum, values) in moments.sum.iter_mut().zip(&self.x) {
+                *sum += u32::from(values[pixel]);
+            }
+            for (sum, products) in moments.products.iter_mut().zip(&self.products) {
+                *sum += u32::from(products[pixel]);
             }
         }
         moments

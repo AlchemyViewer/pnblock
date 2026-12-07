@@ -4,9 +4,11 @@
 //! The deciding and the fitting are apart. Whatever decides makes a
 //! [`Choice`] a block, and one fitter obeys it, so [`Encoder::encode`],
 //! which decides for itself, and [`Encoder::encode_as`], which is told,
-//! differ in nothing else. Every block either of them writes has been
-//! decoded again with the crate's own decoder, and the [`Report`] holds
-//! the error measured so.
+//! differ in nothing else. The [`Report`] holds the error of every block
+//! written as it decodes: the reference effort decodes each block again
+//! with the crate's own decoder, and the others take the error their fit
+//! has already found by the decoder's own arithmetic, which a build with
+//! debug assertions checks against a decode, as the tests do.
 //!
 //! Three efforts exist so far. [`Effort::Fast`] and [`Effort::Default`]
 //! predict each block's choice from its statistics and fit it in closed
@@ -120,8 +122,8 @@ impl Settings {
 /// many it coded in each mode.
 ///
 /// The error is squared error against the image's pixels, each channel's
-/// counted by the encoder's [`Metric`], measured by decoding every block
-/// written. Pixels a block at the image's edge has beyond the image are
+/// counted by the encoder's [`Metric`], of every block as it decodes.
+/// Pixels a block at the image's edge has beyond the image are
 /// not counted. Reports of separate bands of an image add up with
 /// [`Report::merge`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -338,9 +340,19 @@ impl Encoder {
                 },
                 Some(choices) => self.fit_as(&texels, choices[n], tuning),
             };
-            let (packed, error) = fit::pack(&texels, &fitted.block, &self.weights);
+            // The quick fit's error is the decoder's own arithmetic, and
+            // needs no decode to know; the reference effort's is measured.
+            let (packed, error) = if self.settings.effort == Effort::Reference {
+                fit::pack(&texels, &fitted.block, &self.weights)
+            } else {
+                let Ok(packed) = fitted.block.pack() else {
+                    unreachable!("a fitted block's fields fit its mode");
+                };
+                (packed, fitted.error)
+            };
             debug_assert_eq!(
-                error, fitted.error,
+                fit::pack(&texels, &fitted.block, &self.weights),
+                (packed, error),
                 "the fit's account against the decoder's"
             );
             *bytes = packed;

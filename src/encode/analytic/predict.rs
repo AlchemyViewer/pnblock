@@ -457,10 +457,9 @@ impl List<'_> {
     }
 }
 
-/// Each pixel's place along the principal axis of the block in
-/// `channels`, the pixels the image lacks at nothing.
-fn places(stats: &Stats, channels: &[usize], model: &Model<'_>) -> [f32; 16] {
-    let outline = model.outline(&stats.whole, channels);
+/// Each pixel's place along `outline`'s axis, the principal axis of the
+/// block in `channels`, the pixels the image lacks at nothing.
+fn places(stats: &Stats, channels: &[usize], model: &Model<'_>, outline: &Principal) -> [f32; 16] {
     let mut at = [0f32; 16];
     for (index, &channel) in channels.iter().enumerate() {
         let scale = model.weight[channel] * outline.axis[index];
@@ -477,13 +476,16 @@ fn places(stats: &Stats, channels: &[usize], model: &Model<'_>) -> [f32; 16] {
 /// `mask`, of which there are `n`: the sum of the squares less the square
 /// of the sum over the count.
 fn within(at: &[f32; 16], mask: u16) -> f32 {
-    let (mut n, mut sum, mut squares) = (0.0, 0.0, 0.0);
-    for (pixel, &at) in at.iter().enumerate() {
-        if mask >> pixel & 1 != 0 {
-            n += 1.0;
-            sum += at;
-            squares += at * at;
-        }
+    // The mask's pixels in order, as a loop over all sixteen that passed
+    // the others over would add them: the same sums.
+    let n = mask.count_ones() as f32;
+    let (mut sum, mut squares) = (0.0, 0.0);
+    let mut bits = mask;
+    while bits != 0 {
+        let at = at[bits.trailing_zeros() as usize];
+        bits &= bits - 1;
+        sum += at;
+        squares += at * at;
     }
     if n == 0.0 {
         0.0
@@ -492,8 +494,9 @@ fn within(at: &[f32; 16], mask: u16) -> f32 {
     }
 }
 
-/// The partitions to score, a bit each.
-fn shortlist(stats: &Stats, channels: &[usize], model: &Model<'_>) -> u64 {
+/// The partitions to score, a bit each. `outline` is that of the whole
+/// block in `channels`.
+fn shortlist(stats: &Stats, channels: &[usize], model: &Model<'_>, outline: &Principal) -> u64 {
     let (by_shape, count) = match model.tuning.shortlist {
         Shortlist::Every => return u64::MAX,
         Shortlist::Shape(count) => (true, count),
@@ -501,7 +504,7 @@ fn shortlist(stats: &Stats, channels: &[usize], model: &Model<'_>) -> u64 {
     };
     let count = usize::from(count).min(64);
     let present = stats.mask;
-    let at = places(stats, channels, model);
+    let at = places(stats, channels, model, outline);
     let mut score = [0f32; 64];
     if by_shape {
         // The split of the places in two with the least spread within
@@ -536,13 +539,27 @@ fn shortlist(stats: &Stats, channels: &[usize], model: &Model<'_>) -> u64 {
             *score = within(&at, present & !mask) + within(&at, present & mask);
         }
     }
-    let mut order: [u8; 64] = core::array::from_fn(|partition| partition as u8);
-    order.sort_unstable_by(|&a, &b| {
-        let (a, b) = (usize::from(a), usize::from(b));
-        score[a].total_cmp(&score[b]).then(a.cmp(&b))
-    });
+    if count >= 64 {
+        return u64::MAX;
+    }
+    // The `count` least by score, of two alike the lower partition: kept
+    // in order as the partitions are met in theirs.
+    let mut kept = [(0f32, 0u8); 64];
+    let mut held = 0;
+    for (partition, &score) in score.iter().enumerate() {
+        if held == count && score.total_cmp(&kept[count - 1].0).is_ge() {
+            continue;
+        }
+        let mut at = held.min(count - 1);
+        while at > 0 && kept[at - 1].0.total_cmp(&score).is_gt() {
+            kept[at] = kept[at - 1];
+            at -= 1;
+        }
+        kept[at] = (score, partition as u8);
+        held = (held + 1).min(count);
+    }
     let mut chosen = 0;
-    for &partition in &order[..count] {
+    for &(_, partition) in &kept[..held] {
         chosen |= 1 << partition;
     }
     chosen
@@ -575,15 +592,19 @@ pub(crate) fn rank(
     let held = opaque && weights[3] != 0;
     let none = Part::default();
 
+    // The whole block's outline in the channels mode 6 fits, which are
+    // those the shortlist of partitions projects on too.
+    let (whole_channels, whole_count) = if held {
+        counted(&[0, 1, 2], weights)
+    } else {
+        counted(&[0, 1, 2, 3], weights)
+    };
+    let whole_channels = &whole_channels[..whole_count];
+    let whole_outline = model.outline(whole, whole_channels);
+
     if has(6) {
-        let (kind, channels): (usize, &[usize]) = if held {
-            (M6_HELD, &[0, 1, 2])
-        } else {
-            (M6, &[0, 1, 2, 3])
-        };
-        let (channels, count) = counted(channels, weights);
-        let channels = &channels[..count];
-        let (predicted, part) = model.cost(kind, n, channels, &model.outline(whole, channels));
+        let kind = if held { M6_HELD } else { M6 };
+        let (predicted, part) = model.cost(kind, n, whole_channels, &whole_outline);
         list.offer(Candidate {
             choice: choice(6, 0, 0, false),
             predicted,
@@ -610,7 +631,11 @@ pub(crate) fn rank(
                     count += 1;
                 }
             }
-            let outline = model.outline(whole, &channels[..count]);
+            let outline = if channels[..count] == *whole_channels {
+                whole_outline
+            } else {
+                model.outline(whole, &channels[..count])
+            };
             colours[rotation] = (channels, count, outline);
             let alone = source[3];
             let fitted = !(held && alone == 3) && weights[alone] != 0;
@@ -672,7 +697,12 @@ pub(crate) fn rank(
         let channels: &[usize] = if opaque { &[0, 1, 2] } else { &[0, 1, 2, 3] };
         let (channels, count) = counted(channels, weights);
         let channels = &channels[..count];
-        let chosen = shortlist(stats, channels, &model);
+        let outline = if channels == whole_channels {
+            whole_outline
+        } else {
+            model.outline(whole, channels)
+        };
+        let chosen = shortlist(stats, channels, &model, &outline);
         for (partition, &mask) in SECOND.iter().enumerate() {
             if chosen >> partition & 1 == 0 {
                 continue;

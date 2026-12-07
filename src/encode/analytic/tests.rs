@@ -504,7 +504,7 @@ fn every_block_the_quick_fit_makes_keeps_the_encoders_rules() {
         let texels = made(kind, &mut random);
         let stats = Stats::of(&texels);
         for weights in [[1u32; 4], [3, 4, 2, 1], [1, 1, 1, 0]] {
-            let floor = plain(&texels, &weights);
+            let floor = plain(&texels, &weights, u64::MAX).expect("no bound");
             assert_eq!(Choice::of(&floor.block), Some(six()));
             check(&texels, six(), &floor.block, &weights, floor.error);
             for tuning in &tunings {
@@ -544,7 +544,7 @@ fn an_encode_keeps_its_promises() {
         let texels = made(kind, &mut random);
         let stats = Stats::of(&texels);
         for weights in [[1u32; 4], [1, 1, 1, 0], [2, 3, 1, 4]] {
-            let floor = plain(&texels, &weights);
+            let floor = plain(&texels, &weights, u64::MAX).expect("no bound");
             for (at, tuning) in tunings.iter().enumerate() {
                 let fitted = encode(&texels, &weights, tuning);
                 let Some(choice) = Choice::of(&fitted.block) else {

@@ -151,7 +151,10 @@ pub fn fit(
 pub fn plain(rgba: &[[u8; 4]; 16], metric: Metric) -> ([u8; 16], u64) {
     let texels = texels(rgba);
     let weights = metric.weights();
-    fit::pack(&texels, &analytic::plain(&texels, &weights).block, &weights)
+    let Some(floor) = analytic::plain(&texels, &weights, u64::MAX) else {
+        unreachable!("no error reaches the greatest number");
+    };
+    fit::pack(&texels, &floor.block, &weights)
 }
 
 /// Encodes the image `pixels` into `blocks` with the analytical encoder

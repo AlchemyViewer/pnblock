@@ -438,35 +438,192 @@ impl Plane<'_> {
     }
 
     /// Each pixel's index against the endpoints `ends`: the level that
-    /// decodes nearest the pixel, the lowest of those as near. `values`
-    /// are the pixels'. With them, the squared error of the pixels of
-    /// `mask` as they then decode, each channel's by its weight.
-    fn nearest(&self, ends: &Ends, values: &[[u8; 16]; 4], mask: u16) -> ([u8; 16], u64) {
+    /// decodes nearest the pixel, the lowest of those as near. `values` are
+    /// the pixels'. With them, the squared error of the subset's pixels
+    /// that the image has as they then decode, each channel's by its
+    /// weight; or nothing, as soon as that error reaches `bound`.
+    ///
+    /// Only the subset's pixels are given indices; the others' are 0. A
+    /// pixel at a time, so that a fit that cannot be picked, its error
+    /// already at the least so far, stops early: which it is, and so what
+    /// the fit picks, is the same as with the whole error.
+    ///
+    /// # Fewer levels, the same answer
+    ///
+    /// Not every level need be tried. With `u` the step from one endpoint
+    /// to the other as they decode, `L` its squared length and `t` the
+    /// pixel's projection on it from the first endpoint (each sum over the
+    /// channels by their weights, so all whole numbers), a level of weight
+    /// `W` lies `W * L / 64` along the line before rounding, and the
+    /// decoder's rounding moves each channel of it by half a code value
+    /// at most. So 64 times the pixel's offset from the level, projected on
+    /// `u`, is at least `G = |64 * t - W * L| - R`, with `R` 32 times the
+    /// sum of the weighted `|u|`, and the level's error is at least
+    /// `G^2 / (4096 * L)`, by Cauchy and Schwarz. The search starts at the
+    /// level nearest the projection and goes out on each side until that
+    /// bound passes the least error found: past it every level is farther
+    /// still, `W` being in order, and so worse. A level is passed over only
+    /// where its error must be over the least, never as good, so the lowest
+    /// of the levels as near is still the one found. The test against
+    /// every level is `nearest_every`.
+    fn nearest(&self, ends: &Ends, values: &[[u8; 16]; 4], bound: u64) -> Option<([u8; 16], u64)> {
+        match self.count {
+            1 => self.nearest_of::<1>(ends, values, bound),
+            2 => self.nearest_of::<2>(ends, values, bound),
+            3 => self.nearest_of::<3>(ends, values, bound),
+            _ => self.nearest_of::<4>(ends, values, bound),
+        }
+    }
+
+    /// [`Plane::nearest`] for a plane of `N` channels.
+    fn nearest_of<const N: usize>(
+        &self,
+        ends: &Ends,
+        values: &[[u8; 16]; 4],
+        bound: u64,
+    ) -> Option<([u8; 16], u64)> {
         let weights = tables::weights(self.index_bits);
-        let mut least = [u64::MAX; 16];
-        let mut indices = [0; 16];
-        for (level, &w) in weights.iter().enumerate() {
-            let w = u32::from(w);
-            let mut error = [0u64; 16];
-            for (channel, &source) in self.channels().iter().enumerate() {
-                let (low, high) = (ends.wide[0][channel], ends.wide[1][channel]);
-                let decoded = (((64 - w) * u32::from(low) + w * u32::from(high) + 32) >> 6) as u8;
-                let weight = u64::from(self.weight[source]);
-                for (error, &value) in error.iter_mut().zip(&values[source]) {
-                    let difference = u64::from(decoded.abs_diff(value));
-                    *error += weight * difference * difference;
-                }
+        let levels = weights.len();
+        // What each level decodes to in each channel, and each channel's
+        // weight.
+        let mut palette = [[0u8; N]; 16];
+        let mut weight = [0u64; N];
+        let mut step = [0i64; N];
+        let mut low = [0i64; N];
+        let mut length = 0i64;
+        let mut reach = 0i64;
+        for channel in 0..N {
+            let source = self.channels[channel];
+            let (first, last) = (
+                u32::from(ends.wide[0][channel]),
+                u32::from(ends.wide[1][channel]),
+            );
+            for (entry, &w) in palette.iter_mut().zip(weights) {
+                let w = u32::from(w);
+                entry[channel] = (((64 - w) * first + w * last + 32) >> 6) as u8;
             }
-            for pixel in 0..16 {
-                if error[pixel] < least[pixel] {
-                    least[pixel] = error[pixel];
-                    indices[pixel] = level as u8;
+            weight[channel] = u64::from(self.weight[source]);
+            let w = i64::from(self.weight[source]);
+            let u = i64::from(last) - i64::from(first);
+            step[channel] = w * u;
+            low[channel] = i64::from(first);
+            length += w * u * u;
+            reach += 32 * w * u.abs();
+        }
+        // Where each level lies along the line, and each midpoint between
+        // two, times 64 and the squared length: the same for every pixel.
+        let mut place = [0i64; 16];
+        let mut middle = [0i64; 16];
+        for level in 0..levels {
+            place[level] = i64::from(weights[level]) * length;
+            if level + 1 < levels {
+                middle[level] = i64::from(weights[level] + weights[level + 1]) * length;
+            }
+        }
+        let scale = 4096 * (length as u128);
+        let error_of = |entry: &[u8; N], x: &[u8; N]| -> u64 {
+            let mut error = 0;
+            for channel in 0..N {
+                let difference = u64::from(entry[channel].abs_diff(x[channel]));
+                error += weight[channel] * difference * difference;
+            }
+            error
+        };
+        let present = self.mask & self.stats.mask;
+        let mut indices = [0; 16];
+        let mut total = 0;
+        for pixel in 0..16 {
+            if self.mask >> pixel & 1 == 0 {
+                continue;
+            }
+            let x: [u8; N] = core::array::from_fn(|channel| values[self.channels[channel]][pixel]);
+            let (index, least) = if length == 0 {
+                // Every level decodes alike where anything counts.
+                (0, error_of(&palette[0], &x))
+            } else {
+                let mut along = 0i64;
+                for channel in 0..N {
+                    along += step[channel] * (i64::from(x[channel]) - low[channel]);
+                }
+                // The level nearest the projection, the lower of two as
+                // near: the count of midpoints between levels under it.
+                let mut start = 0;
+                for &middle in &middle[..levels - 1] {
+                    start += usize::from(128 * along > middle);
+                }
+                let mut least = error_of(&palette[start], &x);
+                let mut index = start;
+                // Whether the bound passes `least` at `level`:
+                // `G^2 > 4096 * L * least`.
+                let beyond = |level: usize, least: u64| -> bool {
+                    let gap = (64 * along - place[level]).abs() - reach;
+                    gap > 0 && (gap as u128) * (gap as u128) > scale * u128::from(least)
+                };
+                for level in (0..start).rev() {
+                    if beyond(level, least) {
+                        break;
+                    }
+                    let error = error_of(&palette[level], &x);
+                    // Below the start, a level as near is the lower.
+                    if error <= least {
+                        least = error;
+                        index = level;
+                    }
+                }
+                for (level, entry) in palette.iter().enumerate().take(levels).skip(start + 1) {
+                    if beyond(level, least) {
+                        break;
+                    }
+                    let error = error_of(entry, &x);
+                    if error < least {
+                        least = error;
+                        index = level;
+                    }
+                }
+                (index, least)
+            };
+            indices[pixel] = index as u8;
+            if present >> pixel & 1 != 0 {
+                total += least;
+                if total >= bound {
+                    return None;
                 }
             }
         }
+        Some((indices, total))
+    }
+
+    /// The same as [`Plane::nearest`] with no bound, by trying every
+    /// level: what it is held to.
+    #[cfg(test)]
+    fn nearest_every(&self, ends: &Ends, values: &[[u8; 16]; 4]) -> ([u8; 16], u64) {
+        let weights = tables::weights(self.index_bits);
+        let present = self.mask & self.stats.mask;
+        let mut indices = [0; 16];
         let mut total = 0;
-        for (pixel, least) in least.iter().enumerate() {
-            total += least * u64::from(mask >> pixel & 1);
+        for pixel in 0..16 {
+            if self.mask >> pixel & 1 == 0 {
+                continue;
+            }
+            let mut least = u64::MAX;
+            for (level, &w) in weights.iter().enumerate() {
+                let w = u32::from(w);
+                let mut error = 0;
+                for (channel, &source) in self.channels().iter().enumerate() {
+                    let (low, high) = (ends.wide[0][channel], ends.wide[1][channel]);
+                    let decoded =
+                        (((64 - w) * u32::from(low) + w * u32::from(high) + 32) >> 6) as u8;
+                    let difference = u64::from(decoded.abs_diff(values[source][pixel]));
+                    error += u64::from(self.weight[source]) * difference * difference;
+                }
+                if error < least {
+                    least = error;
+                    indices[pixel] = level as u8;
+                }
+            }
+            if present >> pixel & 1 != 0 {
+                total += least;
+            }
         }
         (indices, total)
     }
@@ -640,14 +797,35 @@ impl Plane<'_> {
         // A fit's indices and its measure, the less the better: the
         // error as it decodes where the indices are each pixel's nearest,
         // and nothing yet where they are its nearest along the line.
-        let assign = |ends: &Ends| -> ([u8; 16], u64) {
+        let assign = |ends: &Ends, bound: u64| -> Option<([u8; 16], u64)> {
             if tuning.exact_indices {
-                self.nearest(ends, &values, mask)
+                self.nearest(ends, &values, bound)
             } else {
-                (self.along(ends, &values), 0)
+                Some((self.along(ends, &values), 0))
             }
         };
         let measured = tuning.exact_indices && tuning.check_p;
+        // The endpoints measured so far. Different starts often round to
+        // the same endpoints, and one measured again cannot win: a pick
+        // takes only an error under the least so far.
+        // A pair is known by its stored values and its P-bits, which the
+        // widened values follow from: one number to compare.
+        let mut seen = [0u128; 32];
+        let mut seen_count = 0;
+        let mut fresh = |ends: &Ends| {
+            let key = u128::from(u32::from_le_bytes(ends.stored[0]))
+                | u128::from(u32::from_le_bytes(ends.stored[1])) << 32
+                | u128::from(ends.p[0]) << 64
+                | u128::from(ends.p[1]) << 72;
+            if seen[..seen_count].contains(&key) {
+                return false;
+            }
+            if seen_count < seen.len() {
+                seen[seen_count] = key;
+                seen_count += 1;
+            }
+            true
+        };
 
         // The first endpoints: where every pick is by the error as it
         // decodes, the plainest there are, each channel's least and
@@ -660,8 +838,10 @@ impl Plane<'_> {
         if measured {
             for &p in self.settings() {
                 let plain = self.bounds(mask, p);
-                let assigned = assign(&plain);
-                if assigned.1 < found.1 {
+                if !fresh(&plain) {
+                    continue;
+                }
+                if let Some(assigned) = assign(&plain, found.1) {
                     ends = plain;
                     found = assigned;
                 }
@@ -672,8 +852,10 @@ impl Plane<'_> {
             let (fits, count) = self.solve(&self.sums(&first, mask, &sum), &sum);
             for fit in &fits[..count] {
                 if measured {
-                    let assigned = assign(&fit.0);
-                    if assigned.1 < found.1 {
+                    if !fresh(&fit.0) {
+                        continue;
+                    }
+                    if let Some(assigned) = assign(&fit.0, found.1) {
                         ends = fit.0;
                         found = assigned;
                     }
@@ -684,7 +866,10 @@ impl Plane<'_> {
             }
         }
         if !measured {
-            found = assign(&ends);
+            let Some(assigned) = assign(&ends, u64::MAX) else {
+                unreachable!("no error reaches the greatest number");
+            };
+            found = assigned;
         }
         let (mut indices, mut error) = found;
 
@@ -705,8 +890,10 @@ impl Plane<'_> {
                     continue;
                 }
                 if tuning.exact_indices {
-                    let assigned = assign(&fit.0);
-                    if assigned.1 < error {
+                    if !fresh(&fit.0) {
+                        continue;
+                    }
+                    if let Some(assigned) = assign(&fit.0, error) {
                         ends = fit.0;
                         (indices, error) = assigned;
                         better = true;
@@ -721,7 +908,7 @@ impl Plane<'_> {
                 break;
             }
             if !tuning.exact_indices {
-                indices = assign(&ends).0;
+                indices = self.along(&ends, &values);
             }
         }
         if !tuning.exact_indices {

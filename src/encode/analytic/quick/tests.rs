@@ -289,3 +289,72 @@ fn a_subset_of_one_value_is_fitted_within_a_code_value() {
         }
     }
 }
+
+#[test]
+fn the_nearest_index_by_fewer_levels_is_the_nearest_by_every_level() {
+    let mut random = Random(41);
+    let mut tried = 0;
+    for round in 0..6000 {
+        // Pixels of every spread: noise, near a line, near one value.
+        let kind = round % 3;
+        let base: [u8; 4] = core::array::from_fn(|_| random.next() as u8);
+        let mut rgba = [[0u8; 4]; 16];
+        for (pixel, texel) in rgba.iter_mut().enumerate() {
+            for channel in 0..4 {
+                let jitter = (random.next() % 7) as i32 - 3;
+                texel[channel] = match kind {
+                    0 => random.next() as u8,
+                    1 => (i32::from(base[channel]) + 9 * pixel as i32 + jitter).clamp(0, 255) as u8,
+                    _ => (i32::from(base[channel]) + jitter).clamp(0, 255) as u8,
+                };
+            }
+        }
+        let mask = if round % 5 == 0 { 0x0F3F } else { u16::MAX };
+        let texels = Texels { rgba, mask };
+        let stats = Stats::of(&texels);
+        let mode = [6, 1, 3, 5, 4, 7, 0, 2][round % 8];
+        let count = [4, 3, 3, 3, 2, 4, 3, 3][round % 8];
+        let subset = if round % 2 == 0 { u16::MAX } else { 0x6969 };
+        let weights = match round % 4 {
+            0 => [1, 1, 1, 1],
+            1 => [3, 0, 7, 2],
+            2 => [65535, 1, 300, 65535],
+            _ => [0, 0, 0, 0],
+        };
+        let mut plane = Plane {
+            weight: weights,
+            ..plane(&stats, mode, count, subset)
+        };
+        for bits in [2u8, 3, 4] {
+            plane.index_bits = bits;
+            let mut ends = Ends::default();
+            for end in &mut ends.wide {
+                for value in &mut end[..count] {
+                    *value = if round % 9 == 0 {
+                        77
+                    } else {
+                        random.next() as u8
+                    };
+                }
+            }
+            let values = stats.x;
+            let every = plane.nearest_every(&ends, &values);
+            let fewer = plane.nearest(&ends, &values, u64::MAX).expect("no bound");
+            assert_eq!(
+                fewer, every,
+                "round {round}, bits {bits}, weights {weights:?}"
+            );
+            // And with a bound: nothing at or over it, the same under it.
+            for bound in [every.1, every.1 + 1, every.1 / 2] {
+                let bounded = plane.nearest(&ends, &values, bound);
+                if every.1 < bound {
+                    assert_eq!(bounded, Some(every));
+                } else {
+                    assert_eq!(bounded, None);
+                }
+            }
+            tried += 1;
+        }
+    }
+    assert_eq!(tried, 18000);
+}

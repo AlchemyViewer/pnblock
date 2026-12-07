@@ -46,8 +46,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
   image has. A `Choice` says how a block is coded (its mode, and the
   mode's partition, or its rotation and index selection):
   `Encoder::encode` decides for itself and `Encoder::encode_as` is told.
-  Every block written is decoded again, and the `Report` holds the error
-  measured so, the worst block and the count of blocks by mode. The same
+  The `Report` holds the error of the blocks as they decode, the worst
+  block and the count of blocks by mode. The same
   pixels make the same bytes on every machine. An opaque block decodes
   opaque (unless the metric gives alpha no weight), and a block of one
   colour decodes to it exactly.

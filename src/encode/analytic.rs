@@ -329,11 +329,11 @@ fn mode_6() -> Choice {
 /// The plainest block there is for `texels`, and its squared error: mode
 /// 6, each channel's least and greatest values cut to seven bits as the
 /// two endpoints, both P-bits set, and each pixel at the index that
-/// decodes nearest it.
+/// decodes nearest it; or nothing, as soon as its error reaches `bound`.
 ///
 /// It is the floor under every effort: no block an encode writes has more
 /// error than this one.
-pub(crate) fn plain(texels: &Texels, weights: &[u32; 4]) -> Fitted {
+pub(crate) fn plain(texels: &Texels, weights: &[u32; 4], bound: u64) -> Option<Fitted> {
     let Some(mode) = Mode::new(6) else {
         unreachable!("mode 6 is a mode");
     };
@@ -344,12 +344,19 @@ pub(crate) fn plain(texels: &Texels, weights: &[u32; 4]) -> Fitted {
         block.endpoints[0][1][channel] = values().max().unwrap_or(0) >> 1;
     }
     block.p_bits[0] = [1, 1];
-    let mut palette = [[0; 4]; 16];
-    for (index, entry) in palette.iter_mut().enumerate() {
-        block.indices = [index as u8; 16];
-        *entry = block.decode()[0];
+    // Each end's channel widens from its seven bits over a P-bit of 1:
+    // eight bits whose lowest is set. The palette is the format's
+    // interpolation between them at each of the sixteen weights.
+    let ends = block.endpoints[0].map(|end| end.map(|stored| u32::from(stored) << 1 | 1));
+    let mut palette = [[0u8; 4]; 16];
+    for (entry, &w) in palette.iter_mut().zip(tables::weights(4)) {
+        let w = u32::from(w);
+        for (channel, value) in entry.iter_mut().enumerate() {
+            let (low, high) = (ends[0][channel], ends[1][channel]);
+            *value = (((64 - w) * low + w * high + 32) >> 6) as u8;
+        }
     }
-    block.indices = [0; 16];
+    let weights = weights.map(u64::from);
     let mut error = 0;
     for (pixel, texel) in texels.rgba.iter().enumerate() {
         if !texels.has(pixel) {
@@ -360,7 +367,7 @@ pub(crate) fn plain(texels: &Texels, weights: &[u32; 4]) -> Fitted {
             let mut sum = 0;
             for channel in 0..4 {
                 let difference = u64::from(entry[channel].abs_diff(texel[channel]));
-                sum += u64::from(weights[channel]) * difference * difference;
+                sum += weights[channel] * difference * difference;
             }
             if sum < least {
                 least = sum;
@@ -368,9 +375,12 @@ pub(crate) fn plain(texels: &Texels, weights: &[u32; 4]) -> Fitted {
             }
         }
         error += least;
+        if error >= bound {
+            return None;
+        }
     }
     block.order_anchors();
-    Fitted { block, error }
+    Some(Fitted { block, error })
 }
 
 /// The block for `texels` the analytical encoder makes under `tuning`:
@@ -405,19 +415,23 @@ pub(crate) fn encode(texels: &Texels, weights: &[u32; 4], tuning: &Tuning) -> Fi
     {
         return best;
     }
-    let floor = plain(texels, weights);
-    match best {
-        Some(best) if best.error <= floor.error => best,
-        _ => {
-            let fitted = if has_six {
-                None
-            } else {
-                Some(fit(texels, &stats, six, weights, tuning))
-            };
-            match fitted {
-                Some(fitted) if fitted.error <= floor.error => fitted,
-                _ => floor,
-            }
-        }
+    // The plainest block need only be known where it is better than the
+    // list's best: it stops as soon as its error reaches that, and the
+    // list's best is kept, as it is where the two are as good.
+    let bound = best.map_or(u64::MAX, |best| best.error);
+    let Some(floor) = plain(texels, weights, bound) else {
+        let Some(best) = best else {
+            unreachable!("no error reaches the greatest number");
+        };
+        return best;
+    };
+    let fitted = if has_six {
+        None
+    } else {
+        Some(fit(texels, &stats, six, weights, tuning))
+    };
+    match fitted {
+        Some(fitted) if fitted.error <= floor.error => fitted,
+        _ => floor,
     }
 }

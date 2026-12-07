@@ -90,13 +90,44 @@ pub(crate) fn principal(
     weight: &[f32; 4],
     turns: u8,
 ) -> Principal {
-    let count = channels.len();
-    let mut scatter = [[0f32; 4]; 4];
-    let mut w = [0f32; 4];
-    for (i, &c) in channels.iter().enumerate() {
+    match channels.len() {
+        // No channel: nothing spreads, as a trace of nothing says.
+        0 => Principal::default(),
+        1 => principal_of::<1>(moments, channels, weight, turns),
+        2 => principal_of::<2>(moments, channels, weight, turns),
+        3 => principal_of::<3>(moments, channels, weight, turns),
+        _ => principal_of::<4>(moments, channels, weight, turns),
+    }
+}
+
+/// The sum of `term` over `N` channels, added from the first.
+fn sum<const N: usize>(term: impl Fn(usize) -> f32) -> f32 {
+    let mut total = term(0);
+    for k in 1..N {
+        total += term(k);
+    }
+    total
+}
+
+/// [`principal`] for `N` channels, the first `N` of `channels`.
+///
+/// Every sum is over the `N` channels in their order, added from the
+/// first: what a sum over four with the channels past `N` at nothing gives,
+/// short of the sign of a zero, which nothing that reads an outline tells
+/// apart.
+fn principal_of<const N: usize>(
+    moments: &Moments,
+    channels: &[usize],
+    weight: &[f32; 4],
+    turns: u8,
+) -> Principal {
+    let mut scatter = [[0f32; N]; N];
+    let mut w = [0f32; N];
+    for i in 0..N {
+        let c = channels[i];
         w[i] = weight[c];
-        for (j, &d) in channels.iter().enumerate() {
-            scatter[i][j] = moments.scatter(c, d) as f32;
+        for j in 0..N {
+            scatter[i][j] = moments.scatter(c, channels[j]) as f32;
         }
     }
     // The channel to begin from is the one whose row of the matrix is
@@ -108,13 +139,12 @@ pub(crate) fn principal(
     let mut trace = 0.0;
     let mut first = 0;
     let mut most = 0.0;
-    for i in 0..count {
+    for i in 0..N {
         trace += w[i] * scatter[i][i];
         let row = &scatter[i];
-        let sum = ((w[0] * row[0].abs() + w[1] * row[1].abs()) + w[2] * row[2].abs())
-            + w[3] * row[3].abs();
-        if w[i] * sum > most {
-            most = w[i] * sum;
+        let total = sum::<N>(|k| w[k] * row[k].abs());
+        if w[i] * total > most {
+            most = w[i] * total;
             first = i;
         }
     }
@@ -129,21 +159,19 @@ pub(crate) fn principal(
     }
     // The vector lives in the channels' own units, where the matrix to
     // multiply by is the scatter times the weights.
-    let times = |v: &[f32; 4]| -> [f32; 4] {
-        let scaled: [f32; 4] = core::array::from_fn(|j| w[j] * v[j]);
+    let times = |v: &[f32; N]| -> [f32; N] {
+        let scaled: [f32; N] = core::array::from_fn(|j| w[j] * v[j]);
         core::array::from_fn(|i| {
             let row = &scatter[i];
-            ((row[0] * scaled[0] + row[1] * scaled[1]) + row[2] * scaled[2]) + row[3] * scaled[3]
+            sum::<N>(|k| row[k] * scaled[k])
         })
     };
-    let mut axis: [f32; 4] = core::array::from_fn(|i| scatter[i][first]);
+    let mut axis: [f32; N] = core::array::from_fn(|i| scatter[i][first]);
     for _ in 0..turns {
         axis = times(&axis);
     }
     let next = times(&axis);
-    let dot = |a: &[f32; 4], b: &[f32; 4]| -> f32 {
-        ((w[0] * a[0] * b[0] + w[1] * a[1] * b[1]) + w[2] * a[2] * b[2]) + w[3] * a[3] * b[3]
-    };
+    let dot = |a: &[f32; N], b: &[f32; N]| -> f32 { sum::<N>(|k| w[k] * a[k] * b[k]) };
     let (over, under) = (dot(&axis, &next), dot(&axis, &axis));
     // The column the vector began as has a part in the channel it is the
     // column of, so it is never nothing; a quotient of the smallest floats
@@ -153,7 +181,13 @@ pub(crate) fn principal(
     } else {
         0.0
     };
-    Principal { trace, l1, axis }
+    let mut wide = [0f32; 4];
+    wide[..N].copy_from_slice(&axis);
+    Principal {
+        trace,
+        l1,
+        axis: wide,
+    }
 }
 
 /// How many entries a [`Curve`] has: the cost at a spread of nothing, and
