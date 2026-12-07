@@ -126,7 +126,7 @@ pub fn rank(rgba: &[[u8; 4]; 16], metric: Metric, tuning: &Tuning, out: &mut [Ra
     let texels = texels(rgba);
     let mut list = [Candidate::NONE; MOST];
     let size = out.len().min(MOST);
-    let count = predict::rank(
+    let count = predict::rank_listed(
         &Stats::of(&texels),
         texels.opaque(),
         &metric.weights(),
@@ -148,6 +148,43 @@ pub fn rank(rgba: &[[u8; 4]; 16], metric: Metric, tuning: &Tuning, out: &mut [Ra
         };
     }
     count
+}
+
+/// Runs the predictor over `blocks` as an encode under `metric` and
+/// `tuning` runs it, and gives a digest of every block's list.
+///
+/// The list is as long as [`Tuning::checked`], and the digest is of its
+/// choices and the bits of their predictions. Blocks of one colour, which
+/// an encode codes without the predictor, are passed over. With `rank`
+/// false only each block's statistics are made, and the digest is of
+/// their counts: for timing the predictor apart from the rest of an
+/// encode.
+#[must_use]
+pub fn predict_all(blocks: &[[[u8; 4]; 16]], metric: Metric, tuning: &Tuning, rank: bool) -> u64 {
+    let weights = metric.weights();
+    let size = usize::from(tuning.checked).clamp(1, Tuning::MOST_CHECKED);
+    let mut stats = Stats::EMPTY;
+    let mut digest = 0xCBF2_9CE4_8422_2325u64;
+    let mut add = |value: u64| digest = (digest ^ value).wrapping_mul(0x100_0000_01B3);
+    for rgba in blocks {
+        let texels = texels(rgba);
+        if texels.solid().is_some() {
+            continue;
+        }
+        stats.fill(&texels);
+        if !rank {
+            add(u64::from(stats.whole.n));
+            continue;
+        }
+        let mut list = [Candidate::NONE; Tuning::MOST_CHECKED];
+        let count = predict::rank(&stats, texels.opaque(), &weights, tuning, &mut list[..size]);
+        for candidate in &list[..count] {
+            add(u64::from(candidate.choice.bits()));
+            add(u64::from(candidate.predicted.to_bits()));
+        }
+        add(count as u64);
+    }
+    digest
 }
 
 /// The block `rgba` coded as `choice` by the quick fit under `metric` and

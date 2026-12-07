@@ -1098,3 +1098,242 @@ fn outlines_in_lanes_are_outlines_one_at_a_time() {
         }
     }
 }
+
+/// Modes 5 and 4 the way taken where every channel has some weight are
+/// what the general way makes of them: the same choices in the same order,
+/// predicted to the bit, read of the same parts.
+#[test]
+fn the_rotations_of_a_block_whose_channels_all_count_are_the_general_ones() {
+    let mut random = Random(41);
+    let tunings = [
+        Tuning::DEFAULT,
+        Tuning::FAST,
+        Tuning {
+            model_turns: 0,
+            ..Tuning::FAST
+        },
+        Tuning {
+            closed: true,
+            model_turns: 5,
+            ..Tuning::DEFAULT
+        },
+        Tuning {
+            modes: 1 << 4,
+            ..Tuning::DEFAULT
+        },
+        Tuning {
+            modes: 1 << 5,
+            ..Tuning::FAST
+        },
+    ];
+    let weights = [
+        [1u32; 4],
+        [1, 2, 3, 4],
+        [3, 1, 1, 1],
+        [1, 1, 1, 7],
+        [2, 2, 2, 2],
+    ];
+    for kind in 0..200 {
+        let texels = made(kind, &mut random);
+        let stats = Stats::of(&texels);
+        let opaque = texels.opaque();
+        for tuning in &tunings {
+            for weights in &weights {
+                let [general, lean] = predict::rotations_both(&stats, opaque, weights, tuning);
+                assert!(!general.is_empty());
+                assert_eq!(general.len(), lean.len(), "kind {kind}, {weights:?}");
+                for (a, b) in general.iter().zip(&lean) {
+                    assert_eq!(a.choice, b.choice, "kind {kind}, {weights:?}");
+                    assert_eq!(a.predicted.to_bits(), b.predicted.to_bits());
+                    assert_eq!(a.parts, b.parts, "kind {kind}, {weights:?}");
+                }
+            }
+        }
+    }
+}
+
+/// The shortlist of one is the partition the list of scores keeps first:
+/// the least number of pixels put on the other side, either way round, of
+/// two alike the lower partition.
+#[test]
+fn the_nearest_partition_is_the_first_of_the_least_scores() {
+    let mut random = Random(43);
+    for round in 0..20_000 {
+        let present = match round % 4 {
+            0 => u16::MAX,
+            _ => random.next() as u16 | 1,
+        };
+        let upper = match round % 3 {
+            0 => SECOND[(random.next() % 64) as usize] ^ (1 << (random.next() % 16)),
+            _ => random.next() as u16,
+        } & present;
+        let n = present.count_ones();
+        let mut expected = (u32::MAX, 0);
+        for (partition, &mask) in SECOND.iter().enumerate() {
+            let apart = ((upper ^ mask) & present).count_ones();
+            let score = apart.min(n - apart);
+            if score < expected.0 {
+                expected = (score, partition as u8);
+            }
+        }
+        assert_eq!(
+            predict::nearest(upper, present),
+            expected.1,
+            "{upper:016b} {present:016b}"
+        );
+    }
+}
+
+/// The partitions into three a split matches are those the scores, met in
+/// order, keep: the first of the best, of the first sixteen and of all.
+#[test]
+fn the_matched_partitions_are_the_first_of_the_best_scores() {
+    let mut random = Random(47);
+    for round in 0..20_000 {
+        let present = match round % 4 {
+            0 => u16::MAX,
+            _ => random.next() as u16 | 3,
+        };
+        // Three parts of the pixels there are, sometimes a partition's
+        // own subsets with a pixel moved.
+        let (a, b) = match round % 3 {
+            0 => {
+                let [one, two] = THIRD_MASKS[(random.next() % 64) as usize];
+                (one ^ 1 << (random.next() % 16), two)
+            }
+            _ => (random.next() as u16, random.next() as u16),
+        };
+        let parts = [present & !(a | b), present & a & !b, present & b];
+        let mut best = (0, 0);
+        let mut best_zero = (0, 0);
+        for (partition, masks) in THIRD_MASKS.iter().enumerate() {
+            let subsets = [
+                present & !(masks[0] | masks[1]),
+                present & masks[0],
+                present & masks[1],
+            ];
+            let c = |part: usize, subset: usize| (parts[part] & subsets[subset]).count_ones();
+            let mut score = 0;
+            for [x, y, z] in [
+                [0, 1, 2],
+                [0, 2, 1],
+                [1, 0, 2],
+                [1, 2, 0],
+                [2, 0, 1],
+                [2, 1, 0],
+            ] {
+                score = score.max(c(0, x) + c(1, y) + c(2, z));
+            }
+            if partition == 0 || score > best.0 {
+                best = (score, partition as u8);
+            }
+            if partition < 16 {
+                best_zero = best;
+            }
+        }
+        assert_eq!(
+            predict::matched(parts, present),
+            (best_zero.1, best.1),
+            "{parts:?} {present:016b}"
+        );
+    }
+}
+
+/// For each partition into three, the pixels of its second subset and of
+/// its third.
+const THIRD_MASKS: [[u16; 2]; 64] = {
+    let mut masks = [[0; 2]; 64];
+    let mut partition = 0;
+    while partition < 64 {
+        let mut pixel = 0;
+        while pixel < 16 {
+            let subset = tables::PARTITIONS3[partition][pixel];
+            if subset != 0 {
+                masks[partition][subset as usize - 1] |= 1 << pixel;
+            }
+            pixel += 1;
+        }
+        partition += 1;
+    }
+    masks
+};
+
+/// A partition into two scored alone is scored as it is among others:
+/// each choice the shortlist of one gives is in the shortlist of two,
+/// predicted to the bit, read of the same parts.
+#[test]
+fn a_partition_scored_alone_is_scored_as_among_others() {
+    let mut random = Random(53);
+    for kind in 0..200 {
+        let texels = made(kind, &mut random);
+        let stats = Stats::of(&texels);
+        let opaque = texels.opaque();
+        for weights in [[1u32; 4], [1, 2, 3, 4], [1, 1, 1, 0], [0, 1, 2, 1]] {
+            for (one, two) in [
+                (Shortlist::Sign(1), Shortlist::Sign(2)),
+                (Shortlist::Shape(1), Shortlist::Shape(2)),
+                (Shortlist::Proxy(1), Shortlist::Proxy(2)),
+            ] {
+                let rank = |shortlist| {
+                    let tuning = Tuning {
+                        shortlist,
+                        settle: 0.0,
+                        modes: 0b1000_1010,
+                        ..Tuning::FAST
+                    };
+                    let mut list = [Candidate::NONE; MOST];
+                    let count = predict::rank_listed(&stats, opaque, &weights, &tuning, &mut list);
+                    list[..count].to_vec()
+                };
+                let (alone, among) = (rank(one), rank(two));
+                assert!(!alone.is_empty(), "kind {kind}");
+                for candidate in &alone {
+                    let other = among
+                        .iter()
+                        .find(|other| other.choice == candidate.choice)
+                        .expect("the partition is among the two");
+                    assert_eq!(candidate.predicted.to_bits(), other.predicted.to_bits());
+                    assert_eq!(candidate.parts, other.parts, "kind {kind}");
+                }
+            }
+        }
+    }
+}
+
+/// The eigenvalue held to the trace by a compare is what `min` holds it
+/// to, for every trace above nothing, whatever the eigenvalue.
+#[test]
+fn at_most_the_trace_is_the_least_of_the_two() {
+    let mut random = Random(59);
+    let odd = [
+        0.0f32,
+        -0.0,
+        f32::NAN,
+        f32::INFINITY,
+        f32::NEG_INFINITY,
+        f32::MIN_POSITIVE,
+        -f32::MIN_POSITIVE,
+        1e-45,
+        -1e-45,
+        f32::MAX,
+    ];
+    for round in 0..100_000 {
+        let trace = match round % 3 {
+            0 => f32::from_bits(random.next() >> 2 | 1),
+            1 => (random.next() % 1_000_000 + 1) as f32,
+            _ => f32::from_bits(1 + round as u32 % 3),
+        };
+        let l1 = match round % 4 {
+            0 => odd[round % odd.len()],
+            1 => trace,
+            2 => f32::from_bits(random.next()),
+            _ => trace * (random.next() % 1000) as f32 / 999.0,
+        };
+        assert!(trace > 0.0);
+        assert_eq!(
+            super::model::at_most(l1, trace).to_bits(),
+            l1.min(trace).to_bits(),
+            "{l1} {trace}"
+        );
+    }
+}

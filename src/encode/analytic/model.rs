@@ -90,6 +90,45 @@ pub(crate) fn principal(
     weight: &[f32; 4],
     turns: u8,
 ) -> Principal {
+    outline_of(|c, d| moments.scatter(c, d) as f32, channels, weight, turns)
+}
+
+/// A scatter matrix as floats, times its pixels' count: its upper
+/// triangle, each entry at its place in [`PAIR`]. The matrix is
+/// symmetric, so this is all of it.
+pub(crate) type Scatter = [f32; 10];
+
+/// The scatter matrix of `moments`, each entry made once for every plane
+/// of the same pixels to read.
+pub(crate) fn scatter(moments: &Moments) -> Scatter {
+    let mut entries = [0.0; 10];
+    for c in 0..4 {
+        for d in c..4 {
+            entries[PAIR[c][d]] = moments.scatter(c, d) as f32;
+        }
+    }
+    entries
+}
+
+/// [`principal`] of the scatter matrix `scatter`: the same outline, from
+/// the same entries.
+pub(crate) fn principal_in(
+    scatter: &Scatter,
+    channels: &[usize],
+    weight: &[f32; 4],
+    turns: u8,
+) -> Principal {
+    outline_of(|c, d| scatter[PAIR[c][d]], channels, weight, turns)
+}
+
+/// [`principal`] of the matrix whose entries `entry` gives.
+#[inline(always)]
+fn outline_of(
+    entry: impl Fn(usize, usize) -> f32,
+    channels: &[usize],
+    weight: &[f32; 4],
+    turns: u8,
+) -> Principal {
     // As in `principals`, a plane whose weights are all 1 leaves out the
     // multiplications by them.
     let unit = channels
@@ -98,14 +137,14 @@ pub(crate) fn principal(
     match (channels.len(), unit) {
         // No channel: nothing spreads, as a trace of nothing says.
         (0, _) => Principal::default(),
-        (1, false) => principal_of::<1, false>(moments, channels, weight, turns),
-        (2, false) => principal_of::<2, false>(moments, channels, weight, turns),
-        (3, false) => principal_of::<3, false>(moments, channels, weight, turns),
-        (_, false) => principal_of::<4, false>(moments, channels, weight, turns),
-        (1, true) => principal_of::<1, true>(moments, channels, weight, turns),
-        (2, true) => principal_of::<2, true>(moments, channels, weight, turns),
-        (3, true) => principal_of::<3, true>(moments, channels, weight, turns),
-        (_, true) => principal_of::<4, true>(moments, channels, weight, turns),
+        (1, false) => principal_of::<1, false>(entry, channels, weight, turns),
+        (2, false) => principal_of::<2, false>(entry, channels, weight, turns),
+        (3, false) => principal_of::<3, false>(entry, channels, weight, turns),
+        (_, false) => principal_of::<4, false>(entry, channels, weight, turns),
+        (1, true) => principal_of::<1, true>(entry, channels, weight, turns),
+        (2, true) => principal_of::<2, true>(entry, channels, weight, turns),
+        (3, true) => principal_of::<3, true>(entry, channels, weight, turns),
+        (_, true) => principal_of::<4, true>(entry, channels, weight, turns),
     }
 }
 
@@ -118,15 +157,17 @@ fn sum<const N: usize>(term: impl Fn(usize) -> f32) -> f32 {
     total
 }
 
-/// [`principal`] for `N` channels, the first `N` of `channels`. `UNIT` says
-/// every weight of the channels is 1.
+/// [`principal`] for `N` channels, the first `N` of `channels`, of the
+/// matrix whose entries `entry` gives. `UNIT` says every weight of the
+/// channels is 1.
 ///
 /// Every sum is over the `N` channels in their order, added from the
 /// first: what a sum over four with the channels past `N` at nothing gives,
 /// short of the sign of a zero, which nothing that reads an outline tells
 /// apart.
-fn principal_of<const N: usize, const UNIT: bool>(
-    moments: &Moments,
+#[inline(always)]
+pub(crate) fn principal_of<const N: usize, const UNIT: bool>(
+    entry: impl Fn(usize, usize) -> f32,
     channels: &[usize],
     weight: &[f32; 4],
     turns: u8,
@@ -137,7 +178,7 @@ fn principal_of<const N: usize, const UNIT: bool>(
         let c = channels[i];
         w[i] = weight[c];
         for j in 0..N {
-            scatter[i][j] = moments.scatter(c, channels[j]) as f32;
+            scatter[i][j] = entry(c, channels[j]);
         }
     }
     // The channel to begin from is the one whose row of the matrix is
@@ -187,7 +228,7 @@ fn principal_of<const N: usize, const UNIT: bool>(
     // column of, so it is never nothing; a quotient of the smallest floats
     // could be, and then the line is taken to reach nothing.
     let l1 = if under > 0.0 {
-        (trace * (over / under)).min(trace)
+        at_most(trace * (over / under), trace)
     } else {
         0.0
     };
@@ -198,6 +239,14 @@ fn principal_of<const N: usize, const UNIT: bool>(
         l1,
         axis: wide,
     }
+}
+
+/// The lesser of `l1` and `trace`, where `trace` is above nothing: what
+/// `l1.min(trace)` gives, `trace` where `l1` is no number, without the
+/// tests for `trace` being none, which it never is.
+#[inline(always)]
+pub(crate) fn at_most(l1: f32, trace: f32) -> f32 {
+    if l1 < trace { l1 } else { trace }
 }
 
 /// How many subsets [`principals`] outlines at once.
@@ -314,7 +363,7 @@ fn lanes_of<const N: usize, const UNIT: bool>(
         }
         let (over, under) = (dot(&axis, &next, lane), dot(&axis, &axis, lane));
         let l1 = if under > 0.0 {
-            (trace * (over / under)).min(trace)
+            at_most(trace * (over / under), trace)
         } else {
             0.0
         };
@@ -435,6 +484,13 @@ pub(crate) struct Place {
 }
 
 impl Place {
+    /// Where a spread of nothing is read.
+    pub(crate) const NOWHERE: Self = Self {
+        knot: 0,
+        along: 0.0,
+        past: false,
+    };
+
     /// Where `spread`, which is not negative, is read.
     pub(crate) fn of(spread: f32) -> Self {
         if spread < 0.125 {
