@@ -413,17 +413,22 @@ impl Block {
                 bits |= u128::from(p) << (at.p_bits + m.p_bit_of(endpoint) as u8);
             }
         }
+        // Each set of indices gathered in 64 bits, which hold any (sixteen
+        // of four bits less an anchor's top one), and put in place once.
         let anchors = self.anchor_mask();
-        let mut first = at.indices;
-        for (pixel, &index) in self.indices.iter().enumerate() {
-            bits |= u128::from(index) << first;
-            first += m.index_bits - (anchors >> pixel & 1) as u8;
-        }
-        if m.index_bits2 != 0 {
-            for (pixel, &index) in self.indices2.iter().enumerate() {
-                bits |= u128::from(index) << first;
-                first += m.index_bits2 - (anchors >> pixel & 1) as u8;
+        let gather = |indices: &[u8; 16], width: u8| -> (u64, u8) {
+            let (mut set, mut shift) = (0u64, 0u8);
+            for (pixel, &index) in indices.iter().enumerate() {
+                set |= u64::from(index) << shift;
+                shift += width - (anchors >> pixel & 1) as u8;
             }
+            (set, shift)
+        };
+        let (set, length) = gather(&self.indices, m.index_bits);
+        bits |= u128::from(set) << at.indices;
+        if m.index_bits2 != 0 {
+            let (set, _) = gather(&self.indices2, m.index_bits2);
+            bits |= u128::from(set) << (at.indices + length);
         }
         let bytes = bits.to_le_bytes();
         debug_assert_eq!(self.pack(), Ok(bytes), "a block's fields fit its mode");

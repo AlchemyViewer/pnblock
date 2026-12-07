@@ -35,6 +35,8 @@ pub(crate) mod stats;
 #[cfg(test)]
 mod tests;
 
+use core::hint::select_unpredictable;
+
 use crate::block::{Block, Mode, PBits};
 use crate::choice::Choice;
 use crate::encode::fit::Fitted;
@@ -268,13 +270,6 @@ pub(crate) static FAST: Tuning = Tuning::FAST;
 /// What [`Effort::Default`](super::Effort::Default) uses.
 pub(crate) static DEFAULT: Tuning = Tuning::DEFAULT;
 
-/// The mean of the pixels the image has, each channel rounded to the
-/// nearest whole number.
-fn mean(stats: &Stats) -> [u8; 4] {
-    let n = stats.whole.n.max(1);
-    stats.whole.sum.map(|sum| ((2 * sum + n) / (2 * n)) as u8)
-}
-
 /// One set of indices and the channels it interpolates, as a mode lays
 /// them out: the slots of the block's endpoints it fits.
 #[derive(Clone, Copy)]
@@ -322,7 +317,7 @@ pub(crate) fn fit(
         source.swap(3, rotation - 1);
     }
     let alpha = if rotation == 0 { 3 } else { rotation - 1 };
-    let held = m.alpha_bits != 0 && texels.opaque() && weights[3] != 0;
+    let held = m.alpha_bits != 0 && opaque(stats) && weights[3] != 0;
 
     let mut error = 0;
     if m.alpha_bits == 0 {
@@ -363,13 +358,20 @@ pub(crate) fn fit(
         ([colours, lone], 2)
     };
 
-    let otherwise = mean(stats);
+    // Each subset's pixels, a bit each, and its anchor.
     let subset_of = tables::partition(m.subsets, choice.partition());
+    let anchors = tables::anchors(m.subsets, choice.partition());
     for subset in 0..m.subsets {
-        let mut mask = 0u16;
-        for (pixel, &of) in subset_of.iter().enumerate() {
-            mask |= u16::from(of == subset) << pixel;
-        }
+        let mask = if m.subsets == 1 {
+            u16::MAX
+        } else {
+            let mut mask = 0u16;
+            for (pixel, &of) in subset_of.iter().enumerate() {
+                mask |= u16::from(of == subset) << pixel;
+            }
+            mask
+        };
+        let anchor = usize::from(anchors[usize::from(subset)] & 15);
         let subset = usize::from(subset);
         for layer in &layers[..count] {
             let slots = &layer.slots[..layer.count];
@@ -404,29 +406,48 @@ pub(crate) fn fit(
             if plane.count == 0 {
                 continue;
             }
-            let fitted = plane.fit(tuning, &otherwise);
+            let fitted = plane.fit(tuning);
+            // The anchor's index is stored without its top bit, which must
+            // be clear: where it is set, the plane's two ends change places
+            // and every index of the subset turns about, which decodes the
+            // same. By selects, since which way it goes is the block's own.
+            let top = 1u8 << (layer.index_bits - 1);
+            let turn = fitted.indices[anchor] & top != 0;
+            let flip = select_unpredictable(turn, 2 * top - 1, 0);
+            let [low, high] = fitted.stored.map(u32::from_le_bytes);
+            let first = select_unpredictable(turn, high, low).to_le_bytes();
+            let second = select_unpredictable(turn, low, high).to_le_bytes();
             let ends = &mut block.endpoints[subset];
             for (channel, &slot) in fitted_slots[..plane.count].iter().enumerate() {
-                ends[0][slot] = fitted.stored[0][channel];
-                ends[1][slot] = fitted.stored[1][channel];
+                ends[0][slot] = first[channel];
+                ends[1][slot] = second[channel];
             }
             if mode.p_bits() != PBits::None {
-                block.p_bits[subset] = fitted.p;
+                let [p0, p1] = fitted.p;
+                block.p_bits[subset] = select_unpredictable(turn, [p1, p0], [p0, p1]);
             }
             let indices = if layer.secondary {
                 &mut block.indices2
             } else {
                 &mut block.indices
             };
+            // The subset's own indices, by a mask of bytes rather than a
+            // branch a pixel.
             for (pixel, index) in indices.iter_mut().enumerate() {
-                if mask >> pixel & 1 != 0 {
-                    *index = fitted.indices[pixel];
-                }
+                let own = 0u8.wrapping_sub(u8::from(mask & 1 << pixel != 0));
+                *index = (*index & !own) | ((fitted.indices[pixel] ^ flip) & own);
             }
             error += fitted.error;
         }
     }
-    block.order_anchors();
+    debug_assert!(
+        {
+            let mut ordered = block;
+            ordered.order_anchors();
+            ordered == block
+        },
+        "every anchor's top bit is clear"
+    );
     Fitted { block, error }
 }
 
@@ -541,8 +562,8 @@ pub(crate) fn plain_every(texels: &Texels, weights: &[u32; 4], bound: u64) -> Op
 /// greatest of whole numbers with each pixel's number in their low bits,
 /// the lower-numbered pixel of the least alike and the higher of the
 /// greatest.
-fn flat(texels: &Texels, stats: &Stats, weights: &[u32; 4], tuning: &Tuning) -> Option<Fitted> {
-    let opaque = texels.opaque();
+fn flat(stats: &Stats, weights: &[u32; 4], tuning: &Tuning) -> Option<Fitted> {
+    let opaque = opaque(stats);
     let (channels, limit): (&[usize], f32) = if opaque {
         (&[0, 1, 2], tuning.flat)
     } else {
@@ -559,7 +580,7 @@ fn flat(texels: &Texels, stats: &Stats, weights: &[u32; 4], tuning: &Tuning) -> 
         }
     }
     let held = opaque && weights[3] != 0;
-    if tuning.extremes == Extremes::Exact && kept(texels, stats, weights) {
+    if tuning.extremes == Extremes::Exact && kept(stats, weights) {
         return None;
     }
     let fixed = [2i32, 4, 1, if held { 0 } else { 4 }];
@@ -614,14 +635,14 @@ fn flat(texels: &Texels, stats: &Stats, weights: &[u32; 4], tuning: &Tuning) -> 
 /// Whether the floor holds for `texels` under `tuning`: where it is asked
 /// for, and not where every alpha of 0 must be kept, which the plainest
 /// block cannot.
-fn floors(texels: &Texels, stats: &Stats, weights: &[u32; 4], tuning: &Tuning) -> bool {
-    tuning.floor && !(tuning.extremes == Extremes::Exact && kept(texels, stats, weights))
+fn floors(stats: &Stats, weights: &[u32; 4], tuning: &Tuning) -> bool {
+    tuning.floor && !(tuning.extremes == Extremes::Exact && kept(stats, weights))
 }
 
 /// Whether [`Tuning::extremes`] has anything to keep in the block: alpha
 /// that counts, in a block with alpha, at 0 or 255 somewhere.
-fn kept(texels: &Texels, stats: &Stats, weights: &[u32; 4]) -> bool {
-    weights[3] != 0 && !texels.opaque() && extreme(stats)
+fn kept(stats: &Stats, weights: &[u32; 4]) -> bool {
+    weights[3] != 0 && !opaque(stats) && extreme(stats)
 }
 
 /// The block for `texels` coded as `choice` as an encode under `tuning`
@@ -635,10 +656,17 @@ pub(crate) fn fit_chosen(
     tuning: &Tuning,
 ) -> Fitted {
     let fitted = fit(texels, stats, choice, weights, tuning);
-    if choice != mode_6() || !floors(texels, stats, weights, tuning) {
+    if choice != mode_6() || !floors(stats, weights, tuning) {
         return fitted;
     }
     plain(texels, stats, weights, fitted.error).unwrap_or(fitted)
+}
+
+/// Whether every pixel the image has in the block is opaque: its alpha
+/// sums to 255 a pixel, which no alpha under 255 lets it reach. What
+/// [`Texels::opaque`] says, from the sums made already.
+fn opaque(stats: &Stats) -> bool {
+    stats.whole.sum[3] == 255 * stats.whole.n
 }
 
 /// Whether some pixel the image has in the block has an alpha of 0 or
@@ -676,9 +704,9 @@ pub(crate) fn encode_with(
     }
     stats.fill(texels);
     let stats = &*stats;
-    let floor = floors(texels, stats, weights, tuning);
+    let floor = floors(stats, weights, tuning);
     if tuning.flat > 0.0
-        && let Some(fitted) = flat(texels, stats, weights, tuning)
+        && let Some(fitted) = flat(stats, weights, tuning)
     {
         // The floor, where it is asked for and better.
         if !floor {
@@ -688,7 +716,7 @@ pub(crate) fn encode_with(
     }
     let mut list = [Candidate::NONE; Tuning::MOST_CHECKED];
     let size = usize::from(tuning.checked).clamp(1, Tuning::MOST_CHECKED);
-    let count = predict::rank(stats, texels.opaque(), weights, tuning, &mut list[..size]);
+    let count = predict::rank(stats, opaque(stats), weights, tuning, &mut list[..size]);
     let six = mode_6();
     let mut best: Option<Fitted> = None;
     let mut has_six = false;
@@ -710,7 +738,7 @@ pub(crate) fn encode_with(
     // where every pick is by the error, and so is never worse; unless
     // alpha's ends are pinned, which the plainest endpoints, both P-bits
     // set, may not reach.
-    let pinned = tuning.extremes != Extremes::Free && kept(texels, stats, weights);
+    let pinned = tuning.extremes != Extremes::Free && kept(stats, weights);
     let sure = has_six && tuning.exact_indices && tuning.check_p && !pinned;
     if let Some(best) = best
         && sure

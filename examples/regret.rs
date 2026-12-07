@@ -376,6 +376,8 @@ fn args(list: impl Iterator<Item = String>) -> Args {
             "--first" => args.first = Some(value("a count").parse().expect("a count")),
             "--refits" => args.tuning.refits = value("a count").parse().expect("a count"),
             "--along" => args.tuning.exact_indices = false,
+            "--exact" => args.tuning.exact_indices = true,
+            "--no-corrected" => args.tuning.corrected = false,
             "--settle" => args.tuning.settle = value("an error").parse().expect("an error"),
             "--gates" => args.tuning.gates = true,
             "--flat" => args.tuning.flat = value("a variance").parse().expect("a variance"),

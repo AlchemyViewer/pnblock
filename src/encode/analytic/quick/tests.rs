@@ -305,6 +305,23 @@ fn the_extent_by_halves_is_the_least_and_greatest() {
 }
 
 #[test]
+fn the_weight_by_the_magic_factor_is_the_formats() {
+    for bits in [2u8, 3, 4] {
+        let weights = tables::weights(bits);
+        let top = weights.len() as i32 - 1;
+        let magic = WEIGHT_MAGIC[usize::from(bits - 2)];
+        for (level, &w) in weights.iter().enumerate() {
+            let level = level as i32;
+            assert_eq!(
+                ((128 * level + top) * magic) >> 16,
+                i32::from(w),
+                "bits {bits}"
+            );
+        }
+    }
+}
+
+#[test]
 fn the_folded_count_of_midpoints_is_the_count_of_every_one() {
     let mut random = Random(11);
     for bits in [2u8, 3, 4] {
@@ -458,7 +475,7 @@ fn a_subset_of_one_value_is_fitted_within_a_code_value() {
                     p_one,
                     ..plane(&stats, mode, count, u16::MAX)
                 };
-                let fitted = plane.fit(&Tuning::DEFAULT, &color);
+                let fitted = plane.fit(&Tuning::DEFAULT);
                 let weights = tables::weights(plane.index_bits);
                 let w = u32::from(weights[usize::from(fitted.indices[0])]);
                 assert!(
