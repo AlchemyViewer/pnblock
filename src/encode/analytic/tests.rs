@@ -372,6 +372,91 @@ fn the_list_is_every_choice_of_its_families_in_order_of_prediction() {
     }
 }
 
+#[test]
+fn a_channel_of_weight_0_changes_nothing_the_predictor_says() {
+    let mut random = Random(31);
+    for kind in 0..120 {
+        let texels = made(kind, &mut random);
+        let opaque = texels.opaque();
+        for free in 0..4 {
+            // The free channel at other values, every pixel the same where
+            // it is alpha so that the block stays as opaque as it was.
+            let mut other = texels;
+            for (pixel, texel) in other.rgba.iter_mut().enumerate() {
+                if other.mask >> pixel & 1 != 0 {
+                    texel[free] = if free == 3 && opaque {
+                        255
+                    } else {
+                        random.next() as u8
+                    };
+                }
+            }
+            if free == 3 && opaque {
+                continue;
+            }
+            let mut weights = [1, 2, 1, 1];
+            weights[free] = 0;
+            let tuning = Tuning {
+                shortlist: Shortlist::Proxy(8),
+                ..Tuning::DEFAULT
+            };
+            let mut lists = [[Candidate::NONE; MOST]; 2];
+            let mut counts = [0; 2];
+            for ((list, count), texels) in lists.iter_mut().zip(&mut counts).zip([&texels, &other])
+            {
+                *count = predict::rank(&Stats::of(texels), opaque, &weights, &tuning, list);
+            }
+            assert_eq!(counts[0], counts[1]);
+            for (a, b) in lists[0][..counts[0]].iter().zip(&lists[1][..counts[1]]) {
+                assert_eq!(a.choice, b.choice, "kind {kind}, channel {free}");
+                assert_eq!(a.predicted.to_bits(), b.predicted.to_bits());
+            }
+        }
+    }
+}
+
+/// A flat opaque block, its alpha given no weight: modes 4 and 5, which
+/// code such a block exactly, are on the list, as they are where alpha is
+/// held.
+#[test]
+fn a_flat_opaque_block_with_alpha_free_lists_modes_4_and_5() {
+    // A block of the texture that lost most, as near as made up:
+    // two colours a code value apart, and blue at its top.
+    let values = [
+        127u8, 128, 127, 128, 126, 127, 128, 128, 127, 126, 127, 128, 128, 127, 128, 128,
+    ];
+    let rgba: [[u8; 4]; 16] =
+        core::array::from_fn(|pixel| [values[pixel], values[15 - pixel], 255, 255]);
+    let texels = Texels {
+        rgba,
+        mask: u16::MAX,
+    };
+    let stats = Stats::of(&texels);
+    for weights in [[1u32; 4], [1, 1, 1, 0]] {
+        let mut list = [Candidate::NONE; 4];
+        let count = predict::rank(&stats, true, &weights, &Tuning::DEFAULT, &mut list);
+        let modes: Vec<u8> = list[..count]
+            .iter()
+            .map(|candidate| candidate.choice.mode().number())
+            .collect();
+        assert!(
+            modes.contains(&5) || modes.contains(&4),
+            "{weights:?}: {modes:?}"
+        );
+        let fitted = encode(&texels, &weights, &Tuning::DEFAULT);
+        let uniform = encode(&texels, &[1; 4], &Tuning::DEFAULT);
+        if weights[3] == 0 {
+            // More freedom is never worse in the colours.
+            assert!(
+                fitted.error <= uniform.error,
+                "{} over {}",
+                fitted.error,
+                uniform.error
+            );
+        }
+    }
+}
+
 /// Holds `block`, fitted to `texels` as `choice` with the error `fitted`
 /// by its own account, to the encoder's rules.
 fn check(texels: &Texels, choice: Choice, block: &Block, weights: &[u32; 4], fitted: u64) {

@@ -55,6 +55,13 @@
 //! weights, so the curve is read at the spread over the mean weight of
 //! the plane's channels and its cost is multiplied by that mean, which is
 //! exact where every weight is multiplied alike.
+//!
+//! A channel of weight 0 counts for nothing, and is left out of every
+//! plane the predictor reads, as held alpha is: a colour plane of modes 4
+//! and 5 with one such channel is read as a plane of two. (Counted in, it
+//! read the curve of three channels at two thirds of the weight, and on
+//! flat opaque blocks with alpha given no weight put modes 4 and 5, which
+//! fit them exactly, off the list.)
 
 use crate::choice::Choice;
 
@@ -394,14 +401,14 @@ impl Model<'_> {
             trace: outline.trace,
             l1: outline.l1,
         };
+        if n == 0 || channels.is_empty() {
+            return (0.0, part);
+        }
         let mut sum = 0.0;
         for &channel in channels {
             sum += self.weight[channel];
         }
         let mean = sum / channels.len() as f32;
-        if n == 0 || mean <= 0.0 {
-            return (0.0, part);
-        }
         let curve = &self.tuning.model[kind];
         let n = n as f32;
         let line = (outline.trace - outline.l1) / n;
@@ -409,6 +416,20 @@ impl Model<'_> {
         let cost = mean * curve.at(spread / mean);
         (curve.line * line + n * cost, part)
     }
+}
+
+/// Of `channels`, those whose error counts: a channel of weight 0 is free,
+/// and no plane the predictor reads has it.
+fn counted(channels: &[usize], weights: &[u32; 4]) -> ([usize; 4], usize) {
+    let mut kept = [0; 4];
+    let mut count = 0;
+    for &channel in channels {
+        if weights[channel] != 0 {
+            kept[count] = channel;
+            count += 1;
+        }
+    }
+    (kept, count)
 }
 
 /// The list a block's candidates are kept in: the best so far, as many
@@ -560,6 +581,8 @@ pub(crate) fn rank(
         } else {
             (M6, &[0, 1, 2, 3])
         };
+        let (channels, count) = counted(channels, weights);
+        let channels = &channels[..count];
         let (predicted, part) = model.cost(kind, n, channels, &model.outline(whole, channels));
         list.offer(Candidate {
             choice: choice(6, 0, 0, false),
@@ -578,10 +601,11 @@ pub(crate) fn rank(
             if rotation != 0 {
                 source.swap(3, rotation - 1);
             }
+            // Held alpha and any channel of weight 0 are left out.
             let mut channels = [0; 3];
             let mut count = 0;
             for &channel in &source[..3] {
-                if !(held && channel == 3) {
+                if !(held && channel == 3) && weights[channel] != 0 {
                     channels[count] = channel;
                     count += 1;
                 }
@@ -589,7 +613,7 @@ pub(crate) fn rank(
             let outline = model.outline(whole, &channels[..count]);
             colours[rotation] = (channels, count, outline);
             let alone = source[3];
-            let fitted = !(held && alone == 3);
+            let fitted = !(held && alone == 3) && weights[alone] != 0;
             let outline = if fitted {
                 model.outline(whole, &[alone])
             } else {
@@ -646,6 +670,8 @@ pub(crate) fn rank(
     };
     if modes.iter().any(|&(mode, _)| has(mode)) {
         let channels: &[usize] = if opaque { &[0, 1, 2] } else { &[0, 1, 2, 3] };
+        let (channels, count) = counted(channels, weights);
+        let channels = &channels[..count];
         let chosen = shortlist(stats, channels, &model);
         for (partition, &mask) in SECOND.iter().enumerate() {
             if chosen >> partition & 1 == 0 {
