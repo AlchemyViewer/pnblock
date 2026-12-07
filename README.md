@@ -1,0 +1,51 @@
+# pnblock
+
+BC7 texture blocks in Rust: the format's tables, one block's fields, and
+an exact decoder in safe SIMD. BC7 is BPTC in OpenGL's name for it,
+defined by [`ARB_texture_compression_bptc`] and the BPTC chapter of the
+[Khronos Data Format Specification]; the crate is written from those two
+and from nothing else.
+
+Version 0.1.0 decodes BC7. A BC7 encoder is planned, then BC4 and BC5,
+and the crate is not on crates.io until it encodes.
+
+```rust
+use pnblock::block::{Block, Mode};
+use pnblock::{PixelFormat, PixelsMut};
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    // A block of mode 6 whose two endpoints are one colour: seven bits
+    // a channel over a P-bit, here 1.
+    let mut block = Block::new(Mode::new(6).unwrap());
+    block.endpoints[0] = [[100, 50, 25, 127]; 2];
+    block.p_bits[0] = [1, 1];
+    let bytes = block.pack()?;
+
+    let mut pixels = [0u8; 4 * 4 * 4];
+    let out = PixelsMut::new(&mut pixels, 4 * 4, PixelFormat::Rgba8);
+    pnblock::decode(&bytes, 4, 4, out)?;
+    assert_eq!(pixels[..4], [201, 101, 51, 255]);
+    Ok(())
+}
+```
+
+- `decode` and `Decoder` turn an image's blocks into RGBA8 or BGRA8
+  pixels at any width and height, with a stride; blocks at the right and
+  bottom edges are cut to the image. Decoding is exact by the
+  specification, and every instruction set gives the same bytes.
+  `Decoder::reference` is the specification's decoder, a field at a time,
+  which the fast one is held to.
+- `block::Block` holds a block's fields, with `parse` and `pack` between
+  them and the sixteen bytes.
+
+Rust 1.89 or later is required. The `std` feature, on by default, finds
+the machine's instruction sets; without it the crate is `no_std`. There
+is no `unsafe` code, no thread is started and nothing is allocated.
+
+## Licence
+
+Licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or
+[MIT license](LICENSE-MIT) at your option.
+
+[`ARB_texture_compression_bptc`]: https://registry.khronos.org/OpenGL/extensions/ARB/ARB_texture_compression_bptc.txt
+[Khronos Data Format Specification]: https://registry.khronos.org/DataFormat/
