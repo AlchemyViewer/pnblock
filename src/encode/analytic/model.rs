@@ -240,6 +240,10 @@ impl Curve {
 /// The step between the values an endpoint's channel can take, in code
 /// values, where `bits` of it are free to choose: the stored bits, and a
 /// P-bit that is not held.
+#[cfg_attr(
+    not(any(feature = "unstable-measure", test)),
+    expect(dead_code, reason = "for the repository's tools and tests")
+)]
 pub(crate) const fn step(bits: u8) -> f32 {
     255.0 / ((1u32 << bits) - 1) as f32
 }

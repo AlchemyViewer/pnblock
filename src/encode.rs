@@ -8,14 +8,13 @@
 //! decoded again with the crate's own decoder, and the [`Report`] holds
 //! the error measured so.
 //!
-//! One effort exists so far, [`Effort::Reference`]: every choice a block
-//! allows, each fitted as well as scalar code can fit it. It is the
-//! oracle the faster efforts will be held to, and many thousands of times
-//! too slow for anything else.
+//! Three efforts exist so far. [`Effort::Fast`] and [`Effort::Default`]
+//! predict each block's choice from its statistics and fit it in closed
+//! form: one choice, or the best of a few. [`Effort::Reference`] fits
+//! every choice a block allows as well as scalar code can: the oracle the
+//! others are held to, and many thousands of times too slow for anything
+//! else.
 
-// Until an effort is built on it, the analytical encoder is reached only
-// through the measuring hooks.
-#[cfg(any(feature = "unstable-measure", test))]
 mod analytic;
 mod exhaustive;
 mod fit;
@@ -39,6 +38,14 @@ use texels::Texels;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum Effort {
+    /// One choice a block, predicted from the block's statistics and
+    /// fitted in closed form, and no other tried. A block for which the
+    /// plainest coding of mode 6 is better gets the fit of mode 6 instead.
+    Fast,
+    /// The few choices a block's statistics predict best, each fitted as
+    /// [`Effort::Fast`] fits one, and the one whose block decodes nearest
+    /// the pixels kept.
+    Default,
     /// Everything: every mode a block's alpha allows, every partition,
     /// every rotation and index selection, each fitted by least squares,
     /// by every ordered grouping of the pixels where those are few, and by
@@ -189,6 +196,8 @@ impl Report {
 pub struct Encoder {
     settings: Settings,
     weights: [u32; 4],
+    /// The analytical encoder's constants for the effort.
+    tuning: &'static analytic::Tuning,
 }
 
 impl Encoder {
@@ -198,6 +207,10 @@ impl Encoder {
         Self {
             settings: *settings,
             weights: settings.metric.weights(),
+            tuning: match settings.effort {
+                Effort::Fast => &analytic::FAST,
+                Effort::Default | Effort::Reference => &analytic::DEFAULT,
+            },
         }
     }
 
@@ -227,17 +240,20 @@ impl Encoder {
     /// stride is less than a row of its pixels, or its buffer is too
     /// short; nothing has been written then.
     pub fn encode(&self, pixels: Pixels<'_>, blocks: &mut [u8]) -> Result<Report, Error> {
-        self.run(&pixels, None, blocks)
+        self.run(&pixels, None, blocks, self.tuning)
     }
 
     /// Encodes the image `pixels` into `blocks` as [`Encoder::encode`]
     /// does, with each block coded as `choices` says: one choice a block,
     /// in the order of the blocks.
     ///
-    /// A choice is obeyed, whatever it costs. A block with alpha that is
-    /// told a mode without any decodes opaque, and the report counts the
-    /// error. The choices of the blocks an encode made (each is
-    /// [`Choice::of`] the block) make the same blocks again.
+    /// Each block is fitted to its choice as the encoder's effort fits:
+    /// in closed form for [`Effort::Fast`] and [`Effort::Default`], by a
+    /// search for [`Effort::Reference`]. A choice is obeyed, whatever it
+    /// costs. A block with alpha that is told a mode without any decodes
+    /// opaque, and the report counts the error. The choices of the blocks
+    /// an encode made (each is [`Choice::of`] the block) make the same
+    /// blocks again with the same settings.
     ///
     /// # Errors
     ///
@@ -249,14 +265,18 @@ impl Encoder {
         choices: &[Choice],
         blocks: &mut [u8],
     ) -> Result<Report, Error> {
-        self.run(&pixels, Some(choices), blocks)
+        self.run(&pixels, Some(choices), blocks, self.tuning)
     }
 
+    /// Encodes as [`Encoder::encode`] or, given `choices`,
+    /// [`Encoder::encode_as`] do, with `tuning` for the analytical
+    /// efforts.
     fn run(
         &self,
         pixels: &Pixels<'_>,
         choices: Option<&[Choice]>,
         blocks: &mut [u8],
+        tuning: &analytic::Tuning,
     ) -> Result<Report, Error> {
         let (width, height) = (pixels.width, pixels.height);
         let too_large = Error::TooLarge { width, height };
@@ -312,8 +332,11 @@ impl Encoder {
             let fitted = match choices {
                 None => match self.settings.effort {
                     Effort::Reference => exhaustive::best(&texels, &self.weights),
+                    Effort::Fast | Effort::Default => {
+                        analytic::encode(&texels, &self.weights, tuning)
+                    }
                 },
-                Some(choices) => self.fit_as(&texels, choices[n]),
+                Some(choices) => self.fit_as(&texels, choices[n], tuning),
             };
             let (packed, error) = fit::pack(&texels, &fitted.block, &self.weights);
             debug_assert_eq!(
@@ -326,8 +349,9 @@ impl Encoder {
         Ok(report)
     }
 
-    /// The block for `texels` coded as `choice` says.
-    fn fit_as(&self, texels: &Texels, choice: Choice) -> Fitted {
+    /// The block for `texels` coded as `choice` says, by the effort's
+    /// fitter.
+    fn fit_as(&self, texels: &Texels, choice: Choice, tuning: &analytic::Tuning) -> Fitted {
         // The rule for a block of one colour is the fit of its choice, so
         // that an encode's own choices make its blocks again.
         if choice == solid::CHOICE
@@ -337,6 +361,10 @@ impl Encoder {
                 block: solid::block(color),
                 error: 0,
             };
+        }
+        if self.settings.effort != Effort::Reference {
+            let stats = analytic::stats::Stats::of(texels);
+            return analytic::fit(texels, &stats, choice, &self.weights, tuning);
         }
         let Some(fitted) = fit::fit(texels, choice, &self.weights, u64::MAX) else {
             unreachable!("no error reaches a limit of the greatest number");

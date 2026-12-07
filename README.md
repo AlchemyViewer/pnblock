@@ -1,15 +1,18 @@
 # pnblock
 
 BC7 texture blocks in Rust: the format's tables, one block's fields, an
-exact decoder in safe SIMD, and a reference encoder. BC7 is BPTC in
+exact decoder in safe SIMD, and an encoder. BC7 is BPTC in
 OpenGL's name for it,
 defined by [`ARB_texture_compression_bptc`] and the BPTC chapter of the
 [Khronos Data Format Specification]; the crate is written from those two
 and from nothing else.
 
-Version 0.1.0 decodes BC7 and has the encoder's reference effort: every
-way a block can be coded, each fitted as well as scalar code can fit it,
-at milliseconds a block. The fast efforts are planned, then BC4 and BC5,
+Version 0.1.0 decodes BC7 and encodes it at three efforts, all scalar
+so far. `Fast` and `Default` predict how each block is coded from its
+statistics and fit it in closed form: one choice, or the best of four.
+`Reference` tries every way a block can be coded, each fitted as well
+as scalar code can fit it, at milliseconds a block, and is what the
+others are measured against. Vector code is planned, then BC4 and BC5,
 and the crate is not on crates.io until it encodes at speed.
 
 ```rust

@@ -1,6 +1,6 @@
 [package]
 name = "pnblock"
-description = "BC7 (BPTC) texture blocks: the format's tables, a block's fields, an exact decoder in safe SIMD, and a reference encoder"
+description = "BC7 (BPTC) texture blocks: the format's tables, a block's fields, an exact decoder in safe SIMD, and an encoder"
 version = "0.1.0"
 edition.workspace = true
 rust-version.workspace = true

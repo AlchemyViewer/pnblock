@@ -1,5 +1,5 @@
 //! BC7 texture blocks: the format's tables, one block's fields, an exact
-//! decoder, and a reference encoder.
+//! decoder, and an encoder.
 //!
 //! BC7 (BPTC in OpenGL's name for it) stores each 4x4 block of an RGBA8
 //! image in sixteen bytes, in one of eight modes. The format here is
@@ -20,10 +20,12 @@
 //!   and index selection), and one fitter obeys it:
 //!   [`Encoder::encode`] decides for itself and
 //!   [`Encoder::encode_as`] is told. Every block written is decoded again
-//!   and its error measured, which the [`Report`] holds. The one
-//!   [`Effort`] so far is the reference: every choice a block allows,
-//!   fitted as well as scalar code can, at milliseconds a block. It is
-//!   what faster efforts will be measured against.
+//!   and its error measured, which the [`Report`] holds. Of the
+//!   [`Effort`]s, [`Effort::Fast`] and [`Effort::Default`] predict each
+//!   block's choice from its statistics and fit it in closed form, one
+//!   choice or the best of a few; [`Effort::Reference`] fits every choice
+//!   a block allows as well as scalar code can, at milliseconds a block,
+//!   and is what the others are measured against.
 //! - [`block::Block`] holds a block's fields, with
 //!   [`parse`](block::Block::parse) and [`pack`](block::Block::pack)
 //!   between them and the sixteen bytes.
@@ -46,14 +48,14 @@
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 //!
-//! An encode, with the reference effort: a block of one colour is coded
-//! by rule and comes back exactly.
+//! An encode: a block of one colour is coded by rule and comes back
+//! exactly, at every effort.
 //!
 //! ```
 //! use pnblock::{Effort, Encoder, PixelFormat, Pixels, PixelsMut, Settings};
 //!
 //! let pixels = [200u8, 100, 50, 255].repeat(16);
-//! let encoder = Encoder::new(&Settings::new(Effort::Reference));
+//! let encoder = Encoder::new(&Settings::new(Effort::Default));
 //! let mut block = [0u8; 16];
 //! let report = encoder.encode(Pixels::rgba8(&pixels, 4, 4, 16), &mut block)?;
 //! assert_eq!(report.error(), 0);
@@ -73,9 +75,9 @@
 //! the instruction set that is wanted. The encoder is the same with it
 //! and without.
 //!
-//! `unstable-measure` exposes hooks into the analytical encoder that is
-//! being built (its predictions, its quick fit and its constants) for this
-//! repository's own tools, outside semantic versioning.
+//! `unstable-measure` exposes hooks into the analytical encoder (its
+//! predictions, its quick fit and its constants) for this repository's
+//! own tools, outside semantic versioning.
 //!
 //! The crate has no `unsafe` code, starts no threads and allocates nothing.
 #![no_std]

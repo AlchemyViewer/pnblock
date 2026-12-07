@@ -9,7 +9,6 @@
 //! regret report IN.blocks IN.oracle [--threads T] [TUNING]
 //! regret calibrate IN.blocks [--threads T] [--out CURVES] [TUNING]
 //! regret images [--threads T] [TUNING] FILE.png...
-//! regret explore IN.blocks IN.oracle [--threads T] [TUNING]
 //! regret show IN.blocks [--per STEP] [--first N] [TUNING]
 //! ```
 //!
@@ -22,35 +21,37 @@
 //! read from the file ever after. `--first N` does the first N blocks
 //! only, to time it before the whole is begun.
 //!
-//! `report` prints the tables. For each block it takes the predictor's
-//! list, fits every choice on it with the quick fit, and sets beside them
-//! the oracle's errors:
+//! `report` prints the tables. For each block it fits every choice of the
+//! families the tuning predicts with the quick fit, takes the predictor's
+//! list, and sets the oracle's errors beside them:
 //!
-//! - **prediction regret**: the error of the choice predicted best less
-//!   the least error of any choice on the list, both by the quick fit;
-//! - **fitting regret**: the error of the quick fit less the reference
-//!   fit's, on the same choice;
-//! - what a check of the first few choices by decoding would recover, how
-//!   near the model's predicted errors are to the measured ones, how far
-//!   the whole is from the oracle's best of every choice, and the same by
-//!   image, since a sum over blocks is mostly its worst textures.
+//! - **prediction regret**: the quick fit of the choice predicted best
+//!   against the best quick fit of any choice of those families;
+//! - **shortlist regret**: the best quick fit of the list against the
+//!   same, which is what a shortlist of partitions leaves out;
+//! - **fitting regret**: the quick fit against the reference fit, on the
+//!   same choice;
+//! - **family regret**: the reference fit's best of those families
+//!   against its best of every choice;
+//! - what checking the first few choices by their error recovers, by
+//!   family, summed and by image, since a sum over blocks is mostly its
+//!   worst textures.
 //!
-//! `calibrate` fits the model's curves by least squares of the predicted
-//! error on the quick fit's measured one: on half the images, with the
-//! regret on the other half beside it, and then on all of them, printed
-//! as the encoder's constants and written to `--out`. `images` encodes
-//! whole images and prints PSNR, as the encoder's efforts will once they
-//! are built on this: the first choice alone, and the best of the first
-//! two to four, none worse than the plainest mode 6. `explore` tabulates
-//! the measured error against a subset's spread, to see what form the
-//! model should take, and `show` prints blocks whose quick fit is far
-//! over the reference's with both fits.
+//! `calibrate` searches for the model's curves that leave the least
+//! prediction regret: on half the images, with the regret on the other
+//! half beside it, and then on all of them, printed as the encoder's
+//! constants and written to `--out`. `images` encodes whole images with the analytical encoder and
+//! prints PSNR. `show` prints blocks whose quick fit of mode 6 is far over
+//! the reference's, with both fits.
 //!
-//! `TUNING` is any of `--planned` (the plan's curves in place of the
-//! fitted ones), `--curves FILE` (those a `calibrate` wrote), `--turns
-//! MODEL,FIT`, `--insets LOW:HIGH,LOW:HIGH...`, `--refits N`, `--along`
-//! (last indices along the line, not by nearest decode) and `--no-check`
-//! (P-bits and first assignment by the form, not by the error).
+//! `TUNING` starts from the encoder's `Default` effort and takes any of
+//! `--checked N` (choices fitted; 1 is the `Fast` effort), `--shortlist
+//! every|shape:K|proxy:K`, `--modes 1,3,4,5,6,7`, `--planned` (the plan's
+//! curves in place of the fitted ones), `--curves FILE` (those a
+//! `calibrate` wrote), `--turns MODEL,FIT`, `--insets LOW:HIGH,...`,
+//! `--refits N`, `--along` (last indices along the line, not by nearest
+//! decode) and `--no-check` (P-bits and first assignment by the form, not
+//! by the error).
 //!
 //! Threads here are the tool's own: the crate starts none. Nothing here
 //! is timed, so nothing needs pinning.
@@ -60,7 +61,7 @@ use std::io::{BufReader, BufWriter, Read, Write};
 use std::time::Instant;
 
 use pnblock::block::{Block, Mode};
-use pnblock::measure::{self, CHOICES, Curve, KNOTS, Ranked, Tuning};
+use pnblock::measure::{self, CHOICES, Curve, KINDS, KNOTS, Ranked, Shortlist, Tuning};
 use pnblock::{Choice, Effort, Encoder, Metric, Pixels, Settings};
 
 /// A block's sixteen pixels as RGBA, in rows from the top left.
@@ -69,14 +70,12 @@ type Rgba = [[u8; 4]; 16];
 /// The error kept for a choice the oracle did not fit.
 const NONE: u32 = u32::MAX;
 
-/// One case of a fit by least squares: its factors of the unknowns, each
-/// with the unknown's number, the value they should sum to, and what the
-/// case counts for.
-type Case = (Vec<(usize, f64)>, f64, f64);
-
-/// A column of the table of images: its heading, and a block's error
-/// under it.
+/// A column of the tables: its heading, and a block's error under it.
 type Column = (&'static str, fn(&Row) -> u32);
+
+/// The modes the analytical encoder predicts, in the order the tables
+/// give them.
+const FAMILIES: [u8; 6] = [6, 5, 4, 1, 3, 7];
 
 /// An image as RGBA, and whether its file had an alpha channel.
 struct Image {
@@ -315,7 +314,7 @@ struct Args {
 
 /// The curves a `calibrate` run wrote to `path`: a line a curve, the
 /// factor of its line and then its costs.
-fn read_curves(path: &str) -> [Curve; 3] {
+fn read_curves(path: &str) -> [Curve; KINDS] {
     let text = std::fs::read_to_string(path).expect("the curves are read");
     let mut curves = Tuning::PLANNED.model;
     for (curve, line) in curves.iter_mut().zip(text.lines()) {
@@ -374,6 +373,22 @@ fn args(list: impl Iterator<Item = String>) -> Args {
                 args.tuning.insets[..pairs.len()].copy_from_slice(&pairs);
             }
             "--planned" => args.tuning.model = Tuning::PLANNED.model,
+            "--checked" => args.tuning.checked = value("a count").parse().expect("a count"),
+            "--modes" => {
+                args.tuning.modes = value("a list of modes")
+                    .split(',')
+                    .map(|mode| 1u8 << mode.parse::<u8>().expect("a mode"))
+                    .fold(0, |modes, mode| modes | mode);
+            }
+            "--shortlist" => {
+                let given = value("every, shape:K or proxy:K");
+                args.tuning.shortlist = match given.split_once(':') {
+                    None if given == "every" => Shortlist::Every,
+                    Some(("shape", count)) => Shortlist::Shape(count.parse().expect("a count")),
+                    Some(("proxy", count)) => Shortlist::Proxy(count.parse().expect("a count")),
+                    _ => panic!("--shortlist takes every, shape:K or proxy:K"),
+                };
+            }
             "--curves" => args.tuning.model = read_curves(&value("a file of curves")),
             "--out" => args.out = Some(value("a file to write")),
             _ => args.rest.push(arg),
@@ -479,17 +494,72 @@ struct Entry {
     reference: u32,
 }
 
+impl Entry {
+    fn mode(&self) -> u8 {
+        self.choice.mode().number()
+    }
+}
+
 /// A block as the report needs it.
 struct Row {
     texture: u16,
     opaque: bool,
     /// The predictor's list, in its order.
     list: Vec<Entry>,
+    /// The least error of the quick fit of any choice of the families
+    /// predicted, and of each mode's choices.
+    best: u32,
+    best_mode: [u32; 8],
     /// The plainest encode's error.
     plain: u32,
-    /// The oracle's least error of any choice, and that choice's mode.
+    /// The oracle's least error of any choice, of each mode's choices, and
+    /// of the choices of the families predicted.
     least: u32,
-    least_mode: u8,
+    least_mode: [u32; 8],
+    least_families: u32,
+}
+
+impl Row {
+    /// The least quick-fit error of the first `k` of the list, held to
+    /// the floor.
+    fn first(&self, k: usize) -> u32 {
+        let list = &self.list[..k.min(self.list.len())];
+        list.iter()
+            .map(|entry| entry.quick)
+            .min()
+            .unwrap_or(NONE)
+            .min(self.plain)
+    }
+
+    /// The mode of the oracle's best choice: of choices as good, the one
+    /// the reference effort keeps.
+    fn oracle_mode(&self) -> u8 {
+        [6u8, 5, 4, 1, 3, 7, 0, 2]
+            .into_iter()
+            .find(|&mode| self.least_mode[usize::from(mode)] == self.least)
+            .unwrap_or(8)
+    }
+
+    /// The mode of the best quick fit of any choice predicted, in the
+    /// order of the families.
+    fn best_family(&self) -> u8 {
+        FAMILIES
+            .into_iter()
+            .find(|&mode| self.best_mode[usize::from(mode)] == self.best)
+            .unwrap_or(8)
+    }
+}
+
+/// Whether `mode` is one the tuning predicts for a block that is opaque
+/// or not.
+fn predicted(tuning: &Tuning, mode: u8, opaque: bool) -> bool {
+    let allowed = match mode {
+        1 | 3 => opaque,
+        7 => !opaque,
+        4..=6 => true,
+        _ => false,
+    };
+    allowed && tuning.modes >> mode & 1 != 0
 }
 
 /// The list, the quick fits and the oracle's errors of each sampled block
@@ -502,10 +572,23 @@ fn rows(sample: &Sample, oracle: Option<&Oracle>, args: &Args) -> Vec<Row> {
         if block.solid() {
             return None;
         }
+        let opaque = block.opaque();
+        // The quick fit of every choice of the families predicted.
+        let mut quick = [NONE; Choice::COUNT];
+        let mut best_mode = [NONE; 8];
+        for (at, &choice) in all.iter().enumerate() {
+            let mode = choice.mode().number();
+            if predicted(&args.tuning, mode, opaque) {
+                let (_, error) = measure::fit(&block.rgba, Metric::Uniform, choice, &args.tuning);
+                quick[at] = u32::try_from(error).expect("a block's error fits 32 bits");
+                let best = &mut best_mode[usize::from(mode)];
+                *best = (*best).min(quick[at]);
+            }
+        }
         let none = Ranked {
             choice: all[0],
             predicted: 0.0,
-            subsets: [[0.0; 3]; 2],
+            parts: [measure::Part::default(); 2],
         };
         let mut ranked = [none; CHOICES];
         let count = measure::rank(&block.rgba, Metric::Uniform, &args.tuning, &mut ranked);
@@ -513,50 +596,40 @@ fn rows(sample: &Sample, oracle: Option<&Oracle>, args: &Args) -> Vec<Row> {
         let list = ranked[..count]
             .iter()
             .map(|ranked| {
-                let (_, quick) =
-                    measure::fit(&block.rgba, Metric::Uniform, ranked.choice, &args.tuning)
-                        .expect("a mode the quick fit has");
+                let at = slot[usize::from(ranked.choice.bits())];
                 Entry {
                     choice: ranked.choice,
                     ranked: *ranked,
-                    quick: quick as u32,
-                    reference: errors.map_or(NONE, |errors| {
-                        errors[slot[usize::from(ranked.choice.bits())]]
-                    }),
+                    quick: quick[at],
+                    reference: errors.map_or(NONE, |errors| errors[at]),
                 }
             })
             .collect();
-        let (mut least, mut least_mode) = (NONE, 8);
+        let mut least_mode = [NONE; 8];
+        let mut least_families = NONE;
         if let Some(errors) = errors {
-            // Of choices as good, the one the reference effort keeps.
-            for mode in [6, 5, 4, 1, 3, 7, 0, 2] {
-                for (error, choice) in errors.iter().zip(&all) {
-                    if choice.mode().number() == mode && *error < least {
-                        least = *error;
-                        least_mode = mode;
-                    }
+            for (error, choice) in errors.iter().zip(&all) {
+                let mode = choice.mode().number();
+                let least = &mut least_mode[usize::from(mode)];
+                *least = (*least).min(*error);
+                if predicted(&args.tuning, mode, opaque) {
+                    least_families = least_families.min(*error);
                 }
             }
         }
         Some(Row {
             texture: block.texture,
-            opaque: block.opaque(),
+            opaque,
             list,
+            best: best_mode.iter().copied().min().unwrap_or(NONE),
+            best_mode,
             plain: measure::plain(&block.rgba, Metric::Uniform).1 as u32,
-            least,
+            least: least_mode.iter().copied().min().unwrap_or(NONE),
             least_mode,
+            least_families,
         })
     });
     rows.into_iter().flatten().collect()
-}
-
-/// The least quick-fit error among the first `k` of a list.
-fn best_of(list: &[Entry], k: usize) -> u32 {
-    list[..k.min(list.len())]
-        .iter()
-        .map(|entry| entry.quick)
-        .min()
-        .unwrap_or(NONE)
 }
 
 fn sum(rows: &[&Row], of: impl Fn(&Row) -> u32) -> f64 {
@@ -572,9 +645,19 @@ fn decibels(over: f64, under: f64) -> f64 {
     10.0 * (over / under).log10()
 }
 
-fn mode_of(entry: &Entry) -> u8 {
-    entry.choice.mode().number()
-}
+/// The columns of the tables of what is encoded, the best first.
+const COLUMNS: [Column; 10] = [
+    ("Quick, first", |row| row.first(1)),
+    ("best of 2", |row| row.first(2)),
+    ("of 3", |row| row.first(3)),
+    ("of 4", |row| row.first(4)),
+    ("of 8", |row| row.first(8)),
+    ("of list", |row| row.first(usize::MAX)),
+    ("of families", |row| row.best.min(row.plain)),
+    ("Reference, first", |row| row.list[0].reference),
+    ("of families", |row| row.least_families),
+    ("Oracle", |row| row.least),
+];
 
 /// The tables for one class of blocks.
 #[expect(clippy::too_many_lines, reason = "a table after a table")]
@@ -583,74 +666,52 @@ fn tables(title: &str, rows: &[&Row], channels: f64) {
         return;
     }
     let samples = channels * 16.0 * rows.len() as f64;
-    let line = |label: &str, error: f64, against: f64| {
-        println!(
-            "| {label:<58} | {:>12.0} | {:>7.2} | {:>+7.2} |",
-            error,
-            psnr(error, samples),
-            -decibels(error, against),
-        );
-    };
     println!("\n## {title}: {} blocks\n", rows.len());
-
-    let first = sum(rows, |row| row.list[0].quick);
-    let on_first = sum(rows, |row| row.list[0].reference);
-    let quick_best = sum(rows, |row| best_of(&row.list, usize::MAX));
-    let family = sum(rows, |row| {
-        row.list.iter().map(|e| e.reference).min().unwrap_or(NONE)
-    });
     let least = sum(rows, |row| row.least);
-    let floored = sum(rows, |row| row.list[0].quick.min(row.plain));
     println!("| What is encoded | Squared error | PSNR | dB to the oracle |");
     println!("|---|---|---|---|");
-    line("Quick fit of the first choice", first, least);
-    line(
-        "  the same, no worse than the plainest mode 6",
-        floored,
-        least,
-    );
-    for k in [2, 3, 4, 8] {
-        let label = format!("Quick fit, best of the first {k} by measured error");
-        line(&label, sum(rows, |row| best_of(&row.list, k)), least);
+    for (label, of) in COLUMNS {
+        let error = sum(rows, of);
+        println!(
+            "| {label} | {error:.0} | {:.2} | {:+.2} |",
+            psnr(error, samples),
+            -decibels(error, least),
+        );
     }
-    line("Quick fit, best of the whole list", quick_best, least);
-    line("Reference fit of the first choice", on_first, least);
-    line("Reference fit, best of the list's choices", family, least);
-    line(
-        "Reference fit, best of every choice (the oracle)",
-        least,
-        least,
-    );
-    line("The plainest mode 6", sum(rows, |row| row.plain), least);
 
+    let first = sum(rows, |row| row.list[0].quick);
+    let listed = sum(rows, |row| row.first(usize::MAX));
+    let best = sum(rows, |row| row.best);
+    let on_first = sum(rows, |row| row.list[0].reference);
+    let families = sum(rows, |row| row.least_families);
     println!("\nRegret, as squared error and as decibels of this class's PSNR:\n");
     println!("| Regret | Squared error | dB |");
     println!("|---|---|---|");
     let regret = |label: &str, over: f64, under: f64| {
         println!(
-            "| {label:<58} | {:>12.0} | {:>6.3} |",
+            "| {label} | {:.0} | {:.3} |",
             over - under,
             decibels(over, under)
         );
     };
     regret(
-        "Prediction, quick fit: first choice against the list's best",
+        "Prediction: first choice against the best of the families, quick fit",
         first,
-        quick_best,
+        best,
     );
     regret(
-        "Prediction, reference fit: first choice against the list's best",
-        on_first,
-        family,
+        "Shortlist: best of the list against the best of the families, quick fit",
+        listed,
+        best,
     );
     regret(
-        "Fitting, on the first choice: quick against reference",
+        "Fitting: quick against reference, on the first choice",
         first,
         on_first,
     );
     regret(
-        "Families: the list's best against every choice's, reference",
-        family,
+        "Families: the families' best against every choice's, reference fit",
+        families,
         least,
     );
     regret(
@@ -659,232 +720,159 @@ fn tables(title: &str, rows: &[&Row], channels: f64) {
         least,
     );
 
-    // By the family of the first choice.
-    println!("\nBy the mode of the first choice:\n");
+    println!("\nBy family. The first choice's: blocks, its fits and the best there was. The");
+    println!("family's: its first choice in the list, by the quick and the reference fit,");
+    println!("and the model's prediction against the quick fit:\n");
     println!(
-        "| Mode | Blocks | Quick fit | Reference fit, same choice | Fitting regret, dB | List's best, quick | Prediction regret, dB |"
+        "| Mode | First in blocks | Quick | Best | Prediction regret, dB | Family's first: quick | reference | Fitting regret, dB | Predicted / quick, median | Oracle's best, blocks | Quick's best, blocks |"
     );
-    println!("|---|---|---|---|---|---|---|");
-    for mode in [6u8, 1] {
+    println!("|---|---|---|---|---|---|---|---|---|---|---|");
+    for mode in FAMILIES {
         let of: Vec<&Row> = rows
             .iter()
             .copied()
-            .filter(|row| mode_of(&row.list[0]) == mode)
+            .filter(|row| row.list[0].mode() == mode)
             .collect();
-        if of.is_empty() {
+        let entries: Vec<&Entry> = rows
+            .iter()
+            .filter_map(|row| row.list.iter().find(|entry| entry.mode() == mode))
+            .collect();
+        if entries.is_empty() {
             continue;
         }
         let quick = sum(&of, |row| row.list[0].quick);
-        let reference = sum(&of, |row| row.list[0].reference);
-        let best = sum(&of, |row| best_of(&row.list, usize::MAX));
-        println!(
-            "| {mode} | {} | {quick:.0} | {reference:.0} | {:.3} | {best:.0} | {:.3} |",
-            of.len(),
-            decibels(quick, reference),
-            decibels(quick, best),
-        );
-    }
-
-    // The first choice's family against the family of the list's best.
-    let best_mode = |row: &Row| -> u8 {
-        let best = best_of(&row.list, usize::MAX);
-        row.list
-            .iter()
-            .find(|entry| entry.quick == best)
-            .map_or(8, mode_of)
-    };
-    if rows.iter().any(|row| row.list.len() > 1) {
-        println!("\nThe first choice's mode against the mode of the list's best by the quick fit");
-        println!("(blocks, and the squared error the first choice gives up):\n");
-        println!("| First choice | Best is mode 6 | Best is mode 1 |");
-        println!("|---|---|---|");
-        for first in [6u8, 1] {
-            let mut cells = Vec::new();
-            for best in [6u8, 1] {
-                let of: Vec<&Row> = rows
-                    .iter()
-                    .copied()
-                    .filter(|row| mode_of(&row.list[0]) == first && best_mode(row) == best)
-                    .collect();
-                let lost = sum(&of, |row| row.list[0].quick)
-                    - sum(&of, |row| best_of(&row.list, usize::MAX));
-                cells.push(format!("{} ({lost:.0})", of.len()));
-            }
-            println!("| mode {first} | {} | {} |", cells[0], cells[1]);
-        }
-
-        // The model's account of the blocks it gets wrong, a group at a
-        // time: means a block.
-        println!(
-            "
-Where the first choice and the list's best differ, means a block:
-"
-        );
-        println!(
-            "| First choice | Best | Blocks | First: predicted | quick | reference | Best: predicted | quick | reference |"
-        );
-        println!("|---|---|---|---|---|---|---|---|---|");
-        for (first, best) in [(6u8, 1u8), (1, 6), (1, 1)] {
-            let of: Vec<&Row> = rows
-                .iter()
-                .copied()
-                .filter(|row| {
-                    mode_of(&row.list[0]) == first
-                        && best_mode(row) == best
-                        && row.list[0].quick != best_of(&row.list, usize::MAX)
-                })
-                .collect();
-            if of.is_empty() {
-                continue;
-            }
-            let count = of.len() as f64;
-            let best_entry = |row: &Row| -> Entry {
-                let least = best_of(&row.list, usize::MAX);
-                *row.list
-                    .iter()
-                    .find(|entry| entry.quick == least)
-                    .expect("a list has a best")
-            };
-            let mean = |of_row: &dyn Fn(&Row) -> f64| {
-                of.iter().map(|row| of_row(row)).sum::<f64>() / count
-            };
-            println!(
-                "| mode {first} | mode {best} | {} | {:.1} | {:.1} | {:.1} | {:.1} | {:.1} | {:.1} |",
-                of.len(),
-                mean(&|row| f64::from(row.list[0].ranked.predicted)),
-                mean(&|row| f64::from(row.list[0].quick)),
-                mean(&|row| f64::from(row.list[0].reference)),
-                mean(&|row| f64::from(best_entry(row).ranked.predicted)),
-                mean(&|row| f64::from(best_entry(row).quick)),
-                mean(&|row| f64::from(best_entry(row).reference)),
-            );
-        }
-
-        // What it costs to look at no partition where mode 6 is
-        // predicted under a bar.
-        println!(
-            "
-Mode 6 taken without a look at the partitions where its predicted error is"
-        );
-        println!("under a bar: the blocks that spares, and the squared error it adds to the");
-        println!(
-            "first choice's:
-"
-        );
-        println!("| Bar | Blocks spared | Error added | dB |");
-        println!("|---|---|---|---|");
-        for bar in [2.0f32, 4.0, 6.0, 8.0, 12.0, 16.0, 24.0, 32.0, 48.0] {
-            let mode6 = |row: &Row| -> Entry {
-                *row.list
-                    .iter()
-                    .find(|entry| mode_of(entry) == 6)
-                    .expect("mode 6 is on every list")
-            };
-            let spared: Vec<&Row> = rows
-                .iter()
-                .copied()
-                .filter(|row| mode6(row).ranked.predicted < bar)
-                .collect();
-            let added =
-                sum(&spared, |row| mode6(row).quick) - sum(&spared, |row| row.list[0].quick);
-            println!(
-                "| {bar} | {} ({:.1}%) | {added:.0} | {:.3} |",
-                spared.len(),
-                100.0 * spared.len() as f64 / rows.len() as f64,
-                decibels(first + added, first),
-            );
-        }
-
-        // Where the list's best by the quick fit stands in the list.
-        let mut places = [0usize; 7];
-        let labels = ["1", "2", "3", "4", "5-8", "9-16", "17+"];
-        for row in rows {
-            let best = best_of(&row.list, usize::MAX);
-            let place = row.list.iter().position(|e| e.quick == best).unwrap_or(0);
-            let bin = match place {
-                0..=3 => place,
-                4..=7 => 4,
-                8..=15 => 5,
-                _ => 6,
-            };
-            places[bin] += 1;
-        }
-        println!("\nWhere the list's best choice by the quick fit stands in the list:\n");
-        println!("| Place | {} |", labels.join(" | "));
-        println!("|---|{}", "---|".repeat(labels.len()));
-        let cells: Vec<String> = places
-            .iter()
-            .map(|count| format!("{:.1}%", 100.0 * *count as f64 / rows.len() as f64))
-            .collect();
-        println!("| Blocks | {} |", cells.join(" | "));
-    }
-
-    // The model against the quick fit's measurements.
-    println!("\nThe model's predicted error against the quick fit's measured error:\n");
-    println!(
-        "| Choices | Count | Predicted, summed | Measured, summed | Ratio | Median ratio | Within a factor of 1.5 |"
-    );
-    println!("|---|---|---|---|---|---|---|");
-    let model = |label: &str, entries: Vec<&Entry>| {
-        if entries.is_empty() {
-            return;
-        }
-        let predicted: f64 = entries.iter().map(|e| f64::from(e.ranked.predicted)).sum();
-        let measured: f64 = entries.iter().map(|e| f64::from(e.quick)).sum();
+        let best = sum(&of, |row| row.best);
+        let family_quick: f64 = entries.iter().map(|e| f64::from(e.quick)).sum();
+        let family_reference: f64 = entries.iter().map(|e| f64::from(e.reference)).sum();
         let mut ratios: Vec<f64> = entries
             .iter()
             .map(|e| (f64::from(e.ranked.predicted) + 1.0) / (f64::from(e.quick) + 1.0))
             .collect();
         ratios.sort_by(f64::total_cmp);
-        let near = ratios
-            .iter()
-            .filter(|r| (1.0 / 1.5..=1.5).contains(*r))
-            .count();
+        let oracle = rows.iter().filter(|row| row.oracle_mode() == mode).count();
+        let ours = rows.iter().filter(|row| row.best_family() == mode).count();
         println!(
-            "| {label} | {} | {predicted:.0} | {measured:.0} | {:.3} | {:.3} | {:.1}% |",
-            entries.len(),
-            predicted / measured.max(1.0),
+            "| {mode} | {} | {quick:.0} | {best:.0} | {:.3} | {family_quick:.0} | {family_reference:.0} | {:.3} | {:.3} | {oracle} | {ours} |",
+            of.len(),
+            decibels(quick, best),
+            decibels(family_quick, family_reference),
             ratios[ratios.len() / 2],
-            100.0 * near as f64 / entries.len() as f64,
         );
-    };
-    let of_mode = |mode: u8, first_only: bool| -> Vec<&Entry> {
-        rows.iter()
-            .flat_map(|row| {
-                let found: Vec<&Entry> = row.list.iter().filter(|e| mode_of(e) == mode).collect();
-                if first_only {
-                    found.into_iter().take(1).collect::<Vec<_>>()
-                } else {
-                    found
-                }
-            })
-            .collect()
-    };
-    model("Mode 6", of_mode(6, true));
-    model("Mode 1, the partition predicted best", of_mode(1, true));
-    model("Mode 1, every partition", of_mode(1, false));
+    }
+    let others = rows
+        .iter()
+        .filter(|row| matches!(row.oracle_mode(), 0 | 2))
+        .count();
+    println!("\nThe oracle takes modes 0 and 2, which are not predicted, for {others} blocks.");
 
-    // What the oracle chose.
-    println!("\nThe oracle's choice, by mode (blocks, and their share):\n");
-    println!("| Mode | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 |");
-    println!("|---|---|---|---|---|---|---|---|---|");
-    let cells: Vec<String> = (0..8u8)
-        .map(|mode| {
-            let count = rows.iter().filter(|row| row.least_mode == mode).count();
-            format!("{count} ({:.1}%)", 100.0 * count as f64 / rows.len() as f64)
-        })
+    println!("\nThe first choice's family against the family of the best quick fit (blocks):\n");
+    println!(
+        "| First \\ best | {} |",
+        FAMILIES.map(|m| m.to_string()).join(" | ")
+    );
+    println!("|---|{}", "---|".repeat(FAMILIES.len()));
+    for first in FAMILIES {
+        let cells: Vec<String> = FAMILIES
+            .iter()
+            .map(|&best| {
+                rows.iter()
+                    .filter(|row| row.list[0].mode() == first && row.best_family() == best)
+                    .count()
+                    .to_string()
+            })
+            .collect();
+        if cells.iter().any(|cell| cell != "0") {
+            println!("| {first} | {} |", cells.join(" | "));
+        }
+    }
+
+    let mut places = [0usize; 8];
+    let labels = ["1", "2", "3", "4", "5-8", "9-16", "17+", "not listed"];
+    for row in rows {
+        let place = row.list.iter().position(|entry| entry.quick == row.best);
+        let bin = match place {
+            Some(place @ 0..=3) => place,
+            Some(4..=7) => 4,
+            Some(8..=15) => 5,
+            Some(_) => 6,
+            None => 7,
+        };
+        places[bin] += 1;
+    }
+    println!("\nWhere the best quick fit of the families stands in the list:\n");
+    println!("| Place | {} |", labels.join(" | "));
+    println!("|---|{}", "---|".repeat(labels.len()));
+    let cells: Vec<String> = places
+        .iter()
+        .map(|count| format!("{:.1}%", 100.0 * *count as f64 / rows.len() as f64))
         .collect();
     println!("| Blocks | {} |", cells.join(" | "));
 
-    let plain_wins = rows
+    let floor = rows
         .iter()
         .filter(|row| row.plain < row.list[0].quick)
         .count();
     println!(
-        "\nThe plainest mode 6 beats the quick fit of the first choice on {plain_wins} blocks ({:.2}%), worth {:.0} of squared error.",
-        100.0 * plain_wins as f64 / rows.len() as f64,
-        first - floored,
+        "\nThe plainest mode 6 beats the quick fit of the first choice on {floor} blocks ({:.2}%).",
+        100.0 * floor as f64 / rows.len() as f64,
     );
+}
+
+/// The table of PSNR an image, over the image's sampled blocks, those of
+/// one colour counted as exact; and each column's median, tenth
+/// percentile and mean over the images without alpha and those with.
+fn textures(sample: &Sample, rows: &[Row]) {
+    println!("\n## By image\n");
+    println!("PSNR over the image's sampled blocks, in every channel the image has (three");
+    println!("without alpha, four with). The quick fits are held to the plainest mode 6.\n");
+    let heads: Vec<&str> = COLUMNS.iter().map(|c| c.0).collect();
+    println!("| Image | Blocks | Opaque | {} |", heads.join(" | "));
+    println!("|---|---|---|{}", "---|".repeat(COLUMNS.len()));
+    let mut classes: [Vec<Vec<f64>>; 2] = [Vec::new(), Vec::new()];
+    for (index, name) in sample.textures.iter().enumerate() {
+        let all = sample
+            .blocks
+            .iter()
+            .filter(|b| usize::from(b.texture) == index);
+        let (count, alpha) = all.fold((0usize, false), |(count, alpha), block| {
+            (count + 1, alpha || !block.opaque())
+        });
+        let of: Vec<&Row> = rows
+            .iter()
+            .filter(|r| usize::from(r.texture) == index)
+            .collect();
+        let samples = if alpha { 4.0 } else { 3.0 } * 16.0 * count as f64;
+        let scores: Vec<f64> = COLUMNS
+            .iter()
+            .map(|c| psnr(sum(&of, c.1), samples))
+            .collect();
+        let cells: Vec<String> = scores.iter().map(|s| format!("{s:.2}")).collect();
+        let opaque = of.iter().filter(|row| row.opaque).count();
+        println!("| {name} | {count} | {opaque} | {} |", cells.join(" | "));
+        classes[usize::from(alpha)].push(scores);
+    }
+    for (label, class) in ["without alpha", "with alpha"].iter().zip(&classes) {
+        if class.is_empty() {
+            continue;
+        }
+        println!("\nImages {label}: {}\n", class.len());
+        println!("| | {} |", heads.join(" | "));
+        println!("|---|{}", "---|".repeat(COLUMNS.len()));
+        let mut lines = [Vec::new(), Vec::new(), Vec::new()];
+        for column in 0..COLUMNS.len() {
+            let mut all: Vec<f64> = class.iter().map(|scores| scores[column]).collect();
+            all.sort_by(f64::total_cmp);
+            let tenth = all[((all.len() as f64 * 0.1).ceil() as usize).max(1) - 1];
+            let finite: Vec<f64> = all.iter().copied().filter(|s| s.is_finite()).collect();
+            let mean = finite.iter().sum::<f64>() / finite.len().max(1) as f64;
+            lines[0].push(format!("{:.2}", all[all.len() / 2]));
+            lines[1].push(format!("{tenth:.2}"));
+            lines[2].push(format!("{mean:.2}"));
+        }
+        println!("| Median | {} |", lines[0].join(" | "));
+        println!("| 10th percentile | {} |", lines[1].join(" | "));
+        println!("| Mean | {} |", lines[2].join(" | "));
+    }
 }
 
 fn report(args: &Args) {
@@ -905,7 +893,24 @@ fn report(args: &Args) {
         sample.textures.len(),
         sample.blocks.len() - rows.len(),
     );
-    println!("Tuning: {:?}", args.tuning);
+    let tuning = &args.tuning;
+    println!(
+        "Modes {:08b}, shortlist {:?}, checked {}, fit: {} insets, {} refits, exact {}, check {}; curves {}",
+        tuning.modes,
+        tuning.shortlist,
+        tuning.checked,
+        tuning.inset_count,
+        tuning.refits,
+        tuning.exact_indices,
+        tuning.check_p,
+        if tuning.model == Tuning::PLANNED.model {
+            "the plan's"
+        } else if tuning.model == Tuning::DEFAULT.model {
+            "the encoder's"
+        } else {
+            "given"
+        },
+    );
     let opaque: Vec<&Row> = rows.iter().filter(|row| row.opaque).collect();
     let other: Vec<&Row> = rows.iter().filter(|row| !row.opaque).collect();
     tables("Opaque blocks (PSNR over three channels)", &opaque, 3.0);
@@ -913,149 +918,133 @@ fn report(args: &Args) {
     textures(&sample, &rows);
 }
 
-/// The table of PSNR an image, over the image's sampled blocks, those of
-/// one colour counted as exact; and each column's median and tenth
-/// percentile over the images without alpha and those with.
-fn textures(sample: &Sample, rows: &[Row]) {
-    let columns: [Column; 9] = [
-        ("Quick, first", |row| row.list[0].quick.min(row.plain)),
-        ("Quick, best of 2", |row| {
-            best_of(&row.list, 2).min(row.plain)
-        }),
-        ("Quick, best of 3", |row| {
-            best_of(&row.list, 3).min(row.plain)
-        }),
-        ("Quick, best of 4", |row| {
-            best_of(&row.list, 4).min(row.plain)
-        }),
-        ("Quick, best of 8", |row| {
-            best_of(&row.list, 8).min(row.plain)
-        }),
-        ("Quick, best of list", |row| {
-            best_of(&row.list, usize::MAX).min(row.plain)
-        }),
-        ("Reference, first", |row| row.list[0].reference),
-        ("Reference, best of list", |row| {
-            row.list.iter().map(|e| e.reference).min().unwrap_or(NONE)
-        }),
-        ("Oracle", |row| row.least),
-    ];
-    println!(
-        "
-## By image
-"
-    );
-    println!("PSNR over the image's sampled blocks, in every channel the image has (three");
-    println!(
-        "without alpha, four with). The quick fits are held to the plainest mode 6.
-"
-    );
-    let heads: Vec<&str> = columns.iter().map(|c| c.0).collect();
-    println!("| Image | Blocks | Opaque | {} |", heads.join(" | "));
-    println!("|---|---|---|{}", "---|".repeat(columns.len()));
-    let mut classes: [Vec<Vec<f64>>; 2] = [Vec::new(), Vec::new()];
-    for (index, name) in sample.textures.iter().enumerate() {
-        let all = sample
-            .blocks
-            .iter()
-            .filter(|b| usize::from(b.texture) == index);
-        let (count, alpha) = all.fold((0usize, false), |(count, alpha), block| {
-            (count + 1, alpha || !block.opaque())
-        });
-        let of: Vec<&Row> = rows
-            .iter()
-            .filter(|r| usize::from(r.texture) == index)
+/// A part of a choice as the search for the curves reads it.
+type Feature = (u8, f32, f32, f32);
+
+/// What the search for the curves needs of a block: each choice's parts
+/// and its quick fit, and the best quick fit there was.
+struct Case {
+    /// For each choice: each part's kind (`u8::MAX` for none), pixels,
+    /// what no line reaches and spread; and the quick fit's error.
+    choices: Vec<([Feature; 2], u32)>,
+    best: u32,
+}
+
+fn cases(rows: &[&Row]) -> Vec<Case> {
+    rows.iter()
+        .map(|row| Case {
+            choices: row
+                .list
+                .iter()
+                .map(|entry| {
+                    let parts = entry.ranked.parts.map(|part| {
+                        if part.n == 0.0 {
+                            (u8::MAX, 0.0, 0.0, 0.0)
+                        } else {
+                            let line = (part.trace - part.l1) / part.n;
+                            (part.kind, part.n, line, part.l1 / (part.n * part.n))
+                        }
+                    });
+                    (parts, entry.quick)
+                })
+                .collect(),
+            best: row.best,
+        })
+        .collect()
+}
+
+/// The prediction regret of `cases` under `model`, over `threads`
+/// threads: the quick fit's error of the choice the curves put first,
+/// less the best quick fit there was, summed.
+fn regret_of(cases: &[Case], model: &[Curve; KINDS], threads: usize) -> f64 {
+    let size = cases.len().div_ceil(threads.max(1)).max(1);
+    let parts: Vec<f64> = std::thread::scope(|scope| {
+        let handles: Vec<_> = cases
+            .chunks(size)
+            .map(|chunk| {
+                scope.spawn(move || {
+                    let mut regret = 0.0;
+                    for case in chunk {
+                        let mut first = (f32::INFINITY, NONE);
+                        for (parts, quick) in &case.choices {
+                            let mut predicted = 0.0;
+                            for &(kind, n, line, spread) in parts {
+                                if kind != u8::MAX {
+                                    let curve = &model[usize::from(kind)];
+                                    predicted += curve.line * line + n * curve.at(spread);
+                                }
+                            }
+                            if predicted < first.0 {
+                                first = (predicted, *quick);
+                            }
+                        }
+                        regret += f64::from(first.1) - f64::from(case.best);
+                    }
+                    regret
+                })
+            })
             .collect();
-        let samples = if alpha { 4.0 } else { 3.0 } * 16.0 * count as f64;
-        let scores: Vec<f64> = columns
-            .iter()
-            .map(|c| psnr(sum(&of, c.1), samples))
-            .collect();
-        let cells: Vec<String> = scores.iter().map(|s| format!("{s:.2}")).collect();
-        let opaque = of.iter().filter(|row| row.opaque).count();
-        println!("| {name} | {count} | {opaque} | {} |", cells.join(" | "));
-        classes[usize::from(alpha)].push(scores);
-    }
-    for (label, class) in ["without alpha", "with alpha"].iter().zip(&classes) {
-        if class.is_empty() {
-            continue;
-        }
-        println!(
-            "
-Images {label}: {}
-",
-            class.len()
-        );
-        println!("| | {} |", heads.join(" | "));
-        println!("|---|{}", "---|".repeat(columns.len()));
-        let mut rows = [Vec::new(), Vec::new(), Vec::new()];
-        for column in 0..columns.len() {
-            let mut all: Vec<f64> = class.iter().map(|scores| scores[column]).collect();
-            all.sort_by(f64::total_cmp);
-            let tenth = all[((all.len() as f64 * 0.1).ceil() as usize).max(1) - 1];
-            let finite: Vec<f64> = all.iter().copied().filter(|s| s.is_finite()).collect();
-            let mean = finite.iter().sum::<f64>() / finite.len().max(1) as f64;
-            rows[0].push(format!("{:.2}", all[all.len() / 2]));
-            rows[1].push(format!("{tenth:.2}"));
-            rows[2].push(format!("{mean:.2}"));
-        }
-        println!("| Median | {} |", rows[0].join(" | "));
-        println!("| 10th percentile | {} |", rows[1].join(" | "));
-        println!("| Mean | {} |", rows[2].join(" | "));
-    }
+        handles
+            .into_iter()
+            .map(|handle| handle.join().expect("a worker finishes"))
+            .collect()
+    });
+    parts.iter().sum()
 }
 
-/// Which curve predicts `entry` of a block that is opaque or not.
-fn kind(entry: &Entry, opaque: bool) -> usize {
-    match (mode_of(entry), opaque) {
-        (6, true) => 0,
-        (6, false) => 1,
-        _ => 2,
-    }
-}
-
-/// What no line reaches of `entry`'s subsets, and each subset's pixels
-/// and spread, as the model sees them.
-fn features(entry: &Entry) -> (f64, [(f64, f32); 2]) {
-    let mut line = 0.0;
-    let mut subsets = [(0.0, 0.0); 2];
-    for (subset, kept) in entry.ranked.subsets.iter().zip(&mut subsets) {
-        let [n, trace, l1] = *subset;
-        if n > 0.0 {
-            line += f64::from((trace - l1) / n);
-            *kept = (f64::from(n), l1 / (n * n));
-        }
-    }
-    (line, subsets)
-}
-
-/// The error `curve` predicts for `entry`.
-fn predicted(curve: &Curve, entry: &Entry) -> f64 {
-    let (line, subsets) = features(entry);
-    let cost: f64 = subsets
-        .iter()
-        .map(|&(n, spread)| n * f64::from(curve.at(spread)))
-        .sum();
-    f64::from(curve.line) * line + cost
-}
-
-/// The prediction regret of `rows` under `model`: the quick fit's error
-/// of the choice the curves put first, less the list's least, summed.
-fn regret_under(rows: &[&Row], model: &[Curve; 3]) -> f64 {
-    let mut regret = 0.0;
-    for row in rows {
-        let mut first = (f64::INFINITY, NONE);
-        let mut least = NONE;
-        for entry in &row.list {
-            let predicted = predicted(&model[kind(entry, row.opaque)], entry);
-            if predicted < first.0 {
-                first = (predicted, entry.quick);
+/// The curves found by a search from `start` for the least prediction
+/// regret over `cases`: each kind's curve as a whole, its line's factor
+/// and each of its costs in turn, multiplied or divided by a factor that
+/// narrows, a change kept where the regret falls. The costs a kind's
+/// cases never read are left alone.
+fn search(cases: &[Case], start: &[Curve; KINDS], threads: usize) -> [Curve; KINDS] {
+    let mut read = [[false; KNOTS]; KINDS];
+    for case in cases {
+        for (parts, _) in &case.choices {
+            for &(kind, _, _, spread) in parts {
+                if kind != u8::MAX {
+                    let (at, _) = knot(spread);
+                    read[usize::from(kind)][at] = true;
+                    read[usize::from(kind)][at + 1] = true;
+                }
             }
-            least = least.min(entry.quick);
         }
-        regret += f64::from(first.1) - f64::from(least);
     }
-    regret
+    let mut model = *start;
+    let mut least = regret_of(cases, &model, threads);
+    for factor in [1.5f32, 1.2, 1.08, 1.03] {
+        for _ in 0..3 {
+            let mut moved = false;
+            for kind in 0..KINDS {
+                // The whole curve, the line, then each cost.
+                for what in 0..KNOTS + 2 {
+                    if what >= 2 && !read[kind][what - 2] {
+                        continue;
+                    }
+                    for scale in [factor, 1.0 / factor] {
+                        let mut trial = model;
+                        let curve = &mut trial[kind];
+                        match what {
+                            0 => curve.cost.iter_mut().for_each(|cost| *cost *= scale),
+                            1 => curve.line *= scale,
+                            at => curve.cost[at - 2] *= scale,
+                        }
+                        let regret = regret_of(cases, &trial, threads);
+                        if regret < least {
+                            least = regret;
+                            model = trial;
+                            moved = true;
+                            break;
+                        }
+                    }
+                }
+            }
+            if !moved {
+                break;
+            }
+        }
+    }
+    model
 }
 
 /// Between which two entries of a curve `spread` lies, and how far toward
@@ -1073,96 +1062,22 @@ fn knot(spread: f32) -> (usize, f64) {
     (knot, f64::from(part))
 }
 
-/// The curve that fits `entries` by least squares of the predicted error
-/// on the quick fit's measured one, each fit counted by `1 / (error + 8)`
-/// so that small errors and large bear alike. A knot no fit reaches takes
-/// its neighbour's cost, and no cost is under the one before it.
-fn fit_curve(entries: &[&Entry], line: Option<f32>) -> Curve {
-    let mut reached = [false; KNOTS];
-    let cases: Vec<Case> = entries
-        .iter()
-        .map(|entry| {
-            let (residual, subsets) = features(entry);
-            let mut value = f64::from(entry.quick);
-            let weight = 1.0 / (value + 8.0);
-            let mut factors = vec![0f64; 1 + KNOTS];
-            match line {
-                // A line factor that is given is taken off what is to fit.
-                Some(line) => value -= f64::from(line) * residual,
-                None => factors[0] = residual,
-            }
-            for (n, spread) in subsets {
-                if n > 0.0 {
-                    let (at, part) = knot(spread);
-                    factors[1 + at] += n * (1.0 - part);
-                    factors[2 + at] += n * part;
-                    reached[at] = true;
-                    reached[at + 1] = true;
-                }
-            }
-            let factors = factors
-                .into_iter()
-                .enumerate()
-                .filter(|(_, factor)| *factor != 0.0)
-                .collect();
-            (factors, value, weight)
-        })
-        .collect();
-    let found = solve(&cases, 1 + KNOTS);
-    let mut curve = Curve {
-        line: line.unwrap_or(found[0] as f32),
-        cost: [0.0; KNOTS],
-    };
-    let mut last = 0f32;
-    for at in 0..KNOTS {
-        if reached[at] {
-            last = last.max(found[1 + at] as f32);
-        }
-        curve.cost[at] = last;
-    }
-    curve
-}
-
-/// The entries a curve of `which` kind is fitted to, of `rows`: mode 6
-/// once a block, and mode 1 at the `depth` partitions `model` predicts
-/// best.
-fn fitted_to<'a>(
-    rows: &[&'a Row],
-    which: usize,
-    model: &[Curve; 3],
-    depth: usize,
-) -> Vec<&'a Entry> {
-    let mut entries = Vec::new();
-    for row in rows {
-        let mut of: Vec<(f64, &Entry)> = row
-            .list
-            .iter()
-            .filter(|entry| kind(entry, row.opaque) == which)
-            .map(|entry| (predicted(&model[which], entry), entry))
-            .collect();
-        of.sort_by(|a, b| a.0.total_cmp(&b.0));
-        entries.extend(of.iter().take(depth).map(|(_, entry)| *entry));
-    }
-    entries
-}
-
-fn show_curves(model: &[Curve; 3]) {
-    for (name, curve) in ["mode 6, opaque", "mode 6", "mode 1"].iter().zip(model) {
-        let costs: Vec<String> = curve.cost.iter().map(|c| format!("{c:.4}")).collect();
-        println!(
-            "// {name}\nCurve {{\n    line: {:.4},\n    cost: [{}],\n}},",
-            curve.line,
-            costs.join(", ")
-        );
-    }
-}
-
 fn calibrate(args: &Args) {
     let [input] = &*args.rest else {
         panic!("a sample to read");
     };
     let sample = Sample::read(input).expect("the sample is read");
-    let rows = rows(&sample, None, args);
+    // Every partition is scored, so that every choice has its parts.
+    let args = Args {
+        tuning: Tuning {
+            shortlist: Shortlist::Every,
+            ..args.tuning
+        },
+        rest: Vec::new(),
+        out: args.out.clone(),
+        ..*args
+    };
+    let rows = rows(&sample, None, &args);
     let all: Vec<&Row> = rows.iter().collect();
     let halves: [Vec<&Row>; 2] = [0, 1].map(|half| {
         all.iter()
@@ -1170,9 +1085,15 @@ fn calibrate(args: &Args) {
             .filter(|r| r.texture % 2 == half)
             .collect()
     });
-    let total = |rows: &[&Row]| sum(rows, |row| best_of(&row.list, usize::MAX));
-    let describe = |label: &str, fit: &[&Row], test: &[&Row], model: &[Curve; 3]| {
-        let (a, b) = (regret_under(fit, model), regret_under(test, model));
+    let threads = args.threads;
+    let whole = cases(&all);
+    let half_cases = [cases(&halves[0]), cases(&halves[1])];
+    let total = |cases: &[Case]| cases.iter().map(|case| f64::from(case.best)).sum::<f64>();
+    let describe = |label: &str, fit: &[Case], test: &[Case], model: &[Curve; KINDS]| {
+        let (a, b) = (
+            regret_of(fit, model, threads),
+            regret_of(test, model, threads),
+        );
         println!(
             "| {label} | {:.0} ({:.3} dB) | {:.0} ({:.3} dB) |",
             a,
@@ -1181,56 +1102,10 @@ fn calibrate(args: &Args) {
             decibels(total(test) + b, total(test)),
         );
     };
-
-    // Each curve fitted in turn, mode 1 to the partitions the curves so
-    // far predict best, until the list those are settles.
-    let fit_all = |rows: &[&Row], depth: usize, line: Option<f32>| -> [Curve; 3] {
-        let mut model = args.tuning.model;
-        for _ in 0..4 {
-            for which in 0..3 {
-                let entries = fitted_to(rows, which, &model, depth);
-                if !entries.is_empty() {
-                    model[which] = fit_curve(&entries, line);
-                }
-            }
-        }
-        model
-    };
-    // A search from there for the least regret: mode 1's costs and its
-    // line as a whole against mode 6's, by a factor that narrows.
-    let search = |rows: &[&Row], start: &[Curve; 3]| -> [Curve; 3] {
-        let mut model = *start;
-        let mut least = regret_under(rows, &model);
-        for factor in [1.3f32, 1.15, 1.07, 1.03] {
-            let mut moved = true;
-            while moved {
-                moved = false;
-                for part in 0..2 {
-                    for scale in [factor, 1.0 / factor] {
-                        let mut trial = model;
-                        if part == 0 {
-                            trial[2].line *= scale;
-                        } else {
-                            for cost in &mut trial[2].cost {
-                                *cost *= scale;
-                            }
-                        }
-                        let regret = regret_under(rows, &trial);
-                        if regret < least {
-                            least = regret;
-                            model = trial;
-                            moved = true;
-                        }
-                    }
-                }
-            }
-        }
-        model
-    };
-
+    let start = args.tuning.model;
     for (fit, test) in [(0usize, 1usize), (1, 0)] {
         println!(
-            "\nFitted on the {} images ({} blocks), tested on the others ({} blocks).\n",
+            "\nSearched on the {} images ({} blocks), tested on the others ({} blocks).\n",
             if fit == 0 {
                 "even-numbered"
             } else {
@@ -1239,45 +1114,29 @@ fn calibrate(args: &Args) {
             halves[fit].len(),
             halves[test].len()
         );
-        println!("| Curves | Regret fitted on | Regret tested on |");
+        println!("| Curves | Prediction regret searched on | tested on |");
         println!("|---|---|---|");
-        describe("As given", &halves[fit], &halves[test], &args.tuning.model);
-        for depth in [4usize, 8, 64] {
-            for line in [None, Some(1.0)] {
-                let model = fit_all(&halves[fit], depth, line);
-                let label = format!(
-                    "Least squares, mode 1 at its best {depth}, line {}",
-                    if line.is_some() {
-                        "held at 1"
-                    } else {
-                        "fitted"
-                    }
-                );
-                describe(&label, &halves[fit], &halves[test], &model);
-                let label = "  then searched for the least regret";
-                describe(
-                    label,
-                    &halves[fit],
-                    &halves[test],
-                    &search(&halves[fit], &model),
-                );
-            }
-        }
+        describe("As given", &half_cases[fit], &half_cases[test], &start);
+        let model = search(&half_cases[fit], &start, threads);
+        describe("Searched", &half_cases[fit], &half_cases[test], &model);
     }
 
-    let depth = args.first.unwrap_or(8);
-    let model = fit_all(&all, depth, Some(1.0));
-    println!("\nFitted on every image, mode 1 at its best {depth}, line held at 1:\n");
-    println!("| Curves | Regret | |");
+    let model = search(&whole, &start, threads);
+    println!("\nSearched on every image:\n");
+    println!("| Curves | Prediction regret | |");
     println!("|---|---|---|");
-    describe("As given", &all, &[], &args.tuning.model);
-    describe("Least squares", &all, &[], &model);
-    let searched = search(&all, &model);
-    describe("  then searched for the least regret", &all, &[], &searched);
-    println!("\nLeast squares:\n");
-    show_curves(&model);
-    println!("\nSearched:\n");
-    show_curves(&searched);
+    describe("As given", &whole, &[], &start);
+    describe("Searched", &whole, &[], &model);
+    println!("\n```rust");
+    for curve in &model {
+        let costs: Vec<String> = curve.cost.iter().map(|c| format!("{c:.4}")).collect();
+        println!(
+            "Curve {{ line: {:.4}, cost: [{}] }},",
+            curve.line,
+            costs.join(", ")
+        );
+    }
+    println!("```");
     if let Some(out) = &args.out {
         let mut text = String::new();
         for curve in &model {
@@ -1288,187 +1147,6 @@ fn calibrate(args: &Args) {
             text.push('\n');
         }
         std::fs::write(out, text).expect("the curves are written");
-    }
-}
-
-/// How many bins [`bin`] sorts a spread into.
-const BINS: usize = 30;
-
-/// The bin of a subset's spread, its largest eigenvalue a pixel: half
-/// octaves from an eighth of a squared code value.
-fn bin(spread: f64) -> usize {
-    if spread < 0.125 {
-        return 0;
-    }
-    (((2.0 * (spread / 0.125).log2()).floor() as usize) + 1).min(BINS - 1)
-}
-
-/// The least spread of a bin.
-fn bin_from(bin: usize) -> f64 {
-    if bin == 0 {
-        0.0
-    } else {
-        0.125 * 2f64.powf((bin - 1) as f64 / 2.0)
-    }
-}
-
-/// A subset's pixels, what no line reaches of it, and its spread a pixel.
-fn outline(subset: &[f32; 3]) -> (f64, f64, f64) {
-    let [n, trace, l1] = subset.map(f64::from);
-    if n == 0.0 {
-        return (0.0, 0.0, 0.0);
-    }
-    (n, (trace - l1) / n, l1 / (n * n))
-}
-
-/// The unknowns that fit `cases` by least squares: each case is its
-/// factors of the unknowns, the value they should sum to, and its weight.
-fn solve(cases: &[Case], unknowns: usize) -> Vec<f64> {
-    let mut matrix = vec![vec![0f64; unknowns + 1]; unknowns];
-    for (factors, value, weight) in cases {
-        for &(i, a) in factors {
-            for &(j, b) in factors {
-                matrix[i][j] += weight * a * b;
-            }
-            matrix[i][unknowns] += weight * a * value;
-        }
-    }
-    for (i, row) in matrix.iter_mut().enumerate() {
-        // An unknown no case bears on is left at nothing.
-        row[i] += 1e-9;
-    }
-    for column in 0..unknowns {
-        let pivot = (column..unknowns)
-            .max_by(|&a, &b| matrix[a][column].abs().total_cmp(&matrix[b][column].abs()))
-            .unwrap_or(column);
-        matrix.swap(column, pivot);
-        for row in 0..unknowns {
-            if row != column {
-                let factor = matrix[row][column] / matrix[column][column];
-                for entry in column..=unknowns {
-                    matrix[row][entry] -= factor * matrix[column][entry];
-                }
-            }
-        }
-    }
-    (0..unknowns)
-        .map(|i| matrix[i][unknowns] / matrix[i][i])
-        .collect()
-}
-
-/// Tables of the measured error against the statistics, a mode at a
-/// time, to see what form the model's corrections should take.
-fn explore(args: &Args) {
-    let [input, oracle] = &*args.rest else {
-        panic!("a sample and its oracle to read");
-    };
-    let sample = Sample::read(input).expect("the sample is read");
-    let oracle = Oracle::read(oracle).expect("the oracle is read");
-    let rows = rows(&sample, Some(&oracle), args);
-    let opaque: Vec<&Row> = rows.iter().filter(|row| row.opaque).collect();
-
-    for (mode, levels, step) in [(6u8, 16.0, 255.0 / 127.0), (1, 8.0, 255.0 / 127.0)] {
-        // Mode 6 once a block; mode 1 at the four partitions predicted
-        // best and at the one the quick fit does best with.
-        let mut entries: Vec<&Entry> = Vec::new();
-        for row in &opaque {
-            let of: Vec<&Entry> = row.list.iter().filter(|e| mode_of(e) == mode).collect();
-            entries.extend(of.iter().take(4));
-            if let Some(best) = of.iter().min_by_key(|e| e.quick)
-                && !of.iter().take(4).any(|e| e.choice == best.choice)
-            {
-                entries.push(best);
-            }
-        }
-        println!(
-            "\n## Mode {mode}: {} fits of opaque blocks\n",
-            entries.len()
-        );
-
-        // By the spread of the subset that spreads most.
-        let mut sums = vec![[0f64; 6]; BINS];
-        for entry in &entries {
-            let (first, second) = (
-                outline(&entry.ranked.subsets[0]),
-                outline(&entry.ranked.subsets[1]),
-            );
-            let at = bin(first.2.max(second.2));
-            let to = &mut sums[at];
-            to[0] += 1.0;
-            to[1] += first.1 + second.1;
-            to[2] += first.0 * first.2 / (levels - 1.0f64).powi(2)
-                + second.0 * second.2 / (levels - 1.0f64).powi(2);
-            to[3] += (first.0 + second.0) * 3.0 * step * step / 18.0;
-            to[4] += f64::from(entry.quick);
-            to[5] += f64::from(entry.reference);
-        }
-        println!("Means a block, by the spread a pixel of the subset that spreads most:\n");
-        println!("| Spread from | Fits | Line | Index | Ends | Quick fit | Reference fit |");
-        println!("|---|---|---|---|---|---|---|");
-        for (at, s) in sums.iter().enumerate() {
-            if s[0] > 0.0 {
-                println!(
-                    "| {:.3} | {} | {:.2} | {:.2} | {:.2} | {:.2} | {:.2} |",
-                    bin_from(at),
-                    s[0],
-                    s[1] / s[0],
-                    s[2] / s[0],
-                    s[3] / s[0],
-                    s[4] / s[0],
-                    s[5] / s[0]
-                );
-            }
-        }
-
-        // The measured error as a factor of the line term and a cost a
-        // pixel that depends on the subset's spread alone.
-        for (label, weighted) in [("every fit alike", false), ("by 1 / (error + 8)", true)] {
-            for (what, reference) in [("quick fit", false), ("reference fit", true)] {
-                let cases: Vec<Case> = entries
-                    .iter()
-                    .map(|entry| {
-                        let mut factors = vec![(0usize, 0f64)];
-                        for subset in &entry.ranked.subsets {
-                            let (n, line, spread) = outline(subset);
-                            if n > 0.0 {
-                                factors[0].1 += line;
-                                factors.push((1 + bin(spread), n));
-                            }
-                        }
-                        // Two subsets of one bin are one unknown.
-                        if factors.len() == 3 && factors[1].0 == factors[2].0 {
-                            factors[1].1 += factors[2].1;
-                            factors.pop();
-                        }
-                        let value = f64::from(if reference {
-                            entry.reference
-                        } else {
-                            entry.quick
-                        });
-                        let weight = if weighted { 1.0 / (value + 8.0) } else { 1.0 };
-                        (factors, value, weight)
-                    })
-                    .collect();
-                let found = solve(&cases, 1 + BINS);
-                println!(
-                    "\nMode {mode}, {what}, {label}: line factor {:.3}; cost a pixel by spread,",
-                    found[0]
-                );
-                println!("beside the plan's (spread / (K - 1)^2 + 3 * q^2 / 18):\n");
-                println!("| Spread from | Fitted | The plan's at the bin's start |");
-                println!("|---|---|---|");
-                for at in 0..BINS {
-                    let gaps: f64 = levels - 1.0;
-                    let plan = bin_from(at) / (gaps * gaps) + 3.0 * step * step / 18.0;
-                    println!(
-                        "| {:.3} | {:.3} | {:.3} |",
-                        bin_from(at),
-                        found[1 + at],
-                        plan
-                    );
-                }
-            }
-        }
     }
 }
 
@@ -1489,8 +1167,7 @@ fn show(args: &Args) {
         if !block.opaque() || block.solid() {
             continue;
         }
-        let (quick, error) =
-            measure::fit(&block.rgba, Metric::Uniform, mode6, &args.tuning).expect("mode 6");
+        let (quick, error) = measure::fit(&block.rgba, Metric::Uniform, mode6, &args.tuning);
         let mut best = [0u8; 16];
         let report = reference
             .encode_as(
@@ -1517,14 +1194,6 @@ fn show(args: &Args) {
             let indices: Vec<String> = parsed.indices.iter().map(|i| format!("{i:3}")).collect();
             println!("  {label} ends {:?} {:?}", &low[..3], &high[..3]);
             println!("  {label} idx  {}", indices.join(" "));
-            let decoded = parsed.decode();
-            for channel in 0..3 {
-                let values: Vec<String> = decoded
-                    .iter()
-                    .map(|t| format!("{:3}", t[channel]))
-                    .collect();
-                println!("  {label} y[{channel}] {}", values.join(" "));
-            }
         }
         shown += 1;
         if shown == wanted {
@@ -1533,129 +1202,91 @@ fn show(args: &Args) {
     }
 }
 
-/// The squared error of the colours and of alpha of `bytes` against
-/// `rgba`.
-fn errors(rgba: &Rgba, bytes: &[u8; 16]) -> (u64, u64) {
-    let decoded = Block::parse(bytes).expect("a block").decode();
+/// FNV-1a over `bytes`, 64 bits.
+fn digest(bytes: &[u8]) -> u64 {
+    bytes.iter().fold(0xCBF2_9CE4_8422_2325, |hash, &byte| {
+        (hash ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01B3)
+    })
+}
+
+/// What encoding an image gave.
+struct Scored {
+    color: u64,
+    alpha: u64,
+    pixels: u64,
+    opaque: bool,
+    modes: [u64; 8],
+    digest: u64,
+}
+
+fn score(image: &Image, tuning: &Tuning) -> Scored {
+    let (width, height) = (image.width, image.height);
+    let mut blocks = vec![0u8; 16 * (width.div_ceil(4) * height.div_ceil(4)) as usize];
+    let pixels = Pixels::rgba8(&image.rgba, width, height, 4 * width as usize);
+    let report =
+        measure::encode(pixels, &mut blocks, Metric::Uniform, tuning).expect("sizes that agree");
+    let mut decoded = vec![0u8; image.rgba.len()];
+    let out = pnblock::PixelsMut::new(
+        &mut decoded,
+        4 * width as usize,
+        pnblock::PixelFormat::Rgba8,
+    );
+    pnblock::decode(&blocks, width, height, out).expect("sizes that agree");
     let (mut color, mut alpha) = (0, 0);
-    for (from, to) in rgba.iter().zip(&decoded) {
+    for (from, to) in image
+        .rgba
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(decoded.as_chunks::<4>().0)
+    {
         for channel in 0..4 {
             let d = u64::from(from[channel].abs_diff(to[channel]));
             *(if channel < 3 { &mut color } else { &mut alpha }) += d * d;
         }
     }
-    (color, alpha)
-}
-
-/// FNV-1a over `bytes`, 64 bits, from `hash`.
-fn digest(hash: u64, bytes: &[u8]) -> u64 {
-    bytes.iter().fold(hash, |hash, &byte| {
-        (hash ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01B3)
-    })
-}
-
-/// How many choices deep the whole-image encodes go.
-const DEEPEST: usize = 4;
-
-/// What encoding an image gave at each depth of list.
-#[derive(Clone, Copy, Default)]
-struct Scored {
-    color: [u64; DEEPEST],
-    alpha: [u64; DEEPEST],
-    digest: [u64; DEEPEST],
-    modes: [[u32; 8]; DEEPEST],
-    opaque: bool,
-    pixels: u64,
-}
-
-fn score(image: &Image, tuning: &Tuning) -> Scored {
-    let (across, down) = image.blocks();
-    let mut scored = Scored {
-        digest: [0xCBF2_9CE4_8422_2325; DEEPEST],
+    assert_eq!(report.error(), color + alpha, "the report against a decode");
+    Scored {
+        color,
+        alpha,
+        pixels: report.pixels(),
         opaque: image.rgba.as_chunks::<4>().0.iter().all(|p| p[3] == 255),
-        pixels: 16 * u64::from(across) * u64::from(down),
-        ..Scored::default()
-    };
-    let solid = Encoder::new(&Settings::new(Effort::Reference));
-    let none = Ranked {
-        choice: Choice::all().next().expect("a choice"),
-        predicted: 0.0,
-        subsets: [[0.0; 3]; 2],
-    };
-    for y in 0..down {
-        for x in 0..across {
-            let rgba = image.block(x, y);
-            if rgba.iter().all(|texel| *texel == rgba[0]) {
-                // A block of one colour is coded by rule, at any effort.
-                let mut bytes = [0u8; 16];
-                solid
-                    .encode(Pixels::rgba8(rgba.as_flattened(), 4, 4, 16), &mut bytes)
-                    .expect("sizes that agree");
-                for depth in 0..DEEPEST {
-                    scored.digest[depth] = digest(scored.digest[depth], &bytes);
-                    scored.modes[depth][5] += 1;
-                }
-                continue;
-            }
-            let mut ranked = [none; CHOICES];
-            let count = measure::rank(&rgba, Metric::Uniform, tuning, &mut ranked);
-            // The floor first: nothing kept is worse than it.
-            let mut best = measure::plain(&rgba, Metric::Uniform);
-            for depth in 0..DEEPEST {
-                if depth < count {
-                    let fit = measure::fit(&rgba, Metric::Uniform, ranked[depth].choice, tuning)
-                        .expect("a mode the quick fit has");
-                    if fit.1 <= best.1 {
-                        best = fit;
-                    }
-                }
-                let (color, alpha) = errors(&rgba, &best.0);
-                scored.color[depth] += color;
-                scored.alpha[depth] += alpha;
-                scored.digest[depth] = digest(scored.digest[depth], &best.0);
-                let mode = Mode::of(best.0[0]).expect("a mode");
-                scored.modes[depth][usize::from(mode.number())] += 1;
-            }
-        }
+        modes: Mode::ALL.map(|mode| report.blocks_of(mode)),
+        digest: digest(&blocks),
     }
-    scored
 }
 
 fn images(args: &Args) {
-    let began = Instant::now();
     let scored = spread(&args.rest, args.threads, |path| {
         let image = load(path).unwrap_or_else(|error| panic!("{path}: {error}"));
         score(&image, &args.tuning)
     });
-    println!("Tuning: {:?}\n", args.tuning);
+    let tuning = &args.tuning;
     println!(
-        "| Image | Colour PSNR: first choice | best of 2 | of 3 | of 4 | Alpha PSNR, of 4 | Modes of the first choice (1, 5, 6) | Digest, first choice |"
+        "Modes {:08b}, shortlist {:?}, checked {}, fit: {} insets, {} refits, exact {}, check {}\n",
+        tuning.modes,
+        tuning.shortlist,
+        tuning.checked,
+        tuning.inset_count,
+        tuning.refits,
+        tuning.exact_indices,
+        tuning.check_p,
     );
-    println!("|---|---|---|---|---|---|---|---|");
+    println!("| Image | Colour PSNR | Alpha PSNR | Blocks by mode, 0 to 7 | Digest |");
+    println!("|---|---|---|---|---|");
     for (path, scored) in args.rest.iter().zip(&scored) {
-        let color: Vec<String> = (0..DEEPEST)
-            .map(|d| {
-                format!(
-                    "{:.2}",
-                    psnr(scored.color[d] as f64, 3.0 * scored.pixels as f64)
-                )
-            })
-            .collect();
         let alpha = if scored.opaque {
             "-".to_string()
         } else {
-            let alpha = scored.alpha[DEEPEST - 1] as f64;
-            format!("{:.2}", psnr(alpha, scored.pixels as f64))
+            format!("{:.2}", psnr(scored.alpha as f64, scored.pixels as f64))
         };
-        let modes = &scored.modes[0];
+        let modes: Vec<String> = scored.modes.iter().map(u64::to_string).collect();
         println!(
-            "| {} | {} | {alpha} | {} {} {} | {:016x} |",
+            "| {} | {:.2} | {alpha} | {} | {:016x} |",
             name(path),
-            color.join(" | "),
-            modes[1],
-            modes[5],
-            modes[6],
-            scored.digest[0],
+            psnr(scored.color as f64, 3.0 * scored.pixels as f64),
+            modes.join(" "),
+            scored.digest,
         );
     }
     for (label, opaque) in [("without alpha", true), ("with alpha", false)] {
@@ -1663,32 +1294,29 @@ fn images(args: &Args) {
         if of.is_empty() {
             continue;
         }
-        println!(
-            "\nImages {label}: {}. Colour PSNR, median and 10th percentile:\n",
+        let mut all: Vec<f64> = of
+            .iter()
+            .map(|s| psnr(s.color as f64, 3.0 * s.pixels as f64))
+            .collect();
+        all.sort_by(f64::total_cmp);
+        let tenth = all[((all.len() as f64 * 0.1).ceil() as usize).max(1) - 1];
+        let median = all[all.len() / 2];
+        print!(
+            "\nImages {label}: {}. Colour PSNR median {median:.2}, 10th percentile {tenth:.2}",
             of.len()
         );
-        println!("| | First choice | Best of 2 | Best of 3 | Best of 4 |");
-        println!("|---|---|---|---|---|");
-        let mut cells = [Vec::new(), Vec::new()];
-        for depth in 0..DEEPEST {
-            let mut all: Vec<f64> = of
+        if !opaque {
+            let mut alpha: Vec<f64> = of
                 .iter()
-                .map(|s| psnr(s.color[depth] as f64, 3.0 * s.pixels as f64))
+                .map(|s| psnr(s.alpha as f64, s.pixels as f64))
                 .collect();
-            all.sort_by(f64::total_cmp);
-            // The 10th percentile by the nearest rank.
-            let tenth = all[((all.len() as f64 * 0.1).ceil() as usize).max(1) - 1];
-            cells[0].push(format!("{:.2}", all[all.len() / 2]));
-            cells[1].push(format!("{tenth:.2}"));
+            alpha.sort_by(f64::total_cmp);
+            let tenth = alpha[((alpha.len() as f64 * 0.1).ceil() as usize).max(1) - 1];
+            let median = alpha[alpha.len() / 2];
+            print!("; alpha PSNR median {median:.2}, 10th percentile {tenth:.2}");
         }
-        println!("| Median | {} |", cells[0].join(" | "));
-        println!("| 10th percentile | {} |", cells[1].join(" | "));
+        println!(".");
     }
-    println!(
-        "\n{:.1} s on {} threads",
-        began.elapsed().as_secs_f64(),
-        args.threads
-    );
 }
 
 fn main() {
@@ -1700,9 +1328,10 @@ fn main() {
         "oracle" => oracle(&args),
         "report" => report(&args),
         "calibrate" => calibrate(&args),
-        "explore" => explore(&args),
-        "show" => show(&args),
         "images" => images(&args),
-        _ => println!("regret sample | oracle | report | calibrate | images: see the file's head"),
+        "show" => show(&args),
+        _ => println!(
+            "regret sample | oracle | report | calibrate | images | show: see the file's head"
+        ),
     }
 }

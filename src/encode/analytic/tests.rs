@@ -6,9 +6,9 @@
 use std::vec::Vec;
 
 use super::model::{Curve, KNOTS, principal};
-use super::predict::{self, Candidate, MOST};
+use super::predict::{self, Candidate, MOST, Shortlist};
 use super::stats::{Moments, PAIR, SECOND, Stats};
-use super::{Tuning, fit, plain};
+use super::{Tuning, encode, fit, plain};
 use crate::block::{Block, Mode};
 use crate::choice::Choice;
 use crate::encode::fit::pack;
@@ -74,12 +74,26 @@ fn made(kind: u32, random: &mut Random) -> Texels {
     Texels { rgba, mask }
 }
 
+/// Every mode's choices, or a few of each in a build with debug
+/// assertions: the first, the last and every seventh.
 fn choices() -> Vec<Choice> {
-    [6, 1]
+    let every = !cfg!(debug_assertions);
+    Mode::ALL
         .into_iter()
-        .filter_map(Mode::new)
-        .flat_map(Choice::of_mode)
+        .flat_map(|mode| {
+            let all: Vec<Choice> = Choice::of_mode(mode).collect();
+            let last = all.len() - 1;
+            all.into_iter()
+                .enumerate()
+                .filter(move |&(at, _)| every || at % 7 == 0 || at == last)
+                .map(|(_, choice)| choice)
+        })
         .collect()
+}
+
+/// The choice of mode 6.
+fn six() -> Choice {
+    Choice::new(Mode::new(6).expect("a mode"), 0, 0, false).expect("a choice")
 }
 
 #[test]
@@ -281,7 +295,13 @@ fn a_curve_is_read_between_its_entries() {
     }
     assert_eq!(curve.at(0.0625), 0.5);
     assert_eq!(curve.at(1e9), curve.cost[KNOTS - 1]);
-    // The plan's curve is a straight line, which the entries follow.
+    // The plan's curve is a straight line, which the entries follow; mode
+    // 6's, with alpha fitted, has eight bits of each of four channels.
+    let steps = 4.0 * super::model::step(8) * super::model::step(8);
+    assert_eq!(
+        Tuning::PLANNED.model[predict::M6],
+        Curve::planned(16, steps)
+    );
     let planned = Curve::planned(16, 12.0);
     for spread in [0.0f32, 0.05, 0.3, 7.0, 100.0, 5000.0, 16384.0] {
         let exact = spread / 225.0 + 12.0 / 18.0;
@@ -298,39 +318,66 @@ fn the_list_is_every_choice_of_its_families_in_order_of_prediction() {
     for kind in 0..60 {
         let texels = made(kind, &mut random);
         let stats = Stats::of(&texels);
-        let none = Candidate {
-            choice: choices()[0],
-            predicted: 0.0,
-            subsets: [[0.0; 3]; 2],
-        };
-        let mut list = [none; MOST];
         let opaque = texels.opaque();
-        let count = predict::rank(&stats, opaque, &[1; 4], &Tuning::DEFAULT, &mut list);
-        assert_eq!(count, if opaque { 65 } else { 1 });
-        let mut seen: Vec<Choice> = list[..count].iter().map(|c| c.choice).collect();
-        for pair in list[..count].windows(2) {
-            assert!(pair[0].predicted <= pair[1].predicted);
+        let shortlists = [
+            (Shortlist::Every, 64),
+            (Shortlist::Shape(5), 5),
+            (Shortlist::Proxy(9), 9),
+        ];
+        for (shortlist, partitions) in shortlists {
+            let tuning = Tuning {
+                shortlist,
+                ..Tuning::DEFAULT
+            };
+            let mut list = [Candidate::NONE; MOST];
+            let count = predict::rank(&stats, opaque, &[1; 4], &tuning, &mut list);
+            // Mode 6, mode 5's four rotations, mode 4's eight, and the
+            // partitions of modes 1 and 3, or of mode 7.
+            let two = if opaque { 2 } else { 1 };
+            assert_eq!(count, 13 + two * partitions);
+            for pair in list[..count].windows(2) {
+                assert!(pair[0].predicted <= pair[1].predicted);
+            }
+            let mut seen: Vec<Choice> = list[..count].iter().map(|c| c.choice).collect();
+            for candidate in &list[..count] {
+                assert!(candidate.predicted >= 0.0 && candidate.predicted.is_finite());
+                let mode = candidate.choice.mode().number();
+                assert!(![0, 2].contains(&mode));
+                assert!(opaque || mode >= 4, "{:?}", candidate.choice);
+                assert!(!opaque || mode != 7, "{:?}", candidate.choice);
+            }
+            seen.sort_unstable();
+            seen.dedup();
+            assert_eq!(seen.len(), count);
+            // A shorter list is the longer one's start, and the same list
+            // comes again.
+            for size in [1, 4, 8] {
+                let mut short = [Candidate::NONE; 8];
+                let kept = predict::rank(&stats, opaque, &[1; 4], &tuning, &mut short[..size]);
+                assert_eq!(kept, size);
+                for (a, b) in list[..size].iter().zip(&short[..size]) {
+                    assert_eq!(a.choice, b.choice);
+                    assert_eq!(a.predicted.to_bits(), b.predicted.to_bits());
+                }
+            }
         }
-        for candidate in &list[..count] {
-            assert!(candidate.predicted >= 0.0 && candidate.predicted.is_finite());
-        }
-        seen.sort_unstable();
-        seen.dedup();
-        assert_eq!(seen.len(), count);
-        // The same list again.
-        let mut again = [none; MOST];
-        predict::rank(&stats, opaque, &[1; 4], &Tuning::DEFAULT, &mut again);
-        for (a, b) in list[..count].iter().zip(&again[..count]) {
-            assert_eq!(a.choice, b.choice);
-            assert_eq!(a.predicted.to_bits(), b.predicted.to_bits());
-        }
+        // Only the modes asked for.
+        let tuning = Tuning {
+            modes: 1 << 6 | 1 << 5,
+            ..Tuning::DEFAULT
+        };
+        let mut list = [Candidate::NONE; MOST];
+        let count = predict::rank(&stats, opaque, &[1; 4], &tuning, &mut list);
+        assert_eq!(count, 5);
     }
 }
 
-/// Holds `block`, fitted to `texels` as `choice`, to the encoder's rules.
-fn check(texels: &Texels, choice: Choice, block: &Block, weights: &[u32; 4]) {
+/// Holds `block`, fitted to `texels` as `choice` with the error `fitted`
+/// by its own account, to the encoder's rules.
+fn check(texels: &Texels, choice: Choice, block: &Block, weights: &[u32; 4], fitted: u64) {
     assert_eq!(Choice::of(block), Some(choice));
     let (bytes, error) = pack(texels, block, weights);
+    assert_eq!(error, fitted, "the fit's account of {choice:?}");
     assert_ne!(bytes[0], 0, "the reserved block");
     assert_eq!(
         Block::parse(&bytes),
@@ -372,20 +419,80 @@ fn every_block_the_quick_fit_makes_keeps_the_encoders_rules() {
         let texels = made(kind, &mut random);
         let stats = Stats::of(&texels);
         for weights in [[1u32; 4], [3, 4, 2, 1], [1, 1, 1, 0]] {
+            let floor = plain(&texels, &weights);
+            assert_eq!(Choice::of(&floor.block), Some(six()));
+            check(&texels, six(), &floor.block, &weights, floor.error);
             for tuning in &tunings {
                 for choice in choices() {
-                    let block = fit(&texels, &stats, choice, &weights, tuning)
-                        .expect("a mode the quick fit has");
-                    check(&texels, choice, &block, &weights);
+                    let fitted = fit(&texels, &stats, choice, &weights, tuning);
+                    check(&texels, choice, &fitted.block, &weights, fitted.error);
+                }
+                // Mode 6 starts from the plainest endpoints where every
+                // pick is by the error.
+                if tuning.exact_indices && tuning.check_p {
+                    let fitted = fit(&texels, &stats, six(), &weights, tuning);
+                    assert!(fitted.error <= floor.error, "kind {kind}");
                 }
             }
-            let block = plain(&texels, &weights);
-            let Some(choice) = Choice::of(&block) else {
-                panic!("the plainest block is of mode 6");
-            };
-            check(&texels, choice, &block, &weights);
         }
     }
+}
+
+#[test]
+fn an_encode_keeps_its_promises() {
+    let mut random = Random(29);
+    let tunings = [
+        Tuning::FAST,
+        Tuning::DEFAULT,
+        Tuning {
+            shortlist: Shortlist::Shape(4),
+            modes: 1 << 1 | 1 << 7,
+            ..Tuning::DEFAULT
+        },
+        Tuning {
+            exact_indices: false,
+            check_p: false,
+            ..Tuning::FAST
+        },
+    ];
+    for kind in 0..120 {
+        let texels = made(kind, &mut random);
+        let stats = Stats::of(&texels);
+        for weights in [[1u32; 4], [1, 1, 1, 0], [2, 3, 1, 4]] {
+            let floor = plain(&texels, &weights);
+            for (at, tuning) in tunings.iter().enumerate() {
+                let fitted = encode(&texels, &weights, tuning);
+                let Some(choice) = Choice::of(&fitted.block) else {
+                    panic!("an encode's block has a choice");
+                };
+                check(&texels, choice, &fitted.block, &weights, fitted.error);
+                // Modes 0 to 3 only for opaque blocks, and never 0 or 2.
+                let mode = choice.mode().number();
+                assert!(texels.opaque() || mode >= 4, "kind {kind}: mode {mode}");
+                assert!(![0, 2].contains(&mode));
+                // No worse than the floor, and the fit of its own choice
+                // where every pick is by the error.
+                assert!(fitted.error <= floor.error, "kind {kind}, tuning {at}");
+                if tuning.exact_indices && tuning.check_p {
+                    let again = fit(&texels, &stats, choice, &weights, tuning);
+                    assert_eq!(again.block, fitted.block, "kind {kind}, tuning {at}");
+                }
+                // More choices fitted are never worse.
+                if at == 0 {
+                    let more = encode(&texels, &weights, &tunings[1]);
+                    assert!(more.error <= fitted.error);
+                }
+            }
+        }
+    }
+    // A block of one colour by the rule.
+    let texels = Texels {
+        rgba: [[7, 200, 3, 90]; 16],
+        mask: u16::MAX,
+    };
+    let fitted = encode(&texels, &[1; 4], &Tuning::FAST);
+    assert_eq!(fitted.error, 0);
+    assert_eq!(fitted.block, crate::encode::solid::block([7, 200, 3, 90]));
 }
 
 #[test]
@@ -401,10 +508,12 @@ fn the_quick_fit_of_a_gradient_is_near_the_gradient() {
         mask: u16::MAX,
     };
     let stats = Stats::of(&texels);
-    let choice = choices()[0];
-    let block = fit(&texels, &stats, choice, &[1; 4], &Tuning::DEFAULT).expect("mode 6");
-    let (_, error) = pack(&texels, &block, &[1; 4]);
-    assert!(error <= 3 * 16, "a ramp fitted with error {error}");
+    let fitted = fit(&texels, &stats, six(), &[1; 4], &Tuning::DEFAULT);
+    assert!(
+        fitted.error <= 3 * 16,
+        "a ramp fitted with error {}",
+        fitted.error
+    );
 }
 
 #[test]
@@ -427,8 +536,7 @@ fn two_colours_along_a_partition_are_fitted_as_two_subsets_of_one_value() {
         };
         let stats = Stats::of(&texels);
         let choice = Choice::new(mode, partition, 0, false).expect("a partition");
-        let block = fit(&texels, &stats, choice, &[1; 4], &Tuning::DEFAULT).expect("mode 1");
-        let (_, error) = pack(&texels, &block, &[1; 4]);
+        let error = fit(&texels, &stats, choice, &[1; 4], &Tuning::DEFAULT).error;
         // Within a code value in each channel of each pixel.
         assert!(error <= 3 * 16, "partition {partition}: error {error}");
     }
@@ -443,18 +551,18 @@ fn a_prediction_and_a_quick_fit_fit_a_main_threads_stack() {
         .stack_size(HALF_MAIN_STACK)
         .spawn(|| {
             let mut random = Random(23);
-            let texels = made(0, &mut random);
-            let stats = Stats::of(&texels);
-            let none = Candidate {
-                choice: choices()[0],
-                predicted: 0.0,
-                subsets: [[0.0; 3]; 2],
-            };
-            let mut list = [none; MOST];
-            let count = predict::rank(&stats, true, &[1; 4], &Tuning::DEFAULT, &mut list);
-            for candidate in &list[..count] {
-                let block = fit(&texels, &stats, candidate.choice, &[1; 4], &Tuning::DEFAULT);
-                assert!(block.is_some());
+            for kind in [0, 5] {
+                let texels = made(kind, &mut random);
+                let stats = Stats::of(&texels);
+                let mut list = [Candidate::NONE; MOST];
+                let opaque = texels.opaque();
+                let count = predict::rank(&stats, opaque, &[1; 4], &Tuning::DEFAULT, &mut list);
+                for candidate in &list[..count] {
+                    let fitted = fit(&texels, &stats, candidate.choice, &[1; 4], &Tuning::DEFAULT);
+                    assert_ne!(fitted.block.mode.number(), 0);
+                }
+                let fitted = encode(&texels, &[1; 4], &Tuning::DEFAULT);
+                assert_ne!(fitted.block.mode.number(), 0);
             }
         })
         .expect("a thread starts")

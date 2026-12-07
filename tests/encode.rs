@@ -6,7 +6,9 @@
 //! The reference effort takes milliseconds a block optimised and a good
 //! part of a second unoptimised, so the tests that run it take few and
 //! small images in a debug build and more in a release build. Those
-//! marked ignored are the long ones: run them in release.
+//! marked ignored are the long ones: run them in release. The fast and
+//! default efforts take microseconds, and every promise is held for them
+//! on many more images.
 
 use pnblock::block::{Block, Mode};
 use pnblock::{
@@ -18,6 +20,18 @@ use proptest::prelude::*;
 /// The reference encoder with the uniform metric.
 fn reference() -> Encoder {
     Encoder::new(&Settings::new(Effort::Reference))
+}
+
+/// Every effort.
+const EFFORTS: [Effort; 3] = [Effort::Reference, Effort::Fast, Effort::Default];
+
+/// Any effort.
+fn efforts() -> impl Strategy<Value = Effort> {
+    prop_oneof![
+        Just(Effort::Reference),
+        Just(Effort::Fast),
+        Just(Effort::Default)
+    ]
 }
 
 /// `debug` cases in a build with debug assertions, which is many times
@@ -268,14 +282,20 @@ fn choices(blocks: &[u8]) -> Vec<Choice> {
         .collect()
 }
 
-/// Everything an encode with the reference effort promises, of one image.
-fn the_reference_effort_keeps_its_promises(image: &Image) {
-    let encoder = reference();
+/// Everything an encode with `effort` promises, of one image.
+fn an_effort_keeps_its_promises(image: &Image, effort: Effort) {
+    let encoder = Encoder::new(&Settings::new(effort));
     let mut blocks = vec![0xE7u8; 16 * image.blocks()];
     let report = encoder
         .encode(image.pixels(), &mut blocks)
         .expect("sizes that agree");
     check(image, &blocks, &report, [1; 4]);
+    if effort != Effort::Reference {
+        // The modes of three subsets are for slower efforts.
+        for block in choices(&blocks) {
+            assert!(![0, 2].contains(&block.mode().number()), "{block:?}");
+        }
+    }
 
     // No block worse than the plainest encode of it.
     let decoded = decode(&blocks, image.width, image.height);
@@ -315,7 +335,19 @@ proptest! {
 
     #[test]
     fn the_reference_effort_keeps_its_promises_of_small_images(image in images(6)) {
-        the_reference_effort_keeps_its_promises(&image);
+        an_effort_keeps_its_promises(&image, Effort::Reference);
+    }
+}
+
+proptest! {
+    #![proptest_config(cases(96, 768))]
+
+    #[test]
+    fn the_fast_and_default_efforts_keep_their_promises(
+        image in images(17),
+        fast in any::<bool>(),
+    ) {
+        an_effort_keeps_its_promises(&image, if fast { Effort::Fast } else { Effort::Default });
     }
 }
 
@@ -325,7 +357,7 @@ proptest! {
     #[test]
     #[ignore = "minutes unoptimised: run it in release"]
     fn the_reference_effort_keeps_its_promises_at_length(image in images(13)) {
-        the_reference_effort_keeps_its_promises(&image);
+        an_effort_keeps_its_promises(&image, Effort::Reference);
     }
 }
 
@@ -383,6 +415,47 @@ fn every_choice_is_obeyed(image: &Image) {
     assert!(report.error() <= least);
 }
 
+/// Every choice, obeyed by the quick fit for one block: each block is
+/// valid, and the report is its error as it decodes.
+fn every_choice_is_obeyed_by_the_quick_fit(image: &Image, effort: Effort) {
+    assert_eq!(image.blocks(), 1);
+    let encoder = Encoder::new(&Settings::new(effort));
+    let opaque = image.opaque(0);
+    for choice in Choice::all() {
+        let mut bytes = [0u8; 16];
+        let report = encoder
+            .encode_as(image.pixels(), &[choice], &mut bytes)
+            .expect("sizes that agree");
+        let decoded = decode(&bytes, image.width, image.height);
+        assert_eq!(
+            report.error(),
+            errors(image, &decoded, [1; 4]).iter().sum::<u64>()
+        );
+        if opaque || choice.mode().alpha_bits() != 0 {
+            check(image, &bytes, &report, [1; 4]);
+        }
+        let block = Block::parse(&bytes).expect("a block");
+        assert_eq!(Choice::of(&block), Some(choice));
+        assert_eq!(block.pack(), Ok(bytes));
+    }
+}
+
+proptest! {
+    #![proptest_config(cases(24, 256))]
+
+    #[test]
+    fn every_choice_is_obeyed_by_the_fast_and_default_efforts(
+        (width, height) in (1..=4u32, 1..=4u32),
+        color in 0..4u8,
+        alpha in prop_oneof![3 => Just(4u8), 1 => Just(5u8), 2 => 0..4u8],
+        seed in any::<u64>(),
+        fast in any::<bool>(),
+    ) {
+        let image = Image::made(width, height, color, alpha, seed);
+        every_choice_is_obeyed_by_the_quick_fit(&image, if fast { Effort::Fast } else { Effort::Default });
+    }
+}
+
 proptest! {
     #![proptest_config(cases(3, 48))]
 
@@ -399,7 +472,13 @@ proptest! {
 
 #[test]
 fn a_block_of_one_colour_comes_back_exactly_and_always_as_the_same_bytes() {
-    let encoder = reference();
+    for effort in EFFORTS {
+        a_block_of_one_colour_comes_back_exactly(effort);
+    }
+}
+
+fn a_block_of_one_colour_comes_back_exactly(effort: Effort) {
+    let encoder = Encoder::new(&Settings::new(effort));
     // The channels are coded apart, so every value of each beside a few
     // of the others is every case there is.
     for others in [0u8, 127, 128, 255] {
@@ -500,11 +579,12 @@ proptest! {
         over in 0..7usize,
         fill in any::<[u8; 2]>(),
         choice in (0..512u16).prop_filter_map("a choice", Choice::from_bits),
+        effort in efforts(),
     ) {
         // The image is the top left of a larger one of other pixels: an
         // edge block must be fitted to the image's own.
         let image = Image::made(width, height, color, alpha, seed);
-        let encoder = reference();
+        let encoder = Encoder::new(&Settings::new(effort));
         let choices = vec![choice; image.blocks()];
         let mut blocks = vec![0u8; 16 * image.blocks()];
         let report = encoder
@@ -537,6 +617,20 @@ proptest! {
         let decoded = decode(&blocks, width, height);
         prop_assert_eq!(report.error(), errors(&image, &decoded, [1; 4]).iter().sum::<u64>());
         prop_assert_eq!(report.pixels(), u64::from(width * height));
+
+        // An encode of its own, too, where it is quick.
+        if effort != Effort::Reference {
+            let report = encoder.encode(image.pixels(), &mut blocks).expect("sizes that agree");
+            let stride = 4 * w + over;
+            let mut wide = vec![fill[0]; stride * (h + 4)];
+            for y in 0..h {
+                wide[y * stride..][..4 * w].copy_from_slice(&image.rgba[4 * w * y..][..4 * w]);
+            }
+            let pixels = Pixels::rgba8(&wide, width, height, stride);
+            let mut again = vec![0u8; blocks.len()];
+            prop_assert_eq!(encoder.encode(pixels, &mut again), Ok(report));
+            prop_assert_eq!(&again, &blocks);
+        }
     }
 
     #[test]
@@ -548,9 +642,10 @@ proptest! {
             prop::array::uniform4(0..3u16),
         ],
         choice in (0..512u16).prop_filter_map("a choice", Choice::from_bits),
+        effort in efforts(),
     ) {
         let image = Image::made(4, 4, color, alpha, seed);
-        let settings = Settings::new(Effort::Reference).with_metric(Metric::Weights(weights));
+        let settings = Settings::new(effort).with_metric(Metric::Weights(weights));
         let encoder = Encoder::new(&settings);
         prop_assert_eq!(encoder.settings(), &settings);
         let mut bytes = [0u8; 16];
@@ -573,25 +668,42 @@ proptest! {
         // Weights of one are the uniform metric.
         if weights == [1; 4] {
             let mut uniform = [0u8; 16];
-            reference()
+            Encoder::new(&Settings::new(effort))
                 .encode_as(image.pixels(), &[choice], &mut uniform)
                 .expect("sizes that agree");
             prop_assert_eq!(uniform, bytes);
+        }
+        // An encode of its own counts by the weights too, where it is
+        // quick, and keeps an opaque block opaque where alpha counts.
+        if effort != Effort::Reference {
+            let report = encoder.encode(image.pixels(), &mut bytes).expect("sizes that agree");
+            let decoded = decode(&bytes, 4, 4);
+            let weighted = errors(&image, &decoded, weights.map(u64::from));
+            prop_assert_eq!(report.error(), weighted[0]);
+            if image.opaque(0) && weights[3] != 0 {
+                prop_assert!(decoded.as_chunks::<4>().0.iter().all(|pixel| pixel[3] == 255));
+            }
         }
     }
 }
 
 #[test]
 fn weights_of_one_are_the_uniform_metric_and_weights_of_none_count_nothing() {
+    for effort in EFFORTS {
+        weights_of_one_are_uniform_and_of_none_count_nothing(effort);
+    }
+}
+
+fn weights_of_one_are_uniform_and_of_none_count_nothing(effort: Effort) {
     let image = Image::made(8, 4, 2, 2, 5);
     let mut uniform = [0u8; 32];
-    let report = reference().encode(image.pixels(), &mut uniform);
-    let ones = Encoder::new(&Settings::new(Effort::Reference).with_metric(Metric::Weights([1; 4])));
+    let report = Encoder::new(&Settings::new(effort)).encode(image.pixels(), &mut uniform);
+    let ones = Encoder::new(&Settings::new(effort).with_metric(Metric::Weights([1; 4])));
     let mut weighted = [0u8; 32];
     assert_eq!(ones.encode(image.pixels(), &mut weighted), report);
     assert_eq!(weighted, uniform);
 
-    let none = Encoder::new(&Settings::new(Effort::Reference).with_metric(Metric::Weights([0; 4])));
+    let none = Encoder::new(&Settings::new(effort).with_metric(Metric::Weights([0; 4])));
     let report = none
         .encode(image.pixels(), &mut weighted)
         .expect("sizes that agree");
@@ -600,21 +712,40 @@ fn weights_of_one_are_the_uniform_metric_and_weights_of_none_count_nothing() {
 
     // Alpha alone: the colours cost nothing, so the alpha is fitted as
     // well as a block can fit it.
-    let alpha =
-        Encoder::new(&Settings::new(Effort::Reference).with_metric(Metric::Weights([0, 0, 0, 1])));
+    let alpha = Encoder::new(&Settings::new(effort).with_metric(Metric::Weights([0, 0, 0, 1])));
     let weighed = alpha
         .encode(image.pixels(), &mut weighted)
         .expect("sizes that agree");
     check(&image, &weighted, &weighed, [0, 0, 0, 1]);
-    let uniform_alpha: u64 = errors(&image, &decode(&uniform, 8, 4), [0, 0, 0, 1])
-        .iter()
-        .sum();
-    assert!(weighed.error() <= uniform_alpha);
+    if effort == Effort::Reference {
+        let uniform_alpha: u64 = errors(&image, &decode(&uniform, 8, 4), [0, 0, 0, 1])
+            .iter()
+            .sum();
+        assert!(weighed.error() <= uniform_alpha);
+    }
 }
 
 #[test]
 fn bands_of_an_image_encode_apart_and_their_reports_add_up() {
     let image = Image::made(10, 12, 2, 0, 3);
+    for effort in [Effort::Fast, Effort::Default] {
+        let encoder = Encoder::new(&Settings::new(effort));
+        let mut whole = vec![0u8; 16 * image.blocks()];
+        let report = encoder
+            .encode(image.pixels(), &mut whole)
+            .expect("sizes that agree");
+        let mut bands = vec![0u8; whole.len()];
+        let mut merged = Report::default();
+        for (band, blocks) in bands.as_chunks_mut::<48>().0.iter_mut().enumerate() {
+            let rows = &image.rgba[4 * 10 * 4 * band..][..4 * 10 * 4];
+            let part = encoder
+                .encode(Pixels::rgba8(rows, 10, 4, 40), blocks)
+                .expect("sizes that agree");
+            merged.merge(&part);
+        }
+        assert_eq!(bands, whole);
+        assert_eq!(merged, report);
+    }
     let encoder = reference();
     let choice = Choice::new(Mode::new(6).expect("a mode"), 0, 0, false).expect("a choice");
     let choices = vec![choice; image.blocks()];

@@ -4,24 +4,73 @@
 //!
 //! The regret tool (`examples/regret.rs`) is what they are for. It needs
 //! what an encode does not give: the whole list of choices the predictor
-//! made for a block with the error it expected of each, the quick fit of
-//! any one choice, and both under constants other than the encoder's own.
-//! Each takes one whole block, sixteen pixels as RGBA in rows from the top
+//! made for a block with the error it expected of each and what the
+//! expectation was made of, the quick fit of any one choice, and both,
+//! and whole encodes, under constants other than the encoder's own. The
+//! hooks on one block take sixteen pixels as RGBA in rows from the top
 //! left.
 
 use crate::choice::Choice;
-use crate::encode::Metric;
 use crate::encode::analytic::predict::{Candidate, MOST};
 use crate::encode::analytic::stats::Stats;
 use crate::encode::analytic::{self, predict};
-use crate::encode::fit;
 use crate::encode::texels::Texels;
+use crate::encode::{Effort, Encoder, Metric, Report, Settings, fit};
+use crate::error::Error;
+use crate::pixels::Pixels;
 
 pub use crate::encode::analytic::Tuning;
 pub use crate::encode::analytic::model::{Curve, KNOTS};
+pub use crate::encode::analytic::predict::Shortlist;
+
+/// Mode 6 for an opaque block: three colours, seven bits, alpha held.
+pub const M6_HELD: usize = predict::M6_HELD;
+/// Mode 6 with its alpha fitted: four channels, eight bits.
+pub const M6: usize = predict::M6;
+/// A subset of mode 1: three colours, seven bits with the pair's P-bit,
+/// three-bit indices.
+pub const M1: usize = predict::M1;
+/// A subset of mode 3: three colours, eight bits, two-bit indices.
+pub const M3: usize = predict::M3;
+/// A subset of mode 7: four channels, six bits, two-bit indices.
+pub const M7: usize = predict::M7;
+/// Mode 5's colours: three channels of seven bits, two-bit indices.
+pub const M5_COLOR: usize = predict::M5_COLOR;
+/// Mode 5's colours with alpha held among them: two channels.
+pub const M5_PAIR: usize = predict::M5_PAIR;
+/// Mode 5's lone channel: eight bits, two-bit indices.
+pub const M5_LONE: usize = predict::M5_LONE;
+/// Mode 4's colours, two-bit indices: three channels of five bits.
+pub const M4_COLOR_2: usize = predict::M4_COLOR_2;
+/// Mode 4's colours, three-bit indices.
+pub const M4_COLOR_3: usize = predict::M4_COLOR_3;
+/// Mode 4's colours with alpha held among them, two-bit indices.
+pub const M4_PAIR_2: usize = predict::M4_PAIR_2;
+/// The same with three-bit indices.
+pub const M4_PAIR_3: usize = predict::M4_PAIR_3;
+/// Mode 4's lone channel, three-bit indices: six bits.
+pub const M4_LONE_3: usize = predict::M4_LONE_3;
+/// Mode 4's lone channel, two-bit indices.
+pub const M4_LONE_2: usize = predict::M4_LONE_2;
+/// How many kinds of plane the model has a curve for.
+pub const KINDS: usize = predict::KINDS;
 
 /// The most choices [`rank`] gives for a block.
 pub const CHOICES: usize = MOST;
+
+/// One plane of one subset as the predictor saw it.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Part {
+    /// The kind of plane, which says which of [`Tuning::model`] was read:
+    /// one of [`M6_HELD`] to [`M4_LONE_2`].
+    pub kind: u8,
+    /// The pixels; none where the part is not there.
+    pub n: f32,
+    /// The trace of the plane's scatter matrix, times the pixels' count.
+    pub trace: f32,
+    /// Its largest eigenvalue, times the pixels' count.
+    pub l1: f32,
+}
 
 /// A choice as the predictor ranked it.
 #[derive(Clone, Copy, Debug)]
@@ -30,10 +79,10 @@ pub struct Ranked {
     pub choice: Choice,
     /// The squared error the model predicts, each channel's by its weight.
     pub predicted: f32,
-    /// Each subset's count of pixels, and the trace and the largest
-    /// eigenvalue of its scatter matrix, both times that count; zeros for
-    /// a subset the mode lacks.
-    pub subsets: [[f32; 3]; 2],
+    /// The planes the prediction is the sum of: one for mode 6, the
+    /// colours and the lone channel for modes 4 and 5, a subset each for
+    /// modes of two subsets.
+    pub parts: [Part; 2],
 }
 
 fn texels(rgba: &[[u8; 4]; 16]) -> Texels {
@@ -48,25 +97,25 @@ fn texels(rgba: &[[u8; 4]; 16]) -> Texels {
 /// how many there are: at most [`CHOICES`], and no more than `out` holds.
 pub fn rank(rgba: &[[u8; 4]; 16], metric: Metric, tuning: &Tuning, out: &mut [Ranked]) -> usize {
     let texels = texels(rgba);
-    let none = Candidate {
-        choice: crate::encode::solid::CHOICE,
-        predicted: 0.0,
-        subsets: [[0.0; 3]; 2],
-    };
-    let mut list = [none; MOST];
+    let mut list = [Candidate::NONE; MOST];
+    let size = out.len().min(MOST);
     let count = predict::rank(
         &Stats::of(&texels),
         texels.opaque(),
         &metric.weights(),
         tuning,
-        &mut list,
+        &mut list[..size],
     );
-    let count = count.min(out.len());
     for (ranked, candidate) in out.iter_mut().zip(&list[..count]) {
         *ranked = Ranked {
             choice: candidate.choice,
             predicted: candidate.predicted,
-            subsets: candidate.subsets,
+            parts: candidate.parts.map(|part| Part {
+                kind: part.kind,
+                n: part.n,
+                trace: part.trace,
+                l1: part.l1,
+            }),
         };
     }
     count
@@ -76,19 +125,20 @@ pub fn rank(rgba: &[[u8; 4]; 16], metric: Metric, tuning: &Tuning, out: &mut [Ra
 /// `tuning`.
 ///
 /// Gives its sixteen bytes, and their squared error as they decode, each
-/// channel's by its weight; nothing for a choice of a mode the quick fit
-/// does not have yet.
+/// channel's by its weight.
 #[must_use]
 pub fn fit(
     rgba: &[[u8; 4]; 16],
     metric: Metric,
     choice: Choice,
     tuning: &Tuning,
-) -> Option<([u8; 16], u64)> {
+) -> ([u8; 16], u64) {
     let texels = texels(rgba);
     let weights = metric.weights();
-    let block = analytic::fit(&texels, &Stats::of(&texels), choice, &weights, tuning)?;
-    Some(fit::pack(&texels, &block, &weights))
+    let fitted = analytic::fit(&texels, &Stats::of(&texels), choice, &weights, tuning);
+    let (bytes, error) = fit::pack(&texels, &fitted.block, &weights);
+    debug_assert_eq!(error, fitted.error, "the fit's account against a decode");
+    (bytes, error)
 }
 
 /// The plainest encode of the block `rgba`, which no effort may do worse
@@ -101,5 +151,22 @@ pub fn fit(
 pub fn plain(rgba: &[[u8; 4]; 16], metric: Metric) -> ([u8; 16], u64) {
     let texels = texels(rgba);
     let weights = metric.weights();
-    fit::pack(&texels, &analytic::plain(&texels, &weights), &weights)
+    fit::pack(&texels, &analytic::plain(&texels, &weights).block, &weights)
+}
+
+/// Encodes the image `pixels` into `blocks` with the analytical encoder
+/// under `metric` and `tuning`, as [`Encoder::encode`] does with
+/// [`Effort::Default`] or [`Effort::Fast`].
+///
+/// # Errors
+///
+/// As [`Encoder::encode`].
+pub fn encode(
+    pixels: Pixels<'_>,
+    blocks: &mut [u8],
+    metric: Metric,
+    tuning: &Tuning,
+) -> Result<Report, Error> {
+    let encoder = Encoder::new(&Settings::new(Effort::Default).with_metric(metric));
+    encoder.run(&pixels, None, blocks, tuning)
 }

@@ -165,6 +165,9 @@ pub(crate) struct Fitted {
     /// An index for every pixel of the block, as though each were the
     /// subset's: the caller keeps those of the subset's pixels.
     pub(crate) indices: [u8; 16],
+    /// The squared error of the subset's pixels that the image has, as
+    /// they decode, each channel's by its weight.
+    pub(crate) error: u64,
 }
 
 /// The sums an assignment of indices is to the fit: see the module's
@@ -468,19 +471,77 @@ impl Plane<'_> {
         (indices, total)
     }
 
-    /// The fit of a subset whose pixels are all `value` in the plane's
-    /// channels: see the module's account.
-    fn flat(&self, value: &[u8; 4]) -> Fitted {
+    /// The stored value `stored` over the P-bit `p`, as the decoder
+    /// widens it.
+    fn wide(&self, stored: u8, p: u8) -> u8 {
+        if self.p == PBits::None {
+            widen(i32::from(stored), self.bits) as u8
+        } else {
+            widen(i32::from(stored) << 1 | i32::from(p), self.bits + 1) as u8
+        }
+    }
+
+    /// The plainest endpoints there are under the P-bits `p`: each
+    /// channel's least and greatest value over the pixels of `mask`, cut
+    /// to the bits stored.
+    fn bounds(&self, mask: u16, p: [u8; 2]) -> Ends {
+        let mut ends = Ends {
+            p,
+            ..Ends::default()
+        };
+        for (channel, &source) in self.channels().iter().enumerate() {
+            let (mut least, mut most) = (255u8, 0u8);
+            for (pixel, &value) in self.stats.x[source].iter().enumerate() {
+                if mask >> pixel & 1 != 0 {
+                    least = least.min(value);
+                    most = most.max(value);
+                }
+            }
+            for (end, value) in [least, most].into_iter().enumerate() {
+                let stored = value >> (8 - self.bits);
+                ends.stored[end][channel] = stored;
+                ends.wide[end][channel] = self.wide(stored, p[end]);
+            }
+        }
+        ends
+    }
+
+    /// The squared error of the pixels of `mask` with the endpoints `ends`
+    /// and the indices `indices`, each channel's by its weight.
+    fn measure(&self, ends: &Ends, indices: &[u8; 16], mask: u16) -> u64 {
         let weights = tables::weights(self.index_bits);
-        let mut best = Fitted::default();
+        let mut total = 0;
+        for (channel, &source) in self.channels().iter().enumerate() {
+            let (low, high) = (
+                u32::from(ends.wide[0][channel]),
+                u32::from(ends.wide[1][channel]),
+            );
+            let weight = u64::from(self.weight[source]);
+            for (pixel, &value) in self.stats.x[source].iter().enumerate() {
+                if mask >> pixel & 1 == 0 {
+                    continue;
+                }
+                let w = u32::from(weights[usize::from(indices[pixel])]);
+                let decoded = (((64 - w) * low + w * high + 32) >> 6) as u8;
+                let difference = u64::from(decoded.abs_diff(value));
+                total += weight * difference * difference;
+            }
+        }
+        total
+    }
+
+    /// The fit of a subset whose pixels of `mask` are all `value` in the
+    /// plane's channels, or that has none: see the module's account.
+    fn flat(&self, value: &[u8; 4], mask: u16) -> Fitted {
+        let weights = tables::weights(self.index_bits);
+        let mut best = (Ends::default(), 0u8);
         let mut least = u64::MAX;
-        for &p in self.settings() {
+        'settings: for &p in self.settings() {
             for (level, &w) in weights[..weights.len() / 2].iter().enumerate() {
                 let w = u32::from(w);
-                let mut fitted = Fitted {
+                let mut ends = Ends {
                     p,
-                    indices: [level as u8; 16],
-                    ..Fitted::default()
+                    ..Ends::default()
                 };
                 let mut total = 0;
                 for (channel, &source) in self.channels().iter().enumerate() {
@@ -493,22 +554,31 @@ impl Plane<'_> {
                         let difference = u64::from(decoded.abs_diff(value[channel]));
                         if difference < nearest {
                             nearest = difference;
-                            fitted.stored[0][channel] = low[l].0;
-                            fitted.stored[1][channel] = high[h].0;
+                            ends.stored[0][channel] = low[l].0;
+                            ends.stored[1][channel] = high[h].0;
+                            ends.wide[0][channel] = low[l].1;
+                            ends.wide[1][channel] = high[h].1;
                         }
                     }
                     total += u64::from(self.weight[source]) * nearest * nearest;
                 }
                 if total < least {
                     least = total;
-                    best = fitted;
+                    best = (ends, level as u8);
                 }
                 if least == 0 {
-                    return best;
+                    break 'settings;
                 }
             }
         }
-        best
+        let (ends, level) = best;
+        let indices = [level; 16];
+        Fitted {
+            stored: ends.stored,
+            p: ends.p,
+            indices,
+            error: self.measure(&ends, &indices, mask),
+        }
     }
 
     /// Fits the plane: see the module's account of how.
@@ -520,7 +590,7 @@ impl Plane<'_> {
         let moments = self.stats.subset(mask);
         if moments.n == 0 {
             let value = core::array::from_fn(|channel| otherwise[self.channels[channel]]);
-            return self.flat(&value);
+            return self.flat(&value, mask);
         }
         let n = moments.n;
         // The mean, rounded, which stands for the pixels the image lacks:
@@ -531,7 +601,7 @@ impl Plane<'_> {
         let outline = principal(&moments, self.channels(), &weight, tuning.fit_turns);
         if outline.trace <= 0.0 {
             let value = core::array::from_fn(|channel| mean[self.channels[channel]]);
-            return self.flat(&value);
+            return self.flat(&value, mask);
         }
 
         // Each pixel's place along the axis, and the span of the subset's.
@@ -579,12 +649,24 @@ impl Plane<'_> {
         };
         let measured = tuning.exact_indices && tuning.check_p;
 
-        // The first assignments, each under each setting of the P-bits:
-        // the least by its form, or by its error as it decodes.
+        // The first endpoints: where every pick is by the error as it
+        // decodes, the plainest there are, each channel's least and
+        // greatest value, so that no fit is worse than they are; then the
+        // first assignments, each under each setting of the P-bits.
         let span = high - low;
         let mut ends = Ends::default();
         let mut found = ([0; 16], u64::MAX);
         let mut least = i64::MAX;
+        if measured {
+            for &p in self.settings() {
+                let plain = self.bounds(mask, p);
+                let assigned = assign(&plain);
+                if assigned.1 < found.1 {
+                    ends = plain;
+                    found = assigned;
+                }
+            }
+        }
         for inset in &tuning.insets[..usize::from(tuning.inset_count)] {
             let first = self.spread(&at, low + inset[0] * span, high - inset[1] * span);
             let (fits, count) = self.solve(&self.sums(&first, mask, &sum), &sum);
@@ -642,10 +724,15 @@ impl Plane<'_> {
                 indices = assign(&ends).0;
             }
         }
+        if !tuning.exact_indices {
+            error = self.measure(&ends, &indices, mask);
+        }
+        debug_assert_eq!(error, self.measure(&ends, &indices, mask));
         Fitted {
             stored: ends.stored,
             p: ends.p,
             indices,
+            error,
         }
     }
 }

@@ -1,13 +1,14 @@
-//! Encodes PNG files to BC7 with the reference effort and prints what
-//! came of each: the time, megapixels a second, PSNR against the pixels
-//! handed in, the worst block and the count of blocks by mode.
+//! Encodes PNG files to BC7 and prints what came of each: the time,
+//! megapixels a second, PSNR against the pixels handed in, the worst block
+//! and the count of blocks by mode.
 //!
 //! ```text
-//! cargo run --release -p pnblock --example encode_quality -- [--crop N] [--mode M] [--weights R,G,B,A] FILE.png...
+//! cargo run --release -p pnblock --example encode_quality -- [--effort E] [--crop N] [--mode M] [--weights R,G,B,A] FILE.png...
 //! ```
 //!
-//! `--crop N` takes the middle N by N pixels of a larger image, since the
-//! reference effort takes milliseconds a block. `--mode M` codes every
+//! `--effort` is `fast`, `default` or `reference` (the reference unless
+//! told). `--crop N` takes the middle N by N pixels of a larger image,
+//! since the reference effort takes milliseconds a block. `--mode M` codes every
 //! block in mode M alone, at its best partition or rotation, in place of
 //! the search of all eight (an image with alpha takes modes 4 to 7 only).
 //! `--weights` sets what a unit of squared error counts for in each
@@ -160,6 +161,7 @@ fn main() {
     let mut side = None;
     let mut mode = None;
     let mut weights = [1u16; 4];
+    let mut effort = Effort::Reference;
     let mut files = Vec::new();
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
@@ -169,6 +171,14 @@ fn main() {
                 let number = args.next().and_then(|v| v.parse().ok()).expect("a mode");
                 mode = Some(Mode::new(number).expect("a mode from 0 to 7"));
             }
+            "--effort" => {
+                effort = match args.next().as_deref() {
+                    Some("fast") => Effort::Fast,
+                    Some("default") => Effort::Default,
+                    Some("reference") => Effort::Reference,
+                    _ => panic!("--effort takes fast, default or reference"),
+                };
+            }
             "--weights" => {
                 let list = args.next().expect("four weights");
                 let given: Vec<u16> = list.split(',').filter_map(|w| w.parse().ok()).collect();
@@ -177,7 +187,7 @@ fn main() {
             _ => files.push(arg),
         }
     }
-    let settings = Settings::new(Effort::Reference).with_metric(Metric::Weights(weights));
+    let settings = Settings::new(effort).with_metric(Metric::Weights(weights));
     let encoder = Encoder::new(&settings);
     let decoder = Decoder::new();
     println!(
