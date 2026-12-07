@@ -327,6 +327,7 @@ fn the_list_is_every_choice_of_its_families_in_order_of_prediction() {
         for (shortlist, partitions) in shortlists {
             let tuning = Tuning {
                 shortlist,
+                settle: 0.0,
                 ..Tuning::DEFAULT
             };
             let mut list = [Candidate::NONE; MOST];
@@ -369,6 +370,50 @@ fn the_list_is_every_choice_of_its_families_in_order_of_prediction() {
         let mut list = [Candidate::NONE; MOST];
         let count = predict::rank(&stats, opaque, &[1; 4], &tuning, &mut list);
         assert_eq!(count, 5);
+    }
+}
+
+#[test]
+fn settling_leaves_out_the_partitions_and_nothing_else() {
+    let mut random = Random(23);
+    let partitioned = |choice: Choice| [1, 3, 7].contains(&choice.mode().number());
+    for kind in 0..60 {
+        let texels = made(kind, &mut random);
+        let stats = Stats::of(&texels);
+        let opaque = texels.opaque();
+        for weights in [[1u32; 4], [1, 1, 1, 0]] {
+            let rank = |settle: f32| {
+                let tuning = Tuning {
+                    settle,
+                    ..Tuning::DEFAULT
+                };
+                let mut list = [Candidate::NONE; MOST];
+                let count = predict::rank(&stats, opaque, &weights, &tuning, &mut list);
+                list[..count].to_vec()
+            };
+            let every = rank(0.0);
+            let six = every
+                .iter()
+                .find(|candidate| candidate.choice.mode().number() == 6)
+                .expect("mode 6 is predicted")
+                .predicted;
+            // At mode 6's own prediction nothing is left out, and just
+            // above it every partition is, the rest kept in their order.
+            let at = rank(six);
+            let above = rank(f32::from_bits(six.to_bits() + 1));
+            let unsettled: Vec<Candidate> = every
+                .iter()
+                .copied()
+                .filter(|candidate| !partitioned(candidate.choice))
+                .collect();
+            for (list, expected) in [(&at, &every), (&above, &unsettled)] {
+                assert_eq!(list.len(), expected.len(), "kind {kind}");
+                for (a, b) in list.iter().zip(expected.iter()) {
+                    assert_eq!(a.choice, b.choice, "kind {kind}");
+                    assert_eq!(a.predicted.to_bits(), b.predicted.to_bits());
+                }
+            }
+        }
     }
 }
 
@@ -562,10 +607,14 @@ fn an_encode_keeps_its_promises() {
                     let again = fit(&texels, &stats, choice, &weights, tuning);
                     assert_eq!(again.block, fitted.block, "kind {kind}, tuning {at}");
                 }
-                // More choices fitted are never worse.
+                // More choices of the same list fitted are never worse.
                 if at == 0 {
-                    let more = encode(&texels, &weights, &tunings[1]);
-                    assert!(more.error <= fitted.error);
+                    let more = Tuning {
+                        checked: 4,
+                        ..Tuning::FAST
+                    };
+                    let more = encode(&texels, &weights, &more);
+                    assert!(more.error <= fitted.error, "kind {kind}");
                 }
             }
         }

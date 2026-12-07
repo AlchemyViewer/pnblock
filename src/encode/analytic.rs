@@ -92,6 +92,9 @@ pub struct Tuning {
     /// and the first assignment are picked by the error as it decodes, in
     /// place of the form, with the plainest endpoints among them.
     pub check_p: bool,
+    /// The predicted error of mode 6 under which no partition is scored:
+    /// such a block is coded in one subset. 0 scores partitions always.
+    pub settle: f32,
 }
 
 #[cfg_attr(
@@ -106,13 +109,16 @@ impl Tuning {
     pub const MOST_CHECKED: usize = 8;
 
     /// What [`Effort::Default`](super::Effort::Default) uses: the four
-    /// choices predicted best, every partition scored.
+    /// choices predicted best, every partition scored unless mode 6 is
+    /// predicted under an error of 32.
     ///
     /// On 2,048 blocks of each of forty textures of a viewer's cache, at
     /// the median by texture, checking four choices was worth 0.37 dB
     /// over taking the first, and every partition 0.07 dB over the best
     /// sixteen by [`Shortlist::Proxy`], summed; by texture the two were
-    /// alike (`examples/regret.rs`).
+    /// alike (`examples/regret.rs`). On the forty whole textures, settling
+    /// under 32 took a third off the time for 0.04 dB of colour PSNR at
+    /// the median.
     pub const DEFAULT: Self = Self {
         model: predict::FITTED,
         modes: 0b1111_1010,
@@ -125,17 +131,21 @@ impl Tuning {
         refits: 2,
         exact_indices: true,
         check_p: true,
+        settle: 32.0,
     };
 
     /// What [`Effort::Fast`](super::Effort::Fast) uses: one choice, of
-    /// the eight partitions [`Shortlist::Proxy`] ranks best. On the same
+    /// the eight partitions [`Shortlist::Proxy`] ranks best, none scored
+    /// where mode 6 is predicted under an error of 64. On the same
     /// textures the first choice by those was as good at the median by
     /// texture as by every partition, and 0.1 dB short summed; by
     /// [`Shortlist::Shape`] it was 0.03 to 0.05 dB worse summed at two to
-    /// eight partitions, and alike at sixteen.
+    /// eight partitions, and alike at sixteen. On the whole textures,
+    /// settling under 64 took 28% off the time for 0.01 dB at the median.
     pub const FAST: Self = Self {
         shortlist: Shortlist::Proxy(8),
         checked: 1,
+        settle: 64.0,
         ..Self::DEFAULT
     };
 

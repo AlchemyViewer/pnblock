@@ -45,13 +45,15 @@
 //! the reference's, with both fits.
 //!
 //! `TUNING` starts from the encoder's `Default` effort and takes any of
-//! `--checked N` (choices fitted; 1 is the `Fast` effort), `--shortlist
-//! every|shape:K|proxy:K`, `--modes 1,3,4,5,6,7`, `--planned` (the plan's
-//! curves in place of the fitted ones), `--curves FILE` (those a
-//! `calibrate` wrote), `--turns MODEL,FIT`, `--insets LOW:HIGH,...`,
-//! `--refits N`, `--along` (last indices along the line, not by nearest
-//! decode) and `--no-check` (P-bits and first assignment by the form, not
-//! by the error).
+//! `--checked N` (choices fitted), `--shortlist every|shape:K|proxy:K`,
+//! `--settle E` (no partition scored where mode 6 is predicted under E; 0
+//! scores them always, which `calibrate` does), `--modes 1,3,4,5,6,7`,
+//! `--planned` (the plan's curves in place of the fitted ones), `--curves
+//! FILE` (those a `calibrate` wrote), `--turns MODEL,FIT`, `--insets
+//! LOW:HIGH,...`, `--refits N`, `--along` (last indices along the line,
+//! not by nearest decode) and `--no-check` (P-bits and first assignment
+//! by the form, not by the error). The `Fast` effort is `--checked 1
+//! --shortlist proxy:8 --settle 64`.
 //!
 //! Threads here are the tool's own: the crate starts none. Nothing here
 //! is timed, so nothing needs pinning.
@@ -349,6 +351,7 @@ fn args(list: impl Iterator<Item = String>) -> Args {
             "--first" => args.first = Some(value("a count").parse().expect("a count")),
             "--refits" => args.tuning.refits = value("a count").parse().expect("a count"),
             "--along" => args.tuning.exact_indices = false,
+            "--settle" => args.tuning.settle = value("an error").parse().expect("an error"),
             "--no-check" => args.tuning.check_p = false,
             "--turns" => {
                 let given = value("two counts");
@@ -895,9 +898,10 @@ fn report(args: &Args) {
     );
     let tuning = &args.tuning;
     println!(
-        "Modes {:08b}, shortlist {:?}, checked {}, fit: {} insets, {} refits, exact {}, check {}; curves {}",
+        "Modes {:08b}, shortlist {:?}, settle {}, checked {}, fit: {} insets, {} refits, exact {}, check {}; curves {}",
         tuning.modes,
         tuning.shortlist,
+        tuning.settle,
         tuning.checked,
         tuning.inset_count,
         tuning.refits,
@@ -1067,10 +1071,12 @@ fn calibrate(args: &Args) {
         panic!("a sample to read");
     };
     let sample = Sample::read(input).expect("the sample is read");
-    // Every partition is scored, so that every choice has its parts.
+    // Every partition is scored, so that every choice has its parts, in
+    // every block.
     let args = Args {
         tuning: Tuning {
             shortlist: Shortlist::Every,
+            settle: 0.0,
             ..args.tuning
         },
         rest: Vec::new(),
@@ -1263,9 +1269,10 @@ fn images(args: &Args) {
     });
     let tuning = &args.tuning;
     println!(
-        "Modes {:08b}, shortlist {:?}, checked {}, fit: {} insets, {} refits, exact {}, check {}\n",
+        "Modes {:08b}, shortlist {:?}, settle {}, checked {}, fit: {} insets, {} refits, exact {}, check {}\n",
         tuning.modes,
         tuning.shortlist,
+        tuning.settle,
         tuning.checked,
         tuning.inset_count,
         tuning.refits,

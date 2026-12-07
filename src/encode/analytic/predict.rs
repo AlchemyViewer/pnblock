@@ -602,9 +602,11 @@ pub(crate) fn rank(
     let whole_channels = &whole_channels[..whole_count];
     let whole_outline = model.outline(whole, whole_channels);
 
+    let mut settled = false;
     if has(6) {
         let kind = if held { M6_HELD } else { M6 };
         let (predicted, part) = model.cost(kind, n, whole_channels, &whole_outline);
+        settled = predicted < tuning.settle;
         list.offer(Candidate {
             choice: choice(6, 0, 0, false),
             predicted,
@@ -693,7 +695,7 @@ pub(crate) fn rank(
     } else {
         &[(7, M7)]
     };
-    if modes.iter().any(|&(mode, _)| has(mode)) {
+    if !settled && modes.iter().any(|&(mode, _)| has(mode)) {
         let channels: &[usize] = if opaque { &[0, 1, 2] } else { &[0, 1, 2, 3] };
         let (channels, count) = counted(channels, weights);
         let channels = &channels[..count];
