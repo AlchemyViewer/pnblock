@@ -40,13 +40,12 @@ use texels::Texels;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum Effort {
-    /// One choice a block, predicted from the block's statistics and
-    /// fitted in closed form, and no other tried. A block for which the
-    /// plainest coding of mode 6 is better gets the fit of mode 6 instead.
+    /// One choice a block, predicted from the block's statistics with one
+    /// partition a mode, and fitted in closed form, and no other tried.
     Fast,
-    /// The few choices a block's statistics predict best, each fitted as
-    /// [`Effort::Fast`] fits one, and the one whose block decodes nearest
-    /// the pixels kept.
+    /// The few choices a block's statistics predict best, of every
+    /// partition, each fitted in closed form as [`Effort::Fast`] fits one,
+    /// and the one whose block decodes nearest the pixels kept.
     Default,
     /// Everything: every mode a block's alpha allows, every partition,
     /// every rotation and index selection, each fitted by least squares,

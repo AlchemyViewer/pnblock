@@ -1,7 +1,7 @@
 //! The encoder through the crate's own interface: what it writes is
 //! always a valid block, its report is the error of the blocks as they
-//! decode, it never does worse than the plainest encode there is, and the
-//! same pixels always make the same bytes.
+//! decode, the reference effort never does worse than the plainest encode
+//! there is, and the same pixels always make the same bytes.
 //!
 //! The reference effort takes milliseconds a block optimised and a good
 //! part of a second unoptimised, so the tests that run it take few and
@@ -290,18 +290,16 @@ fn an_effort_keeps_its_promises(image: &Image, effort: Effort) {
         .encode(image.pixels(), &mut blocks)
         .expect("sizes that agree");
     check(image, &blocks, &report, [1; 4]);
-    if effort != Effort::Reference {
-        // The modes of three subsets are for slower efforts.
-        for block in choices(&blocks) {
-            assert!(![0, 2].contains(&block.mode().number()), "{block:?}");
-        }
-    }
 
-    // No block worse than the plainest encode of it.
-    let decoded = decode(&blocks, image.width, image.height);
-    for (n, &error) in errors(image, &decoded, [1; 4]).iter().enumerate() {
-        let floor = trivial_mode_6(image, n);
-        assert!(error <= floor, "block {n}: {error} over {floor}");
+    // The reference effort's blocks are no worse than the plainest encode
+    // of them. The others' bar is a quality measured texture by texture,
+    // and not a block's.
+    if effort == Effort::Reference {
+        let decoded = decode(&blocks, image.width, image.height);
+        for (n, &error) in errors(image, &decoded, [1; 4]).iter().enumerate() {
+            let floor = trivial_mode_6(image, n);
+            assert!(error <= floor, "block {n}: {error} over {floor}");
+        }
     }
 
     // The same bytes again, and from the same pixels in another order of

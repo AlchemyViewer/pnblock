@@ -328,6 +328,7 @@ fn the_list_is_every_choice_of_its_families_in_order_of_prediction() {
             let tuning = Tuning {
                 shortlist,
                 settle: 0.0,
+                modes: 0b1111_1010,
                 ..Tuning::DEFAULT
             };
             let mut list = [Candidate::NONE; MOST];
@@ -376,7 +377,7 @@ fn the_list_is_every_choice_of_its_families_in_order_of_prediction() {
 #[test]
 fn settling_leaves_out_the_partitions_and_nothing_else() {
     let mut random = Random(23);
-    let partitioned = |choice: Choice| [1, 3, 7].contains(&choice.mode().number());
+    let partitioned = |choice: Choice| [0, 1, 2, 3, 7].contains(&choice.mode().number());
     for kind in 0..60 {
         let texels = made(kind, &mut random);
         let stats = Stats::of(&texels);
@@ -587,6 +588,21 @@ fn an_encode_keeps_its_promises() {
             check_p: false,
             ..Tuning::FAST
         },
+        // The fit by the error as it decodes, held to the floor.
+        Tuning {
+            exact_indices: true,
+            check_p: true,
+            corrected: false,
+            inset_count: 3,
+            refits: 2,
+            floor: true,
+            modes: 0b1111_1010,
+            ..Tuning::DEFAULT
+        },
+        Tuning {
+            floor: true,
+            ..Tuning::FAST
+        },
     ];
     for kind in 0..120 {
         let texels = made(kind, &mut random);
@@ -599,13 +615,16 @@ fn an_encode_keeps_its_promises() {
                     panic!("an encode's block has a choice");
                 };
                 check(&texels, choice, &fitted.block, &weights, fitted.error);
-                // Modes 0 to 3 only for opaque blocks, and never 0 or 2.
+                // Modes 0 to 3 only for opaque blocks, and only the modes
+                // asked for, or mode 5 for one colour or mode 6.
                 let mode = choice.mode().number();
                 assert!(texels.opaque() || mode >= 4, "kind {kind}: mode {mode}");
-                assert!(![0, 2].contains(&mode));
-                // No worse than the floor, and the fit of its own choice
-                // where every pick is by the error.
-                assert!(fitted.error <= floor.error, "kind {kind}, tuning {at}");
+                assert!(tuning.modes >> mode & 1 != 0 || mode == 5 || mode == 6);
+                // No worse than the floor where it holds, and the fit of
+                // its own choice where every pick is by the error.
+                if tuning.floor {
+                    assert!(fitted.error <= floor.error, "kind {kind}, tuning {at}");
+                }
                 if tuning.exact_indices && tuning.check_p {
                     let again = fit(&texels, &stats, choice, &weights, tuning);
                     assert_eq!(again.block, fitted.block, "kind {kind}, tuning {at}");
@@ -982,10 +1001,10 @@ fn a_prediction_and_a_quick_fit_fit_a_main_threads_stack() {
                 let count = predict::rank(&stats, opaque, &[1; 4], &Tuning::DEFAULT, &mut list);
                 for candidate in &list[..count] {
                     let fitted = fit(&texels, &stats, candidate.choice, &[1; 4], &Tuning::DEFAULT);
-                    assert_ne!(fitted.block.mode.number(), 0);
+                    assert_eq!(Choice::of(&fitted.block), Some(candidate.choice));
                 }
                 let fitted = encode(&texels, &[1; 4], &Tuning::DEFAULT);
-                assert_ne!(fitted.block.mode.number(), 0);
+                assert!(Choice::of(&fitted.block).is_some());
             }
         })
         .expect("a thread starts")
@@ -1006,8 +1025,20 @@ fn pinned_ends_are_still_held_to_the_floor() {
     };
     let stats = Stats::of(&texels);
     let floor = plain(&texels, &stats, &[1; 4], u64::MAX).expect("no bound");
-    for tuning in [Tuning::FAST, Tuning::DEFAULT] {
+    let exact_picks = Tuning {
+        exact_indices: true,
+        check_p: true,
+        corrected: false,
+        inset_count: 3,
+        refits: 2,
+        ..Tuning::DEFAULT
+    };
+    for tuning in [Tuning::FAST, Tuning::DEFAULT, exact_picks] {
         assert_eq!(tuning.extremes, Extremes::Ends);
+        let tuning = Tuning {
+            floor: true,
+            ..tuning
+        };
         let fitted = encode(&texels, &[1; 4], &tuning);
         assert!(fitted.error <= floor.error);
     }

@@ -195,44 +195,59 @@ impl Tuning {
     /// ([`Extremes::Ends`]). On the fourteen of those textures with alpha
     /// it lost about 70% fewer texels at 255 and 85% fewer at 0, for 0.05
     /// to 0.1 dB of colour PSNR and no time.
+    ///
+    /// The fit decodes nothing to choose: it starts from the span of the
+    /// pixels along their axis, solves once, rounds the endpoints by the
+    /// form and corrects each index by one level where that decodes
+    /// nearer. Modes 0 and 2 are scored, each with one partition found by
+    /// splitting the block twice, and no block is held to the plainest
+    /// mode 6 block. Against `Default` as it was, that took half the time,
+    /// for RGB PSNR of 52.1 / 39.2 against 52.6 / 39.0.
     pub const DEFAULT: Self = Self {
         model: predict::FITTED,
-        modes: 0b1111_1010,
+        modes: 0b1111_1111,
         shortlist: Shortlist::Every,
         checked: 4,
         model_turns: 3,
         fit_turns: 4,
         insets: [[0.0, 0.0], [0.0625, 0.0625], [-0.0625, -0.0625], [0.0, 0.0]],
-        inset_count: 3,
-        refits: 2,
-        exact_indices: true,
-        check_p: true,
+        inset_count: 1,
+        refits: 0,
+        exact_indices: false,
+        check_p: false,
         settle: 32.0,
         gates: false,
         flat: 0.0,
-        corrected: false,
+        corrected: true,
         correlation: false,
         packed: false,
-        split: false,
+        split: true,
         form: Form::Curves,
-        floor: true,
+        floor: false,
         extremes: Extremes::Ends,
         closed: false,
         settle_three: 0.0,
     };
 
-    /// What [`Effort::Fast`](super::Effort::Fast) uses: one choice, of
-    /// the eight partitions [`Shortlist::Proxy`] ranks best, none scored
-    /// where mode 6 is predicted under an error of 64. On the same
-    /// textures the first choice by those was as good at the median by
-    /// texture as by every partition, and 0.1 dB short summed; by
-    /// [`Shortlist::Shape`] it was 0.03 to 0.05 dB worse summed at two to
-    /// eight partitions, and alike at sixteen. On the whole textures,
-    /// settling under 64 took 28% off the time for 0.01 dB at the median.
+    /// What [`Effort::Fast`](super::Effort::Fast) uses: one choice; one
+    /// partition into two, nearest the split of the block's places at
+    /// their mean ([`Shortlist::Sign`]); none where mode 6 is predicted
+    /// under an error of 256, and none into three where the best choice
+    /// before them is predicted under 1,024, mode 0 left out; the small
+    /// planes' eigenvalues in closed form, and one turn of the model's
+    /// power method and two of the fit's.
+    ///
+    /// It took 706 ns a block over the sample, 3.3 times the speed of
+    /// `Fast` as it was, for RGB PSNR of 50.96 / 38.57.
     pub const FAST: Self = Self {
-        shortlist: Shortlist::Proxy(8),
+        modes: 0b1111_1110,
+        shortlist: Shortlist::Sign(1),
         checked: 1,
-        settle: 64.0,
+        model_turns: 1,
+        fit_turns: 2,
+        settle: 256.0,
+        closed: true,
+        settle_three: 1024.0,
         ..Self::DEFAULT
     };
 

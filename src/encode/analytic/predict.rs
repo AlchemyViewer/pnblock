@@ -390,14 +390,14 @@ pub enum Shortlist {
     Shape(u8),
     /// The given count of those that leave the least spread of the
     /// projections within their subsets.
-    Proxy(u8),
-    /// The given count of those nearest the split of the block's
-    /// projections at their mean: each pixel by which side of the mean it
-    /// lies on.
     #[cfg_attr(
         not(any(feature = "unstable-measure", test)),
         expect(dead_code, reason = "measured against the others, and not used")
     )]
+    Proxy(u8),
+    /// The given count of those nearest the split of the block's
+    /// projections at their mean: each pixel by which side of the mean it
+    /// lies on.
     Sign(u8),
 }
 
