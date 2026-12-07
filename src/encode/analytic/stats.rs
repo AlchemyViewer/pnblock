@@ -106,18 +106,42 @@ impl Stats {
             products: [[0; 16]; 10],
             whole: Moments::default(),
         };
-        // An absent pixel is zeros, so its products are too, and only the
-        // count has to leave it out.
+        // The block's own sums are made in the same pass, each pixel's
+        // terms by whether the image has it.
+        let mut whole = Moments {
+            n: texels.mask.count_ones(),
+            ..Moments::default()
+        };
         for (pixel, texel) in texels.rgba.iter().enumerate() {
-            for (plane, value) in stats.x.iter_mut().zip(texel) {
-                plane[pixel] = *value;
+            let has = u32::from(texels.mask >> pixel & 1);
+            for ((plane, sum), &value) in stats.x.iter_mut().zip(&mut whole.sum).zip(texel) {
+                plane[pixel] = value;
+                *sum += has * u32::from(value);
             }
-            for (products, [c, d]) in stats.products.iter_mut().zip(PAIRS) {
-                products[pixel] = u16::from(texel[c]) * u16::from(texel[d]);
+            for ((products, sum), [c, d]) in stats
+                .products
+                .iter_mut()
+                .zip(&mut whole.products)
+                .zip(PAIRS)
+            {
+                let product = u16::from(texel[c]) * u16::from(texel[d]);
+                products[pixel] = product;
+                *sum += has * u32::from(product);
             }
         }
-        stats.whole = stats.subset(u16::MAX);
+        stats.whole = whole;
+        debug_assert_eq!(stats.whole, stats.subset(u16::MAX));
         stats
+    }
+
+    /// [`Stats::subset`], from the block's own moments where `mask` holds
+    /// every pixel the image has: the same sums, made once.
+    pub(crate) fn moments(&self, mask: u16) -> Moments {
+        if mask & self.mask == self.mask {
+            self.whole
+        } else {
+            self.subset(mask)
+        }
     }
 
     /// The moments of the pixels of `mask` that the image has.
@@ -133,7 +157,8 @@ impl Stats {
         };
         let mut bits = mask;
         while bits != 0 {
-            let pixel = bits.trailing_zeros() as usize;
+            // Under 16, which the bounds of the planes need not check.
+            let pixel = (bits.trailing_zeros() & 15) as usize;
             bits &= bits - 1;
             for (sum, values) in moments.sum.iter_mut().zip(&self.x) {
                 *sum += u32::from(values[pixel]);

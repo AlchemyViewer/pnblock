@@ -288,16 +288,18 @@ impl Block {
                 block.p_bits[subset][end] = take(bits, first, 1);
             }
         }
+        let anchors = block.anchor_mask();
+        let anchor = |pixel: usize| (anchors >> pixel & 1) as u8;
         let mut first = at.indices;
-        for pixel in 0..16 {
-            let width = m.index_bits - u8::from(block.is_anchor(pixel));
-            block.indices[pixel] = take(bits, first, width);
+        for (pixel, index) in block.indices.iter_mut().enumerate() {
+            let width = m.index_bits - anchor(pixel);
+            *index = take(bits, first, width);
             first += width;
         }
         if m.index_bits2 != 0 {
-            for pixel in 0..16 {
-                let width = m.index_bits2 - u8::from(block.is_anchor(pixel));
-                block.indices2[pixel] = take(bits, first, width);
+            for (pixel, index) in block.indices2.iter_mut().enumerate() {
+                let width = m.index_bits2 - anchor(pixel);
+                *index = take(bits, first, width);
                 first += width;
             }
         }
@@ -358,24 +360,74 @@ impl Block {
                 });
             }
         }
+        let anchors = self.anchor_mask();
+        let anchor = |pixel: usize| (anchors >> pixel & 1) as u8;
         let mut first = at.indices;
-        for pixel in 0..16 {
-            let width = m.index_bits - u8::from(self.is_anchor(pixel));
-            if !put(&mut bits, first, width, self.indices[pixel]) {
+        for (pixel, &index) in self.indices.iter().enumerate() {
+            let width = m.index_bits - anchor(pixel);
+            if !put(&mut bits, first, width, index) {
                 return Err(PackError::Index { pixel: pixel as u8 });
             }
             first += width;
         }
-        for pixel in 0..16 {
-            let width = m
-                .index_bits2
-                .saturating_sub(u8::from(self.is_anchor(pixel)));
-            if !put(&mut bits, first, width, self.indices2[pixel]) {
+        for (pixel, &index) in self.indices2.iter().enumerate() {
+            let width = m.index_bits2.saturating_sub(anchor(pixel));
+            if !put(&mut bits, first, width, index) {
                 return Err(PackError::Index2 { pixel: pixel as u8 });
             }
             first += width;
         }
         Ok(bits.to_le_bytes())
+    }
+
+    /// The sixteen bytes of a block whose every field fits its mode, as an
+    /// encode makes it: what [`Block::pack`] gives, without its checks. A
+    /// field is put in place with no test of its width, and a P-bit an end
+    /// shares with its subset is put twice; [`Block::pack`] would refuse a
+    /// block where either matters, and a debug assertion holds the two
+    /// alike.
+    pub(crate) fn bytes(&self) -> [u8; 16] {
+        let (m, at) = (self.mode.info(), self.mode.layout());
+        let mut bits = 1u128 << self.mode.0;
+        // A field of no width may lie at the block's end, where no shift
+        // reaches.
+        if m.partition_bits != 0 {
+            bits |= u128::from(self.partition) << at.partition;
+        }
+        if m.rotation_bits != 0 {
+            bits |= u128::from(self.rotation) << at.rotation;
+        }
+        if m.index_selection_bits != 0 {
+            bits |= u128::from(self.index_selector) << at.index_selection;
+        }
+        let ends = m.endpoints();
+        for endpoint in 0..ends {
+            let stored = &self.endpoints[endpoint / 2][endpoint % 2];
+            for (channel, &value) in stored.iter().enumerate() {
+                if m.channel_bits(channel) != 0 {
+                    bits |= u128::from(value) << at.endpoint(m, channel, endpoint);
+                }
+            }
+            if m.has_p_bits() {
+                let p = self.p_bits[endpoint / 2][endpoint % 2];
+                bits |= u128::from(p) << (at.p_bits + m.p_bit_of(endpoint) as u8);
+            }
+        }
+        let anchors = self.anchor_mask();
+        let mut first = at.indices;
+        for (pixel, &index) in self.indices.iter().enumerate() {
+            bits |= u128::from(index) << first;
+            first += m.index_bits - (anchors >> pixel & 1) as u8;
+        }
+        if m.index_bits2 != 0 {
+            for (pixel, &index) in self.indices2.iter().enumerate() {
+                bits |= u128::from(index) << first;
+                first += m.index_bits2 - (anchors >> pixel & 1) as u8;
+            }
+        }
+        let bytes = bits.to_le_bytes();
+        debug_assert_eq!(self.pack(), Ok(bytes), "a block's fields fit its mode");
+        bytes
     }
 
     /// The subset `pixel` is in, by the block's partition.
@@ -396,8 +448,25 @@ impl Block {
         usize::from(anchors.get(subset).copied().unwrap_or(0))
     }
 
+    /// Whether `pixel` is its own subset's anchor: what [`Block::anchor_mask`]
+    /// is held to.
+    #[cfg(test)]
     fn is_anchor(&self, pixel: usize) -> bool {
         self.anchor(self.subset(pixel)) == pixel
+    }
+
+    /// The pixels that are anchors, a bit each: those that are their own
+    /// subset's anchor. Each subset's anchor is one, where it is in that
+    /// subset, and no other pixel is.
+    fn anchor_mask(&self) -> u16 {
+        let mut mask = 0;
+        for subset in 0..3 {
+            let pixel = self.anchor(subset);
+            if self.subset(pixel) == subset {
+                mask |= 1 << pixel;
+            }
+        }
+        mask
     }
 
     /// An endpoint as the decoder interpolates it, each channel widened to

@@ -345,10 +345,7 @@ impl Encoder {
             let (packed, error) = if self.settings.effort == Effort::Reference {
                 fit::pack(&texels, &fitted.block, &self.weights)
             } else {
-                let Ok(packed) = fitted.block.pack() else {
-                    unreachable!("a fitted block's fields fit its mode");
-                };
-                (packed, fitted.error)
+                (fitted.block.bytes(), fitted.error)
             };
             debug_assert_eq!(
                 fit::pack(&texels, &fitted.block, &self.weights),

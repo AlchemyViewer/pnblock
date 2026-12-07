@@ -509,11 +509,22 @@ impl Plane<'_> {
             } else {
                 [(1, 0), (0, 0), (1, 1), (0, 1)]
             };
+            // The form is a term of each end and one of both: each end's
+            // made once for its two values, the same whole numbers.
+            let (a, b, g) = (
+                sums.w2,
+                64 * sums.w1 - sums.w2,
+                4096 * sums.n - 128 * sums.w1 + sums.w2,
+            );
+            let q = 128 * sums.q[channel];
+            let e0 = low.map(|(_, wide)| sums.n * i64::from(wide) - sum[channel]);
+            let e1 = high.map(|(_, wide)| sums.n * i64::from(wide) - sum[channel]);
+            let first = e0.map(|e0| g * e0 * e0 + q * e0);
+            let second = e1.map(|e1| a * e1 * e1 - q * e1);
             let mut least = i64::MAX;
             for (l, h) in pairs {
-                let e0 = sums.n * i64::from(low[l].1) - sum[channel];
-                let e1 = sums.n * i64::from(high[h].1) - sum[channel];
-                let form = sums.form(channel, e0, e1);
+                let form = first[l] + 2 * b * e0[l] * e1[h] + second[h];
+                debug_assert_eq!(form, sums.form(channel, e0[l], e1[h]));
                 if form < least {
                     least = form;
                     ends.stored[0][channel] = low[l].0;
@@ -1034,7 +1045,7 @@ impl Plane<'_> {
     pub(crate) fn between(&self, tuning: &Tuning, low: usize, high: usize) -> Fitted {
         debug_assert!(self.p != PBits::Subset, "each end's P-bit is its own");
         let mask = self.mask & self.stats.mask;
-        let moments = self.stats.subset(mask);
+        let moments = self.stats.moments(mask);
         let values = self.values(&moments);
         let mut ends = Ends::default();
         for (end, pixel) in [low, high].into_iter().enumerate() {
@@ -1250,7 +1261,7 @@ impl Plane<'_> {
             }
         }
         let mask = self.mask & self.stats.mask;
-        let moments = self.stats.subset(mask);
+        let moments = self.stats.moments(mask);
         if moments.n == 0 {
             let value = core::array::from_fn(|channel| otherwise[self.channels[channel]]);
             return self.flat(&value, mask);

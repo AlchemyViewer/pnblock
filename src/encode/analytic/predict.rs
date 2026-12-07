@@ -498,6 +498,9 @@ struct Model<'a> {
 impl Model<'_> {
     /// The outline of the scatter matrix of `moments` in `channels`.
     fn outline(&self, moments: &Moments, channels: &[usize]) -> Principal {
+        if self.tuning.closed && channels.len() <= 2 {
+            return closed(moments, channels, &self.weight);
+        }
         principal(moments, channels, &self.weight, self.tuning.model_turns)
     }
 
@@ -598,6 +601,32 @@ impl Model<'_> {
             total += self.weight[channel] * d * d;
         }
         total
+    }
+}
+
+/// The count of set bits of each of four masks.
+///
+/// Where the target counts bits in one instruction that is four of them;
+/// where it does not, the four counts are made at once in the lanes of one
+/// 64-bit number, each step halving the lanes' bits, which is fewer steps
+/// than four counts made apart.
+#[inline]
+pub(crate) fn count4(masks: [u16; 4]) -> [u32; 4] {
+    #[cfg(target_feature = "popcnt")]
+    {
+        masks.map(u16::count_ones)
+    }
+    #[cfg(not(target_feature = "popcnt"))]
+    {
+        let mut x = masks
+            .iter()
+            .rev()
+            .fold(0u64, |lanes, &mask| lanes << 16 | u64::from(mask));
+        x -= (x >> 1) & 0x5555_5555_5555_5555;
+        x = (x & 0x3333_3333_3333_3333) + ((x >> 2) & 0x3333_3333_3333_3333);
+        x = (x + (x >> 4)) & 0x0F0F_0F0F_0F0F_0F0F;
+        x = (x + (x >> 8)) & 0x00FF_00FF_00FF_00FF;
+        core::array::from_fn(|lane| (x >> (16 * lane)) as u32 & 0xFF)
     }
 }
 
@@ -774,31 +803,32 @@ fn split(
     }
     let parts = [present & !half, half & !near_light, near_light];
     let whole = present.count_ones();
+    let rows = parts.map(u16::count_ones);
     let (mut best, mut best_zero) = ((0u32, 0u8), (0u32, 0u8));
     for (partition, masks) in THIRD.iter().enumerate() {
-        let subsets = [
-            present & !(masks[0] | masks[1]),
-            masks[0] & present,
-            masks[1] & present,
-        ];
-        let mut count = [[0u32; 3]; 3];
-        for (row, part) in count.iter_mut().zip(&parts) {
-            for (entry, subset) in row.iter_mut().zip(&subsets) {
-                *entry = (part & subset).count_ones();
-            }
-        }
-        let score = [
-            [0, 1, 2],
-            [0, 2, 1],
-            [1, 0, 2],
-            [1, 2, 0],
-            [2, 0, 1],
-            [2, 1, 0],
-        ]
-        .iter()
-        .map(|order| count[0][order[0]] + count[1][order[1]] + count[2][order[2]])
-        .max()
-        .unwrap_or(0);
+        // How many pixels of each part each subset holds: six counts,
+        // and the other three by what is left of a part's or a subset's
+        // own count, every part lying within the pixels the image has.
+        let (one, two) = (masks[0] & present, masks[1] & present);
+        let [c01, c02, c11, c12] = count4([
+            parts[0] & one,
+            parts[0] & two,
+            parts[1] & one,
+            parts[1] & two,
+        ]);
+        let [ones, twos, _, _] = count4([one, two, 0, 0]);
+        let c00 = rows[0] - c01 - c02;
+        let c10 = rows[1] - c11 - c12;
+        let c21 = ones - c01 - c11;
+        let c22 = twos - c02 - c12;
+        let c20 = rows[2] - c21 - c22;
+        // The best of the six ways to match parts to subsets.
+        let score = (c00 + c11 + c22)
+            .max(c00 + c12 + c21)
+            .max(c01 + c10 + c22)
+            .max(c01 + c12 + c20)
+            .max(c02 + c10 + c21)
+            .max(c02 + c11 + c20);
         if partition == 0 || score > best.0 {
             best = (score, partition as u8);
         }
@@ -810,6 +840,57 @@ fn split(
         }
     }
     Some((best_zero.1, best.1))
+}
+
+/// The outline of the scatter matrix of `moments` in one or two
+/// `channels`, each by its `weight`, in closed form ([`Tuning::closed`]):
+/// for one channel its own term, and for two the larger root of the
+/// matrix's characteristic equation, with the axis that goes with it.
+fn closed(moments: &Moments, channels: &[usize], weight: &[f32; 4]) -> Principal {
+    match *channels {
+        [c] => {
+            let trace = weight[c] * moments.scatter(c, c) as f32;
+            if trace <= 0.0 {
+                return Principal::default();
+            }
+            Principal {
+                trace,
+                l1: trace,
+                axis: [1.0, 0.0, 0.0, 0.0],
+            }
+        }
+        [c, d] => {
+            let (w0, w1) = (weight[c], weight[d]);
+            let (s00, s01, s11) = (
+                moments.scatter(c, c) as f32,
+                moments.scatter(c, d) as f32,
+                moments.scatter(d, d) as f32,
+            );
+            let (a, e) = (w0 * s00, w1 * s11);
+            let trace = a + e;
+            if trace <= 0.0 {
+                return Principal::default();
+            }
+            // The matrix the axis is of is the scatter times the weights:
+            // its eigenvalues are those of the weighted scatter.
+            let half = 0.5 * (a - e);
+            let l1 = (0.5 * trace + (half * half + w0 * w1 * s01 * s01).sqrt()).min(trace);
+            // From the first row, or the first channel alone where the
+            // row says nothing.
+            let (x, y) = (s01 * w1, l1 - a);
+            let axis = if x == 0.0 && y <= 0.0 {
+                [1.0, 0.0]
+            } else {
+                [x, y]
+            };
+            Principal {
+                trace,
+                l1,
+                axis: [axis[0], axis[1], 0.0, 0.0],
+            }
+        }
+        _ => Principal::default(),
+    }
 }
 
 /// Of `channels`, those whose error counts: a channel of weight 0 is free,
@@ -939,10 +1020,19 @@ fn shortlist(stats: &Stats, channels: &[usize], model: &Model<'_>, outline: &Pri
                 }
             }
         }
-        for (score, &mask) in score.iter_mut().zip(&SECOND) {
-            let apart = ((upper ^ mask) & present).count_ones();
-            let across = ((!upper ^ mask) & present).count_ones();
-            *score = apart.min(across) as f32;
+        // The pixels a partition puts on the other side either way round:
+        // those it does not, of the pixels there are.
+        let n = present.count_ones();
+        for (scores, masks) in score
+            .as_chunks_mut::<4>()
+            .0
+            .iter_mut()
+            .zip(SECOND.as_chunks::<4>().0)
+        {
+            let apart = count4(core::array::from_fn(|at| (upper ^ masks[at]) & present));
+            for (score, apart) in scores.iter_mut().zip(apart) {
+                *score = apart.min(n - apart) as f32;
+            }
         }
     } else {
         for (score, &mask) in score.iter_mut().zip(&SECOND) {
@@ -1153,7 +1243,14 @@ pub(crate) fn rank(
             }
         }
     }
-    if three && gate(500.0) {
+    // Partitions into three only where nothing listed yet is predicted
+    // under the setting: they are for the blocks two subsets do not code.
+    let best = if list.count == 0 {
+        f32::INFINITY
+    } else {
+        list.out[0].predicted
+    };
+    if three && gate(500.0) && best >= tuning.settle_three {
         // Every partition, or one a mode by splitting twice: mode 0's of
         // the first sixteen and mode 2's of all.
         let (zero, every) = if tuning.split {

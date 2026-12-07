@@ -767,3 +767,52 @@ const SOURCES: [[[[u8; 8]; 4]; 6]; 8] = [
         [[0; 8]; 4],
     ],
 ];
+
+#[test]
+fn the_anchor_mask_is_each_pixel_that_is_its_subsets_anchor() {
+    for mode in Mode::ALL {
+        for partition in 0..mode.partitions() {
+            let block = Block {
+                partition,
+                ..Block::new(mode)
+            };
+            for pixel in 0..16 {
+                assert_eq!(
+                    block.anchor_mask() >> pixel & 1 != 0,
+                    block.is_anchor(pixel),
+                    "{mode:?} {partition} {pixel}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_valid_blocks_bytes_are_its_packing() {
+    // Every field at its least, its greatest and between, in every mode.
+    let mut state = 0x9E37_79B9_7F4A_7C15u64;
+    let mut next = || {
+        state = state
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1);
+        (state >> 33) as u8
+    };
+    for mode in Mode::ALL {
+        for round in 0..400 {
+            let mut bytes = [0u8; 16];
+            for byte in &mut bytes {
+                *byte = next();
+            }
+            // A block parsed from any bytes of the mode is valid; one with
+            // its anchors ordered too.
+            let low = ((2u16 << mode.number()) - 1) as u8;
+            bytes[0] = (bytes[0] & !low) | 1 << mode.number();
+            let Some(mut block) = Block::parse(&bytes) else {
+                continue;
+            };
+            assert_eq!(block.bytes(), bytes, "{mode:?} round {round}");
+            block.order_anchors();
+            assert_eq!(Ok(block.bytes()), block.pack(), "{mode:?} round {round}");
+        }
+    }
+}

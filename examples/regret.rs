@@ -388,6 +388,10 @@ fn args(list: impl Iterator<Item = String>) -> Args {
             "--extremes" => args.tuning.extremes = Extremes::Exact,
             "--ends" => args.tuning.extremes = Extremes::Ends,
             "--free" => args.tuning.extremes = Extremes::Free,
+            "--closed" => args.tuning.closed = true,
+            "--settle-three" => {
+                args.tuning.settle_three = value("an error").parse().expect("an error");
+            }
             "--kinds" => {
                 args.kinds = value("a list of kinds")
                     .split(',')

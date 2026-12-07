@@ -136,6 +136,13 @@ pub struct Tuning {
     pub floor: bool,
     /// What becomes of pixels whose alpha is exactly 0 or 255.
     pub extremes: Extremes,
+    /// Whether the predictor finds the largest eigenvalue of a plane of one
+    /// or two channels in closed form, the root of a square, in place of by
+    /// [`Tuning::model_turns`] multiplications.
+    pub closed: bool,
+    /// The predicted error under which, for the best choice listed before
+    /// them, partitions into three are not scored. 0 scores them always.
+    pub settle_three: f32,
 }
 
 /// What the fit does for pixels whose alpha is exactly 0 or 255, in a
@@ -210,6 +217,8 @@ impl Tuning {
         form: Form::Curves,
         floor: true,
         extremes: Extremes::Ends,
+        closed: false,
+        settle_three: 0.0,
     };
 
     /// What [`Effort::Fast`](super::Effort::Fast) uses: one choice, of

@@ -1012,3 +1012,14 @@ fn pinned_ends_are_still_held_to_the_floor() {
         assert!(fitted.error <= floor.error);
     }
 }
+
+#[test]
+fn four_counts_of_bits_at_once_are_four_counts() {
+    let mut random = Random(53);
+    for _ in 0..20_000 {
+        let masks: [u16; 4] = core::array::from_fn(|_| random.next() as u16);
+        assert_eq!(predict::count4(masks), masks.map(u16::count_ones));
+    }
+    assert_eq!(predict::count4([u16::MAX; 4]), [16; 4]);
+    assert_eq!(predict::count4([0; 4]), [0; 4]);
+}
