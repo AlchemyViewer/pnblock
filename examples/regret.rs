@@ -389,6 +389,7 @@ fn args(list: impl Iterator<Item = String>) -> Args {
             "--ends" => args.tuning.extremes = Extremes::Ends,
             "--free" => args.tuning.extremes = Extremes::Free,
             "--closed" => args.tuning.closed = true,
+            "--fast" => args.tuning = Tuning::FAST,
             "--settle-three" => {
                 args.tuning.settle_three = value("an error").parse().expect("an error");
             }

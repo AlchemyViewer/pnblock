@@ -654,33 +654,47 @@ fn extreme(stats: &Stats) -> bool {
 /// the best by its error of the first [`Tuning::checked`] choices the
 /// predictor lists, each fitted by the quick fit, held to the floor where
 /// [`Tuning::floor`] asks.
+#[cfg(test)]
 pub(crate) fn encode(texels: &Texels, weights: &[u32; 4], tuning: &Tuning) -> Fitted {
+    let mut stats = Stats::EMPTY;
+    encode_with(&mut stats, texels, weights, tuning)
+}
+
+/// [`encode`], its block's statistics made in `stats`, a place the caller
+/// keeps from block to block.
+pub(crate) fn encode_with(
+    stats: &mut Stats,
+    texels: &Texels,
+    weights: &[u32; 4],
+    tuning: &Tuning,
+) -> Fitted {
     if let Some(color) = texels.solid() {
         return Fitted {
             block: solid::block(color),
             error: 0,
         };
     }
-    let stats = Stats::of(texels);
-    let floor = floors(texels, &stats, weights, tuning);
+    stats.fill(texels);
+    let stats = &*stats;
+    let floor = floors(texels, stats, weights, tuning);
     if tuning.flat > 0.0
-        && let Some(fitted) = flat(texels, &stats, weights, tuning)
+        && let Some(fitted) = flat(texels, stats, weights, tuning)
     {
         // The floor, where it is asked for and better.
         if !floor {
             return fitted;
         }
-        return plain(texels, &stats, weights, fitted.error).unwrap_or(fitted);
+        return plain(texels, stats, weights, fitted.error).unwrap_or(fitted);
     }
     let mut list = [Candidate::NONE; Tuning::MOST_CHECKED];
     let size = usize::from(tuning.checked).clamp(1, Tuning::MOST_CHECKED);
-    let count = predict::rank(&stats, texels.opaque(), weights, tuning, &mut list[..size]);
+    let count = predict::rank(stats, texels.opaque(), weights, tuning, &mut list[..size]);
     let six = mode_6();
     let mut best: Option<Fitted> = None;
     let mut has_six = false;
     for candidate in &list[..count] {
         has_six |= candidate.choice == six;
-        let fitted = fit(texels, &stats, candidate.choice, weights, tuning);
+        let fitted = fit(texels, stats, candidate.choice, weights, tuning);
         if best.is_none_or(|best| fitted.error < best.error) {
             best = Some(fitted);
         }
@@ -689,14 +703,14 @@ pub(crate) fn encode(texels: &Texels, weights: &[u32; 4], tuning: &Tuning) -> Fi
         return match best {
             Some(best) => best,
             // No choice listed: mode 6 by the quick fit.
-            None => fit(texels, &stats, six, weights, tuning),
+            None => fit(texels, stats, six, weights, tuning),
         };
     }
     // The floor. Mode 6's quick fit starts from the plainest endpoints
     // where every pick is by the error, and so is never worse; unless
     // alpha's ends are pinned, which the plainest endpoints, both P-bits
     // set, may not reach.
-    let pinned = tuning.extremes != Extremes::Free && kept(texels, &stats, weights);
+    let pinned = tuning.extremes != Extremes::Free && kept(texels, stats, weights);
     let sure = has_six && tuning.exact_indices && tuning.check_p && !pinned;
     if let Some(best) = best
         && sure
@@ -707,7 +721,7 @@ pub(crate) fn encode(texels: &Texels, weights: &[u32; 4], tuning: &Tuning) -> Fi
     // list's best: it stops as soon as its error reaches that, and the
     // list's best is kept, as it is where the two are as good.
     let bound = best.map_or(u64::MAX, |best| best.error);
-    let Some(floor) = plain(texels, &stats, weights, bound) else {
+    let Some(floor) = plain(texels, stats, weights, bound) else {
         let Some(best) = best else {
             unreachable!("no error reaches the greatest number");
         };
@@ -716,7 +730,7 @@ pub(crate) fn encode(texels: &Texels, weights: &[u32; 4], tuning: &Tuning) -> Fi
     let fitted = if has_six {
         None
     } else {
-        Some(fit(texels, &stats, six, weights, tuning))
+        Some(fit(texels, stats, six, weights, tuning))
     };
     match fitted {
         Some(fitted) if fitted.error <= floor.error => fitted,

@@ -62,7 +62,7 @@
 //!
 //! [`Tuning::model`]: super::Tuning::model
 
-use super::stats::Moments;
+use super::stats::{Moments, PAIR};
 
 /// A subset's scatter matrix in outline: its trace, its largest
 /// eigenvalue and the axis of that eigenvalue.
@@ -90,13 +90,22 @@ pub(crate) fn principal(
     weight: &[f32; 4],
     turns: u8,
 ) -> Principal {
-    match channels.len() {
+    // As in `principals`, a plane whose weights are all 1 leaves out the
+    // multiplications by them.
+    let unit = channels
+        .iter()
+        .all(|&channel| weight[channel].to_bits() == 1f32.to_bits());
+    match (channels.len(), unit) {
         // No channel: nothing spreads, as a trace of nothing says.
-        0 => Principal::default(),
-        1 => principal_of::<1>(moments, channels, weight, turns),
-        2 => principal_of::<2>(moments, channels, weight, turns),
-        3 => principal_of::<3>(moments, channels, weight, turns),
-        _ => principal_of::<4>(moments, channels, weight, turns),
+        (0, _) => Principal::default(),
+        (1, false) => principal_of::<1, false>(moments, channels, weight, turns),
+        (2, false) => principal_of::<2, false>(moments, channels, weight, turns),
+        (3, false) => principal_of::<3, false>(moments, channels, weight, turns),
+        (_, false) => principal_of::<4, false>(moments, channels, weight, turns),
+        (1, true) => principal_of::<1, true>(moments, channels, weight, turns),
+        (2, true) => principal_of::<2, true>(moments, channels, weight, turns),
+        (3, true) => principal_of::<3, true>(moments, channels, weight, turns),
+        (_, true) => principal_of::<4, true>(moments, channels, weight, turns),
     }
 }
 
@@ -109,13 +118,14 @@ fn sum<const N: usize>(term: impl Fn(usize) -> f32) -> f32 {
     total
 }
 
-/// [`principal`] for `N` channels, the first `N` of `channels`.
+/// [`principal`] for `N` channels, the first `N` of `channels`. `UNIT` says
+/// every weight of the channels is 1.
 ///
 /// Every sum is over the `N` channels in their order, added from the
 /// first: what a sum over four with the channels past `N` at nothing gives,
 /// short of the sign of a zero, which nothing that reads an outline tells
 /// apart.
-fn principal_of<const N: usize>(
+fn principal_of<const N: usize, const UNIT: bool>(
     moments: &Moments,
     channels: &[usize],
     weight: &[f32; 4],
@@ -140,11 +150,11 @@ fn principal_of<const N: usize>(
     let mut first = 0;
     let mut most = 0.0;
     for i in 0..N {
-        trace += w[i] * scatter[i][i];
+        trace += by::<UNIT>(w[i], scatter[i][i]);
         let row = &scatter[i];
-        let total = sum::<N>(|k| w[k] * row[k].abs());
-        if w[i] * total > most {
-            most = w[i] * total;
+        let total = sum::<N>(|k| by::<UNIT>(w[k], row[k].abs()));
+        if by::<UNIT>(w[i], total) > most {
+            most = by::<UNIT>(w[i], total);
             first = i;
         }
     }
@@ -160,7 +170,7 @@ fn principal_of<const N: usize>(
     // The vector lives in the channels' own units, where the matrix to
     // multiply by is the scatter times the weights.
     let times = |v: &[f32; N]| -> [f32; N] {
-        let scaled: [f32; N] = core::array::from_fn(|j| w[j] * v[j]);
+        let scaled: [f32; N] = core::array::from_fn(|j| by::<UNIT>(w[j], v[j]));
         core::array::from_fn(|i| {
             let row = &scatter[i];
             sum::<N>(|k| row[k] * scaled[k])
@@ -171,7 +181,7 @@ fn principal_of<const N: usize>(
         axis = times(&axis);
     }
     let next = times(&axis);
-    let dot = |a: &[f32; N], b: &[f32; N]| -> f32 { sum::<N>(|k| w[k] * a[k] * b[k]) };
+    let dot = |a: &[f32; N], b: &[f32; N]| -> f32 { sum::<N>(|k| by::<UNIT>(w[k], a[k]) * b[k]) };
     let (over, under) = (dot(&axis, &next), dot(&axis, &axis));
     // The column the vector began as has a part in the channel it is the
     // column of, so it is never nothing; a quotient of the smallest floats
@@ -188,6 +198,136 @@ fn principal_of<const N: usize>(
         l1,
         axis: wide,
     }
+}
+
+/// How many subsets [`principals`] outlines at once.
+pub(crate) const LANES: usize = 8;
+
+/// [`principal`] of each of `moments`, a lane each: the same operations
+/// on each lane's numbers, so the same outlines, with the lanes' long
+/// chains of products side by side rather than one after another.
+pub(crate) fn principals(
+    moments: &[Moments; LANES],
+    channels: &[usize],
+    weight: &[f32; 4],
+    turns: u8,
+) -> [Principal; LANES] {
+    // A weight of 1 multiplies nothing: a product by it is its other
+    // factor, to the bit, so a plane of such weights is outlined with
+    // those multiplications left out.
+    let unit = channels
+        .iter()
+        .all(|&channel| weight[channel].to_bits() == 1f32.to_bits());
+    match (channels.len(), unit) {
+        (0, _) => [Principal::default(); LANES],
+        (1, false) => lanes_of::<1, false>(moments, channels, weight, turns),
+        (2, false) => lanes_of::<2, false>(moments, channels, weight, turns),
+        (3, false) => lanes_of::<3, false>(moments, channels, weight, turns),
+        (_, false) => lanes_of::<4, false>(moments, channels, weight, turns),
+        (1, true) => lanes_of::<1, true>(moments, channels, weight, turns),
+        (2, true) => lanes_of::<2, true>(moments, channels, weight, turns),
+        (3, true) => lanes_of::<3, true>(moments, channels, weight, turns),
+        (_, true) => lanes_of::<4, true>(moments, channels, weight, turns),
+    }
+}
+
+/// `w` times `x`, or `x` where every weight is 1 (`UNIT`): the same number.
+#[inline(always)]
+fn by<const UNIT: bool>(w: f32, x: f32) -> f32 {
+    if UNIT { x } else { w * x }
+}
+
+/// [`principals`] for `N` channels, the first `N` of `channels`: each
+/// step of [`principal_of`] taken for every lane before the next. `UNIT`
+/// says every weight of the channels is 1.
+///
+/// The matrix is held as its upper triangle, each entry at its place in
+/// [`PAIR`]: it is symmetric, and its two halves are the same numbers
+/// before and after they are scaled.
+fn lanes_of<const N: usize, const UNIT: bool>(
+    moments: &[Moments; LANES],
+    channels: &[usize],
+    weight: &[f32; 4],
+    turns: u8,
+) -> [Principal; LANES] {
+    let w: [f32; N] = core::array::from_fn(|i| weight[channels[i]]);
+    let mut s = [[0f32; LANES]; 10];
+    for i in 0..N {
+        for j in i..N {
+            let (c, d) = (channels[i], channels[j]);
+            for (entry, moments) in s[PAIR[i][j]].iter_mut().zip(moments) {
+                *entry = moments.scatter(c, d) as f32;
+            }
+        }
+    }
+    // The trace, and the channel to begin from: see `principal_of`.
+    let mut trace = [0f32; LANES];
+    let mut first = [0usize; LANES];
+    let mut most = [0f32; LANES];
+    for i in 0..N {
+        for lane in 0..LANES {
+            trace[lane] += by::<UNIT>(w[i], s[PAIR[i][i]][lane]);
+            let total = sum::<N>(|k| by::<UNIT>(w[k], s[PAIR[i][k]][lane].abs()));
+            if by::<UNIT>(w[i], total) > most[lane] {
+                most[lane] = by::<UNIT>(w[i], total);
+                first[lane] = i;
+            }
+        }
+    }
+    let scale: [f32; LANES] = core::array::from_fn(|lane| 1.0 / trace[lane]);
+    for i in 0..N {
+        for j in i..N {
+            for (entry, &scale) in s[PAIR[i][j]].iter_mut().zip(&scale) {
+                *entry *= scale;
+            }
+        }
+    }
+    let times = |v: &[[f32; LANES]; N]| -> [[f32; LANES]; N] {
+        let scaled: [[f32; LANES]; N] =
+            core::array::from_fn(|j| core::array::from_fn(|lane| by::<UNIT>(w[j], v[j][lane])));
+        core::array::from_fn(|i| {
+            core::array::from_fn(|lane| sum::<N>(|k| s[PAIR[i][k]][lane] * scaled[k][lane]))
+        })
+    };
+    let mut axis: [[f32; LANES]; N] = core::array::from_fn(|i| {
+        core::array::from_fn(|lane| {
+            let mut entry = s[PAIR[i][0]][lane];
+            for k in 1..N {
+                if first[lane] == k {
+                    entry = s[PAIR[i][k]][lane];
+                }
+            }
+            entry
+        })
+    });
+    for _ in 0..turns {
+        axis = times(&axis);
+    }
+    let next = times(&axis);
+    let dot = |a: &[[f32; LANES]; N], b: &[[f32; LANES]; N], lane: usize| -> f32 {
+        sum::<N>(|k| by::<UNIT>(w[k], a[k][lane]) * b[k][lane])
+    };
+    core::array::from_fn(|lane| {
+        let trace = trace[lane];
+        if trace <= 0.0 {
+            return Principal::default();
+        }
+        let (over, under) = (dot(&axis, &next, lane), dot(&axis, &axis, lane));
+        let l1 = if under > 0.0 {
+            (trace * (over / under)).min(trace)
+        } else {
+            0.0
+        };
+        let mut wide = [0f32; 4];
+        for (wide, axis) in wide.iter_mut().zip(&axis) {
+            *wide = axis[lane];
+        }
+        Principal {
+            trace,
+            l1,
+            axis: wide,
+        }
+    })
 }
 
 /// How many entries a [`Curve`] has: the cost at a spread of nothing, and
@@ -255,19 +395,64 @@ impl Curve {
     /// entries either side of it, in proportion, and the last entry past
     /// the last.
     #[must_use]
+    #[cfg_attr(
+        not(any(feature = "unstable-measure", test)),
+        expect(
+            dead_code,
+            reason = "for the repository's tools and tests: the predictor reads a curve by `read`"
+        )
+    )]
     pub fn at(&self, spread: f32) -> f32 {
+        self.read(Place::of(spread))
+    }
+
+    /// The cost a pixel at the spread `place` was found for: what
+    /// [`Curve::at`] gives for it.
+    pub(crate) fn read(&self, place: Place) -> f32 {
+        let (low, high) = (self.cost[place.knot], self.cost[place.knot + 1]);
+        let between = low + place.along * (high - low);
+        if place.past {
+            self.cost[KNOTS - 1]
+        } else {
+            between
+        }
+    }
+}
+
+/// Where a curve is read at one spread, which is where every curve is
+/// read at it: found once for a plane, and read in each kind of plane it
+/// is costed as.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Place {
+    /// The entry at or below the spread; never the last.
+    knot: usize,
+    /// How far the spread is from that entry toward the next, as a part
+    /// of the way.
+    along: f32,
+    /// Whether the spread is at or past the last entry's, where the last
+    /// entry is read.
+    past: bool,
+}
+
+impl Place {
+    /// Where `spread`, which is not negative, is read.
+    pub(crate) fn of(spread: f32) -> Self {
         if spread < 0.125 {
-            return self.cost[0] + (spread * 8.0) * (self.cost[1] - self.cost[0]);
+            return Self {
+                knot: 0,
+                along: spread * 8.0,
+                past: false,
+            };
         }
         // The exponent is which power of two the spread is at or over,
         // and the fraction how far it is toward the next.
         let bits = spread.to_bits();
         let knot = (bits >> 23) as usize - (127 - 3) + 1;
-        if knot >= KNOTS - 1 {
-            return self.cost[KNOTS - 1];
+        Self {
+            knot: knot.min(KNOTS - 2),
+            along: f32::from_bits(bits & 0x007F_FFFF | 0x3F80_0000) - 1.0,
+            past: knot >= KNOTS - 1,
         }
-        let part = f32::from_bits(bits & 0x007F_FFFF | 0x3F80_0000) - 1.0;
-        self.cost[knot] + part * (self.cost[knot + 1] - self.cost[knot])
     }
 }
 

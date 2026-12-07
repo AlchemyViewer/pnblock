@@ -67,7 +67,7 @@ use crate::choice::Choice;
 use crate::tables::PARTITIONS3;
 
 use super::Tuning;
-use super::model::{Curve, Principal, principal, step};
+use super::model::{Curve, LANES, Place, Principal, principal, principals, step};
 use super::stats::{Moments, SECOND, Stats};
 use crate::block::Mode;
 
@@ -489,10 +489,34 @@ const fn choice(mode: u8, partition: u8, rotation: u8, selector: bool) -> Choice
     }
 }
 
+/// What the model reads of a plane before it knows the plane's kind, made
+/// once for a plane that several kinds cost: modes 1 and 3 read a subset
+/// alike, and modes 5 and 4 a rotation's planes.
+#[derive(Clone, Copy, Debug, Default)]
+struct Reading {
+    /// The part, its kind still to be set.
+    part: Part,
+    /// Whether the plane has no pixel or no channel, and costs nothing.
+    empty: bool,
+    /// The mean weight of the plane's channels.
+    mean: f32,
+    /// The pixels.
+    n: f32,
+    /// What no line reaches of the plane: its outline's trace less its
+    /// largest eigenvalue, over the pixels' count.
+    line: f32,
+    /// Where the curves are read: at the spread over the mean weight.
+    place: Place,
+}
+
 /// What reads the model's curves for the planes of a block.
 struct Model<'a> {
     tuning: &'a Tuning,
     weight: [f32; 4],
+    /// Whether every weight is 1, as under the uniform metric: then every
+    /// plane's mean weight is 1, and dividing or multiplying by it gives
+    /// the other number to the bit, so it is left out.
+    unit: bool,
 }
 
 impl Model<'_> {
@@ -502,6 +526,16 @@ impl Model<'_> {
             return closed(moments, channels, &self.weight);
         }
         principal(moments, channels, &self.weight, self.tuning.model_turns)
+    }
+
+    /// [`Model::outline`] of each of `moments`.
+    fn outlines(&self, moments: &[Moments; LANES], channels: &[usize]) -> [Principal; LANES] {
+        if self.tuning.closed && channels.len() <= 2 {
+            return moments
+                .each_ref()
+                .map(|moments| closed(moments, channels, &self.weight));
+        }
+        principals(moments, channels, &self.weight, self.tuning.model_turns)
     }
 
     /// Whether the spans form is read, and so the spans wanted.
@@ -521,31 +555,68 @@ impl Model<'_> {
         outline: &Principal,
         span: f32,
     ) -> (f32, Part) {
+        self.cost_of(kind, &self.read(n, channels, outline, span))
+    }
+
+    /// What [`Model::cost`] reads of a plane whatever its kind, for a
+    /// plane costed as several kinds.
+    fn read(&self, n: u32, channels: &[usize], outline: &Principal, span: f32) -> Reading {
         let mut sum = 0.0;
         for &channel in channels {
             sum += self.weight[channel];
         }
         let part = Part {
-            kind: kind as u8,
+            kind: 0,
             n: n as u8,
             trace: outline.trace,
             l1: outline.l1,
             span,
             weight: sum,
         };
-        if n == 0 || channels.is_empty() {
+        let empty = n == 0 || channels.is_empty();
+        if empty || self.spans() {
+            return Reading {
+                part,
+                empty,
+                ..Reading::default()
+            };
+        }
+        let n = n as f32;
+        let line = (outline.trace - outline.l1) / n;
+        let spread = outline.l1 / (n * n);
+        let (mean, at) = if self.unit {
+            (1.0, spread)
+        } else {
+            let mean = sum / channels.len() as f32;
+            (mean, spread / mean)
+        };
+        Reading {
+            part,
+            empty,
+            mean,
+            n,
+            line,
+            place: Place::of(at),
+        }
+    }
+
+    /// [`Model::cost`] of the plane `reading` was read of, as the kind
+    /// `kind`.
+    fn cost_of(&self, kind: usize, reading: &Reading) -> (f32, Part) {
+        let part = Part {
+            kind: kind as u8,
+            ..reading.part
+        };
+        if reading.empty {
             return (0.0, part);
         }
         if self.spans() {
             return (part.by_spans(), part);
         }
-        let mean = sum / channels.len() as f32;
         let curve = &self.tuning.model[kind];
-        let n = n as f32;
-        let line = (outline.trace - outline.l1) / n;
-        let spread = outline.l1 / (n * n);
-        let cost = mean * curve.at(spread / mean);
-        (curve.line * line + n * cost, part)
+        let read = curve.read(reading.place);
+        let cost = if self.unit { read } else { reading.mean * read };
+        (curve.line * reading.line + reading.n * cost, part)
     }
 
     /// The squared distance, each channel's by its weight, between the
@@ -1083,6 +1154,7 @@ pub(crate) fn rank(
     let model = Model {
         tuning,
         weight: weights.map(|weight| weight as f32),
+        unit: *weights == [1; 4],
     };
     let mut list = List { out, count: 0 };
     let has = |mode: u8| tuning.modes >> mode & 1 != 0;
@@ -1116,10 +1188,12 @@ pub(crate) fn rank(
     }
 
     if (has(5) || has(4)) && (!tuning.correlation || moves_apart(whole, opaque)) {
-        // For each rotation, the channels the colour plane fits and the
-        // one the lone plane does, if it fits one.
-        let mut colours = [([0usize; 3], 0usize, Principal::default(), 0f32); 4];
-        let mut lone = [(0usize, false, Principal::default(), 0f32); 4];
+        // For each rotation, how many channels the colour plane fits and
+        // what the model reads of it, and whether the lone plane fits one
+        // and what is read of that: each read once for the kinds of both
+        // modes.
+        let mut colours = [(0usize, Reading::default()); 4];
+        let mut lone = [(false, Reading::default()); 4];
         for rotation in 0..4 {
             let mut source = [0usize, 1, 2, 3];
             if rotation != 0 {
@@ -1140,26 +1214,24 @@ pub(crate) fn rank(
                 model.outline(whole, &channels[..count])
             };
             let span = model.apart(stats, u16::MAX, &channels[..count], &outline);
-            colours[rotation] = (channels, count, outline, span);
+            colours[rotation] = (count, model.read(n, &channels[..count], &outline, span));
             let alone = source[3];
             let fitted = !(held && alone == 3) && weights[alone] != 0;
-            let outline = if fitted {
-                model.outline(whole, &[alone])
-            } else {
-                Principal::default()
-            };
-            let span = model.ranges(stats, u16::MAX, &[alone]);
-            lone[rotation] = (alone, fitted, outline, span);
+            if fitted {
+                let outline = model.outline(whole, &[alone]);
+                let span = model.ranges(stats, u16::MAX, &[alone]);
+                lone[rotation] = (true, model.read(n, &[alone], &outline, span));
+            }
         }
         let plane = |colour: usize, alone: usize, rotation: usize| -> (f32, [Part; 3]) {
-            let (channels, count, outline, span) = &colours[rotation];
+            let (count, reading) = &colours[rotation];
             let colour = if *count == 3 { colour } else { pair_of(colour) };
-            let (a, first) = model.cost(colour, n, &channels[..*count], outline, *span);
-            let (channel, fitted, outline, span) = &lone[rotation];
+            let (a, first) = model.cost_of(colour, reading);
+            let (fitted, reading) = &lone[rotation];
             if !fitted {
                 return (a, [first, none, none]);
             }
-            let (b, second) = model.cost(alone, n, &[*channel], outline, *span);
+            let (b, second) = model.cost_of(alone, reading);
             (a + b, [first, second, none])
         };
         if has(5) {
@@ -1215,31 +1287,47 @@ pub(crate) fn rank(
         |variance: f32| !tuning.gates || gated(whole, channels, &model.weight, &outline, variance);
     if two && gate(100.0) {
         let chosen = shortlist(stats, channels, &model, &outline);
-        for (partition, &mask) in SECOND.iter().enumerate() {
-            if chosen >> partition & 1 == 0 {
-                continue;
+        // The partitions chosen in order, a lane for each subset: the
+        // outlines of as many as the lanes hold found together.
+        let mut rest = chosen;
+        while rest != 0 {
+            let mut batch = [0usize; LANES / 2];
+            let mut moments = [Moments::default(); LANES];
+            let mut count = 0;
+            while rest != 0 && count < LANES / 2 {
+                let partition = rest.trailing_zeros() as usize;
+                rest &= rest - 1;
+                let second = stats.subset(SECOND[partition]);
+                moments[2 * count] = whole.less(&second);
+                moments[2 * count + 1] = second;
+                batch[count] = partition;
+                count += 1;
             }
-            let second = stats.subset(mask);
-            let first = whole.less(&second);
-            let outlines = [
-                model.outline(&first, channels),
-                model.outline(&second, channels),
-            ];
-            let spans = [
-                model.apart(stats, !mask, channels, &outlines[0]),
-                model.apart(stats, mask, channels, &outlines[1]),
-            ];
-            for &(mode, kind) in modes {
-                if !has(mode) {
-                    continue;
+            let outlines = model.outlines(&moments, channels);
+            for (at, &partition) in batch[..count].iter().enumerate() {
+                let mask = SECOND[partition];
+                let (first, second) = (&moments[2 * at], &moments[2 * at + 1]);
+                let outlines = [outlines[2 * at], outlines[2 * at + 1]];
+                let spans = [
+                    model.apart(stats, !mask, channels, &outlines[0]),
+                    model.apart(stats, mask, channels, &outlines[1]),
+                ];
+                let readings = [
+                    model.read(first.n, channels, &outlines[0], spans[0]),
+                    model.read(second.n, channels, &outlines[1], spans[1]),
+                ];
+                for &(mode, kind) in modes {
+                    if !has(mode) {
+                        continue;
+                    }
+                    let (a, one) = model.cost_of(kind, &readings[0]);
+                    let (b, two) = model.cost_of(kind, &readings[1]);
+                    list.offer(Candidate {
+                        choice: choice(mode, partition as u8, 0, false),
+                        predicted: a + b,
+                        parts: [one, two, none],
+                    });
                 }
-                let (a, one) = model.cost(kind, first.n, channels, &outlines[0], spans[0]);
-                let (b, two) = model.cost(kind, second.n, channels, &outlines[1], spans[1]);
-                list.offer(Candidate {
-                    choice: choice(mode, partition as u8, 0, false),
-                    predicted: a + b,
-                    parts: [one, two, none],
-                });
             }
         }
     }
@@ -1274,17 +1362,18 @@ pub(crate) fn rank(
             let subsets = [first, second, third];
             let masks = [!(masks[0] | masks[1]), masks[0], masks[1]];
             let outlines = subsets.map(|moments| model.outline(&moments, channels));
-            let spans: [f32; 3] =
-                core::array::from_fn(|at| model.apart(stats, masks[at], channels, &outlines[at]));
+            let readings: [Reading; 3] = core::array::from_fn(|at| {
+                let span = model.apart(stats, masks[at], channels, &outlines[at]);
+                model.read(subsets[at].n, channels, &outlines[at], span)
+            });
             for ((mode, kind), wanted) in [(0, M0), (2, M2)].into_iter().zip(wanted) {
                 if !wanted {
                     continue;
                 }
                 let mut predicted = 0.0;
                 let mut parts = [none; 3];
-                for at in 0..3 {
-                    let (cost, part) =
-                        model.cost(kind, subsets[at].n, channels, &outlines[at], spans[at]);
+                for (at, reading) in readings.iter().enumerate() {
+                    let (cost, part) = model.cost_of(kind, reading);
                     predicted += cost;
                     parts[at] = part;
                 }

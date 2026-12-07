@@ -1054,3 +1054,47 @@ fn four_counts_of_bits_at_once_are_four_counts() {
     assert_eq!(predict::count4([u16::MAX; 4]), [16; 4]);
     assert_eq!(predict::count4([0; 4]), [0; 4]);
 }
+
+/// The outlines found a lane each are those found one at a time, to the
+/// bit: every lane's numbers come of the same operations in one order.
+#[test]
+fn outlines_in_lanes_are_outlines_one_at_a_time() {
+    use super::model::{LANES, Principal, principals};
+    let bits = |outline: &Principal| {
+        (
+            outline.trace.to_bits(),
+            outline.l1.to_bits(),
+            outline.axis.map(f32::to_bits),
+        )
+    };
+    let mut random = Random(61);
+    let sets: [&[usize]; 7] = [
+        &[],
+        &[3],
+        &[0, 2],
+        &[0, 1, 2],
+        &[1, 2, 3],
+        &[0, 1, 2, 3],
+        &[2],
+    ];
+    for kind in 0..200 {
+        let texels = made(kind, &mut random);
+        let stats = Stats::of(&texels);
+        // A lane of nothing, a lane of one pixel, the rest any subset.
+        let moments: [Moments; LANES] = core::array::from_fn(|lane| match lane {
+            0 if kind % 3 == 0 => Moments::default(),
+            1 => stats.subset(1 << (random.next() % 16)),
+            _ => stats.subset(random.next() as u16),
+        });
+        let weight = [1.0, 2.0, 1.0, (kind % 3) as f32];
+        for channels in sets {
+            for turns in 0..5 {
+                let lanes = principals(&moments, channels, &weight, turns);
+                for (lane, moments) in lanes.iter().zip(&moments) {
+                    let alone = principal(moments, channels, &weight, turns);
+                    assert_eq!(bits(lane), bits(&alone), "{channels:?} {turns} {moments:?}");
+                }
+            }
+        }
+    }
+}

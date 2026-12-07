@@ -328,13 +328,15 @@ impl Encoder {
 
         let mut report = Report::default();
         let (blocks, _) = blocks.as_chunks_mut::<16>();
+        // Each block's statistics are made in the one place.
+        let mut stats = analytic::stats::Stats::EMPTY;
         for (n, bytes) in blocks.iter_mut().enumerate() {
             let texels = Texels::cut(pixels, 4 * (n % across), 4 * (n / across));
             let fitted = match choices {
                 None => match self.settings.effort {
                     Effort::Reference => exhaustive::best(&texels, &self.weights),
                     Effort::Fast | Effort::Default => {
-                        analytic::encode(&texels, &self.weights, tuning)
+                        analytic::encode_with(&mut stats, &texels, &self.weights, tuning)
                     }
                 },
                 Some(choices) => self.fit_as(&texels, choices[n], tuning),

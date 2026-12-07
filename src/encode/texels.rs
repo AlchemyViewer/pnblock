@@ -29,6 +29,17 @@ impl Texels {
             rgba: [[0; 4]; 16],
             mask: 0,
         };
+        // A whole block of RGBA, as most are: four rows of sixteen bytes.
+        if pixels.order == Order::Rgba && left + 4 <= width && top + 4 <= height {
+            for (y, row) in texels.rgba.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+                let from = &pixels.data[(top + y) * pixels.stride + 4 * left..][..16];
+                for (texel, from) in row.iter_mut().zip(from.as_chunks::<4>().0) {
+                    *texel = *from;
+                }
+            }
+            texels.mask = u16::MAX;
+            return texels;
+        }
         for y in top..height.min(top + 4) {
             let row = &pixels.data[y * pixels.stride..];
             for x in left..width.min(left + 4) {
