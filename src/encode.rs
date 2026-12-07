@@ -13,8 +13,15 @@
 //! oracle the faster efforts will be held to, and many thousands of times
 //! too slow for anything else.
 
+// Until an effort is built on it, the analytical encoder is reached only
+// through the measuring hooks.
+#[cfg(any(feature = "unstable-measure", test))]
+mod analytic;
 mod exhaustive;
 mod fit;
+#[cfg(feature = "unstable-measure")]
+#[cfg_attr(docsrs, doc(cfg(feature = "unstable-measure")))]
+pub mod measure;
 mod plane;
 mod solid;
 #[cfg(test)]

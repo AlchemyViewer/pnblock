@@ -22,6 +22,9 @@ default = ["std"]
 # Finds the instruction sets of the machine it runs on. Without it the
 # crate is `no_std` and decodes with what the build's target has.
 std = ["fearless_simd/std"]
+# Hooks into the analytical encoder (its predictions, its quick fit, its
+# constants) for the repository's own tools, outside semantic versioning.
+unstable-measure = []
 
 [dependencies]
 # fearless_simd builds with `std` or with `libm`, and `std` takes the place
@@ -38,6 +41,10 @@ fearless_simd = { workspace = true, features = ["force_support_fallback"] }
 # The example that scores encodes reads its images from PNG files.
 png.workspace = true
 proptest.workspace = true
+
+[[example]]
+name = "regret"
+required-features = ["unstable-measure"]
 
 [lints]
 workspace = true

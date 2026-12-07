@@ -73,6 +73,10 @@
 //! the instruction set that is wanted. The encoder is the same with it
 //! and without.
 //!
+//! `unstable-measure` exposes hooks into the analytical encoder that is
+//! being built (its predictions, its quick fit and its constants) for this
+//! repository's own tools, outside semantic versioning.
+//!
 //! The crate has no `unsafe` code, starts no threads and allocates nothing.
 #![no_std]
 #![forbid(unsafe_code)]
@@ -102,6 +106,9 @@ mod tables;
 pub use choice::Choice;
 #[doc(inline)]
 pub use decode::{Decoder, Level, decode};
+#[cfg(feature = "unstable-measure")]
+#[cfg_attr(docsrs, doc(cfg(feature = "unstable-measure")))]
+pub use encode::measure;
 #[doc(inline)]
 pub use encode::{Effort, Encoder, Metric, Report, Settings};
 #[doc(inline)]

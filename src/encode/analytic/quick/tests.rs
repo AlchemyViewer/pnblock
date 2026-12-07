@@ -1,0 +1,291 @@
+//! The quick fit's parts, each held to what its derivation says of it.
+
+use super::*;
+use crate::block::{Block, Mode};
+use crate::encode::texels::Texels;
+
+/// Numbers that look random, the same on every run.
+struct Random(u64);
+
+impl Random {
+    fn next(&mut self) -> u32 {
+        self.0 = self
+            .0
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        (self.0 >> 33) as u32
+    }
+}
+
+fn noise(random: &mut Random) -> Texels {
+    let mut rgba = [[0; 4]; 16];
+    for texel in &mut rgba {
+        *texel = core::array::from_fn(|_| random.next() as u8);
+    }
+    Texels {
+        rgba,
+        mask: u16::MAX,
+    }
+}
+
+/// A plane of `stats` in `mode`'s colours, or its colours and alpha.
+fn plane(stats: &Stats, mode: u8, count: usize, mask: u16) -> Plane<'_> {
+    let mode = Mode::new(mode).expect("a mode");
+    Plane {
+        stats,
+        mask,
+        channels: [0, 1, 2, 3],
+        count,
+        weight: [1; 4],
+        bits: mode.color_bits(),
+        p: mode.p_bits(),
+        p_one: false,
+        index_bits: mode.index_bits(),
+    }
+}
+
+#[test]
+fn the_values_beside_a_value_are_the_decoders_and_enclose_it() {
+    // Every mode's colours: with a P-bit an endpoint, with one a subset,
+    // and with none.
+    for number in 0..8 {
+        let mode = Mode::new(number).expect("a mode");
+        let stats = Stats::of(&Texels {
+            rgba: [[0; 4]; 16],
+            mask: u16::MAX,
+        });
+        let plane = plane(&stats, number, 3, u16::MAX);
+        for &p in plane.settings() {
+            for value in 0..=255u8 {
+                let [under, over] = plane.beside(value, p[0]);
+                // As the decoder widens what is stored.
+                let mut block = Block::new(mode);
+                for (stored, wide) in [under, over] {
+                    block.endpoints[0][0][0] = stored;
+                    block.p_bits[0] = if mode.p_bits() == PBits::None {
+                        [0, 0]
+                    } else {
+                        [p[0]; 2]
+                    };
+                    assert_eq!(block.endpoint(0, 0)[0], wide, "mode {number}, {value}");
+                    assert!(u16::from(stored) < 1 << mode.color_bits());
+                }
+                assert!(under.1 <= over.1);
+                // The value lies between the two; where nothing is at it
+                // or under it, both are the least there is, and where
+                // nothing is over it, both the greatest.
+                if under.1 > value {
+                    assert_eq!(under, over, "nothing under {value} in mode {number}");
+                    assert_eq!(under.0, 0);
+                } else if under == over {
+                    assert_eq!(u16::from(over.0), (1 << mode.color_bits()) - 1);
+                } else {
+                    assert!(
+                        over.1 > value,
+                        "{value} is past both {under:?} and {over:?}"
+                    );
+                }
+                // No stored value lies strictly between the two.
+                for stored in 0..1u16 << mode.color_bits() {
+                    block.endpoints[0][0][0] = stored as u8;
+                    let wide = block.endpoint(0, 0)[0];
+                    assert!(
+                        wide <= under.1 || wide >= over.1,
+                        "mode {number}: {wide} lies between {under:?} and {over:?}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn the_form_is_the_squared_error_short_of_the_last_rounding() {
+    let mut random = Random(3);
+    for round in 0..200 {
+        let texels = noise(&mut random);
+        let stats = Stats::of(&texels);
+        let mask = if round % 2 == 0 {
+            u16::MAX
+        } else {
+            random.next() as u16 | 1
+        };
+        let plane = plane(&stats, if round % 3 == 0 { 6 } else { 1 }, 3, mask);
+        let indices: [u8; 16] =
+            core::array::from_fn(|_| (random.next() % plane.levels() as u32) as u8);
+        let moments = stats.subset(mask);
+        let sum: [i64; 4] = core::array::from_fn(|c| i64::from(moments.sum[c]));
+        let sums = plane.sums(&indices, mask, &sum);
+        let n = i64::from(moments.n);
+        let weights = tables::weights(plane.index_bits);
+        for channel in 0..3 {
+            let (low, high) = (
+                i64::from(random.next() % 256),
+                i64::from(random.next() % 256),
+            );
+            // 4096 * n^2 times the error, each pixel's value and its
+            // decoded one both times 64 * n.
+            let mut exact = 0;
+            let mut squares = 0;
+            for pixel in 0..16 {
+                if mask >> pixel & 1 == 0 {
+                    continue;
+                }
+                let w = i64::from(weights[usize::from(indices[pixel])]);
+                let x = i64::from(stats.x[channel][pixel]);
+                let difference = n * ((64 - w) * low + w * high) - 64 * n * x;
+                exact += difference * difference;
+                let about = n * x - sum[channel];
+                squares += about * about;
+            }
+            let form = sums.form(channel, n * low - sum[channel], n * high - sum[channel]);
+            assert_eq!(form + 4096 * squares, exact);
+        }
+    }
+}
+
+#[test]
+fn the_real_endpoints_are_where_the_form_is_least() {
+    let mut random = Random(5);
+    let mut inside = 0;
+    for _ in 0..200 {
+        let texels = noise(&mut random);
+        let stats = Stats::of(&texels);
+        let plane = plane(&stats, 6, 4, u16::MAX);
+        let indices: [u8; 16] = core::array::from_fn(|_| (random.next() % 16) as u8);
+        let sum: [i64; 4] = core::array::from_fn(|c| i64::from(stats.whole.sum[c]));
+        let sums = plane.sums(&indices, u16::MAX, &sum);
+        let targets = sums.targets(&sum, 4);
+        for channel in 0..4 {
+            let at = |low: f64, high: f64| -> f64 {
+                let (e0, e1) = (
+                    16.0 * low - sum[channel] as f64,
+                    16.0 * high - sum[channel] as f64,
+                );
+                let (a, w1) = (sums.w2 as f64, sums.w1 as f64);
+                let (b, g) = (64.0 * w1 - a, 4096.0 * 16.0 - 128.0 * w1 + a);
+                g * e0 * e0 + 2.0 * b * e0 * e1 + a * e1 * e1
+                    - 128.0 * sums.q[channel] as f64 * (e1 - e0)
+            };
+            let (low, high) = (
+                f64::from(targets[0][channel]),
+                f64::from(targets[1][channel]),
+            );
+            // An end held at the range's edge is not where the form is
+            // least; one inside it is, and no step from there lowers it.
+            if [low, high].iter().any(|end| *end <= 0.0 || *end >= 255.0) {
+                continue;
+            }
+            inside += 1;
+            let least = at(low, high);
+            for (down, up) in [(0.5, 0.0), (-0.5, 0.0), (0.0, 0.5), (0.0, -0.5)] {
+                assert!(at(low + down, high + up) >= least - least.abs() * 1e-4 - 1.0);
+            }
+        }
+    }
+    assert!(inside > 100, "{inside} pairs of endpoints inside the range");
+}
+
+#[test]
+fn the_index_along_the_line_is_the_nearest_point_on_it() {
+    let mut random = Random(7);
+    for round in 0..300 {
+        let texels = noise(&mut random);
+        let stats = Stats::of(&texels);
+        let plane = plane(&stats, if round % 2 == 0 { 6 } else { 1 }, 3, u16::MAX);
+        let mut ends = Ends::default();
+        for end in &mut ends.wide {
+            for value in &mut end[..3] {
+                *value = random.next() as u8;
+            }
+        }
+        let indices = plane.along(&ends, &stats.x);
+        let weights = tables::weights(plane.index_bits);
+        let (low, high) = (ends.wide[0], ends.wide[1]);
+        for pixel in 0..16 {
+            // The distance to each level's point on the line, times 64,
+            // squared: the index found has the least, and no lower index
+            // has as little.
+            let distance = |level: usize| -> i64 {
+                let w = i64::from(weights[level]);
+                (0..3)
+                    .map(|c| {
+                        let point = (64 - w) * i64::from(low[c]) + w * i64::from(high[c]);
+                        (point - 64 * i64::from(stats.x[c][pixel])).pow(2)
+                    })
+                    .sum()
+            };
+            let found = usize::from(indices[pixel]);
+            if low[..3] == high[..3] {
+                assert_eq!(found, 0);
+                continue;
+            }
+            for level in 0..plane.levels() {
+                assert!(distance(found) <= distance(level), "pixel {pixel}");
+                if level < found {
+                    assert!(distance(found) < distance(level), "pixel {pixel}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_subset_of_one_value_is_fitted_within_a_code_value() {
+    // Every value of a channel beside a few of the others, in each mode
+    // the quick fit has and under each way of holding the P-bits.
+    for (mode, count, p_one) in [(6, 4, false), (6, 3, true), (1, 3, false)] {
+        for others in [0u8, 1, 128, 254, 255] {
+            for value in 0..=255u8 {
+                let mut color = [others; 4];
+                color[1] = value;
+                let texels = Texels {
+                    rgba: [color; 16],
+                    mask: u16::MAX,
+                };
+                let stats = Stats::of(&texels);
+                let plane = Plane {
+                    p_one,
+                    ..plane(&stats, mode, count, u16::MAX)
+                };
+                let fitted = plane.fit(&Tuning::DEFAULT, &color);
+                let weights = tables::weights(plane.index_bits);
+                let w = u32::from(weights[usize::from(fitted.indices[0])]);
+                assert!(
+                    fitted
+                        .indices
+                        .iter()
+                        .all(|&index| index == fitted.indices[0])
+                );
+                assert!(usize::from(fitted.indices[0]) < plane.levels() / 2);
+                for channel in 0..count {
+                    // As the decoder widens and interpolates them.
+                    let wide = |end: usize| {
+                        let pair = plane.beside(color[channel], fitted.p[end]);
+                        let found = pair
+                            .iter()
+                            .find(|(stored, _)| *stored == fitted.stored[end][channel]);
+                        u32::from(found.expect("one of the two beside the value").1)
+                    };
+                    let decoded = ((64 - w) * wide(0) + w * wide(1) + 32) >> 6;
+                    let off = decoded.abs_diff(u32::from(color[channel]));
+                    // Eight bits with a P-bit an endpoint reach every
+                    // colour but one that holds both a 0 and a 255, which
+                    // want the two P-bits either way round. Seven bits
+                    // with the P-bit held miss 0 by one. Mode 1's seven
+                    // bits, with one P-bit for the pair, reach within one
+                    // of any value, but for a colour that holds both ends
+                    // of the range, of which one P-bit serves one end.
+                    let low = color.iter().any(|&v| v < 2);
+                    let high = color.iter().any(|&v| v > 253);
+                    let most = match (mode, p_one) {
+                        (6, false) => u32::from(color.contains(&0) && color.contains(&255)),
+                        (6, true) => 1,
+                        _ => 1 + u32::from(low && high),
+                    };
+                    assert!(off <= most, "mode {mode}: {color:?} decodes {off} off");
+                }
+            }
+        }
+    }
+}

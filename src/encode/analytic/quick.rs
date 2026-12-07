@@ -1,0 +1,651 @@
+//! The quick fit of one plane: two endpoints and an index a pixel for a
+//! subset's pixels in the channels one set of indices interpolates, in
+//! closed form.
+//!
+//! Where [the reference fit](crate::encode::plane) searches, this one
+//! solves: an axis, an assignment of indices along it, the least-squares
+//! endpoints of that assignment, their rounding to stored values, and the
+//! indices once more against the endpoints as stored. All of it is the
+//! crate's plan's own derivation from the format's decoder and from least
+//! squares.
+//!
+//! # The pixels about their mean
+//!
+//! A subset has `n` pixels whose values in a channel sum to `s`. The fit
+//! works with `X = n * x - s`, a pixel's value less the mean, times `n` so
+//! that it stays a whole number, and with endpoints in the same measure,
+//! `E = n * e - s`. A pixel at an index of weight `w` (of 64) decodes,
+//! short of the decoder's last rounding, to `((64 - w) * e0 + w * e1) / 64`,
+//! so `4096 * n^2` times a channel's squared error is
+//!
+//! ```text
+//! sum of ((64 - w) * E0 + w * E1 - 64 * X)^2
+//!   = g * E0^2 + 2 * b * E0 * E1 + a * E1^2 - 128 * Q * (E1 - E0) + 4096 * sum of X^2
+//! ```
+//!
+//! with `a` the sum of `w^2`, `b` of `w * (64 - w)`, `g` of `(64 - w)^2`
+//! and `Q` of `w * X`; the sum of `(64 - w) * X` is `-Q`, because the `X`
+//! sum to nothing. With `W1` the sum of `w` and `W2` of `w^2`, `a` is
+//! `W2`, `b` is `64 * W1 - W2` and `g` is `4096 * n - 128 * W1 + W2`. So an
+//! assignment of indices is three kinds of sum, `W1`, `W2` and a `Q` a
+//! channel ([`Sums`]), and [`Sums::form`] is the error of any pair of
+//! endpoints under it, less what does not depend on them, exactly and in
+//! whole numbers.
+//!
+//! # The endpoints of an assignment
+//!
+//! The form is least where `E0 = -Q * W1 / D` and `E1 = Q * (64 * n - W1) /
+//! D`, with `D = n * W2 - W1^2`: the line of least squares through the
+//! pixels' values against their weights. `D` is a whole number of at most
+//! `2^20`, and it is 0 only where every pixel has one index. Nothing in
+//! these two quotients is a difference of large numbers, so 32-bit
+//! floating point finds them to a small part of a code value
+//! ([`Sums::targets`]).
+//!
+//! # Rounding the endpoints
+//!
+//! Endpoints are stored in few bits, and a P-bit is one low bit shared by
+//! every channel of an endpoint, or of a subset's pair. For each setting
+//! of the P-bits, and each channel, each real endpoint has a stored value
+//! under it and one over it. The four pairs are scored by the form, which
+//! keeps the term that couples the two ends, and the least is kept; of two
+//! as good, the pair farther apart, since the indices are chosen again
+//! afterwards and a longer span gives them finer steps. Channels are
+//! independent once the indices and the P-bits are held, so the least a
+//! channel is the least for the setting ([`Plane::quantise`]). No pixel
+//! is touched: the comparison is of whole numbers made from the sums.
+//!
+//! # Which indices
+//!
+//! The first assignment spreads the index levels over the span of the
+//! pixels along the principal axis of their scatter
+//! ([`principal`]), or over that span drawn in or
+//! pushed out at its ends ([`Tuning::insets`]). Each such assignment is
+//! solved and rounded as above under each setting of the P-bits.
+//!
+//! The last assignment is against endpoints as stored, and there are two
+//! ways to make it ([`Tuning::exact_indices`]). By the first, a pixel
+//! takes the index that decodes nearest it, every level tried
+//! ([`Plane::nearest`]): that is the decoder's own arithmetic, and it
+//! gives the error of the fit as a sum on the way. By the second, a pixel
+//! takes the index whose point on the line between the two endpoints is
+//! nearest its own projection on that line, a comparison of whole numbers
+//! against the midpoints of the format's weights ([`Plane::along`]): less
+//! work, blind to the rounding of each decoded value, and without an
+//! error.
+//!
+//! Which of the first assignments and settings is kept is by that error
+//! where it is to hand and asked for ([`Tuning::check_p`]), and by the
+//! form otherwise. The form misjudges most where the pixels' values are
+//! few code values apart: it holds the first assignment's indices, and
+//! there the last assignment moves nearly every one. The endpoints may
+//! then be solved again for the last indices, and kept where the error,
+//! or failing that the form, says they are better ([`Tuning::refits`]).
+//!
+//! On forty textures the error of a quick fit over the reference fit's,
+//! for the choice predicted best, was 0.29 dB by the form and the line
+//! alone, 0.21 dB with every pick made by the error, and 0.15 dB with
+//! three first assignments in place of one.
+//!
+//! # One value
+//!
+//! A subset whose pixels are all one value has no axis. Each channel's
+//! value lies between two stored values, or on one, and one index for
+//! every pixel interpolates between a pair of them: each setting of the
+//! P-bits and each index of the lower half is tried, each channel taking
+//! the pair of its two neighbours that lands nearest ([`Plane::flat`]).
+//!
+//! # Numbers
+//!
+//! Floating point finds the axis, places the first assignment along it
+//! and solves for the real endpoints: 32-bit, each operation correctly
+//! rounded, in the order written here. Everything else, and every
+//! comparison that picks one fit over another, is in whole numbers.
+//!
+//! The pixels stay in their four planes of sixteen and a subset is a mask
+//! over them, so that each step over pixels is one a vector of sixteen
+//! lanes can take: nothing is gathered or sorted.
+//!
+//! [`Tuning::insets`]: super::Tuning::insets
+//! [`Tuning::refits`]: super::Tuning::refits
+//! [`Tuning::exact_indices`]: super::Tuning::exact_indices
+//! [`Tuning::check_p`]: super::Tuning::check_p
+
+#[cfg(test)]
+mod tests;
+
+use crate::block::PBits;
+use crate::tables;
+
+use super::Tuning;
+use super::model::principal;
+use super::stats::Stats;
+
+/// A value of `precision` bits as the decoder widens it to eight: the bits
+/// at the top, and the top bits again in what is left.
+const fn widen(code: i32, precision: u8) -> i32 {
+    (code << (8 - precision)) | (code >> (2 * precision - 8))
+}
+
+/// One plane to fit: some of a block's pixels, the channels one set of
+/// indices interpolates, and how the mode stores their endpoints and
+/// indices.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Plane<'a> {
+    /// The block.
+    pub(crate) stats: &'a Stats,
+    /// The subset's pixels, a bit each. Those the image lacks are fitted
+    /// to nothing.
+    pub(crate) mask: u16,
+    /// The channels the plane interpolates, in the order the block stores
+    /// them; only the first [`Plane::count`] are meant.
+    pub(crate) channels: [usize; 4],
+    /// How many channels the plane has, 1 to 4.
+    pub(crate) count: usize,
+    /// What a unit of squared error counts for in each channel of the
+    /// block, by the channel's own number.
+    pub(crate) weight: [u32; 4],
+    /// The bits stored of each channel of an endpoint.
+    pub(crate) bits: u8,
+    /// The P-bits under the plane's endpoints.
+    pub(crate) p: PBits,
+    /// Whether the P-bits are held at 1, as under an opaque block's alpha.
+    pub(crate) p_one: bool,
+    /// The bits of an index.
+    pub(crate) index_bits: u8,
+}
+
+/// A plane as fitted.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Fitted {
+    /// Each end's stored value in each of the plane's channels.
+    pub(crate) stored: [[u8; 4]; 2],
+    /// Each end's P-bit; 0 in a mode without them.
+    pub(crate) p: [u8; 2],
+    /// An index for every pixel of the block, as though each were the
+    /// subset's: the caller keeps those of the subset's pixels.
+    pub(crate) indices: [u8; 16],
+}
+
+/// The sums an assignment of indices is to the fit: see the module's
+/// account of them.
+#[derive(Clone, Copy, Debug, Default)]
+struct Sums {
+    /// The pixels, `n`.
+    n: i64,
+    /// Of `w`.
+    w1: i64,
+    /// Of `w^2`.
+    w2: i64,
+    /// Of `w * (n * x - s)`, a channel each.
+    q: [i64; 4],
+}
+
+impl Sums {
+    /// `4096 * n^2` times the squared error of `channel` with the
+    /// endpoints `e0` and `e1`, each `n` times a code value less the
+    /// channel's sum, less what does not depend on them.
+    const fn form(&self, channel: usize, e0: i64, e1: i64) -> i64 {
+        let a = self.w2;
+        let b = 64 * self.w1 - self.w2;
+        let g = 4096 * self.n - 128 * self.w1 + self.w2;
+        g * e0 * e0 + 2 * b * e0 * e1 + a * e1 * e1 - 128 * self.q[channel] * (e1 - e0)
+    }
+
+    /// The real endpoints at which the form is least, in code values: an
+    /// end a row, a channel a column, each held within 0 to 255. `sum` is
+    /// each channel's sum over the pixels.
+    fn targets(&self, sum: &[i64; 4], count: usize) -> [[f32; 4]; 2] {
+        let n = self.n as f32;
+        let divisor = self.n * self.w2 - self.w1 * self.w1;
+        let mut targets = [[0.0; 4]; 2];
+        for channel in 0..count {
+            // Each end is the mean and a step from it along the line. A
+            // channel of one value has no step, and its mean is found
+            // exactly.
+            let mean = sum[channel] as f32 / n;
+            let [low, high] = if divisor == 0 {
+                // One index for every pixel: any endpoints that meet the
+                // mean there. The mean at both ends does.
+                [mean; 2]
+            } else {
+                // `n * divisor` is at most 2^24, which a float holds.
+                let over = 1.0 / (self.n * divisor) as f32;
+                let q = self.q[channel] as f32;
+                let (w1, rest) = (self.w1 as f32, (64 * self.n - self.w1) as f32);
+                [mean - (q * w1) * over, mean + (q * rest) * over]
+            };
+            targets[0][channel] = low.clamp(0.0, 255.0);
+            targets[1][channel] = high.clamp(0.0, 255.0);
+        }
+        targets
+    }
+}
+
+/// Two endpoints as stored, and as the decoder widens them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Ends {
+    /// Each end's stored value in each channel.
+    stored: [[u8; 4]; 2],
+    /// Each end's value in each channel, widened to eight bits.
+    wide: [[u8; 4]; 2],
+    /// Each end's P-bit.
+    p: [u8; 2],
+}
+
+impl Plane<'_> {
+    /// The values an index can take.
+    #[cfg(test)]
+    const fn levels(&self) -> usize {
+        1 << self.index_bits
+    }
+
+    /// The channels the plane interpolates.
+    fn channels(&self) -> &[usize] {
+        &self.channels[..self.count]
+    }
+
+    /// The settings the two ends' P-bits can take.
+    const fn settings(&self) -> &'static [[u8; 2]] {
+        match self.p {
+            PBits::None => &[[0, 0]],
+            _ if self.p_one => &[[1, 1]],
+            PBits::Endpoint => &[[0, 0], [0, 1], [1, 0], [1, 1]],
+            PBits::Subset => &[[0, 0], [1, 1]],
+        }
+    }
+
+    /// The two values an endpoint's channel can take beside `value`, over
+    /// the P-bit `p` where the mode has P-bits: the greatest at `value` or
+    /// under it and the next above, each as it is stored and as it widens.
+    /// Where there is none on one side, both are the nearest there is.
+    fn beside(&self, value: u8, p: u8) -> [(u8, u8); 2] {
+        let paired = self.p != PBits::None;
+        let precision = self.bits + u8::from(paired);
+        let value = i32::from(value);
+        let (p, step) = if paired { (i32::from(p), 2) } else { (0, 1) };
+        // A code is the stored bits over the P-bit: of the codes that end
+        // in this P-bit, the greatest whose top bits are the value's or
+        // less, and the one before where that widens past the value.
+        let mut code = value >> (8 - precision);
+        if paired {
+            code -= (code ^ p) & 1;
+        }
+        if code >= 0 && widen(code, precision) > value {
+            code -= step;
+        }
+        let most = (1 << precision) - 1;
+        let over = if code < 0 {
+            // Nothing at the value or under it: the least there is.
+            code = p;
+            code
+        } else if code + step <= most {
+            code + step
+        } else {
+            code
+        };
+        let stored = |code: i32| (if paired { code >> 1 } else { code }) as u8;
+        [
+            (stored(code), widen(code, precision) as u8),
+            (stored(over), widen(over, precision) as u8),
+        ]
+    }
+
+    /// The endpoints nearest the real `targets` under the P-bits `p`, and
+    /// their form, each channel's by its weight: see the module's account.
+    fn quantise(
+        &self,
+        sums: &Sums,
+        sum: &[i64; 4],
+        targets: &[[f32; 4]; 2],
+        p: [u8; 2],
+    ) -> (Ends, i64) {
+        let mut ends = Ends {
+            p,
+            ..Ends::default()
+        };
+        let mut total = 0;
+        for (channel, &source) in self.channels().iter().enumerate() {
+            let (first, second) = (targets[0][channel], targets[1][channel]);
+            let low = self.beside(first as u8, p[0]);
+            let high = self.beside(second as u8, p[1]);
+            // The pair farthest apart first, so that it is kept where
+            // another is as good.
+            let pairs = if first <= second {
+                [(0, 1), (0, 0), (1, 1), (1, 0)]
+            } else {
+                [(1, 0), (0, 0), (1, 1), (0, 1)]
+            };
+            let mut least = i64::MAX;
+            for (l, h) in pairs {
+                let e0 = sums.n * i64::from(low[l].1) - sum[channel];
+                let e1 = sums.n * i64::from(high[h].1) - sum[channel];
+                let form = sums.form(channel, e0, e1);
+                if form < least {
+                    least = form;
+                    ends.stored[0][channel] = low[l].0;
+                    ends.stored[1][channel] = high[h].0;
+                    ends.wide[0][channel] = low[l].1;
+                    ends.wide[1][channel] = high[h].1;
+                }
+            }
+            total += i64::from(self.weight[source]) * least;
+        }
+        (ends, total)
+    }
+
+    /// The form of `ends` under `sums`, each channel's by its weight.
+    fn form(&self, sums: &Sums, sum: &[i64; 4], ends: &Ends) -> i64 {
+        let mut total = 0;
+        for (channel, &source) in self.channels().iter().enumerate() {
+            let e0 = sums.n * i64::from(ends.wide[0][channel]) - sum[channel];
+            let e1 = sums.n * i64::from(ends.wide[1][channel]) - sum[channel];
+            total += i64::from(self.weight[source]) * sums.form(channel, e0, e1);
+        }
+        total
+    }
+
+    /// The sums of the assignment `indices` over the pixels of `mask`.
+    fn sums(&self, indices: &[u8; 16], mask: u16, sum: &[i64; 4]) -> Sums {
+        let weights = tables::weights(self.index_bits);
+        let mut sums = Sums {
+            n: i64::from(mask.count_ones()),
+            ..Sums::default()
+        };
+        // Of `w * x` first, a channel each: `Q` is that times `n`, less
+        // the channel's sum times `W1`.
+        let mut wx = [0i64; 4];
+        for pixel in 0..16 {
+            if mask >> pixel & 1 == 0 {
+                continue;
+            }
+            let w = i64::from(weights[usize::from(indices[pixel])]);
+            sums.w1 += w;
+            sums.w2 += w * w;
+            for (wx, &source) in wx.iter_mut().zip(self.channels()) {
+                *wx += w * i64::from(self.stats.x[source][pixel]);
+            }
+        }
+        for channel in 0..self.count {
+            sums.q[channel] = sums.n * wx[channel] - sum[channel] * sums.w1;
+        }
+        sums
+    }
+
+    /// The endpoints for the assignment `sums` are of, under each setting
+    /// of the P-bits, each with its form.
+    fn solve(&self, sums: &Sums, sum: &[i64; 4]) -> ([(Ends, i64); 4], usize) {
+        let targets = sums.targets(sum, self.count);
+        let mut all = [(Ends::default(), i64::MAX); 4];
+        let settings = self.settings();
+        for (fit, &p) in all.iter_mut().zip(settings) {
+            *fit = self.quantise(sums, sum, &targets, p);
+        }
+        (all, settings.len())
+    }
+
+    /// Spreads the index levels over `low` to `high` along the axis and
+    /// gives each pixel, at its place `at`, the level it is nearest: the
+    /// count of the midpoints between levels that lie under it.
+    fn spread(&self, at: &[f32; 16], low: f32, high: f32) -> [u8; 16] {
+        let weights = tables::weights(self.index_bits);
+        let span = high - low;
+        let mut indices = [0; 16];
+        for pair in weights.windows(2) {
+            // Sums of two weights are whole numbers, and their part of
+            // 128 an exact binary fraction.
+            let middle = low + span * (f32::from(pair[0] + pair[1]) / 128.0);
+            for (index, &at) in indices.iter_mut().zip(at) {
+                *index += u8::from(at > middle);
+            }
+        }
+        indices
+    }
+
+    /// Each pixel's index against the endpoints `ends`: the level whose
+    /// point on the line between them is nearest the pixel's projection
+    /// on it, the lower of two as near. `values` are the pixels'.
+    fn along(&self, ends: &Ends, values: &[[u8; 16]; 4]) -> [u8; 16] {
+        let weights = tables::weights(self.index_bits);
+        let mut step = [0i64; 4];
+        let mut length = 0;
+        for (channel, &source) in self.channels().iter().enumerate() {
+            let d = i64::from(ends.wide[1][channel]) - i64::from(ends.wide[0][channel]);
+            step[channel] = i64::from(self.weight[source]) * d;
+            length += step[channel] * d;
+        }
+        let mut indices = [0; 16];
+        if length == 0 {
+            return indices;
+        }
+        let mut at = [0i64; 16];
+        for (channel, &source) in self.channels().iter().enumerate() {
+            let from = i64::from(ends.wide[0][channel]);
+            for (at, &value) in at.iter_mut().zip(&values[source]) {
+                *at += step[channel] * (i64::from(value) - from);
+            }
+        }
+        for pair in weights.windows(2) {
+            let middle = i64::from(pair[0] + pair[1]) * length;
+            for (index, &at) in indices.iter_mut().zip(&at) {
+                *index += u8::from(128 * at > middle);
+            }
+        }
+        indices
+    }
+
+    /// Each pixel's index against the endpoints `ends`: the level that
+    /// decodes nearest the pixel, the lowest of those as near. `values`
+    /// are the pixels'. With them, the squared error of the pixels of
+    /// `mask` as they then decode, each channel's by its weight.
+    fn nearest(&self, ends: &Ends, values: &[[u8; 16]; 4], mask: u16) -> ([u8; 16], u64) {
+        let weights = tables::weights(self.index_bits);
+        let mut least = [u64::MAX; 16];
+        let mut indices = [0; 16];
+        for (level, &w) in weights.iter().enumerate() {
+            let w = u32::from(w);
+            let mut error = [0u64; 16];
+            for (channel, &source) in self.channels().iter().enumerate() {
+                let (low, high) = (ends.wide[0][channel], ends.wide[1][channel]);
+                let decoded = (((64 - w) * u32::from(low) + w * u32::from(high) + 32) >> 6) as u8;
+                let weight = u64::from(self.weight[source]);
+                for (error, &value) in error.iter_mut().zip(&values[source]) {
+                    let difference = u64::from(decoded.abs_diff(value));
+                    *error += weight * difference * difference;
+                }
+            }
+            for pixel in 0..16 {
+                if error[pixel] < least[pixel] {
+                    least[pixel] = error[pixel];
+                    indices[pixel] = level as u8;
+                }
+            }
+        }
+        let mut total = 0;
+        for (pixel, least) in least.iter().enumerate() {
+            total += least * u64::from(mask >> pixel & 1);
+        }
+        (indices, total)
+    }
+
+    /// The fit of a subset whose pixels are all `value` in the plane's
+    /// channels: see the module's account.
+    fn flat(&self, value: &[u8; 4]) -> Fitted {
+        let weights = tables::weights(self.index_bits);
+        let mut best = Fitted::default();
+        let mut least = u64::MAX;
+        for &p in self.settings() {
+            for (level, &w) in weights[..weights.len() / 2].iter().enumerate() {
+                let w = u32::from(w);
+                let mut fitted = Fitted {
+                    p,
+                    indices: [level as u8; 16],
+                    ..Fitted::default()
+                };
+                let mut total = 0;
+                for (channel, &source) in self.channels().iter().enumerate() {
+                    let low = self.beside(value[channel], p[0]);
+                    let high = self.beside(value[channel], p[1]);
+                    let mut nearest = u64::MAX;
+                    for (l, h) in [(0, 0), (0, 1), (1, 0), (1, 1)] {
+                        let (e0, e1) = (u32::from(low[l].1), u32::from(high[h].1));
+                        let decoded = (((64 - w) * e0 + w * e1 + 32) >> 6) as u8;
+                        let difference = u64::from(decoded.abs_diff(value[channel]));
+                        if difference < nearest {
+                            nearest = difference;
+                            fitted.stored[0][channel] = low[l].0;
+                            fitted.stored[1][channel] = high[h].0;
+                        }
+                    }
+                    total += u64::from(self.weight[source]) * nearest * nearest;
+                }
+                if total < least {
+                    least = total;
+                    best = fitted;
+                }
+                if least == 0 {
+                    return best;
+                }
+            }
+        }
+        best
+    }
+
+    /// Fits the plane: see the module's account of how.
+    ///
+    /// A subset with no pixel of the image is fitted to `otherwise`, the
+    /// block's mean in each of the block's channels.
+    pub(crate) fn fit(&self, tuning: &Tuning, otherwise: &[u8; 4]) -> Fitted {
+        let mask = self.mask & self.stats.mask;
+        let moments = self.stats.subset(mask);
+        if moments.n == 0 {
+            let value = core::array::from_fn(|channel| otherwise[self.channels[channel]]);
+            return self.flat(&value);
+        }
+        let n = moments.n;
+        // The mean, rounded, which stands for the pixels the image lacks:
+        // they take the index nearest it.
+        let mean: [u8; 4] =
+            core::array::from_fn(|source| ((2 * moments.sum[source] + n) / (2 * n)) as u8);
+        let weight = self.weight.map(|weight| weight as f32);
+        let outline = principal(&moments, self.channels(), &weight, tuning.fit_turns);
+        if outline.trace <= 0.0 {
+            let value = core::array::from_fn(|channel| mean[self.channels[channel]]);
+            return self.flat(&value);
+        }
+
+        // Each pixel's place along the axis, and the span of the subset's.
+        let mut at = [0f32; 16];
+        for (channel, &source) in self.channels().iter().enumerate() {
+            let scale = weight[source] * outline.axis[channel];
+            for (at, &value) in at.iter_mut().zip(&self.stats.x[source]) {
+                *at += scale * f32::from(value);
+            }
+        }
+        let (mut low, mut high) = (f32::INFINITY, f32::NEG_INFINITY);
+        for (pixel, &at) in at.iter().enumerate() {
+            if mask >> pixel & 1 != 0 {
+                low = low.min(at);
+                high = high.max(at);
+            }
+        }
+
+        let sum: [i64; 4] = core::array::from_fn(|channel| {
+            if channel < self.count {
+                i64::from(moments.sum[self.channels[channel]])
+            } else {
+                0
+            }
+        });
+        // The pixels as the last assignment sees them: the image's own,
+        // and the mean where it has none.
+        let mut values = self.stats.x;
+        for (values, mean) in values.iter_mut().zip(mean) {
+            for (pixel, value) in values.iter_mut().enumerate() {
+                if self.stats.mask >> pixel & 1 == 0 {
+                    *value = mean;
+                }
+            }
+        }
+        // A fit's indices and its measure, the less the better: the
+        // error as it decodes where the indices are each pixel's nearest,
+        // and nothing yet where they are its nearest along the line.
+        let assign = |ends: &Ends| -> ([u8; 16], u64) {
+            if tuning.exact_indices {
+                self.nearest(ends, &values, mask)
+            } else {
+                (self.along(ends, &values), 0)
+            }
+        };
+        let measured = tuning.exact_indices && tuning.check_p;
+
+        // The first assignments, each under each setting of the P-bits:
+        // the least by its form, or by its error as it decodes.
+        let span = high - low;
+        let mut ends = Ends::default();
+        let mut found = ([0; 16], u64::MAX);
+        let mut least = i64::MAX;
+        for inset in &tuning.insets[..usize::from(tuning.inset_count)] {
+            let first = self.spread(&at, low + inset[0] * span, high - inset[1] * span);
+            let (fits, count) = self.solve(&self.sums(&first, mask, &sum), &sum);
+            for fit in &fits[..count] {
+                if measured {
+                    let assigned = assign(&fit.0);
+                    if assigned.1 < found.1 {
+                        ends = fit.0;
+                        found = assigned;
+                    }
+                } else if fit.1 < least {
+                    ends = fit.0;
+                    least = fit.1;
+                }
+            }
+        }
+        if !measured {
+            found = assign(&ends);
+        }
+        let (mut indices, mut error) = found;
+
+        // The endpoints solved again for the indices as they stand, and
+        // kept where they are better: by the error as it decodes where
+        // that is known, and by the form of the new indices where not.
+        for _ in 0..tuning.refits {
+            let sums = self.sums(&indices, mask, &sum);
+            let (fits, count) = self.solve(&sums, &sum);
+            let mut least = if tuning.exact_indices {
+                0
+            } else {
+                self.form(&sums, &sum, &ends)
+            };
+            let mut better = false;
+            for fit in &fits[..count] {
+                if fit.0 == ends {
+                    continue;
+                }
+                if tuning.exact_indices {
+                    let assigned = assign(&fit.0);
+                    if assigned.1 < error {
+                        ends = fit.0;
+                        (indices, error) = assigned;
+                        better = true;
+                    }
+                } else if fit.1 < least {
+                    ends = fit.0;
+                    least = fit.1;
+                    better = true;
+                }
+            }
+            if !better {
+                break;
+            }
+            if !tuning.exact_indices {
+                indices = assign(&ends).0;
+            }
+        }
+        Fitted {
+            stored: ends.stored,
+            p: ends.p,
+            indices,
+        }
+    }
+}

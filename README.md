@@ -52,8 +52,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
   them and the sixteen bytes.
 
 Rust 1.89 or later is required. The `std` feature, on by default, finds
-the machine's instruction sets; without it the crate is `no_std`. There
-is no `unsafe` code, no thread is started and nothing is allocated.
+the machine's instruction sets; without it the crate is `no_std`.
+`unstable-measure` exposes measurement hooks used by this repository's
+own tools, outside semantic versioning. There is no `unsafe` code, no
+thread is started and nothing is allocated.
 
 ## Licence
 

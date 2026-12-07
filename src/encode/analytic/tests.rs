@@ -1,0 +1,463 @@
+//! The analytical encoder's pieces against what they promise: the
+//! statistics against sums made the long way, the model's eigenvalue
+//! against a matrix's own, and every block the quick fit makes against
+//! the encoder's rules.
+
+use std::vec::Vec;
+
+use super::model::{Curve, KNOTS, principal};
+use super::predict::{self, Candidate, MOST};
+use super::stats::{Moments, PAIR, SECOND, Stats};
+use super::{Tuning, fit, plain};
+use crate::block::{Block, Mode};
+use crate::choice::Choice;
+use crate::encode::fit::pack;
+use crate::encode::texels::Texels;
+use crate::tables;
+
+/// Numbers that look random, the same on every run.
+struct Random(u64);
+
+impl Random {
+    fn next(&mut self) -> u32 {
+        self.0 = self
+            .0
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        (self.0 >> 33) as u32
+    }
+}
+
+/// A block of one of several kinds, by `kind`: noise, a gradient with a
+/// little noise, two colours, nearly one colour, a few values a channel,
+/// and each of those opaque or with alpha.
+fn made(kind: u32, random: &mut Random) -> Texels {
+    let mut rgba = [[0u8; 4]; 16];
+    let base: [u8; 4] = core::array::from_fn(|_| random.next() as u8);
+    let other: [u8; 4] = core::array::from_fn(|_| random.next() as u8);
+    for (pixel, texel) in rgba.iter_mut().enumerate() {
+        for channel in 0..4 {
+            let (from, to) = (i32::from(base[channel]), i32::from(other[channel]));
+            let value = match kind % 5 {
+                0 => random.next() as i32 & 255,
+                1 => {
+                    let along = (pixel % 4 + pixel / 4) as i32;
+                    from + (to - from) * along / 6 + (random.next() % 5) as i32 - 2
+                }
+                2 => {
+                    if (random.next() >> 3) & 1 == 0 {
+                        from
+                    } else {
+                        to
+                    }
+                }
+                3 => from + (random.next() % 3) as i32 - 1,
+                _ => from + 16 * (random.next() % 4) as i32,
+            };
+            texel[channel] = value.clamp(0, 255) as u8;
+        }
+        if (kind / 5).is_multiple_of(2) {
+            texel[3] = 255;
+        }
+    }
+    // Every third block lacks some of its pixels, as at an image's edge.
+    let mask = match (kind / 10) % 3 {
+        0 => u16::MAX,
+        1 => 0x3333,
+        _ => 0x00FF,
+    };
+    for (pixel, texel) in rgba.iter_mut().enumerate() {
+        if mask >> pixel & 1 == 0 {
+            *texel = [0; 4];
+        }
+    }
+    Texels { rgba, mask }
+}
+
+fn choices() -> Vec<Choice> {
+    [6, 1]
+        .into_iter()
+        .filter_map(Mode::new)
+        .flat_map(Choice::of_mode)
+        .collect()
+}
+
+#[test]
+fn a_subsets_moments_are_its_pixels_sums() {
+    let mut random = Random(11);
+    for kind in 0..60 {
+        let texels = made(kind, &mut random);
+        let stats = Stats::of(&texels);
+        for &mask in SECOND.iter().chain(&[u16::MAX, 0, 1]) {
+            let moments = stats.subset(mask);
+            let mut long = Moments::default();
+            for pixel in 0..16 {
+                if mask >> pixel & 1 == 0 || !texels.has(pixel) {
+                    continue;
+                }
+                long.n += 1;
+                let texel = texels.rgba[pixel];
+                for c in 0..4 {
+                    long.sum[c] += u32::from(texel[c]);
+                    for d in c..4 {
+                        long.products[PAIR[c][d]] += u32::from(texel[c]) * u32::from(texel[d]);
+                    }
+                }
+            }
+            assert_eq!(moments, long);
+            // The rest of the block is the whole less the subset.
+            assert_eq!(stats.whole.less(&moments), stats.subset(!mask));
+            // And its scatter is the sum of products about the mean,
+            // times the count.
+            for c in 0..4 {
+                for d in 0..4 {
+                    let mut about = 0i64;
+                    for pixel in 0..16 {
+                        if mask >> pixel & 1 == 0 || !texels.has(pixel) {
+                            continue;
+                        }
+                        let n = i64::from(long.n);
+                        let x = n * i64::from(texels.rgba[pixel][c]) - i64::from(long.sum[c]);
+                        let y = n * i64::from(texels.rgba[pixel][d]) - i64::from(long.sum[d]);
+                        about += x * y;
+                    }
+                    let n = i64::from(long.n.max(1));
+                    assert_eq!(i64::from(moments.scatter(c, d)) * n, about);
+                }
+            }
+        }
+    }
+}
+
+/// The largest eigenvalue of the symmetric matrix `m`, by Jacobi's
+/// rotations in 64-bit floats.
+fn largest(mut m: [[f64; 4]; 4]) -> f64 {
+    for _ in 0..60 {
+        for p in 0..4 {
+            for q in p + 1..4 {
+                if m[p][q].abs() < 1e-300 {
+                    continue;
+                }
+                let theta = (m[q][q] - m[p][p]) / (2.0 * m[p][q]);
+                let t = theta.signum() / (theta.abs() + (theta * theta + 1.0).sqrt());
+                let c = 1.0 / (t * t + 1.0).sqrt();
+                let s = t * c;
+                for row in &mut m {
+                    let (a, b) = (row[p], row[q]);
+                    row[p] = c * a - s * b;
+                    row[q] = s * a + c * b;
+                }
+                let (first, second) = (m[p], m[q]);
+                for k in 0..4 {
+                    m[p][k] = c * first[k] - s * second[k];
+                    m[q][k] = s * first[k] + c * second[k];
+                }
+            }
+        }
+    }
+    (0..4).map(|i| m[i][i]).fold(0.0, f64::max)
+}
+
+#[test]
+fn the_models_eigenvalue_is_the_matrixs_largest_from_under() {
+    let mut random = Random(13);
+    let (mut worst, mut sum, mut count) = (0f64, 0f64, 0f64);
+    for kind in 0..300 {
+        let texels = made(kind, &mut random);
+        let stats = Stats::of(&texels);
+        let weight = [1.0, 2.0, 1.0, if kind % 2 == 0 { 1.0 } else { 0.0 }];
+        for channels in [&[0usize, 1, 2][..], &[0, 1, 2, 3], &[3]] {
+            let turns = Tuning::DEFAULT.model_turns;
+            let outline = principal(&stats.whole, channels, &weight, turns);
+            // The same matrix with each channel scaled by the root of its
+            // weight, where it is symmetric.
+            let mut matrix = [[0f64; 4]; 4];
+            let mut trace = 0.0;
+            for (i, &c) in channels.iter().enumerate() {
+                for (j, &d) in channels.iter().enumerate() {
+                    let scale = (f64::from(weight[c]) * f64::from(weight[d])).sqrt();
+                    matrix[i][j] = scale * f64::from(stats.whole.scatter(c, d));
+                }
+                trace += matrix[i][i];
+            }
+            let exact = largest(matrix);
+            let (found, of) = (f64::from(outline.l1), f64::from(outline.trace));
+            assert!((of - trace).abs() <= 1e-5 * trace + 1e-3);
+            // A Rayleigh quotient is never over the largest eigenvalue.
+            assert!(found <= exact * (1.0 + 1e-5) + 1e-3, "{found} over {exact}");
+            if trace > 0.0 {
+                worst = worst.max((exact - found) / trace);
+                sum += (exact - found) / trace;
+                count += 1.0;
+            }
+        }
+    }
+    // A few multiplications fall short where two eigenvalues are close,
+    // by no more than the two differ, and where the vector they begin
+    // from has little of the axis in it. These blocks are made to be
+    // hard: noise, and channels that have nothing to do with each other.
+    assert!(worst < 0.25, "short by {worst} of the trace at worst");
+    assert!(
+        sum / count < 0.02,
+        "short by {} of the trace in the mean",
+        sum / count
+    );
+}
+
+/// A channel that varies most, alone, beside two lesser ones that move as
+/// one: the axis is the two's, which the first channel's column has no
+/// part of.
+#[test]
+fn the_axis_is_found_where_the_channel_that_varies_most_is_not_on_it() {
+    let mut rgba = [[255u8; 4]; 16];
+    for (pixel, texel) in rgba.iter_mut().enumerate() {
+        // Red by rows, green and blue together by columns.
+        let (row, column) = ((pixel / 4) as u8, (pixel % 4) as u8);
+        *texel = [100 + 11 * row, 60 + 10 * column, 90 + 10 * column, 255];
+    }
+    let texels = Texels {
+        rgba,
+        mask: u16::MAX,
+    };
+    let stats = Stats::of(&texels);
+    let outline = principal(&stats.whole, &[0, 1, 2], &[1.0; 4], 3);
+    // Red's variance is 121 of 321 parts, and the pair's 200.
+    assert!(
+        (outline.l1 / outline.trace - 200.0 / 321.0).abs() < 1e-3,
+        "{outline:?}"
+    );
+    assert!(outline.axis[0].abs() < 1e-3 * outline.axis[1].abs());
+    assert!((outline.axis[1] - outline.axis[2]).abs() < 1e-3 * outline.axis[1].abs());
+}
+
+#[test]
+fn pixels_on_a_line_leave_the_line_nothing() {
+    for (from, step) in [([10u8, 20, 30], [3i32, 2, 1]), ([200, 100, 0], [-5, 0, 9])] {
+        let mut rgba = [[255u8; 4]; 16];
+        for (pixel, texel) in rgba.iter_mut().enumerate() {
+            for channel in 0..3 {
+                texel[channel] = (i32::from(from[channel]) + step[channel] * pixel as i32) as u8;
+            }
+        }
+        let texels = Texels {
+            rgba,
+            mask: u16::MAX,
+        };
+        let stats = Stats::of(&texels);
+        let outline = principal(&stats.whole, &[0, 1, 2], &[1.0; 4], 3);
+        assert!(outline.l1 > 0.0);
+        assert!(
+            outline.trace - outline.l1 <= 1e-3 * outline.trace,
+            "{outline:?}"
+        );
+    }
+}
+
+#[test]
+fn a_curve_is_read_between_its_entries() {
+    let mut curve = Curve {
+        line: 1.0,
+        cost: [0.0; KNOTS],
+    };
+    for (knot, cost) in curve.cost.iter_mut().enumerate() {
+        *cost = (knot * knot) as f32;
+    }
+    // At each entry's own spread, the entry.
+    assert_eq!(curve.at(0.0).to_bits(), 0f32.to_bits());
+    let mut spread = 0.125f32;
+    for knot in 1..KNOTS {
+        assert_eq!(curve.at(spread), curve.cost[knot], "at {spread}");
+        // Half way to the next, half way between; past the last, the
+        // last.
+        let between = curve.at(1.5 * spread);
+        let next = curve.cost[(knot + 1).min(KNOTS - 1)];
+        assert_eq!(
+            between,
+            f32::midpoint(curve.cost[knot], next),
+            "at {}",
+            1.5 * spread
+        );
+        spread *= 2.0;
+    }
+    assert_eq!(curve.at(0.0625), 0.5);
+    assert_eq!(curve.at(1e9), curve.cost[KNOTS - 1]);
+    // The plan's curve is a straight line, which the entries follow.
+    let planned = Curve::planned(16, 12.0);
+    for spread in [0.0f32, 0.05, 0.3, 7.0, 100.0, 5000.0, 16384.0] {
+        let exact = spread / 225.0 + 12.0 / 18.0;
+        assert!(
+            (planned.at(spread) - exact).abs() <= 1e-5 * exact,
+            "at {spread}"
+        );
+    }
+}
+
+#[test]
+fn the_list_is_every_choice_of_its_families_in_order_of_prediction() {
+    let mut random = Random(17);
+    for kind in 0..60 {
+        let texels = made(kind, &mut random);
+        let stats = Stats::of(&texels);
+        let none = Candidate {
+            choice: choices()[0],
+            predicted: 0.0,
+            subsets: [[0.0; 3]; 2],
+        };
+        let mut list = [none; MOST];
+        let opaque = texels.opaque();
+        let count = predict::rank(&stats, opaque, &[1; 4], &Tuning::DEFAULT, &mut list);
+        assert_eq!(count, if opaque { 65 } else { 1 });
+        let mut seen: Vec<Choice> = list[..count].iter().map(|c| c.choice).collect();
+        for pair in list[..count].windows(2) {
+            assert!(pair[0].predicted <= pair[1].predicted);
+        }
+        for candidate in &list[..count] {
+            assert!(candidate.predicted >= 0.0 && candidate.predicted.is_finite());
+        }
+        seen.sort_unstable();
+        seen.dedup();
+        assert_eq!(seen.len(), count);
+        // The same list again.
+        let mut again = [none; MOST];
+        predict::rank(&stats, opaque, &[1; 4], &Tuning::DEFAULT, &mut again);
+        for (a, b) in list[..count].iter().zip(&again[..count]) {
+            assert_eq!(a.choice, b.choice);
+            assert_eq!(a.predicted.to_bits(), b.predicted.to_bits());
+        }
+    }
+}
+
+/// Holds `block`, fitted to `texels` as `choice`, to the encoder's rules.
+fn check(texels: &Texels, choice: Choice, block: &Block, weights: &[u32; 4]) {
+    assert_eq!(Choice::of(block), Some(choice));
+    let (bytes, error) = pack(texels, block, weights);
+    assert_ne!(bytes[0], 0, "the reserved block");
+    assert_eq!(
+        Block::parse(&bytes),
+        Some(*block),
+        "fields in range, anchors ordered"
+    );
+    let decoded = crate::reference::texels(&bytes);
+    assert_eq!(texels.error(&decoded, weights), error);
+    if texels.opaque() && weights[3] != 0 {
+        assert!(
+            decoded.iter().all(|texel| texel[3] == 255),
+            "an opaque block decodes opaque: {choice:?}"
+        );
+    }
+}
+
+#[test]
+fn every_block_the_quick_fit_makes_keeps_the_encoders_rules() {
+    let mut random = Random(19);
+    // The encoder's own, the plainest there is, and one between.
+    let tunings = [
+        Tuning::DEFAULT,
+        Tuning {
+            exact_indices: false,
+            check_p: false,
+            refits: 1,
+            inset_count: 1,
+            ..Tuning::DEFAULT
+        },
+        Tuning {
+            check_p: false,
+            refits: 3,
+            inset_count: 4,
+            insets: [[0.0, 0.0], [0.1, 0.0], [0.0, 0.1], [-0.1, -0.1]],
+            ..Tuning::DEFAULT
+        },
+    ];
+    for kind in 0..90 {
+        let texels = made(kind, &mut random);
+        let stats = Stats::of(&texels);
+        for weights in [[1u32; 4], [3, 4, 2, 1], [1, 1, 1, 0]] {
+            for tuning in &tunings {
+                for choice in choices() {
+                    let block = fit(&texels, &stats, choice, &weights, tuning)
+                        .expect("a mode the quick fit has");
+                    check(&texels, choice, &block, &weights);
+                }
+            }
+            let block = plain(&texels, &weights);
+            let Some(choice) = Choice::of(&block) else {
+                panic!("the plainest block is of mode 6");
+            };
+            check(&texels, choice, &block, &weights);
+        }
+    }
+}
+
+#[test]
+fn the_quick_fit_of_a_gradient_is_near_the_gradient() {
+    // A ramp of one step a pixel in each colour: mode 6's sixteen levels
+    // between two eight-bit endpoints reach it within a code value.
+    let mut rgba = [[255u8; 4]; 16];
+    for (pixel, texel) in rgba.iter_mut().enumerate() {
+        *texel = [40 + pixel as u8, 90 - pixel as u8, 7 + 2 * pixel as u8, 255];
+    }
+    let texels = Texels {
+        rgba,
+        mask: u16::MAX,
+    };
+    let stats = Stats::of(&texels);
+    let choice = choices()[0];
+    let block = fit(&texels, &stats, choice, &[1; 4], &Tuning::DEFAULT).expect("mode 6");
+    let (_, error) = pack(&texels, &block, &[1; 4]);
+    assert!(error <= 3 * 16, "a ramp fitted with error {error}");
+}
+
+#[test]
+fn two_colours_along_a_partition_are_fitted_as_two_subsets_of_one_value() {
+    let Some(mode) = Mode::new(1) else {
+        unreachable!()
+    };
+    for partition in [0u8, 13, 26, 63] {
+        let subset_of = tables::partition(2, partition);
+        let rgba: [[u8; 4]; 16] = core::array::from_fn(|pixel| {
+            if subset_of[pixel] == 0 {
+                [200, 40, 90, 255]
+            } else {
+                [13, 250, 131, 255]
+            }
+        });
+        let texels = Texels {
+            rgba,
+            mask: u16::MAX,
+        };
+        let stats = Stats::of(&texels);
+        let choice = Choice::new(mode, partition, 0, false).expect("a partition");
+        let block = fit(&texels, &stats, choice, &[1; 4], &Tuning::DEFAULT).expect("mode 1");
+        let (_, error) = pack(&texels, &block, &[1; 4]);
+        // Within a code value in each channel of each pixel.
+        assert!(error <= 3 * 16, "partition {partition}: error {error}");
+    }
+}
+
+/// Half the stack of a Windows program's main thread.
+const HALF_MAIN_STACK: usize = 512 * 1024;
+
+#[test]
+fn a_prediction_and_a_quick_fit_fit_a_main_threads_stack() {
+    std::thread::Builder::new()
+        .stack_size(HALF_MAIN_STACK)
+        .spawn(|| {
+            let mut random = Random(23);
+            let texels = made(0, &mut random);
+            let stats = Stats::of(&texels);
+            let none = Candidate {
+                choice: choices()[0],
+                predicted: 0.0,
+                subsets: [[0.0; 3]; 2],
+            };
+            let mut list = [none; MOST];
+            let count = predict::rank(&stats, true, &[1; 4], &Tuning::DEFAULT, &mut list);
+            for candidate in &list[..count] {
+                let block = fit(&texels, &stats, candidate.choice, &[1; 4], &Tuning::DEFAULT);
+                assert!(block.is_some());
+            }
+        })
+        .expect("a thread starts")
+        .join()
+        .expect("the fits fit the stack");
+}
