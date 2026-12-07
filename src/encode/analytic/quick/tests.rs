@@ -457,6 +457,238 @@ fn the_corrected_index_is_the_nearer_of_the_two_beside_the_projection() {
     }
 }
 
+/// Endpoints for a test: at random, or one value, or a step or two apart.
+fn ends_for(random: &mut Random, round: usize, count: usize) -> Ends {
+    let mut ends = Ends::default();
+    for channel in 0..count {
+        let first = random.next() as u8;
+        let second = match round % 5 {
+            0 => first,
+            1 => first.saturating_add((random.next() % 3) as u8),
+            2 => first.saturating_sub((random.next() % 3) as u8),
+            _ => random.next() as u8,
+        };
+        ends.wide[0][channel] = first;
+        ends.wide[1][channel] = second;
+    }
+    ends
+}
+
+#[test]
+fn the_pair_either_side_of_the_projection_gives_the_corrected_index() {
+    let mut random = Random(29);
+    let mut tried = [0usize; 4];
+    for round in 0..12_000 {
+        let mut texels = noise(&mut random);
+        // Pixels near the endpoints too, and some the image lacks.
+        if round % 3 == 0 {
+            let base = random.next() as u8;
+            for texel in &mut texels.rgba {
+                *texel = texel.map(|_| base.wrapping_add((random.next() % 5) as u8));
+            }
+        }
+        if round % 7 == 0 {
+            texels.mask = random.next() as u16 | 1;
+        }
+        let stats = Stats::of(&texels);
+        let subset = [u16::MAX, 0x6969, 0x0F3F, 0x0001][round % 4];
+        let weight = match round % 6 {
+            0..=2 => [1, 1, 1, 1],
+            3 => [3, 0, 7, 2],
+            4 => [65535, 1, 300, 65535],
+            _ => [0, 0, 0, 0],
+        };
+        // The image's values, and the subset's mean where it has none.
+        let values = Plane {
+            weight,
+            ..plane(&stats, 6, 4, subset)
+        }
+        .values(&stats.subset(subset));
+        for count in 1..=4 {
+            let mut channels = [0, 1, 2, 3];
+            channels.swap(0, round % 4);
+            let mut plane = Plane {
+                channels,
+                count,
+                weight,
+                ..plane(&stats, 5, count, subset)
+            };
+            for bits in [2u8, 3, 4] {
+                plane.index_bits = bits;
+                let ends = ends_for(&mut random, round, count);
+                let expected = match count {
+                    1 => plane.corrected_of::<1>(&ends, &values),
+                    2 => plane.corrected_of::<2>(&ends, &values),
+                    3 => plane.corrected_of::<3>(&ends, &values),
+                    _ => plane.corrected_of::<4>(&ends, &values),
+                };
+                assert_eq!(
+                    plane.corrected(&ends, &values),
+                    expected,
+                    "round {round}, {count} channels, bits {bits}, {ends:?}"
+                );
+                tried[count - 1] += 1;
+            }
+        }
+    }
+    assert_eq!(tried, [36_000; 4]);
+}
+
+#[test]
+fn one_channel_by_its_pair_is_corrected_for_every_two_endpoints() {
+    // Every pair of endpoints, each pixel at one of them, a step beside
+    // one or between them.
+    let mut random = Random(31);
+    for first in 0..=255u8 {
+        for second in (0..=255u8).step_by(3) {
+            let mut rgba = [[0u8; 4]; 16];
+            let middle = first.midpoint(second);
+            let near = [
+                first,
+                second,
+                first.saturating_add(1),
+                first.saturating_sub(1),
+                second.saturating_add(1),
+                second.saturating_sub(1),
+                middle,
+                middle.saturating_add(1),
+            ];
+            for (pixel, texel) in rgba.iter_mut().enumerate() {
+                texel[0] = if pixel < 8 {
+                    near[pixel]
+                } else {
+                    random.next() as u8
+                };
+            }
+            let stats = Stats::of(&Texels {
+                rgba,
+                mask: u16::MAX,
+            });
+            let mut plane = plane(&stats, 5, 1, u16::MAX);
+            let mut ends = Ends::default();
+            ends.wide[0][0] = first;
+            ends.wide[1][0] = second;
+            for bits in [2u8, 3, 4] {
+                plane.index_bits = bits;
+                assert_eq!(
+                    plane.corrected(&ends, &stats.x),
+                    plane.corrected_of::<1>(&ends, &stats.x),
+                    "{first} to {second}, bits {bits}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn the_fit_in_fixed_counts_is_the_general_fit() {
+    let mut random = Random(37);
+    let mut small = 0;
+    for round in 0..6000 {
+        let mut texels = noise(&mut random);
+        match round % 4 {
+            // Near a line, near one value, or one value.
+            0 => {
+                let base: [u8; 4] = core::array::from_fn(|_| random.next() as u8);
+                for (pixel, texel) in texels.rgba.iter_mut().enumerate() {
+                    for (channel, value) in texel.iter_mut().enumerate() {
+                        let jitter = (random.next() % 5) as i32 - 2;
+                        let step = [7, -5, 3, 9][channel] * pixel as i32;
+                        *value = (i32::from(base[channel]) + step + jitter).clamp(0, 255) as u8;
+                    }
+                }
+            }
+            1 => {
+                let base: [u8; 4] = core::array::from_fn(|_| random.next() as u8);
+                for texel in &mut texels.rgba {
+                    *texel = base.map(|value| value.saturating_add((random.next() % 3) as u8));
+                }
+            }
+            2 if round % 8 == 2 => {
+                let base = texels.rgba[0];
+                texels.rgba = [base; 16];
+            }
+            _ => {}
+        }
+        // Alpha at its extremes here and there, for the ends to keep.
+        for texel in &mut texels.rgba {
+            match random.next() % 6 {
+                0 => texel[3] = 0,
+                1 => texel[3] = 255,
+                _ => {}
+            }
+        }
+        if round % 9 == 0 {
+            texels.mask = random.next() as u16 | 1;
+        }
+        let stats = Stats::of(&texels);
+        let subset = [u16::MAX, 0x6969, 0x0F3F, 0x0001, 0xFFFE][round % 5];
+        let weight = match round % 5 {
+            0..=2 => [1, 1, 1, 1],
+            3 => [3, 0, 7, 2],
+            _ => [65535, 1, 300, 65535],
+        };
+        let mode = [6, 1, 3, 5, 4, 7, 0, 2][round % 8];
+        let count = [4, 3, 3, 3, 2, 4, 3, 3][round % 8];
+        let mut plane = Plane {
+            weight,
+            p_one: round % 5 == 0,
+            ..plane(&stats, mode, count, subset)
+        };
+        // The lone channel of modes 4 and 5, and a pair of colours.
+        match round % 7 {
+            0 => {
+                plane.channels = [3, 0, 0, 0];
+                plane.count = 1;
+            }
+            1 => {
+                plane.channels = [(round / 7) % 3, 0, 0, 0];
+                plane.count = 1;
+            }
+            2 => {
+                plane.channels = [1, 2, 0, 0];
+                plane.count = 2;
+            }
+            _ => {}
+        }
+        if round % 11 == 0 {
+            plane.index_bits = [2, 3, 4][(round / 11) % 3];
+        }
+        let mut tuning = if round % 2 == 0 {
+            Tuning::FAST
+        } else {
+            Tuning::DEFAULT
+        };
+        if round % 3 == 0 {
+            tuning.extremes = [Extremes::Free, Extremes::Ends, Extremes::Exact][(round / 3) % 3];
+        }
+        if round % 13 == 0 {
+            tuning.insets[0] = [0.0625, -0.0625];
+        }
+        let fitted = plane.fit(&tuning);
+        // The general way, for the same plane and what it keeps.
+        let kept = if tuning.extremes == Extremes::Free {
+            plane
+        } else {
+            let keep = Keep {
+                exact: tuning.extremes == Extremes::Exact,
+                ..plane.keep_of(plane.mask & stats.mask)
+            };
+            if keep.active() {
+                Plane { keep, ..plane }
+            } else {
+                plane
+            }
+        };
+        assert_eq!(fitted, kept.general(&tuning), "round {round}");
+        small += usize::from(matches!(
+            (plane.count, plane.index_bits),
+            (1..=3, 2 | 3) | (3 | 4, 4) | (4, 2)
+        ));
+    }
+    assert!(small > 4000, "{small} planes in fixed counts");
+}
+
 #[test]
 fn a_subset_of_one_value_is_fitted_within_a_code_value() {
     // Every value of a channel beside a few of the others, in each mode

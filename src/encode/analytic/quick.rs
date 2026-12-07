@@ -40,7 +40,7 @@
 //! `2^20`, and it is 0 only where every pixel has one index. Nothing in
 //! these two quotients is a difference of large numbers, so 32-bit
 //! floating point finds them to a small part of a code value
-//! ([`Sums::targets`]).
+//! ([`Sums::targets_of`]).
 //!
 //! # Rounding the endpoints
 //!
@@ -216,6 +216,19 @@ static BESIDE: [[[u8; 4]; 256]; 12] = {
     table
 };
 
+/// The settings of the P-bits of each kind of plane, in the order
+/// [`Plane::settings`] gives them: a P-bit an endpoint, one a subset, none,
+/// and both held at 1.
+const SETTINGS: [[[u8; 2]; 4]; 4] = [
+    [[0, 0], [0, 1], [1, 0], [1, 1]],
+    [[0, 0], [1, 1], [0, 0], [0, 0]],
+    [[0, 0]; 4],
+    [[1, 1]; 4],
+];
+
+/// How many settings each row of [`SETTINGS`] holds.
+const SETTING_COUNTS: [usize; 4] = [4, 2, 1, 1];
+
 /// The weights of 2-, 3- and 4-bit indices, each made up to sixteen with
 /// 64s, so that a table of every level's value is sixteen lanes whatever
 /// the index's width; the lanes past the levels are never read.
@@ -295,6 +308,210 @@ fn folded(place: i64, length: i64, lower: &[i64], top: usize) -> usize {
         count += usize::from(turned > middle);
     }
     if high { top - count } else { count }
+}
+
+/// Of the four pairs of an end's two values and the other's, scored by
+/// their forms `forms[l][h]`, the least and which pair: the pair farthest
+/// apart first, so that it is kept where another is as good, then both
+/// lower, both upper, and the pair nearest together; `turn` says the
+/// first real end lies above the second. Each pick is a select, and the
+/// pair kept a code of the four, read back as its two halves from a
+/// constant of four bits a half.
+#[inline(always)]
+fn least_pair(forms: [[i64; 2]; 2], turn: bool) -> (i64, usize, usize) {
+    let (apart, near) =
+        select_unpredictable(turn, (forms[1][0], forms[0][1]), (forms[0][1], forms[1][0]));
+    let mut least = apart;
+    let mut code = 0u32;
+    for (next, form) in [(1, forms[0][0]), (2, forms[1][1]), (3, near)] {
+        let better = form < least;
+        least = select_unpredictable(better, form, least);
+        code = select_unpredictable(better, next, code);
+    }
+    // By code, the first end's half and the second's: (0, 1), (0, 0),
+    // (1, 1), (1, 0) unturned, the ends' halves swapped turned.
+    let (firsts, seconds) = select_unpredictable(turn, (0b0101u32, 0b1100), (0b1100, 0b0101));
+    (
+        least,
+        ((firsts >> code) & 1) as usize,
+        ((seconds >> code) & 1) as usize,
+    )
+}
+
+/// The value an end takes from the two beside its real one in a row of
+/// [`BESIDE`], `[under, under widened, over, over widened]`: the lower
+/// where `half` is 0 and the upper where 1, as stored and as it widens.
+#[inline(always)]
+fn pair_of(beside: [u8; 4], half: usize) -> [u8; 2] {
+    let pair = u32::from_le_bytes(beside) >> (16 * (half & 1));
+    [pair as u8, (pair >> 8) as u8]
+}
+
+/// The axis [`principal_of`](super::model::principal_of) finds for the
+/// channels `channels` of `moments`, each of weight `weight`, by `turns`
+/// multiplications, and nothing where the trace of their scatter is not
+/// above nothing: the same floats by the same operations in the same
+/// order, made only as far as the fit reads them.
+///
+/// The matrix is symmetric, so each entry off the diagonal is made once
+/// and set in both places. Every product by a weight is made, a weight of
+/// 1 included: a product by 1 is its other factor to the bit, so a plane
+/// of such weights needs no form of its own. The eigenvalue, which the
+/// fit never reads, is not made.
+#[inline(always)]
+fn axis<const N: usize>(
+    moments: &super::stats::Moments,
+    channels: &[usize; N],
+    weight: &[f32; N],
+    turns: u8,
+) -> Option<[f32; N]> {
+    let mut scatter = [[0f32; N]; N];
+    for i in 0..N {
+        for j in i..N {
+            let entry = moments.scatter(channels[i], channels[j]) as f32;
+            scatter[i][j] = entry;
+            scatter[j][i] = entry;
+        }
+    }
+    // The trace, and the channel to begin from: the one whose row, each
+    // entry by its channel's weight, is greatest in sum by its own.
+    let mut trace = 0.0;
+    let mut first = 0;
+    let mut most = 0.0;
+    for (i, row) in scatter.iter().enumerate() {
+        trace += weight[i] * row[i];
+        let mut total = weight[0] * row[0].abs();
+        for k in 1..N {
+            total += weight[k] * row[k].abs();
+        }
+        if weight[i] * total > most {
+            most = weight[i] * total;
+            first = i;
+        }
+    }
+    if trace <= 0.0 {
+        return None;
+    }
+    let scale = 1.0 / trace;
+    for row in &mut scatter {
+        for entry in row {
+            *entry *= scale;
+        }
+    }
+    let mut axis: [f32; N] = core::array::from_fn(|i| scatter[i][first]);
+    for _ in 0..turns {
+        let scaled: [f32; N] = core::array::from_fn(|k| weight[k] * axis[k]);
+        axis = core::array::from_fn(|i| {
+            let row = &scatter[i];
+            let mut total = row[0] * scaled[0];
+            for k in 1..N {
+                total += row[k] * scaled[k];
+            }
+            total
+        });
+    }
+    Some(axis)
+}
+
+/// The values the pair either side of each projection decodes to in one
+/// channel from `from` by the step `d`: the lower level `lower`, and the
+/// upper the next held within the levels where the projection, `place`,
+/// is past the first level's point (nothing) and the lower itself where
+/// not; their weights by the format's rounding, `round(64 * k / top)` as
+/// the quotient of `128 * k + top` by `2 * top`, and their values by its
+/// interpolation, all in 16-bit lanes.
+#[inline(always)]
+fn pair_values<T: Copy + PartialOrd + Default>(
+    lower: &[i16; 16],
+    place: &[T; 16],
+    top: i16,
+    bits: u8,
+    from: i16,
+    d: i16,
+) -> ([i16; 16], [i16; 16]) {
+    let magic = WEIGHT_MAGIC[usize::from(bits - 2) % 3] as i16;
+    let weight_of = |level: i16| ((i32::from(128 * level + top) * i32::from(magic)) >> 16) as i16;
+    let mut low = [0i16; 16];
+    let mut high = [0i16; 16];
+    for pixel in 0..16 {
+        let any = -i16::from(place[pixel] > T::default());
+        let upper = (lower[pixel] + 1).min(top) & any;
+        low[pixel] = from + ((weight_of(lower[pixel]) * d + 32) >> 6);
+        high[pixel] = from + ((weight_of(upper) * d + 32) >> 6);
+    }
+    (low, high)
+}
+
+/// A lane of all ones for each pixel of `mask`, and of none for the rest.
+#[inline(always)]
+fn lanes(mask: u16) -> [i16; 16] {
+    let mut lanes = [0i16; 16];
+    for (pixel, lane) in lanes.iter_mut().enumerate() {
+        *lane = -i16::from(mask & 1 << pixel != 0);
+    }
+    lanes
+}
+
+/// The least and the greatest of the places `at` of the pixels of `mask`,
+/// by halves, the lanes outside the mask at the infinities. The least and
+/// greatest of numbers that are neither NaN nor -0, as the places are (a
+/// sum from +0 is never -0), are the same in any order.
+#[inline(always)]
+fn reach(at: &[f32; 16], mask: u16) -> (f32, f32) {
+    if mask == u16::MAX {
+        // Most planes are of every pixel: no lane to set aside.
+        let (mut low, mut high) = (*at, *at);
+        for width in [8, 4, 2, 1] {
+            for lane in 0..width {
+                let (a, b) = (low[lane], low[lane + width]);
+                low[lane] = if b < a { b } else { a };
+                let (a, b) = (high[lane], high[lane + width]);
+                high[lane] = if b > a { b } else { a };
+            }
+        }
+        return (low[0], high[0]);
+    }
+    let mut low: [f32; 16] = core::array::from_fn(|pixel| {
+        if mask & 1 << pixel != 0 {
+            at[pixel]
+        } else {
+            f32::INFINITY
+        }
+    });
+    let mut high: [f32; 16] = core::array::from_fn(|pixel| {
+        if mask & 1 << pixel != 0 {
+            at[pixel]
+        } else {
+            f32::NEG_INFINITY
+        }
+    });
+    for width in [8, 4, 2, 1] {
+        for lane in 0..width {
+            let (a, b) = (low[lane], low[lane + width]);
+            low[lane] = if b < a { b } else { a };
+            let (a, b) = (high[lane], high[lane + width]);
+            high[lane] = if b > a { b } else { a };
+        }
+    }
+    (low[0], high[0])
+}
+
+/// [`Plane::spread`] for `BITS`-bit indices: the levels over `low` to
+/// `high`, and each place's count of the midpoints between them under it.
+#[inline(always)]
+fn spread<const BITS: u8>(at: &[f32; 16], low: f32, high: f32) -> [u8; 16] {
+    let weights = tables::weights(BITS);
+    let span = high - low;
+    let mut indices = [0; 16];
+    for pair in weights.windows(2) {
+        // Sums of two weights are whole numbers, and their part of 128 an
+        // exact binary fraction.
+        let middle = low + span * (f32::from(pair[0] + pair[1]) / 128.0);
+        for (index, &at) in indices.iter_mut().zip(at) {
+            *index += u8::from(at > middle);
+        }
+    }
+    indices
 }
 
 /// One plane to fit: some of a block's pixels, the channels one set of
@@ -431,14 +648,26 @@ impl Sums {
         g * e0 * e0 + 2 * b * e0 * e1 + a * e1 * e1 - 128 * self.q[channel] * (e1 - e0)
     }
 
-    /// The real endpoints at which the form is least, in code values: an
-    /// end a row, a channel a column, each held within 0 to 255. `sum` is
-    /// each channel's sum over the pixels.
+    /// [`Sums::targets_of`] for `count` channels.
+    #[cfg(test)]
     fn targets(&self, sum: &[i64; 4], count: usize) -> [[f32; 4]; 2] {
+        match count {
+            1 => self.targets_of::<1>(sum),
+            2 => self.targets_of::<2>(sum),
+            3 => self.targets_of::<3>(sum),
+            _ => self.targets_of::<4>(sum),
+        }
+    }
+
+    /// The real endpoints at which the form is least, in code values: an
+    /// end a row, a channel a column, each held within 0 to 255, for the
+    /// first `N` channels. `sum` is each channel's sum over the pixels.
+    #[inline(always)]
+    fn targets_of<const N: usize>(&self, sum: &[i64; 4]) -> [[f32; 4]; 2] {
         let n = self.n as f32;
         let divisor = self.n * self.w2 - self.w1 * self.w1;
         let mut targets = [[0.0; 4]; 2];
-        for channel in 0..count {
+        for channel in 0..N {
             // Each end is the mean and a step from it along the line. A
             // channel of one value has no step, and its mean is found
             // exactly.
@@ -708,6 +937,24 @@ impl Plane<'_> {
     /// all sixteen lanes. Every sum fits 32 bits: `W1` is at most 1,024,
     /// `W2` 65,536 and each `w * x` 261,120.
     fn sums(&self, indices: &[u8; 16], mask: u16, sum: &[i64; 4]) -> Sums {
+        match self.count {
+            1 => self.sums_of::<1>(indices, mask, mask.count_ones(), sum),
+            2 => self.sums_of::<2>(indices, mask, mask.count_ones(), sum),
+            3 => self.sums_of::<3>(indices, mask, mask.count_ones(), sum),
+            _ => self.sums_of::<4>(indices, mask, mask.count_ones(), sum),
+        }
+    }
+
+    /// [`Plane::sums`] for a plane of `N` channels, the pixels of `mask`
+    /// being `n`.
+    #[inline(always)]
+    fn sums_of<const N: usize>(
+        &self,
+        indices: &[u8; 16],
+        mask: u16,
+        n: u32,
+        sum: &[i64; 4],
+    ) -> Sums {
         let weights = &PADDED[usize::from(self.index_bits - 2) % 3];
         let w: [i16; 16] = core::array::from_fn(|pixel| {
             i16::from(weights[usize::from(indices[pixel] & 15)]) * i16::from(mask >> pixel & 1 != 0)
@@ -721,26 +968,23 @@ impl Plane<'_> {
             )
         };
         let mut sums = Sums {
-            n: i64::from(mask.count_ones()),
+            n: i64::from(n),
             w1: i64::from(w.iter().map(|&w| i32::from(w)).sum::<i32>()),
             w2: dot(&w),
             ..Sums::default()
         };
         // Of `w * x` first, a channel each: `Q` is that times `n`, less
         // the channel's sum times `W1`.
-        let mut wx = [0i64; 4];
-        for (wx, &source) in wx.iter_mut().zip(self.channels()) {
-            *wx = dot(&self.stats.x[source].map(i16::from));
-        }
-        for channel in 0..self.count {
-            sums.q[channel] = sums.n * wx[channel] - sum[channel] * sums.w1;
+        for channel in 0..N {
+            let wx = dot(&self.stats.x[self.channels[channel] & 3].map(i16::from));
+            sums.q[channel] = sums.n * wx - sum[channel] * sums.w1;
         }
         sums
     }
 
     /// The endpoints for the assignment `sums` are of, under each setting
     /// of the P-bits, each with its form: those nearest the real ones
-    /// ([`Sums::targets`]) as [`Plane::quantise`] finds them for one
+    /// ([`Sums::targets_of`]) as `Plane::quantise` finds them for one
     /// setting, and in the same whole numbers.
     ///
     /// An end's two values beside its real one, and its term of the form,
@@ -750,7 +994,18 @@ impl Plane<'_> {
     /// all: its form is the greatest number, and its endpoints whatever
     /// they were when that was found.
     fn solve(&self, sums: &Sums, sum: &[i64; 4]) -> ([(Ends, i64); 4], usize) {
-        let targets = sums.targets(sum, self.count);
+        match self.count {
+            1 => self.solve_of::<1>(sums, sum),
+            2 => self.solve_of::<2>(sums, sum),
+            3 => self.solve_of::<3>(sums, sum),
+            _ => self.solve_of::<4>(sums, sum),
+        }
+    }
+
+    /// [`Plane::solve`] for a plane of `N` channels.
+    #[inline(always)]
+    fn solve_of<const N: usize>(&self, sums: &Sums, sum: &[i64; 4]) -> ([(Ends, i64); 4], usize) {
+        let targets = sums.targets_of::<N>(sum);
         let settings = self.settings();
         let mut all = [(Ends::default(), 0i64); 4];
         if let [p] = settings
@@ -758,9 +1013,9 @@ impl Plane<'_> {
         {
             // One setting and nothing pinned, as most planes are: each
             // channel straight through.
-            all[0] = self.solve_one(sums, sum, &targets, *p);
+            all[0] = self.solve_one::<N>(sums, sum, &targets, *p);
         } else {
-            all = self.solve_each(sums, sum, &targets);
+            all = self.solve_each::<N>(sums, sum, &targets);
         }
         (all, settings.len())
     }
@@ -785,25 +1040,50 @@ impl Plane<'_> {
     /// only scores its four pairs. A setting that cannot reach the alpha
     /// pinned is no fit, its form the greatest number, as in the general
     /// way; its endpoints are never read.
-    fn solve_each(&self, sums: &Sums, sum: &[i64; 4], targets: &[[f32; 4]; 2]) -> [(Ends, i64); 4] {
-        let settings = self.settings();
+    fn solve_each<const N: usize>(
+        &self,
+        sums: &Sums,
+        sum: &[i64; 4],
+        targets: &[[f32; 4]; 2],
+    ) -> [(Ends, i64); 4] {
+        match self.p {
+            PBits::None => self.solve_settings::<N, 2>(sums, sum, targets),
+            _ if self.p_one => self.solve_settings::<N, 3>(sums, sum, targets),
+            PBits::Endpoint => self.solve_settings::<N, 0>(sums, sum, targets),
+            PBits::Subset => self.solve_settings::<N, 1>(sums, sum, targets),
+        }
+    }
+
+    /// [`Plane::solve_each`] for the settings of one kind of P-bits,
+    /// `KIND` a row of [`SETTINGS`]: each setting's pair of P-bits is then
+    /// known where the code is made, and every value is read from a fixed
+    /// place.
+    #[inline(never)]
+    fn solve_settings<const N: usize, const KIND: usize>(
+        &self,
+        sums: &Sums,
+        sum: &[i64; 4],
+        targets: &[[f32; 4]; 2],
+    ) -> [(Ends, i64); 4] {
+        let settings = &SETTINGS[KIND][..SETTING_COUNTS[KIND]];
+        debug_assert_eq!(settings, self.settings());
         // A row of the table for each P-bit; without P-bits, both the same.
-        let rows = [0, u8::from(self.p != PBits::None)].map(|bit| self.row(bit));
-        let wanted = if self.keep.active() {
+        let rows = [self.row(0), self.row(u8::from(self.p != PBits::None))];
+        // Each end's pinned code under each P-bit, where exact extremes pin
+        // it, and the settings that cannot reach what is pinned.
+        let mut pins = [[None; 2]; 2];
+        let mut dead = [false; 4];
+        if self.keep.active() {
             let at = self.keep.at;
-            self.keep
-                .wanted(usize::from(targets[0][at] <= targets[1][at]))
-        } else {
-            [None; 2]
-        };
-        // Each end's pinned code under each P-bit, where it has one.
-        let pins = wanted.map(|wanted| [0, 1].map(|bit| wanted.and_then(|v| self.pinned(v, bit))));
-        let mut all = [(Ends::default(), 0i64); 4];
-        for (fit, &p) in all.iter_mut().zip(settings) {
-            fit.0.p = p;
+            let wanted = self
+                .keep
+                .wanted(usize::from(targets[0][at] <= targets[1][at]));
             for end in 0..2 {
-                if wanted[end].is_some() && pins[end][usize::from(p[end])].is_none() {
-                    fit.1 = i64::MAX;
+                pins[end] = [0, 1].map(|bit| wanted[end].and_then(|v| self.pinned(v, bit)));
+            }
+            for (dead, &p) in dead.iter_mut().zip(settings) {
+                for end in 0..2 {
+                    *dead |= wanted[end].is_some() && pins[end][usize::from(p[end] & 1)].is_none();
                 }
             }
         }
@@ -812,76 +1092,69 @@ impl Plane<'_> {
             64 * sums.w1 - sums.w2,
             4096 * sums.n - 128 * sums.w1 + sums.w2,
         );
-        for channel in 0..self.count {
+        let mut all = [(Ends::default(), 0i64); 4];
+        for (fit, &p) in all.iter_mut().zip(settings) {
+            fit.0.p = p;
+        }
+        for channel in 0..N {
             let (first, second) = (targets[0][channel], targets[1][channel]);
-            let q = 128 * sums.q[channel];
-            let pinned = channel == self.keep.at;
             // Under each P-bit, each end's two values, as stored and as
-            // they widen.
-            let mut low = [[(0u8, 0u8); 2]; 2];
-            let mut high = [[(0u8, 0u8); 2]; 2];
-            for bit in 0..2 {
-                let [under, under_wide, over, over_wide] = rows[bit][usize::from(first as u8)];
-                low[bit] = [(under, under_wide), (over, over_wide)];
-                let [under, under_wide, over, over_wide] = rows[bit][usize::from(second as u8)];
-                high[bit] = [(under, under_wide), (over, over_wide)];
-                // Exact extremes pin alpha's ends, the higher in alpha to
-                // 255 and the other to 0, as the subset holds them.
-                if pinned {
-                    if let Some(code) = pins[0][bit] {
-                        low[bit] = [code; 2];
+            // they widen: `[under, under widened, over, over widened]`.
+            let mut low = rows.map(|row| row[usize::from(first as u8)]);
+            let mut high = rows.map(|row| row[usize::from(second as u8)]);
+            // Exact extremes pin alpha's ends, the higher in alpha to 255
+            // and the other to 0, as the subset holds them.
+            if channel == self.keep.at {
+                for bit in 0..2 {
+                    if let Some((code, wide)) = pins[0][bit] {
+                        low[bit] = [code, wide, code, wide];
                     }
-                    if let Some(code) = pins[1][bit] {
-                        high[bit] = [code; 2];
+                    if let Some((code, wide)) = pins[1][bit] {
+                        high[bit] = [code, wide, code, wide];
                     }
                 }
             }
-            let e = |code: (u8, u8)| sums.n * i64::from(code.1) - sum[channel];
-            let e0 = low.map(|pair| pair.map(e));
-            let e1 = high.map(|pair| pair.map(e));
-            let t0 = e0.map(|pair| pair.map(|e0| g * e0 * e0 + q * e0));
-            let t1 = e1.map(|pair| pair.map(|e1| a * e1 * e1 - q * e1));
+            let (total, q) = (sum[channel], 128 * sums.q[channel]);
+            let e = |wide: u8| sums.n * i64::from(wide) - total;
+            let e0 = low.map(|values| [e(values[1]), e(values[3])]);
+            let e1 = high.map(|values| [e(values[1]), e(values[3])]);
+            // Each end's own terms, `g * e0^2 + q * e0` and `a * e1^2 - q *
+            // e1`, and the factor of the term of both.
+            let t0 = e0.map(|pair| pair.map(|e0| e0 * (g * e0 + q)));
+            let t1 = e1.map(|pair| pair.map(|e1| e1 * (a * e1 - q)));
             let cross = e0.map(|pair| pair.map(|e0| 2 * b * e0));
-            // The pair farthest apart first, so that it is kept where
-            // another is as good.
-            let pairs = if first <= second {
-                [(0, 1), (0, 0), (1, 1), (1, 0)]
-            } else {
-                [(1, 0), (0, 0), (1, 1), (0, 1)]
-            };
+            let turn = first > second;
             let weight = i64::from(self.weight[self.channels[channel] & 3]);
-            for (fit, &p) in all.iter_mut().zip(settings) {
-                let (p0, p1) = (usize::from(p[0]), usize::from(p[1]));
-                let forms = pairs.map(|(l, h)| t0[p0][l] + cross[p0][l] * e1[p1][h] + t1[p1][h]);
-                let mut least = forms[0];
-                let mut pick = pairs[0];
-                for (&form, &pair) in forms[1..].iter().zip(&pairs[1..]) {
-                    let better = form < least;
-                    least = select_unpredictable(better, form, least);
-                    pick = select_unpredictable(better, pair, pick);
-                }
-                debug_assert_eq!(least, sums.form(channel, e0[p0][pick.0], e1[p1][pick.1]));
-                let (l, h) = pick;
-                fit.0.stored[0][channel] = low[p0][l].0;
-                fit.0.stored[1][channel] = high[p1][h].0;
-                fit.0.wide[0][channel] = low[p0][l].1;
-                fit.0.wide[1][channel] = high[p1][h].1;
-                // A setting that is no fit stays the greatest number.
-                fit.1 = if fit.1 == i64::MAX {
-                    i64::MAX
-                } else {
-                    fit.1 + weight * least
-                };
+            for (setting, fit) in all[..settings.len()].iter_mut().enumerate() {
+                let p = SETTINGS[KIND][setting];
+                let (p0, p1) = (usize::from(p[0] & 1), usize::from(p[1] & 1));
+                let form = |l: usize, h: usize| t0[p0][l] + cross[p0][l] * e1[p1][h] + t1[p1][h];
+                let forms = [[form(0, 0), form(0, 1)], [form(1, 0), form(1, 1)]];
+                let (least, l, h) = least_pair(forms, turn);
+                debug_assert_eq!(least, sums.form(channel, e0[p0][l], e1[p1][h]));
+                let (under, over) = (pair_of(low[p0], l), pair_of(high[p1], h));
+                fit.0.stored[0][channel] = under[0];
+                fit.0.wide[0][channel] = under[1];
+                fit.0.stored[1][channel] = over[0];
+                fit.0.wide[1][channel] = over[1];
+                fit.1 += weight * least;
+            }
+        }
+        // A setting that is no fit is the greatest number.
+        for (fit, &dead) in all.iter_mut().zip(&dead) {
+            if dead {
+                fit.1 = i64::MAX;
             }
         }
         all
     }
 
     /// [`Plane::solve`] under the one setting `p` of the P-bits, both ends'
-    /// alike, with nothing pinned: each channel's two values beside each
-    /// real end read from [`BESIDE`], and the four pairs scored in the same
-    /// whole numbers, the first of those as good kept.
-    fn solve_one(
+    /// alike, with nothing pinned, for a plane of `N` channels: each
+    /// channel's two values beside each real end read from [`BESIDE`], and
+    /// the four pairs scored in the same whole numbers, the first of those
+    /// as good kept.
+    fn solve_one<const N: usize>(
         &self,
         sums: &Sums,
         sum: &[i64; 4],
@@ -899,44 +1172,31 @@ impl Plane<'_> {
             ..Ends::default()
         };
         let mut total = 0;
-        for channel in 0..self.count {
+        for channel in 0..N {
             let (first, second) = (targets[0][channel], targets[1][channel]);
-            let [under, under_wide, over, over_wide] = beside[usize::from(first as u8)];
-            let low = [(under, under_wide), (over, over_wide)];
-            let [under, under_wide, over, over_wide] = beside[usize::from(second as u8)];
-            let high = [(under, under_wide), (over, over_wide)];
+            let low = beside[usize::from(first as u8)];
+            let high = beside[usize::from(second as u8)];
             let q = 128 * sums.q[channel];
-            let e0 = low.map(|(_, wide)| sums.n * i64::from(wide) - sum[channel]);
-            let e1 = high.map(|(_, wide)| sums.n * i64::from(wide) - sum[channel]);
-            let t0 = e0.map(|e0| g * e0 * e0 + q * e0);
-            let t1 = e1.map(|e1| a * e1 * e1 - q * e1);
+            let e = |wide: u8| sums.n * i64::from(wide) - sum[channel];
+            let e0 = [e(low[1]), e(low[3])];
+            let e1 = [e(high[1]), e(high[3])];
+            let t0 = e0.map(|e0| e0 * (g * e0 + q));
+            let t1 = e1.map(|e1| e1 * (a * e1 - q));
             let cross = e0.map(|e0| 2 * b * e0);
-            // The pair farthest apart first, so that it is kept where
-            // another is as good.
-            let pairs = if first <= second {
-                [(0, 1), (0, 0), (1, 1), (1, 0)]
-            } else {
-                [(1, 0), (0, 0), (1, 1), (0, 1)]
-            };
-            let forms = pairs.map(|(l, h)| t0[l] + cross[l] * e1[h] + t1[h]);
-            let mut least = forms[0];
-            let mut pick = pairs[0];
-            for (&form, &pair) in forms[1..].iter().zip(&pairs[1..]) {
-                let better = form < least;
-                least = select_unpredictable(better, form, least);
-                pick = select_unpredictable(better, pair, pick);
-            }
+            let form = |l: usize, h: usize| t0[l] + cross[l] * e1[h] + t1[h];
+            let forms = [[form(0, 0), form(0, 1)], [form(1, 0), form(1, 1)]];
+            let (least, l, h) = least_pair(forms, first > second);
             debug_assert_eq!(
                 least,
-                sums.form(channel, e0[pick.0], e1[pick.1]),
+                sums.form(channel, e0[l], e1[h]),
                 "the form of the pair kept"
             );
-            let (l, h) = pick;
-            ends.stored[0][channel] = low[l].0;
-            ends.stored[1][channel] = high[h].0;
-            ends.wide[0][channel] = low[l].1;
-            ends.wide[1][channel] = high[h].1;
-            total += i64::from(self.weight[self.channels[channel]]) * least;
+            let (under, over) = (pair_of(low, l), pair_of(high, h));
+            ends.stored[0][channel] = under[0];
+            ends.wide[0][channel] = under[1];
+            ends.stored[1][channel] = over[0];
+            ends.wide[1][channel] = over[1];
+            total += i64::from(self.weight[self.channels[channel] & 3]) * least;
         }
         (ends, total)
     }
@@ -945,18 +1205,11 @@ impl Plane<'_> {
     /// gives each pixel, at its place `at`, the level it is nearest: the
     /// count of the midpoints between levels that lie under it.
     fn spread(&self, at: &[f32; 16], low: f32, high: f32) -> [u8; 16] {
-        let weights = tables::weights(self.index_bits);
-        let span = high - low;
-        let mut indices = [0; 16];
-        for pair in weights.windows(2) {
-            // Sums of two weights are whole numbers, and their part of
-            // 128 an exact binary fraction.
-            let middle = low + span * (f32::from(pair[0] + pair[1]) / 128.0);
-            for (index, &at) in indices.iter_mut().zip(at) {
-                *index += u8::from(at > middle);
-            }
+        match self.index_bits {
+            2 => spread::<2>(at, low, high),
+            3 => spread::<3>(at, low, high),
+            _ => spread::<4>(at, low, high),
         }
-        indices
     }
 
     /// Each pixel's index against the endpoints `ends`: the level whose
@@ -1186,34 +1439,175 @@ impl Plane<'_> {
     /// then decode, each channel's by its weight. `values` are the
     /// pixels'.
     fn corrected(&self, ends: &Ends, values: &[[u8; 16]; 4]) -> ([u8; 16], u64) {
+        match self.count {
+            1 => self.corrected_shaped::<1>(ends, values),
+            2 => self.corrected_shaped::<2>(ends, values),
+            3 => self.corrected_shaped::<3>(ends, values),
+            _ => self.corrected_shaped::<4>(ends, values),
+        }
+    }
+
+    /// [`Plane::corrected`] for a plane of `N` channels.
+    #[inline(always)]
+    fn corrected_shaped<const N: usize>(
+        &self,
+        ends: &Ends,
+        values: &[[u8; 16]; 4],
+    ) -> ([u8; 16], u64) {
         // In lanes where no pixel need keep its alpha and the weights are
         // small enough for every number to fit 32 bits.
         if !self.keep.exact {
-            let channels = self.channels();
-            let unit = channels.iter().all(|&source| self.weight[source] == 1);
-            let small = channels
-                .iter()
-                .map(|&source| self.weight[source])
-                .sum::<u32>()
-                <= LANE_WEIGHT;
-            match (self.count, unit, small) {
-                (1, true, _) => return self.corrected_lanes::<1, true>(ends, values),
-                (2, true, _) => return self.corrected_lanes::<2, true>(ends, values),
-                (3, true, _) => return self.corrected_lanes::<3, true>(ends, values),
-                (4, true, _) => return self.corrected_lanes::<4, true>(ends, values),
-                (1, false, true) => return self.corrected_lanes::<1, false>(ends, values),
-                (2, false, true) => return self.corrected_lanes::<2, false>(ends, values),
-                (3, false, true) => return self.corrected_lanes::<3, false>(ends, values),
-                (4, false, true) => return self.corrected_lanes::<4, false>(ends, values),
-                _ => {}
+            if N == 1 {
+                return match self.index_bits {
+                    2 => self.corrected_one::<2>(ends, values),
+                    3 => self.corrected_one::<3>(ends, values),
+                    _ => self.corrected_one::<4>(ends, values),
+                };
+            }
+            let weights: [u32; N] =
+                core::array::from_fn(|channel| self.weight[self.channels[channel] & 3]);
+            if weights.iter().all(|&weight| weight == 1) {
+                if N == 2 {
+                    return match self.index_bits {
+                        2 => self.corrected_two::<2>(ends, values),
+                        3 => self.corrected_two::<3>(ends, values),
+                        _ => self.corrected_two::<4>(ends, values),
+                    };
+                }
+                return self.corrected_lanes::<N, true>(ends, values);
+            }
+            if weights.iter().sum::<u32>() <= LANE_WEIGHT {
+                return self.corrected_lanes::<N, false>(ends, values);
             }
         }
-        match self.count {
-            1 => self.corrected_of::<1>(ends, values),
-            2 => self.corrected_of::<2>(ends, values),
-            3 => self.corrected_of::<3>(ends, values),
-            _ => self.corrected_of::<4>(ends, values),
+        self.corrected_of::<N>(ends, values)
+    }
+
+    /// [`Plane::corrected`] for a plane of one channel of any weight that
+    /// keeps no pixel's alpha, in 16-bit lanes.
+    ///
+    /// The pick needs only the two levels either side of the projection.
+    /// Of the levels' points on the line, say `c` lie strictly under a
+    /// pixel's projection: it lies past level `c - 1` and at or before
+    /// level `c`. The level along the line is one of those two and the next
+    /// level on the side of the projection is the other, and where the
+    /// projection lies past an end, both are that end's level. So the index
+    /// is whichever of the two decodes nearer, the lower of two as near, as
+    /// [`Plane::corrected_lanes`] finds it. The lower level is carried by
+    /// selects, level after level, and the pair's values are then decoded
+    /// from their weights ([`pair_values`]): nothing is gathered from a
+    /// table, and only the one level is carried along. (The levels' values
+    /// carried as sums of masked steps are a reduction across the levels,
+    /// which the compiler vectorises along the levels with horizontal adds.)
+    ///
+    /// Along one channel the projection is the pixel's own value: a point
+    /// lies under it where `w * (e1 - e0) < 64 * (x - e0)`, both sides
+    /// turned about where the second endpoint is the lower, and every
+    /// number within 16 bits. The weight scales the error alone, and a
+    /// weight of 0 leaves every index at 0, as a line of no length does.
+    #[inline(never)]
+    fn corrected_one<const BITS: u8>(
+        &self,
+        ends: &Ends,
+        values: &[[u8; 16]; 4],
+    ) -> ([u8; 16], u64) {
+        let weights = tables::weights(BITS);
+        let top = weights.len() - 1;
+        let source = self.channels[0] & 3;
+        let weight = u64::from(self.weight[source]);
+        if weight == 0 {
+            return ([0; 16], 0);
         }
+        let x = values[source].map(i16::from);
+        let from = i16::from(ends.wide[0][0]);
+        let d = i16::from(ends.wide[1][0]) - from;
+        let (sign, reach) = (d.signum(), d.abs());
+        let place = x.map(|x| 64 * sign * (x - from));
+        // The lower of the pair by selects under masks of all ones or none,
+        // level after level: each point passed moves it up one, so that the
+        // last passed holds it.
+        let mut lower = [0i16; 16];
+        for (level, &w) in weights.iter().enumerate() {
+            let point = i16::from(w) * reach;
+            for pixel in 0..16 {
+                let past = -i16::from(place[pixel] > point);
+                lower[pixel] = (level as i16 & past) | (lower[pixel] & !past);
+            }
+        }
+        // The upper the next where any point is passed, and both values by
+        // the format's interpolation, their weights by its rounding.
+        let (low, high) = pair_values(&lower, &place, top as i16, BITS, from, d);
+        let inside = lanes(self.mask);
+        let present = lanes(self.mask & self.stats.mask);
+        let mut indices = [0u8; 16];
+        let mut offs = [0i16; 16];
+        for pixel in 0..16 {
+            let (under, over) = (low[pixel] - x[pixel], high[pixel] - x[pixel]);
+            let take = -i16::from(over.abs() < under.abs());
+            indices[pixel] = ((lower[pixel] - take) & inside[pixel]) as u8;
+            offs[pixel] = ((over & take) | (under & !take)) & present[pixel];
+        }
+        let total: u32 = offs
+            .iter()
+            .map(|&off| u32::from((off as u16).wrapping_mul(off as u16)))
+            .sum();
+        (indices, weight * u64::from(total))
+    }
+
+    /// [`Plane::corrected`] for a plane of two channels of weight 1 that
+    /// keeps no pixel's alpha, by the pair either side of the projection as
+    /// [`Plane::corrected_one`] finds it: the projections and the points in
+    /// 32-bit lanes, the levels, weights and values in 16-bit lanes.
+    #[inline(never)]
+    fn corrected_two<const BITS: u8>(
+        &self,
+        ends: &Ends,
+        values: &[[u8; 16]; 4],
+    ) -> ([u8; 16], u64) {
+        let weights = tables::weights(BITS);
+        let top = weights.len() - 1;
+        let x = [0, 1].map(|channel| values[self.channels[channel] & 3].map(i16::from));
+        let from = [0, 1].map(|channel| i16::from(ends.wide[0][channel]));
+        let d = [0, 1].map(|channel| i16::from(ends.wide[1][channel]) - from[channel]);
+        let length = i32::from(d[0]) * i32::from(d[0]) + i32::from(d[1]) * i32::from(d[1]);
+        let mut place = [0i32; 16];
+        for pixel in 0..16 {
+            let along = i32::from(d[0]) * i32::from(x[0][pixel] - from[0])
+                + i32::from(d[1]) * i32::from(x[1][pixel] - from[1]);
+            place[pixel] = 64 * along;
+        }
+        // The lower of the pair by selects, level after level, and the
+        // upper the next where any point is passed; their weights by the
+        // format's rounding and their values by its interpolation, in
+        // 16-bit lanes, rather than each level's values carried along.
+        let mut lower = [0i16; 16];
+        for (level, &w) in weights.iter().enumerate() {
+            let point = i32::from(w) * length;
+            for pixel in 0..16 {
+                let past = -i16::from(place[pixel] > point);
+                lower[pixel] = (level as i16 & past) | (lower[pixel] & !past);
+            }
+        }
+        let mut low = [[0i16; 16]; 2];
+        let mut high = [[0i16; 16]; 2];
+        for channel in 0..2 {
+            (low[channel], high[channel]) =
+                pair_values(&lower, &place, top as i16, BITS, from[channel], d[channel]);
+        }
+        let inside = lanes(self.mask);
+        let present = lanes(self.mask & self.stats.mask);
+        let mut indices = [0u8; 16];
+        let mut errors = [0i32; 16];
+        for pixel in 0..16 {
+            let square = |v: i16| i32::from(v) * i32::from(v);
+            let under = square(low[0][pixel] - x[0][pixel]) + square(low[1][pixel] - x[1][pixel]);
+            let over = square(high[0][pixel] - x[0][pixel]) + square(high[1][pixel] - x[1][pixel]);
+            let take = -i32::from(over < under);
+            indices[pixel] = ((lower[pixel] - take as i16) & inside[pixel]) as u8;
+            errors[pixel] = ((over & take) | (under & !take)) & i32::from(present[pixel]);
+        }
+        let total: i32 = errors.iter().sum();
+        (indices, total as u64)
     }
 
     /// [`Plane::corrected_of`] in sixteen lanes of whole numbers within 32
@@ -1778,11 +2172,20 @@ impl Plane<'_> {
         }
         let (ends, level) = best;
         let indices = [level; 16];
+        // Every pixel of the mask is the value where anything counts, so
+        // each decodes as far from it as the one tried; where no setting
+        // could keep the alpha asked for, the endpoints found are measured.
+        let error = if least == u64::MAX {
+            self.measure(&ends, &indices, mask)
+        } else {
+            u64::from(mask.count_ones()) * least
+        };
+        debug_assert_eq!(error, self.measure(&ends, &indices, mask));
         Fitted {
             stored: ends.stored,
             p: ends.p,
             indices,
-            error: self.measure(&ends, &indices, mask),
+            error,
         }
     }
 
@@ -1800,6 +2203,126 @@ impl Plane<'_> {
                 return Plane { keep, ..*self }.fit(tuning);
             }
         }
+        // Both efforts' way: one first assignment, solved once, and the
+        // last indices corrected, in fixed counts of channels and levels.
+        if tuning.inset_count == 1
+            && tuning.refits == 0
+            && tuning.corrected
+            && !tuning.exact_indices
+            && !tuning.packed
+        {
+            return match self.count {
+                1 => self.small::<1>(tuning),
+                2 => self.small::<2>(tuning),
+                3 => self.small::<3>(tuning),
+                _ => self.small::<4>(tuning),
+            };
+        }
+        self.general(tuning)
+    }
+
+    /// [`Plane::fit`] for a plane of `N` channels,
+    /// under a tuning of one first assignment, no refit and the last
+    /// indices corrected, as both efforts are: the steps of
+    /// [`Plane::general`] for that tuning, in the same arithmetic, each
+    /// over a fixed count of channels.
+    #[inline(never)]
+    fn small<const N: usize>(&self, tuning: &Tuning) -> Fitted {
+        let mask = self.mask & self.stats.mask;
+        let moments = self.stats.moments(mask);
+        if moments.n == 0 {
+            let otherwise = mean(&self.stats.whole);
+            let value = core::array::from_fn(|channel| otherwise[self.channels[channel]]);
+            return self.flat(&value, mask);
+        }
+        // A channel's number is under 4, which the bounds need not check.
+        let channels: [usize; N] = core::array::from_fn(|channel| self.channels[channel] & 3);
+        let weight: [f32; N] =
+            core::array::from_fn(|channel| self.weight[channels[channel]] as f32);
+        let Some(axis) = axis::<N>(&moments, &channels, &weight, tuning.fit_turns) else {
+            let mean = mean(&moments);
+            let value = core::array::from_fn(|channel| mean[self.channels[channel]]);
+            return self.flat(&value, mask);
+        };
+        let mut at = [0f32; 16];
+        for (channel, &source) in channels.iter().enumerate() {
+            let scale = weight[channel] * axis[channel];
+            for (at, &value) in at.iter_mut().zip(&self.stats.x[source]) {
+                *at += scale * f32::from(value);
+            }
+        }
+        let (low, high) = if N == 1 {
+            // One channel's places are its values by one scale above
+            // nothing, which rounding keeps in order: the least and
+            // greatest places are those of the least and greatest values,
+            // found in bytes.
+            let x = &self.stats.x[channels[0]];
+            let (least, most) = if mask == u16::MAX {
+                extent(x)
+            } else {
+                let inside = lanes(mask);
+                let mut low = [0u8; 16];
+                let mut high = [0u8; 16];
+                for pixel in 0..16 {
+                    let inside = inside[pixel] as u8;
+                    low[pixel] = x[pixel] | !inside;
+                    high[pixel] = x[pixel] & inside;
+                }
+                (extent(&low).0, extent(&high).1)
+            };
+            let scale = weight[0] * axis[0];
+            (
+                0.0 + scale * f32::from(least),
+                0.0 + scale * f32::from(most),
+            )
+        } else {
+            reach(&at, mask)
+        };
+        let mut sum = [0i64; 4];
+        for (sum, &source) in sum.iter_mut().zip(&channels) {
+            *sum = i64::from(moments.sum[source]);
+        }
+        let filled;
+        let values = if self.stats.mask == u16::MAX {
+            &self.stats.x
+        } else {
+            filled = self.values(&moments);
+            &filled
+        };
+        let span = high - low;
+        let inset = &tuning.insets[0];
+        let first = self.spread(&at, low + inset[0] * span, high - inset[1] * span);
+        let sums = self.sums_of::<N>(&first, mask, moments.n, &sum);
+        let targets = sums.targets_of::<N>(&sum);
+        let ends = match self.settings() {
+            // One setting and nothing pinned, as most planes are.
+            [p] if !self.keep.active() => self.solve_one::<N>(&sums, &sum, &targets, *p).0,
+            settings => {
+                let fits = self.solve_each::<N>(&sums, &sum, &targets);
+                let mut ends = Ends::default();
+                let mut least = i64::MAX;
+                for fit in &fits[..settings.len()] {
+                    if fit.1 < least {
+                        ends = fit.0;
+                        least = fit.1;
+                    }
+                }
+                ends
+            }
+        };
+        let (indices, error) = self.corrected_shaped::<N>(&ends, values);
+        debug_assert_eq!(error, self.measure(&ends, &indices, mask));
+        Fitted {
+            stored: ends.stored,
+            p: ends.p,
+            indices,
+            error,
+        }
+    }
+
+    /// [`Plane::fit`] under any tuning, a plane of any shape: see the
+    /// module's account of how.
+    fn general(&self, tuning: &Tuning) -> Fitted {
         let mask = self.mask & self.stats.mask;
         let moments = self.stats.moments(mask);
         if moments.n == 0 {
@@ -1826,33 +2349,7 @@ impl Plane<'_> {
         let (low, high) = if tuning.packed {
             self.extremes(&at, mask, &weight, &outline.axis)
         } else {
-            // By halves, the lanes outside the mask at the infinities. The
-            // least and greatest of numbers that are neither NaN nor -0, as
-            // the places are (a sum from +0 is never -0), are the same in
-            // any order.
-            let mut low: [f32; 16] = core::array::from_fn(|pixel| {
-                if mask & 1 << pixel != 0 {
-                    at[pixel]
-                } else {
-                    f32::INFINITY
-                }
-            });
-            let mut high: [f32; 16] = core::array::from_fn(|pixel| {
-                if mask & 1 << pixel != 0 {
-                    at[pixel]
-                } else {
-                    f32::NEG_INFINITY
-                }
-            });
-            for width in [8, 4, 2, 1] {
-                for lane in 0..width {
-                    let (a, b) = (low[lane], low[lane + width]);
-                    low[lane] = if b < a { b } else { a };
-                    let (a, b) = (high[lane], high[lane + width]);
-                    high[lane] = if b > a { b } else { a };
-                }
-            }
-            (low[0], high[0])
+            reach(&at, mask)
         };
 
         let sum: [i64; 4] = core::array::from_fn(|channel| {
