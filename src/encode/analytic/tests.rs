@@ -28,6 +28,27 @@ impl Random {
     }
 }
 
+/// The square root the encoder takes without `std` rounds as the
+/// processor's does, which the build with `std` takes, so that the two
+/// builds make the same bytes: on one in every 61 numbers from 0 to
+/// infinity, and on those beside each power of two.
+#[test]
+fn the_square_root_without_std_is_the_processors() {
+    let same = |bits: u32| {
+        let x = f32::from_bits(bits);
+        assert_eq!(libm::sqrtf(x).to_bits(), x.sqrt().to_bits(), "{x:e}");
+    };
+    let top = f32::INFINITY.to_bits();
+    for bits in (0..=top).step_by(61) {
+        same(bits);
+    }
+    for power in (0..=top).step_by(1 << 23) {
+        for bits in power.saturating_sub(2)..=(power + 2).min(top) {
+            same(bits);
+        }
+    }
+}
+
 /// A block of one of several kinds, by `kind`: noise, a gradient with a
 /// little noise, two colours, nearly one colour, a few values a channel,
 /// and each of those opaque or with alpha.

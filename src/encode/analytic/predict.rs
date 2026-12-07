@@ -766,7 +766,7 @@ fn moves_apart(whole: &Moments, opaque: bool) -> bool {
         if a == 0.0 || b == 0.0 {
             1.0
         } else {
-            c(i, j).abs() / (a * b).sqrt()
+            c(i, j).abs() / super::sqrt(a * b)
         }
     };
     let channels = if opaque { 3 } else { 4 };
@@ -975,7 +975,7 @@ fn closed_of(
             // its eigenvalues are those of the weighted scatter.
             let half = 0.5 * (a - e);
             let l1 = at_most(
-                0.5 * trace + (half * half + w0 * w1 * s01 * s01).sqrt(),
+                0.5 * trace + super::sqrt(half * half + w0 * w1 * s01 * s01),
                 trace,
             );
             // From the first row, or the first channel alone where the

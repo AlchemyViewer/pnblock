@@ -31,6 +31,9 @@ unstable-measure = []
 # of `libm` where both are on, so the build without `std` needs no feature
 # of its own.
 fearless_simd = { workspace = true, features = ["libm"] }
+# The square root the analytical encoder takes without `std`, which rounds
+# as the processor's does; fearless_simd builds it already.
+libm.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]

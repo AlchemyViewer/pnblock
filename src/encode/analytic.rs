@@ -473,6 +473,21 @@ fn fit_under(
     Fitted { block, error }
 }
 
+/// The square root of `x`, correctly rounded: the processor's where the
+/// crate has `std`, and `libm`'s without it, which rounds alike, so that
+/// both builds make the same bytes.
+#[inline(always)]
+pub(crate) fn sqrt(x: f32) -> f32 {
+    #[cfg(feature = "std")]
+    {
+        x.sqrt()
+    }
+    #[cfg(not(feature = "std"))]
+    {
+        libm::sqrtf(x)
+    }
+}
+
 /// The choice of mode 6, which has nothing to choose.
 fn mode_6() -> Choice {
     let choice = Mode::new(6).and_then(|mode| Choice::new(mode, 0, 0, false));
