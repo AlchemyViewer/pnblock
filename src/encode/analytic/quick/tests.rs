@@ -146,6 +146,64 @@ fn the_form_is_the_squared_error_short_of_the_last_rounding() {
 }
 
 #[test]
+fn every_setting_at_once_is_each_setting_alone() {
+    let mut random = Random(17);
+    let mut pinned = 0;
+    for round in 0..4000 {
+        let mut texels = noise(&mut random);
+        // Alpha at its extremes here and there, for exact extremes to pin.
+        for texel in &mut texels.rgba {
+            match random.next() % 4 {
+                0 => texel[3] = 0,
+                1 => texel[3] = 255,
+                _ => {}
+            }
+        }
+        let stats = Stats::of(&texels);
+        let mask = [u16::MAX, 0x6969, 0x0F3F, 0x0001][round % 4];
+        let mode = [6, 1, 3, 5, 4, 7, 0, 2][round % 8];
+        let count = [4, 3, 3, 3, 2, 4, 3, 3][round % 8];
+        let mut plane = Plane {
+            weight: [[1, 1, 1, 1], [3, 0, 7, 2], [65535, 1, 300, 65535]][round % 3],
+            p_one: round % 5 == 0,
+            ..plane(&stats, mode, count, mask)
+        };
+        // The lone alpha of modes 4 and 5.
+        if round % 7 == 0 {
+            plane.channels = [3, 0, 0, 0];
+            plane.count = 1;
+        }
+        if round % 2 == 0 {
+            plane.keep = plane.keep_of(mask);
+            pinned += usize::from(plane.keep.active());
+        }
+        let indices: [u8; 16] =
+            core::array::from_fn(|_| (random.next() % plane.levels() as u32) as u8);
+        let moments = stats.subset(mask);
+        let sum: [i64; 4] = core::array::from_fn(|channel| {
+            if channel < plane.count {
+                i64::from(moments.sum[plane.channels[channel]])
+            } else {
+                0
+            }
+        });
+        let sums = plane.sums(&indices, mask, &sum);
+        let targets = sums.targets(&sum, plane.count);
+        let (all, count) = plane.solve(&sums, &sum);
+        assert_eq!(count, plane.settings().len());
+        for (fit, &p) in all.iter().zip(plane.settings()) {
+            let alone = plane.quantise(&sums, &sum, &targets, p);
+            if alone.1 == i64::MAX {
+                assert_eq!(fit.1, i64::MAX, "round {round}, {p:?}");
+            } else {
+                assert_eq!(*fit, alone, "round {round}, {p:?}");
+            }
+        }
+    }
+    assert!(pinned > 500, "{pinned} planes pinned");
+}
+
+#[test]
 fn the_real_endpoints_are_where_the_form_is_least() {
     let mut random = Random(5);
     let mut inside = 0;
@@ -227,6 +285,157 @@ fn the_index_along_the_line_is_the_nearest_point_on_it() {
                     assert!(distance(found) < distance(level), "pixel {pixel}");
                 }
             }
+        }
+    }
+}
+
+#[test]
+fn the_extent_by_halves_is_the_least_and_greatest() {
+    let mut random = Random(19);
+    for round in 0..2000 {
+        let values: [u8; 16] = core::array::from_fn(|_| match round % 3 {
+            0 => random.next() as u8,
+            1 => 100 + (random.next() % 3) as u8,
+            _ => [0, 255][(random.next() % 2) as usize],
+        });
+        let (least, most) = extent(&values);
+        assert_eq!(Some(&least), values.iter().min());
+        assert_eq!(Some(&most), values.iter().max());
+    }
+}
+
+#[test]
+fn the_folded_count_of_midpoints_is_the_count_of_every_one() {
+    let mut random = Random(11);
+    for bits in [2u8, 3, 4] {
+        let weights = tables::weights(bits);
+        let top = weights.len() - 1;
+        // Symmetric, as the fold needs.
+        for (level, &w) in weights.iter().enumerate() {
+            assert_eq!(w + weights[top - level], 64);
+        }
+        for length in [1i64, 2, 3, 7, 64, 1000, 65_025, 1 << 36] {
+            let mut middles = [0i64; 15];
+            for (middle, pair) in middles.iter_mut().zip(weights.windows(2)) {
+                *middle = i64::from(pair[0] + pair[1]) * length;
+            }
+            let middles = &middles[..top];
+            let lower = &middles[..top / 2];
+            let every = |place: i64| middles.iter().filter(|&&m| place > m).count();
+            // Each midpoint and either side of it, and places at random
+            // within and past the line.
+            let mut places = [0i64; 5 + 5 * 15 + 200];
+            places[..5].copy_from_slice(&[-1, 0, 1, 128 * length, 128 * length + 1]);
+            for (near, &m) in places[5..].as_chunks_mut::<5>().0.iter_mut().zip(middles) {
+                *near = [m - 2, m - 1, m, m + 1, m + 2];
+            }
+            for place in &mut places[5 + 5 * 15..] {
+                let r = i64::from(random.next() % 1_000_000) - 100_000;
+                *place = r * length / 6000;
+            }
+            for place in places {
+                assert_eq!(
+                    folded(place, length, lower, top),
+                    every(place),
+                    "bits {bits}, length {length}, place {place}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn the_corrected_index_is_the_nearer_of_the_two_beside_the_projection() {
+    let mut random = Random(13);
+    for round in 0..3000 {
+        let texels = noise(&mut random);
+        let stats = Stats::of(&texels);
+        let mode = [6, 1, 3, 5, 4, 7, 0, 2][round % 8];
+        let count = [4, 3, 3, 3, 2, 4, 3, 3][round % 8];
+        let subset = [u16::MAX, 0x6969, 0x0F3F][round % 3];
+        let weights = match round % 4 {
+            0 => [1, 1, 1, 1],
+            1 => [3, 0, 7, 2],
+            2 => [65535, 1, 300, 65535],
+            _ => [0, 0, 0, 0],
+        };
+        let mut plane = Plane {
+            weight: weights,
+            ..plane(&stats, mode, count, subset)
+        };
+        for bits in [2u8, 3, 4] {
+            plane.index_bits = bits;
+            let mut ends = Ends::default();
+            for end in &mut ends.wide {
+                for value in &mut end[..count] {
+                    *value = if round % 9 == 0 {
+                        77
+                    } else {
+                        random.next() as u8
+                    };
+                }
+            }
+            let values = stats.x;
+            let (indices, error) = plane.corrected(&ends, &values);
+            // By its account: the level along the line, and the next on
+            // the side of the projection where it decodes nearer.
+            let along = plane.along(&ends, &values);
+            let table = tables::weights(bits);
+            let decode = |level: usize, pixel: usize| -> u64 {
+                let w = u32::from(table[level]);
+                let mut error = 0;
+                for channel in 0..count {
+                    let (low, high) = (
+                        u32::from(ends.wide[0][channel]),
+                        u32::from(ends.wide[1][channel]),
+                    );
+                    let decoded = (((64 - w) * low + w * high + 32) >> 6) as u8;
+                    let d = u64::from(decoded.abs_diff(values[channel][pixel]));
+                    error += u64::from(weights[channel]) * d * d;
+                }
+                error
+            };
+            let mut length = 0i64;
+            for channel in 0..count {
+                let d = i64::from(ends.wide[1][channel]) - i64::from(ends.wide[0][channel]);
+                length += i64::from(weights[channel]) * d * d;
+            }
+            let mut total = 0;
+            for pixel in 0..16 {
+                if subset >> pixel & 1 == 0 {
+                    assert_eq!(indices[pixel], 0);
+                    continue;
+                }
+                let level = usize::from(along[pixel]);
+                let mut at = 0i64;
+                for channel in 0..count {
+                    let d = i64::from(ends.wide[1][channel]) - i64::from(ends.wide[0][channel]);
+                    at += i64::from(weights[channel])
+                        * d
+                        * (i64::from(values[channel][pixel]) - i64::from(ends.wide[0][channel]));
+                }
+                let other = if length == 0 {
+                    None
+                } else if 64 * at > i64::from(table[level]) * length {
+                    Some(level + 1).filter(|&other| other < table.len())
+                } else {
+                    level.checked_sub(1)
+                };
+                let mut best = (level, decode(level, pixel));
+                if let Some(other) = other {
+                    let error = decode(other, pixel);
+                    if error < best.1 || error == best.1 && other < level {
+                        best = (other, error);
+                    }
+                }
+                assert_eq!(
+                    usize::from(indices[pixel]),
+                    best.0,
+                    "round {round}, bits {bits}"
+                );
+                total += best.1;
+            }
+            assert_eq!(error, total, "round {round}, bits {bits}");
         }
     }
 }
