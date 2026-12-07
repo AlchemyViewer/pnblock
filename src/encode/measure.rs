@@ -19,9 +19,9 @@ use crate::encode::{Effort, Encoder, Metric, Report, Settings, fit};
 use crate::error::Error;
 use crate::pixels::Pixels;
 
-pub use crate::encode::analytic::Tuning;
 pub use crate::encode::analytic::model::{Curve, KNOTS};
-pub use crate::encode::analytic::predict::Shortlist;
+pub use crate::encode::analytic::predict::{Form, Shortlist};
+pub use crate::encode::analytic::{Extremes, Tuning};
 
 /// Mode 6 for an opaque block: three colours, seven bits, alpha held.
 pub const M6_HELD: usize = predict::M6_HELD;
@@ -52,6 +52,11 @@ pub const M4_PAIR_3: usize = predict::M4_PAIR_3;
 pub const M4_LONE_3: usize = predict::M4_LONE_3;
 /// Mode 4's lone channel, two-bit indices.
 pub const M4_LONE_2: usize = predict::M4_LONE_2;
+/// A subset of mode 0: three colours, four bits and a P-bit an end,
+/// three-bit indices.
+pub const M0: usize = predict::M0;
+/// A subset of mode 2: three colours, five bits, two-bit indices.
+pub const M2: usize = predict::M2;
 /// How many kinds of plane the model has a curve for.
 pub const KINDS: usize = predict::KINDS;
 
@@ -70,6 +75,28 @@ pub struct Part {
     pub trace: f32,
     /// Its largest eigenvalue, times the pixels' count.
     pub l1: f32,
+    /// The squared span the spans form reads, each channel's by its
+    /// weight: taken only where the tuning's form is [`Form::Spans`].
+    pub span: f32,
+    /// The sum of the weights of the plane's channels.
+    pub weight: f32,
+}
+
+impl Part {
+    /// The error the spans form predicts for the part, as the encoder
+    /// reads it under [`Form::Spans`].
+    #[must_use]
+    pub fn by_spans(&self) -> f32 {
+        predict::Part {
+            kind: self.kind,
+            n: self.n as u8,
+            trace: self.trace,
+            l1: self.l1,
+            span: self.span,
+            weight: self.weight,
+        }
+        .by_spans()
+    }
 }
 
 /// A choice as the predictor ranked it.
@@ -81,8 +108,8 @@ pub struct Ranked {
     pub predicted: f32,
     /// The planes the prediction is the sum of: one for mode 6, the
     /// colours and the lone channel for modes 4 and 5, a subset each for
-    /// modes of two subsets.
-    pub parts: [Part; 2],
+    /// modes of two or three subsets.
+    pub parts: [Part; 3],
 }
 
 fn texels(rgba: &[[u8; 4]; 16]) -> Texels {
@@ -112,9 +139,11 @@ pub fn rank(rgba: &[[u8; 4]; 16], metric: Metric, tuning: &Tuning, out: &mut [Ra
             predicted: candidate.predicted,
             parts: candidate.parts.map(|part| Part {
                 kind: part.kind,
-                n: part.n,
+                n: f32::from(part.n),
                 trace: part.trace,
                 l1: part.l1,
+                span: part.span,
+                weight: part.weight,
             }),
         };
     }
@@ -151,7 +180,7 @@ pub fn fit(
 pub fn plain(rgba: &[[u8; 4]; 16], metric: Metric) -> ([u8; 16], u64) {
     let texels = texels(rgba);
     let weights = metric.weights();
-    let Some(floor) = analytic::plain(&texels, &weights, u64::MAX) else {
+    let Some(floor) = analytic::plain(&texels, &Stats::of(&texels), &weights, u64::MAX) else {
         unreachable!("no error reaches the greatest number");
     };
     fit::pack(&texels, &floor.block, &weights)

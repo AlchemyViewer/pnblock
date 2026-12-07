@@ -41,6 +41,7 @@ fn plane(stats: &Stats, mode: u8, count: usize, mask: u16) -> Plane<'_> {
         p: mode.p_bits(),
         p_one: false,
         index_bits: mode.index_bits(),
+        keep: Keep::NONE,
     }
 }
 

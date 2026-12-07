@@ -64,6 +64,7 @@
 //! fit them exactly, off the list.)
 
 use crate::choice::Choice;
+use crate::tables::PARTITIONS3;
 
 use super::Tuning;
 use super::model::{Curve, Principal, principal, step};
@@ -71,12 +72,13 @@ use super::stats::{Moments, SECOND, Stats};
 use crate::block::Mode;
 
 /// The most choices a block is given a prediction for: mode 6, mode 5's
-/// four rotations, mode 4's eight, and two modes of 64 partitions.
+/// four rotations, mode 4's eight, two modes of 64 partitions into two,
+/// and mode 0's 16 and mode 2's 64 partitions into three.
 #[cfg_attr(
     not(any(feature = "unstable-measure", test)),
     expect(dead_code, reason = "for the repository's tools and tests")
 )]
-pub(crate) const MOST: usize = 1 + 4 + 8 + 2 * 64;
+pub(crate) const MOST: usize = 1 + 4 + 8 + 2 * 64 + 16 + 64;
 
 /// Mode 6 for an opaque block: three colours, seven bits, alpha held.
 pub(crate) const M6_HELD: usize = 0;
@@ -108,15 +110,64 @@ pub(crate) const M4_PAIR_3: usize = 11;
 pub(crate) const M4_LONE_3: usize = 12;
 /// Mode 4's lone channel, two-bit indices.
 pub(crate) const M4_LONE_2: usize = 13;
+/// A subset of mode 0: three colours, four bits and a P-bit an end,
+/// three-bit indices.
+pub(crate) const M0: usize = 14;
+/// A subset of mode 2: three colours, five bits, two-bit indices.
+pub(crate) const M2: usize = 15;
 /// How many kinds of plane the model has a curve for.
-pub(crate) const KINDS: usize = 14;
+pub(crate) const KINDS: usize = 16;
+
+/// For each kind of plane, what the spans form of the model reads
+/// ([`Form::Spans`]): the index levels, the values an endpoint's channel
+/// has before any P-bit (256 where it is exact), and what the rounding of
+/// the endpoints is taken to cost against that many values, for what a
+/// choice of P-bits wins back.
+const SPANS: [(u32, u32, f32); KINDS] = [
+    (16, 128, 1.0),
+    (16, 128, 1.0),
+    (8, 64, 0.85),
+    (4, 128, 0.95),
+    (4, 32, 0.85),
+    (4, 128, 1.0),
+    (4, 128, 1.0),
+    (4, 256, 1.0),
+    (4, 32, 1.0),
+    (8, 32, 1.0),
+    (4, 32, 1.0),
+    (8, 32, 1.0),
+    (8, 64, 1.0),
+    (4, 64, 1.0),
+    (8, 16, 0.85),
+    (4, 32, 1.0),
+];
+
+/// How the model predicts a plane's error.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(
+    not(feature = "unstable-measure"),
+    expect(
+        unreachable_pub,
+        reason = "exported only with the `unstable-measure` feature"
+    )
+)]
+pub enum Form {
+    /// The line, and a cost a pixel read from the kind's curve of the
+    /// spread ([`Tuning::model`]).
+    Curves,
+    /// The line, and a cost a pixel in two terms with nothing fitted: the
+    /// squared distance between the plane's two pixels that lie farthest
+    /// apart along its axis (for mode 6 and a lone channel, the squared
+    /// range of each channel) over twelve times the squared count of gaps
+    /// between levels; and each endpoint's channel off by a uniform error
+    /// of a step between its values, seen by a pixel at weight `w` as
+    /// `(1 - w)^2 + w^2` of it, which over evenly spaced levels has the
+    /// mean `(2K - 1) / (3 (K - 1))`.
+    Spans,
+}
 
 /// The plan's curve for each kind of plane, before any measurement: see
 /// [`Curve::planned`].
-#[cfg_attr(
-    not(any(feature = "unstable-measure", test)),
-    expect(dead_code, reason = "for the repository's tools and tests")
-)]
 pub(crate) const PLANNED: [Curve; KINDS] = {
     /// `channels` channels whose endpoints have `bits` to choose.
     const fn steps(channels: f32, bits: u8) -> f32 {
@@ -137,6 +188,8 @@ pub(crate) const PLANNED: [Curve; KINDS] = {
         Curve::planned(8, steps(2.0, 5)),
         Curve::planned(8, steps(1.0, 6)),
         Curve::planned(4, steps(1.0, 6)),
+        Curve::planned(8, steps(3.0, 5)),
+        Curve::planned(4, steps(3.0, 5)),
     ]
 };
 
@@ -296,6 +349,24 @@ pub(crate) const FITTED: [Curve; KINDS] = [
             211.54234, 456.0213, 607.42163, 809.49097,
         ],
     },
+    // Mode 0, which no effort predicts yet: searched alone, every other kind held.
+    Curve {
+        line: 1.0,
+        cost: [
+            11.602177, 61.601204, 18.277517, 16.76107, 7.531816, 9.431775, 12.704378, 13.17955,
+            11.951961, 14.316452, 15.711072, 21.45937, 24.752707, 35.196594, 35.791775, 53.073235,
+            79.057625, 142.7688, 155.3599,
+        ],
+    },
+    // Mode 2, the same.
+    Curve {
+        line: 1.0,
+        cost: [
+            25.373959, 9.409336, 16.957638, 24.479, 30.748749, 11.4995365, 21.099167, 18.249306,
+            14.41052, 16.480968, 15.323689, 25.499537, 26.481174, 33.701374, 55.580044, 82.54066,
+            207.28375, 176.72295, 1831.7219,
+        ],
+    },
 ];
 
 /// Which partitions of two subsets the predictor scores.
@@ -320,6 +391,14 @@ pub enum Shortlist {
     /// The given count of those that leave the least spread of the
     /// projections within their subsets.
     Proxy(u8),
+    /// The given count of those nearest the split of the block's
+    /// projections at their mean: each pixel by which side of the mean it
+    /// lies on.
+    #[cfg_attr(
+        not(any(feature = "unstable-measure", test)),
+        expect(dead_code, reason = "measured against the others, and not used")
+    )]
+    Sign(u8),
 }
 
 /// One plane of one subset as the predictor saw it: what the model's
@@ -330,11 +409,37 @@ pub(crate) struct Part {
     /// part is not there.
     pub(crate) kind: u8,
     /// The pixels.
-    pub(crate) n: f32,
+    pub(crate) n: u8,
     /// The trace of the plane's scatter matrix, times the pixels' count.
     pub(crate) trace: f32,
     /// Its largest eigenvalue, times the pixels' count.
     pub(crate) l1: f32,
+    /// The squared span the spans form reads ([`Form::Spans`]), each
+    /// channel's by its weight; nothing under the curves.
+    pub(crate) span: f32,
+    /// The sum of the weights of the plane's channels.
+    pub(crate) weight: f32,
+}
+
+impl Part {
+    /// The error the spans form predicts for the part: see [`Form::Spans`].
+    pub(crate) fn by_spans(&self) -> f32 {
+        if self.n == 0 {
+            return 0.0;
+        }
+        let n = f32::from(self.n);
+        let (levels, values, discount) = SPANS[usize::from(self.kind)];
+        let gaps = (levels - 1) as f32;
+        let mean = (2 * levels - 1) as f32 / (3.0 * gaps);
+        let ends = if values >= 256 {
+            0.0
+        } else {
+            let step = 255.0 / (values - 1) as f32;
+            step * step / 12.0 * mean * self.weight * discount
+        };
+        let index = self.span / (12.0 * gaps * gaps);
+        (self.trace - self.l1) / n + n * (ends + index)
+    }
 }
 
 /// A choice and what the model expects of it.
@@ -351,20 +456,25 @@ pub(crate) struct Candidate {
         not(feature = "unstable-measure"),
         expect(dead_code, reason = "read only by the measuring hooks")
     )]
-    pub(crate) parts: [Part; 2],
+    pub(crate) parts: [Part; 3],
 }
+
+/// A part that is not there.
+const NO_PART: Part = Part {
+    kind: 0,
+    n: 0,
+    trace: 0.0,
+    l1: 0.0,
+    span: 0.0,
+    weight: 0.0,
+};
 
 impl Candidate {
     /// A candidate to fill a list with before it is ranked.
     pub(crate) const NONE: Self = Self {
         choice: choice(6, 0, 0, false),
         predicted: f32::INFINITY,
-        parts: [Part {
-            kind: 0,
-            n: 0.0,
-            trace: 0.0,
-            l1: 0.0,
-        }; 2],
+        parts: [NO_PART; 3],
     };
 }
 
@@ -391,22 +501,40 @@ impl Model<'_> {
         principal(moments, channels, &self.weight, self.tuning.model_turns)
     }
 
-    /// The error the curve of `kind` predicts for a plane of `n` pixels in
-    /// `channels` with the outline `outline`, and the part it was read
-    /// for.
-    fn cost(&self, kind: usize, n: u32, channels: &[usize], outline: &Principal) -> (f32, Part) {
+    /// Whether the spans form is read, and so the spans wanted.
+    fn spans(&self) -> bool {
+        self.tuning.form == Form::Spans
+    }
+
+    /// The error the model predicts for a plane of the kind `kind` of `n`
+    /// pixels in `channels` with the outline `outline`, and the part it
+    /// was read for. `span` is what the spans form reads, and nothing
+    /// under the curves.
+    fn cost(
+        &self,
+        kind: usize,
+        n: u32,
+        channels: &[usize],
+        outline: &Principal,
+        span: f32,
+    ) -> (f32, Part) {
+        let mut sum = 0.0;
+        for &channel in channels {
+            sum += self.weight[channel];
+        }
         let part = Part {
             kind: kind as u8,
-            n: n as f32,
+            n: n as u8,
             trace: outline.trace,
             l1: outline.l1,
+            span,
+            weight: sum,
         };
         if n == 0 || channels.is_empty() {
             return (0.0, part);
         }
-        let mut sum = 0.0;
-        for &channel in channels {
-            sum += self.weight[channel];
+        if self.spans() {
+            return (part.by_spans(), part);
         }
         let mean = sum / channels.len() as f32;
         let curve = &self.tuning.model[kind];
@@ -416,6 +544,272 @@ impl Model<'_> {
         let cost = mean * curve.at(spread / mean);
         (curve.line * line + n * cost, part)
     }
+
+    /// The squared distance, each channel's by its weight, between the
+    /// two pixels of `mask` that lie farthest apart along `outline`'s
+    /// axis in `channels`: the first lowest and the last highest. Nothing
+    /// unless the spans form is read.
+    fn apart(&self, stats: &Stats, mask: u16, channels: &[usize], outline: &Principal) -> f32 {
+        if !self.spans() {
+            return 0.0;
+        }
+        let present = mask & stats.mask;
+        if present == 0 {
+            return 0.0;
+        }
+        let at = places(stats, channels, self, outline);
+        let (mut low, mut high) = (16, 16);
+        for pixel in 0..16 {
+            if present >> pixel & 1 == 0 {
+                continue;
+            }
+            if low == 16 || at[pixel] < at[low] {
+                low = pixel;
+            }
+            if high == 16 || at[pixel] >= at[high] {
+                high = pixel;
+            }
+        }
+        let mut total = 0.0;
+        for &channel in channels {
+            let d = f32::from(stats.x[channel][high]) - f32::from(stats.x[channel][low]);
+            total += self.weight[channel] * d * d;
+        }
+        total
+    }
+
+    /// The sum over `channels` of each one's squared range over the pixels
+    /// of `mask`, by its weight. Nothing unless the spans form is read.
+    fn ranges(&self, stats: &Stats, mask: u16, channels: &[usize]) -> f32 {
+        if !self.spans() {
+            return 0.0;
+        }
+        let present = mask & stats.mask;
+        let mut total = 0.0;
+        for &channel in channels {
+            let (mut least, mut most) = (255u8, 0u8);
+            for (pixel, &value) in stats.x[channel].iter().enumerate() {
+                if present >> pixel & 1 != 0 {
+                    least = least.min(value);
+                    most = most.max(value);
+                }
+            }
+            let d = f32::from(most.saturating_sub(least));
+            total += self.weight[channel] * d * d;
+        }
+        total
+    }
+}
+
+/// Whether partitions are worth scoring for a plane of the block's in
+/// `channels` with the outline `outline`, by the gates
+/// ([`Tuning::gates`]): a channel's variance of at least `variance` a
+/// pixel, each channel's by its weight, and what no line reaches at least
+/// 16 in all and more than 1/250 of the whole.
+fn gated(
+    whole: &Moments,
+    channels: &[usize],
+    weight: &[f32; 4],
+    outline: &Principal,
+    variance: f32,
+) -> bool {
+    let n = whole.n as f32;
+    if n == 0.0 {
+        return false;
+    }
+    let mut most = 0.0f32;
+    for &channel in channels {
+        most = most.max(weight[channel] * whole.scatter(channel, channel) as f32);
+    }
+    let line = outline.trace - outline.l1;
+    most >= variance * n * n && line >= 16.0 * n && line > 0.004 * outline.trace
+}
+
+/// Whether some channel of the block moves apart from the others, which
+/// is what a lone plane of modes 4 and 5 is for ([`Tuning::correlation`]):
+/// on a block with alpha, alpha's correlation with a colour under 0.995;
+/// otherwise, or failing that, the least correlation of two colours that
+/// vary under 0.85. A block that varies little has none.
+fn moves_apart(whole: &Moments, opaque: bool) -> bool {
+    let n = whole.n as f32;
+    if n == 0.0 {
+        return false;
+    }
+    // Sums of products about the mean.
+    let c = |i: usize, j: usize| whole.scatter(i, j) as f32 / n;
+    let correlation = |i: usize, j: usize| {
+        let (a, b) = (c(i, i), c(j, j));
+        if a == 0.0 || b == 0.0 {
+            1.0
+        } else {
+            c(i, j).abs() / (a * b).sqrt()
+        }
+    };
+    let channels = if opaque { 3 } else { 4 };
+    let most = (0..channels).map(|k| c(k, k)).fold(0.0f32, f32::max);
+    if opaque {
+        if most < 32.0 {
+            return false;
+        }
+    } else {
+        if most < 16.0 {
+            return false;
+        }
+        if c(3, 3) != 0.0 && (0..3).map(|k| correlation(3, k)).fold(1.0f32, f32::min) < 0.995 {
+            return true;
+        }
+    }
+    let varies = |k: usize| c(k, k) > 16.0;
+    if (0..3).filter(|&k| varies(k)).count() < 2 {
+        return false;
+    }
+    let mut least = 1.0f32;
+    for (i, j) in [(0, 1), (0, 2), (1, 2)] {
+        if varies(i) && varies(j) {
+            least = least.min(correlation(i, j));
+        }
+    }
+    least < 0.85
+}
+
+/// For each partition into three, the pixels of its second subset and of
+/// its third: a bit a pixel, the lowest the first.
+static THIRD: [[u16; 2]; 64] = {
+    let mut masks = [[0; 2]; 64];
+    let mut partition = 0;
+    while partition < 64 {
+        let mut pixel = 0;
+        while pixel < 16 {
+            let subset = PARTITIONS3[partition][pixel];
+            if subset != 0 {
+                masks[partition][subset as usize - 1] |= 1 << pixel;
+            }
+            pixel += 1;
+        }
+        partition += 1;
+    }
+    masks
+};
+
+/// The partition into three for mode 0, of the first sixteen, and for mode
+/// 2, of all of them, found by splitting the block twice
+/// ([`Tuning::split`]), or nothing where it cannot be split so.
+///
+/// The block splits first at the mean of its pixels' places along its
+/// axis. The part whose pixels lie farther from their mean, summed, splits
+/// again between its darkest and its brightest pixel by the sum of the
+/// channels, each of its pixels going with the nearer. Each partition is
+/// then scored by how many pixels it puts with the same others, under the
+/// best of the six ways to match its subsets to the three parts.
+fn split(
+    stats: &Stats,
+    channels: &[usize],
+    model: &Model<'_>,
+    outline: &Principal,
+) -> Option<(u8, u8)> {
+    let present = stats.mask;
+    let at = places(stats, channels, model, outline);
+    let n = present.count_ones() as f32;
+    let mut total = 0.0;
+    for (pixel, &at) in at.iter().enumerate() {
+        if present >> pixel & 1 != 0 {
+            total += at;
+        }
+    }
+    let mut upper = 0u16;
+    for (pixel, &at) in at.iter().enumerate() {
+        upper |= u16::from(n * at > total) << pixel;
+    }
+    upper &= present;
+    let lower = present & !upper;
+    if upper == 0 || lower == 0 {
+        return None;
+    }
+    let spread = |mask: u16| {
+        let moments = stats.subset(mask);
+        let mut sum = 0.0;
+        for &channel in channels {
+            sum += model.weight[channel] * moments.scatter(channel, channel) as f32;
+        }
+        sum / moments.n as f32
+    };
+    let half = if spread(upper) > spread(lower) {
+        upper
+    } else {
+        lower
+    };
+    if half.count_ones() < 2 {
+        return None;
+    }
+    let bright =
+        |pixel: usize| -> u32 { channels.iter().map(|&c| u32::from(stats.x[c][pixel])).sum() };
+    let (mut dark, mut light) = (16, 16);
+    for pixel in 0..16 {
+        if half >> pixel & 1 == 0 {
+            continue;
+        }
+        if dark == 16 || bright(pixel) < bright(dark) {
+            dark = pixel;
+        }
+        if light == 16 || bright(pixel) >= bright(light) {
+            light = pixel;
+        }
+    }
+    if dark == light {
+        return None;
+    }
+    let distance = |a: usize, b: usize| -> f32 {
+        let mut sum = 0.0;
+        for &channel in channels {
+            let d = f32::from(stats.x[channel][a]) - f32::from(stats.x[channel][b]);
+            sum += model.weight[channel] * d * d;
+        }
+        sum
+    };
+    let mut near_light = 0u16;
+    for pixel in 0..16 {
+        if half >> pixel & 1 != 0 && distance(pixel, light) <= distance(pixel, dark) {
+            near_light |= 1 << pixel;
+        }
+    }
+    let parts = [present & !half, half & !near_light, near_light];
+    let whole = present.count_ones();
+    let (mut best, mut best_zero) = ((0u32, 0u8), (0u32, 0u8));
+    for (partition, masks) in THIRD.iter().enumerate() {
+        let subsets = [
+            present & !(masks[0] | masks[1]),
+            masks[0] & present,
+            masks[1] & present,
+        ];
+        let mut count = [[0u32; 3]; 3];
+        for (row, part) in count.iter_mut().zip(&parts) {
+            for (entry, subset) in row.iter_mut().zip(&subsets) {
+                *entry = (part & subset).count_ones();
+            }
+        }
+        let score = [
+            [0, 1, 2],
+            [0, 2, 1],
+            [1, 0, 2],
+            [1, 2, 0],
+            [2, 0, 1],
+            [2, 1, 0],
+        ]
+        .iter()
+        .map(|order| count[0][order[0]] + count[1][order[1]] + count[2][order[2]])
+        .max()
+        .unwrap_or(0);
+        if partition == 0 || score > best.0 {
+            best = (score, partition as u8);
+        }
+        if partition < 16 {
+            best_zero = best;
+        }
+        if best.0 == whole {
+            break;
+        }
+    }
+    Some((best_zero.1, best.1))
 }
 
 /// Of `channels`, those whose error counts: a channel of weight 0 is free,
@@ -497,36 +891,52 @@ fn within(at: &[f32; 16], mask: u16) -> f32 {
 /// The partitions to score, a bit each. `outline` is that of the whole
 /// block in `channels`.
 fn shortlist(stats: &Stats, channels: &[usize], model: &Model<'_>, outline: &Principal) -> u64 {
-    let (by_shape, count) = match model.tuning.shortlist {
+    let (by_shape, by_sign, count) = match model.tuning.shortlist {
         Shortlist::Every => return u64::MAX,
-        Shortlist::Shape(count) => (true, count),
-        Shortlist::Proxy(count) => (false, count),
+        Shortlist::Shape(count) => (true, false, count),
+        Shortlist::Proxy(count) => (false, false, count),
+        Shortlist::Sign(count) => (true, true, count),
     };
     let count = usize::from(count).min(64);
     let present = stats.mask;
     let at = places(stats, channels, model, outline);
     let mut score = [0f32; 64];
     if by_shape {
-        // The split of the places in two with the least spread within
-        // the parts: each pixel's place as the last of the lower part.
         let mut upper = 0u16;
-        let mut least = f32::INFINITY;
-        for (pixel, &bound) in at.iter().enumerate() {
-            if present >> pixel & 1 == 0 {
-                continue;
+        if by_sign {
+            // Each pixel by its side of the mean place.
+            let n = present.count_ones() as f32;
+            let mut total = 0.0;
+            for (pixel, &at) in at.iter().enumerate() {
+                if present >> pixel & 1 != 0 {
+                    total += at;
+                }
             }
-            let mut lower = 0u16;
-            for (other, &place) in at.iter().enumerate() {
-                lower |= u16::from(place <= bound) << other;
+            for (pixel, &at) in at.iter().enumerate() {
+                upper |= u16::from(n * at > total) << pixel;
             }
-            lower &= present;
-            if lower == present {
-                continue;
-            }
-            let spread = within(&at, lower) + within(&at, present & !lower);
-            if spread < least {
-                least = spread;
-                upper = present & !lower;
+            upper &= present;
+        } else {
+            // The split of the places in two with the least spread within
+            // the parts: each pixel's place as the last of the lower part.
+            let mut least = f32::INFINITY;
+            for (pixel, &bound) in at.iter().enumerate() {
+                if present >> pixel & 1 == 0 {
+                    continue;
+                }
+                let mut lower = 0u16;
+                for (other, &place) in at.iter().enumerate() {
+                    lower |= u16::from(place <= bound) << other;
+                }
+                lower &= present;
+                if lower == present {
+                    continue;
+                }
+                let spread = within(&at, lower) + within(&at, present & !lower);
+                if spread < least {
+                    least = spread;
+                    upper = present & !lower;
+                }
             }
         }
         for (score, &mask) in score.iter_mut().zip(&SECOND) {
@@ -605,20 +1015,21 @@ pub(crate) fn rank(
     let mut settled = false;
     if has(6) {
         let kind = if held { M6_HELD } else { M6 };
-        let (predicted, part) = model.cost(kind, n, whole_channels, &whole_outline);
+        let span = model.ranges(stats, u16::MAX, whole_channels);
+        let (predicted, part) = model.cost(kind, n, whole_channels, &whole_outline, span);
         settled = predicted < tuning.settle;
         list.offer(Candidate {
             choice: choice(6, 0, 0, false),
             predicted,
-            parts: [part, none],
+            parts: [part, none, none],
         });
     }
 
-    if has(5) || has(4) {
+    if (has(5) || has(4)) && (!tuning.correlation || moves_apart(whole, opaque)) {
         // For each rotation, the channels the colour plane fits and the
         // one the lone plane does, if it fits one.
-        let mut colours = [([0usize; 3], 0usize, Principal::default()); 4];
-        let mut lone = [(0usize, false, Principal::default()); 4];
+        let mut colours = [([0usize; 3], 0usize, Principal::default(), 0f32); 4];
+        let mut lone = [(0usize, false, Principal::default(), 0f32); 4];
         for rotation in 0..4 {
             let mut source = [0usize, 1, 2, 3];
             if rotation != 0 {
@@ -638,7 +1049,8 @@ pub(crate) fn rank(
             } else {
                 model.outline(whole, &channels[..count])
             };
-            colours[rotation] = (channels, count, outline);
+            let span = model.apart(stats, u16::MAX, &channels[..count], &outline);
+            colours[rotation] = (channels, count, outline, span);
             let alone = source[3];
             let fitted = !(held && alone == 3) && weights[alone] != 0;
             let outline = if fitted {
@@ -646,18 +1058,19 @@ pub(crate) fn rank(
             } else {
                 Principal::default()
             };
-            lone[rotation] = (alone, fitted, outline);
+            let span = model.ranges(stats, u16::MAX, &[alone]);
+            lone[rotation] = (alone, fitted, outline, span);
         }
-        let plane = |colour: usize, alone: usize, rotation: usize| -> (f32, [Part; 2]) {
-            let (channels, count, outline) = &colours[rotation];
+        let plane = |colour: usize, alone: usize, rotation: usize| -> (f32, [Part; 3]) {
+            let (channels, count, outline, span) = &colours[rotation];
             let colour = if *count == 3 { colour } else { pair_of(colour) };
-            let (a, first) = model.cost(colour, n, &channels[..*count], outline);
-            let (channel, fitted, outline) = &lone[rotation];
+            let (a, first) = model.cost(colour, n, &channels[..*count], outline, *span);
+            let (channel, fitted, outline, span) = &lone[rotation];
             if !fitted {
-                return (a, [first, none]);
+                return (a, [first, none, none]);
             }
-            let (b, second) = model.cost(alone, n, &[*channel], outline);
-            (a + b, [first, second])
+            let (b, second) = model.cost(alone, n, &[*channel], outline, *span);
+            (a + b, [first, second, none])
         };
         if has(5) {
             for rotation in 0..4u8 {
@@ -695,15 +1108,22 @@ pub(crate) fn rank(
     } else {
         &[(7, M7)]
     };
-    if !settled && modes.iter().any(|&(mode, _)| has(mode)) {
-        let channels: &[usize] = if opaque { &[0, 1, 2] } else { &[0, 1, 2, 3] };
-        let (channels, count) = counted(channels, weights);
-        let channels = &channels[..count];
-        let outline = if channels == whole_channels {
-            whole_outline
-        } else {
-            model.outline(whole, channels)
-        };
+    let two = modes.iter().any(|&(mode, _)| has(mode));
+    let three = opaque && (has(0) || has(2));
+    if settled || !(two || three) {
+        return list.count;
+    }
+    let channels: &[usize] = if opaque { &[0, 1, 2] } else { &[0, 1, 2, 3] };
+    let (channels, count) = counted(channels, weights);
+    let channels = &channels[..count];
+    let outline = if channels == whole_channels {
+        whole_outline
+    } else {
+        model.outline(whole, channels)
+    };
+    let gate =
+        |variance: f32| !tuning.gates || gated(whole, channels, &model.weight, &outline, variance);
+    if two && gate(100.0) {
         let chosen = shortlist(stats, channels, &model, &outline);
         for (partition, &mask) in SECOND.iter().enumerate() {
             if chosen >> partition & 1 == 0 {
@@ -715,16 +1135,66 @@ pub(crate) fn rank(
                 model.outline(&first, channels),
                 model.outline(&second, channels),
             ];
+            let spans = [
+                model.apart(stats, !mask, channels, &outlines[0]),
+                model.apart(stats, mask, channels, &outlines[1]),
+            ];
             for &(mode, kind) in modes {
                 if !has(mode) {
                     continue;
                 }
-                let (a, one) = model.cost(kind, first.n, channels, &outlines[0]);
-                let (b, two) = model.cost(kind, second.n, channels, &outlines[1]);
+                let (a, one) = model.cost(kind, first.n, channels, &outlines[0], spans[0]);
+                let (b, two) = model.cost(kind, second.n, channels, &outlines[1], spans[1]);
                 list.offer(Candidate {
                     choice: choice(mode, partition as u8, 0, false),
                     predicted: a + b,
-                    parts: [one, two],
+                    parts: [one, two, none],
+                });
+            }
+        }
+    }
+    if three && gate(500.0) {
+        // Every partition, or one a mode by splitting twice: mode 0's of
+        // the first sixteen and mode 2's of all.
+        let (zero, every) = if tuning.split {
+            match split(stats, channels, &model, &outline) {
+                Some((zero, two)) => ((1u64 << zero) & 0xFFFF, 1u64 << two),
+                None => (0, 0),
+            }
+        } else {
+            (0xFFFF, u64::MAX)
+        };
+        for (partition, masks) in THIRD.iter().enumerate() {
+            let wanted = [
+                has(0) && zero >> partition & 1 != 0,
+                has(2) && every >> partition & 1 != 0,
+            ];
+            if wanted == [false, false] {
+                continue;
+            }
+            let [second, third] = masks.map(|mask| stats.subset(mask));
+            let first = whole.less(&second).less(&third);
+            let subsets = [first, second, third];
+            let masks = [!(masks[0] | masks[1]), masks[0], masks[1]];
+            let outlines = subsets.map(|moments| model.outline(&moments, channels));
+            let spans: [f32; 3] =
+                core::array::from_fn(|at| model.apart(stats, masks[at], channels, &outlines[at]));
+            for ((mode, kind), wanted) in [(0, M0), (2, M2)].into_iter().zip(wanted) {
+                if !wanted {
+                    continue;
+                }
+                let mut predicted = 0.0;
+                let mut parts = [none; 3];
+                for at in 0..3 {
+                    let (cost, part) =
+                        model.cost(kind, subsets[at].n, channels, &outlines[at], spans[at]);
+                    predicted += cost;
+                    parts[at] = part;
+                }
+                list.offer(Candidate {
+                    choice: choice(mode, partition as u8, 0, false),
+                    predicted,
+                    parts,
                 });
             }
         }

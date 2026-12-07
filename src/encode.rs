@@ -376,7 +376,7 @@ impl Encoder {
         }
         if self.settings.effort != Effort::Reference {
             let stats = analytic::stats::Stats::of(texels);
-            return analytic::fit(texels, &stats, choice, &self.weights, tuning);
+            return analytic::fit_chosen(texels, &stats, choice, &self.weights, tuning);
         }
         let Some(fitted) = fit::fit(texels, choice, &self.weights, u64::MAX) else {
             unreachable!("no error reaches a limit of the greatest number");

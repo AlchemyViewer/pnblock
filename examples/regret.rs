@@ -9,6 +9,7 @@
 //! regret report IN.blocks IN.oracle [--threads T] [TUNING]
 //! regret calibrate IN.blocks [--threads T] [--out CURVES] [TUNING]
 //! regret images [--threads T] [TUNING] FILE.png...
+//! regret exact [--threads T] [TUNING] FILE.png...
 //! regret show IN.blocks [--per STEP] [--first N] [TUNING]
 //! ```
 //!
@@ -41,19 +42,38 @@
 //! prediction regret: on half the images, with the regret on the other
 //! half beside it, and then on all of them, printed as the encoder's
 //! constants and written to `--out`. `images` encodes whole images with the analytical encoder and
-//! prints PSNR. `show` prints blocks whose quick fit of mode 6 is far over
+//! prints PSNR. `exact` counts, on images with alpha, the pixels whose
+//! alpha is 0 or 255 and decodes to anything else, by the mode of their
+//! block and by why: no alpha endpoint of their subset decodes to the
+//! extreme, or one does and their index is not its. `show` prints blocks whose quick fit of mode 6 is far over
 //! the reference's, with both fits.
 //!
 //! `TUNING` starts from the encoder's `Default` effort and takes any of
 //! `--checked N` (choices fitted), `--shortlist every|shape:K|proxy:K`,
 //! `--settle E` (no partition scored where mode 6 is predicted under E; 0
-//! scores them always, which `calibrate` does), `--modes 1,3,4,5,6,7`,
+//! scores them always, which `calibrate` does), `--modes 0,1,2,3,4,5,6,7`,
 //! `--planned` (the plan's curves in place of the fitted ones), `--curves
 //! FILE` (those a `calibrate` wrote), `--turns MODEL,FIT`, `--insets
 //! LOW:HIGH,...`, `--refits N`, `--along` (last indices along the line,
 //! not by nearest decode) and `--no-check` (P-bits and first assignment
 //! by the form, not by the error). The `Fast` effort is `--checked 1
 //! --shortlist proxy:8 --settle 64`.
+//!
+//! The switches measured against another encoder's ideas are each off
+//! unless given: `--shortlist sign:K` (partitions nearest the split at the
+//! mean), `--gates` (variance and line gates before any partition),
+//! `--flat V` (mode 6 straight from the extreme pixels under a variance of
+//! V a pixel), `--corrected` (with `--along`: each index corrected by one
+//! level where that decodes nearer), `--correlation` (modes 4 and 5 only
+//! where a channel moves apart), `--packed` (extremes by whole numbers
+//! with the pixel's number in their low bits), `--split` (partitions into
+//! three by splitting twice), `--spans` (the spans form of the model
+//! in place of the curves), `--no-floor` (no block held to the plain
+//! mode 6 block), `--free` (nothing kept of alpha at 0 or 255), `--ends`
+//! (alpha's ends pinned to the 0 and 255 a subset holds, the efforts'
+//! own) and `--extremes` (those and every alpha of 0 or 255 kept exact). `calibrate` takes `--kinds K,...` to search
+//! only those kinds' curves, and always prints the plan's curves' and the
+//! spans form's regret beside the curves given.
 //!
 //! Threads here are the tool's own: the crate starts none. Nothing here
 //! is timed, so nothing needs pinning.
@@ -63,7 +83,9 @@ use std::io::{BufReader, BufWriter, Read, Write};
 use std::time::Instant;
 
 use pnblock::block::{Block, Mode};
-use pnblock::measure::{self, CHOICES, Curve, KINDS, KNOTS, Ranked, Shortlist, Tuning};
+use pnblock::measure::{
+    self, CHOICES, Curve, Extremes, Form, KINDS, KNOTS, Ranked, Shortlist, Tuning,
+};
 use pnblock::{Choice, Effort, Encoder, Metric, Pixels, Settings};
 
 /// A block's sixteen pixels as RGBA, in rows from the top left.
@@ -77,7 +99,7 @@ type Column = (&'static str, fn(&Row) -> u32);
 
 /// The modes the analytical encoder predicts, in the order the tables
 /// give them.
-const FAMILIES: [u8; 6] = [6, 5, 4, 1, 3, 7];
+const FAMILIES: [u8; 8] = [6, 5, 4, 1, 3, 7, 0, 2];
 
 /// An image as RGBA, and whether its file had an alpha channel.
 struct Image {
@@ -311,6 +333,8 @@ struct Args {
     first: Option<usize>,
     out: Option<String>,
     tuning: Tuning,
+    /// The kinds `calibrate` searches the curves of, a bit each.
+    kinds: u32,
     rest: Vec<String>,
 }
 
@@ -339,6 +363,7 @@ fn args(list: impl Iterator<Item = String>) -> Args {
         first: None,
         out: None,
         tuning: Tuning::DEFAULT,
+        kinds: u32::MAX,
         rest: Vec::new(),
     };
     let mut list = list.peekable();
@@ -352,6 +377,23 @@ fn args(list: impl Iterator<Item = String>) -> Args {
             "--refits" => args.tuning.refits = value("a count").parse().expect("a count"),
             "--along" => args.tuning.exact_indices = false,
             "--settle" => args.tuning.settle = value("an error").parse().expect("an error"),
+            "--gates" => args.tuning.gates = true,
+            "--flat" => args.tuning.flat = value("a variance").parse().expect("a variance"),
+            "--corrected" => args.tuning.corrected = true,
+            "--correlation" => args.tuning.correlation = true,
+            "--packed" => args.tuning.packed = true,
+            "--split" => args.tuning.split = true,
+            "--spans" => args.tuning.form = Form::Spans,
+            "--no-floor" => args.tuning.floor = false,
+            "--extremes" => args.tuning.extremes = Extremes::Exact,
+            "--ends" => args.tuning.extremes = Extremes::Ends,
+            "--free" => args.tuning.extremes = Extremes::Free,
+            "--kinds" => {
+                args.kinds = value("a list of kinds")
+                    .split(',')
+                    .map(|kind| 1u32 << kind.parse::<u32>().expect("a kind"))
+                    .fold(0, |kinds, kind| kinds | kind);
+            }
             "--no-check" => args.tuning.check_p = false,
             "--turns" => {
                 let given = value("two counts");
@@ -389,7 +431,8 @@ fn args(list: impl Iterator<Item = String>) -> Args {
                     None if given == "every" => Shortlist::Every,
                     Some(("shape", count)) => Shortlist::Shape(count.parse().expect("a count")),
                     Some(("proxy", count)) => Shortlist::Proxy(count.parse().expect("a count")),
-                    _ => panic!("--shortlist takes every, shape:K or proxy:K"),
+                    Some(("sign", count)) => Shortlist::Sign(count.parse().expect("a count")),
+                    _ => panic!("--shortlist takes every, shape:K, proxy:K or sign:K"),
                 };
             }
             "--curves" => args.tuning.model = read_curves(&value("a file of curves")),
@@ -557,7 +600,7 @@ impl Row {
 /// or not.
 fn predicted(tuning: &Tuning, mode: u8, opaque: bool) -> bool {
     let allowed = match mode {
-        1 | 3 => opaque,
+        0..=3 => opaque,
         7 => !opaque,
         4..=6 => true,
         _ => false,
@@ -591,9 +634,9 @@ fn rows(sample: &Sample, oracle: Option<&Oracle>, args: &Args) -> Vec<Row> {
         let none = Ranked {
             choice: all[0],
             predicted: 0.0,
-            parts: [measure::Part::default(); 2],
+            parts: [measure::Part::default(); 3],
         };
-        let mut ranked = [none; CHOICES];
+        let mut ranked = vec![none; CHOICES];
         let count = measure::rank(&block.rgba, Metric::Uniform, &args.tuning, &mut ranked);
         let errors = oracle.map(|oracle| &oracle.errors[n]);
         let list = ranked[..count]
@@ -929,8 +972,9 @@ type Feature = (u8, f32, f32, f32);
 /// and its quick fit, and the best quick fit there was.
 struct Case {
     /// For each choice: each part's kind (`u8::MAX` for none), pixels,
-    /// what no line reaches and spread; and the quick fit's error.
-    choices: Vec<([Feature; 2], u32)>,
+    /// what no line reaches and spread; the quick fit's error; and what
+    /// the spans form predicts, where the rows were ranked under it.
+    choices: Vec<([Feature; 3], u32, f32)>,
     best: u32,
 }
 
@@ -949,7 +993,8 @@ fn cases(rows: &[&Row]) -> Vec<Case> {
                             (part.kind, part.n, line, part.l1 / (part.n * part.n))
                         }
                     });
-                    (parts, entry.quick)
+                    let spans = entry.ranked.parts.iter().map(measure::Part::by_spans).sum();
+                    (parts, entry.quick, spans)
                 })
                 .collect(),
             best: row.best,
@@ -970,7 +1015,7 @@ fn regret_of(cases: &[Case], model: &[Curve; KINDS], threads: usize) -> f64 {
                     let mut regret = 0.0;
                     for case in chunk {
                         let mut first = (f32::INFINITY, NONE);
-                        for (parts, quick) in &case.choices {
+                        for (parts, quick, _) in &case.choices {
                             let mut predicted = 0.0;
                             for &(kind, n, line, spread) in parts {
                                 if kind != u8::MAX {
@@ -996,15 +1041,31 @@ fn regret_of(cases: &[Case], model: &[Curve; KINDS], threads: usize) -> f64 {
     parts.iter().sum()
 }
 
+/// The prediction regret of `cases` under the spans form: as
+/// [`regret_of`], the choice first by what the spans form predicts.
+fn regret_by_spans(cases: &[Case]) -> f64 {
+    let mut regret = 0.0;
+    for case in cases {
+        let mut first = (f32::INFINITY, NONE);
+        for &(_, quick, spans) in &case.choices {
+            if spans < first.0 {
+                first = (spans, quick);
+            }
+        }
+        regret += f64::from(first.1) - f64::from(case.best);
+    }
+    regret
+}
+
 /// The curves found by a search from `start` for the least prediction
 /// regret over `cases`: each kind's curve as a whole, its line's factor
 /// and each of its costs in turn, multiplied or divided by a factor that
 /// narrows, a change kept where the regret falls. The costs a kind's
 /// cases never read are left alone.
-fn search(cases: &[Case], start: &[Curve; KINDS], threads: usize) -> [Curve; KINDS] {
+fn search(cases: &[Case], start: &[Curve; KINDS], kinds: u32, threads: usize) -> [Curve; KINDS] {
     let mut read = [[false; KNOTS]; KINDS];
     for case in cases {
-        for (parts, _) in &case.choices {
+        for (parts, _, _) in &case.choices {
             for &(kind, _, _, spread) in parts {
                 if kind != u8::MAX {
                     let (at, _) = knot(spread);
@@ -1019,7 +1080,7 @@ fn search(cases: &[Case], start: &[Curve; KINDS], threads: usize) -> [Curve; KIN
     for factor in [1.5f32, 1.2, 1.08, 1.03] {
         for _ in 0..3 {
             let mut moved = false;
-            for kind in 0..KINDS {
+            for kind in (0..KINDS).filter(|kind| kinds >> kind & 1 != 0) {
                 // The whole curve, the line, then each cost.
                 for what in 0..KNOTS + 2 {
                     if what >= 2 && !read[kind][what - 2] {
@@ -1072,11 +1133,16 @@ fn calibrate(args: &Args) {
     };
     let sample = Sample::read(input).expect("the sample is read");
     // Every partition is scored, so that every choice has its parts, in
-    // every block.
+    // every block, and the spans taken, for that form's regret beside the
+    // curves'. No gate keeps any choice off.
     let args = Args {
         tuning: Tuning {
             shortlist: Shortlist::Every,
             settle: 0.0,
+            gates: false,
+            correlation: false,
+            split: false,
+            form: Form::Spans,
             ..args.tuning
         },
         rest: Vec::new(),
@@ -1095,11 +1161,14 @@ fn calibrate(args: &Args) {
     let whole = cases(&all);
     let half_cases = [cases(&halves[0]), cases(&halves[1])];
     let total = |cases: &[Case]| cases.iter().map(|case| f64::from(case.best)).sum::<f64>();
-    let describe = |label: &str, fit: &[Case], test: &[Case], model: &[Curve; KINDS]| {
-        let (a, b) = (
-            regret_of(fit, model, threads),
-            regret_of(test, model, threads),
-        );
+    let describe = |label: &str, fit: &[Case], test: &[Case], model: Option<&[Curve; KINDS]>| {
+        let (a, b) = match model {
+            Some(model) => (
+                regret_of(fit, model, threads),
+                regret_of(test, model, threads),
+            ),
+            None => (regret_by_spans(fit), regret_by_spans(test)),
+        };
         println!(
             "| {label} | {:.0} ({:.3} dB) | {:.0} ({:.3} dB) |",
             a,
@@ -1122,17 +1191,36 @@ fn calibrate(args: &Args) {
         );
         println!("| Curves | Prediction regret searched on | tested on |");
         println!("|---|---|---|");
-        describe("As given", &half_cases[fit], &half_cases[test], &start);
-        let model = search(&half_cases[fit], &start, threads);
-        describe("Searched", &half_cases[fit], &half_cases[test], &model);
+        describe(
+            "The plan's",
+            &half_cases[fit],
+            &half_cases[test],
+            Some(&Tuning::PLANNED.model),
+        );
+        describe("Spans form", &half_cases[fit], &half_cases[test], None);
+        describe(
+            "As given",
+            &half_cases[fit],
+            &half_cases[test],
+            Some(&start),
+        );
+        let model = search(&half_cases[fit], &start, args.kinds, threads);
+        describe(
+            "Searched",
+            &half_cases[fit],
+            &half_cases[test],
+            Some(&model),
+        );
     }
 
-    let model = search(&whole, &start, threads);
+    let model = search(&whole, &start, args.kinds, threads);
     println!("\nSearched on every image:\n");
     println!("| Curves | Prediction regret | |");
     println!("|---|---|---|");
-    describe("As given", &whole, &[], &start);
-    describe("Searched", &whole, &[], &model);
+    describe("The plan's", &whole, &[], Some(&Tuning::PLANNED.model));
+    describe("Spans form", &whole, &[], None);
+    describe("As given", &whole, &[], Some(&start));
+    describe("Searched", &whole, &[], Some(&model));
     println!("\n```rust");
     for curve in &model {
         let costs: Vec<String> = curve.cost.iter().map(|c| format!("{c:.4}")).collect();
@@ -1262,6 +1350,121 @@ fn score(image: &Image, tuning: &Tuning) -> Scored {
     }
 }
 
+/// What `exact` counts on one image: for 255 and then 0, the pixels at
+/// that alpha, and those lost by mode and by why (no end reaches it, or
+/// the index misses the end that does).
+#[derive(Default)]
+struct Exact {
+    at: [u64; 2],
+    lost_ends: [[u64; 8]; 2],
+    lost_index: [[u64; 8]; 2],
+}
+
+fn exact(args: &Args) {
+    let counted = spread(&args.rest, args.threads, |path| {
+        let image = load(path).unwrap_or_else(|error| panic!("{path}: {error}"));
+        let (width, height) = (image.width as usize, image.height as usize);
+        let across = width.div_ceil(4);
+        let mut blocks = vec![0u8; 16 * across * height.div_ceil(4)];
+        let pixels = Pixels::rgba8(&image.rgba, image.width, image.height, 4 * width);
+        measure::encode(pixels, &mut blocks, Metric::Uniform, &args.tuning)
+            .expect("sizes that agree");
+        let mut exact = Exact::default();
+        if image.rgba.as_chunks::<4>().0.iter().all(|p| p[3] == 255) {
+            return None;
+        }
+        for (at, bytes) in blocks.as_chunks::<16>().0.iter().enumerate() {
+            let block = Block::parse(bytes).expect("a valid block");
+            let decoded = block.decode();
+            let mode = usize::from(block.mode.number());
+            let slot = if block.mode.rotates() && block.rotation != 0 {
+                usize::from(block.rotation) - 1
+            } else {
+                3
+            };
+            let (bx, by) = (4 * (at % across), 4 * (at / across));
+            for (pixel, decoded) in decoded.iter().enumerate() {
+                let (x, y) = (bx + pixel % 4, by + pixel / 4);
+                if x >= width || y >= height {
+                    continue;
+                }
+                let alpha = image.rgba[4 * (y * width + x) + 3];
+                let which = match alpha {
+                    255 => 0,
+                    0 => 1,
+                    _ => continue,
+                };
+                exact.at[which] += 1;
+                if decoded[3] == alpha {
+                    continue;
+                }
+                let subset = block.subset(pixel);
+                let ends = [
+                    block.endpoint(subset, 0)[slot],
+                    block.endpoint(subset, 1)[slot],
+                ];
+                if ends.contains(&alpha) {
+                    exact.lost_index[which][mode] += 1;
+                } else {
+                    exact.lost_ends[which][mode] += 1;
+                }
+            }
+        }
+        Some((name(path).to_string(), exact))
+    });
+    let tuning = &args.tuning;
+    println!(
+        "Shortlist {:?}, settle {}, checked {}, exact {}, check {}, corrected {}, floor {}, extremes {:?}\n",
+        tuning.shortlist,
+        tuning.settle,
+        tuning.checked,
+        tuning.exact_indices,
+        tuning.check_p,
+        tuning.corrected,
+        tuning.floor,
+        tuning.extremes,
+    );
+    println!("| Image | 255s | lost: no end, index missed | 0s | lost: no end, index missed |");
+    println!("|---|---|---|---|---|");
+    let mut total = Exact::default();
+    for (name, exact) in counted.iter().flatten() {
+        let sum = |counts: &[u64; 8]| counts.iter().sum::<u64>();
+        println!(
+            "| {name} | {} | {}, {} | {} | {}, {} |",
+            exact.at[0],
+            sum(&exact.lost_ends[0]),
+            sum(&exact.lost_index[0]),
+            exact.at[1],
+            sum(&exact.lost_ends[1]),
+            sum(&exact.lost_index[1]),
+        );
+        for which in 0..2 {
+            total.at[which] += exact.at[which];
+            for mode in 0..8 {
+                total.lost_ends[which][mode] += exact.lost_ends[which][mode];
+                total.lost_index[which][mode] += exact.lost_index[which][mode];
+            }
+        }
+    }
+    println!("\n| All | at | lost | share | no end, by mode 0-7 | index missed, by mode 0-7 |");
+    println!("|---|---|---|---|---|---|");
+    for (which, label) in ["255s", "0s"].iter().enumerate() {
+        let ends: Vec<String> = total.lost_ends[which].iter().map(u64::to_string).collect();
+        let index: Vec<String> = total.lost_index[which].iter().map(u64::to_string).collect();
+        let lost: u64 = total.lost_ends[which]
+            .iter()
+            .chain(&total.lost_index[which])
+            .sum();
+        println!(
+            "| {label} | {} | {lost} | {:.3}% | {} | {} |",
+            total.at[which],
+            100.0 * lost as f64 / total.at[which].max(1) as f64,
+            ends.join(" "),
+            index.join(" "),
+        );
+    }
+}
+
 fn images(args: &Args) {
     let scored = spread(&args.rest, args.threads, |path| {
         let image = load(path).unwrap_or_else(|error| panic!("{path}: {error}"));
@@ -1269,7 +1472,7 @@ fn images(args: &Args) {
     });
     let tuning = &args.tuning;
     println!(
-        "Modes {:08b}, shortlist {:?}, settle {}, checked {}, fit: {} insets, {} refits, exact {}, check {}\n",
+        "Modes {:08b}, shortlist {:?}, settle {}, checked {}, fit: {} insets, {} refits, exact {}, check {}, corrected {}; gates {}, flat {}, correlation {}, packed {}, split {}, form {:?}, floor {}\n",
         tuning.modes,
         tuning.shortlist,
         tuning.settle,
@@ -1278,6 +1481,14 @@ fn images(args: &Args) {
         tuning.refits,
         tuning.exact_indices,
         tuning.check_p,
+        tuning.corrected,
+        tuning.gates,
+        tuning.flat,
+        tuning.correlation,
+        tuning.packed,
+        tuning.split,
+        tuning.form,
+        tuning.floor,
     );
     println!("| Image | Colour PSNR | Alpha PSNR | Blocks by mode, 0 to 7 | Digest |");
     println!("|---|---|---|---|---|");
@@ -1308,8 +1519,12 @@ fn images(args: &Args) {
         all.sort_by(f64::total_cmp);
         let tenth = all[((all.len() as f64 * 0.1).ceil() as usize).max(1) - 1];
         let median = all[all.len() / 2];
+        let summed = psnr(
+            of.iter().map(|s| s.color as f64).sum(),
+            of.iter().map(|s| 3.0 * s.pixels as f64).sum(),
+        );
         print!(
-            "\nImages {label}: {}. Colour PSNR median {median:.2}, 10th percentile {tenth:.2}",
+            "\nImages {label}: {}. Colour PSNR median {median:.2}, 10th percentile {tenth:.2}, summed {summed:.2}",
             of.len()
         );
         if !opaque {
@@ -1320,7 +1535,13 @@ fn images(args: &Args) {
             alpha.sort_by(f64::total_cmp);
             let tenth = alpha[((alpha.len() as f64 * 0.1).ceil() as usize).max(1) - 1];
             let median = alpha[alpha.len() / 2];
-            print!("; alpha PSNR median {median:.2}, 10th percentile {tenth:.2}");
+            let summed = psnr(
+                of.iter().map(|s| s.alpha as f64).sum(),
+                of.iter().map(|s| s.pixels as f64).sum(),
+            );
+            print!(
+                "; alpha PSNR median {median:.2}, 10th percentile {tenth:.2}, summed {summed:.2}"
+            );
         }
         println!(".");
     }
@@ -1336,9 +1557,10 @@ fn main() {
         "report" => report(&args),
         "calibrate" => calibrate(&args),
         "images" => images(&args),
+        "exact" => exact(&args),
         "show" => show(&args),
         _ => println!(
-            "regret sample | oracle | report | calibrate | images | show: see the file's head"
+            "regret sample | oracle | report | calibrate | images | exact | show: see the file's head"
         ),
     }
 }
