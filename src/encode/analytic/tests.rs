@@ -49,6 +49,19 @@ fn the_square_root_without_std_is_the_processors() {
     }
 }
 
+/// Every bit widens to a byte of all ones where it is set, and of none
+/// where not.
+#[test]
+fn each_bit_widens_to_its_own_byte() {
+    for bits in 0..=u8::MAX {
+        let wide = super::bytes_of(bits).to_le_bytes();
+        for (bit, &byte) in wide.iter().enumerate() {
+            let set = bits >> bit & 1 != 0;
+            assert_eq!(byte, if set { 0xFF } else { 0 }, "{bits:08b}");
+        }
+    }
+}
+
 /// A block of one of several kinds, by `kind`: noise, a gradient with a
 /// little noise, two colours, nearly one colour, a few values a channel,
 /// and each of those opaque or with alpha.
@@ -350,6 +363,7 @@ fn the_list_is_every_choice_of_its_families_in_order_of_prediction() {
                 shortlist,
                 settle: 0.0,
                 modes: 0b1111_1010,
+                narrow: [0.0; 3],
                 ..Tuning::DEFAULT
             };
             let mut list = [Candidate::NONE; MOST];
@@ -387,6 +401,7 @@ fn the_list_is_every_choice_of_its_families_in_order_of_prediction() {
         // Only the modes asked for.
         let tuning = Tuning {
             modes: 1 << 6 | 1 << 5,
+            narrow: [0.0; 3],
             ..Tuning::DEFAULT
         };
         let mut list = [Candidate::NONE; MOST];
@@ -407,6 +422,7 @@ fn settling_leaves_out_the_partitions_and_nothing_else() {
             let rank = |settle: f32| {
                 let tuning = Tuning {
                     settle,
+                    narrow: [0.0; 3],
                     ..Tuning::DEFAULT
                 };
                 let mut list = [Candidate::NONE; MOST];
@@ -1357,4 +1373,319 @@ fn at_most_the_trace_is_the_least_of_the_two() {
             "{l1} {trace}"
         );
     }
+}
+
+/// Tunings and weights the bound on partitions is held to: the efforts',
+/// every partition scored, lists of several lengths, shortlists, the
+/// power method for the small planes too, the spans form, which has no
+/// bound, and every partition into three; uniform weights, others, and a
+/// channel of none.
+fn bound_cases() -> (Vec<Tuning>, [[u32; 4]; 6]) {
+    let tunings = std::vec![
+        Tuning::DEFAULT,
+        Tuning {
+            settle: 0.0,
+            ..Tuning::DEFAULT
+        },
+        Tuning {
+            checked: 2,
+            settle: 0.0,
+            ..Tuning::DEFAULT
+        },
+        Tuning {
+            checked: 8,
+            settle: 0.0,
+            modes: 0b1000_1010,
+            ..Tuning::DEFAULT
+        },
+        Tuning {
+            shortlist: Shortlist::Proxy(16),
+            settle: 0.0,
+            ..Tuning::DEFAULT
+        },
+        Tuning {
+            closed: false,
+            model_turns: 3,
+            settle: 0.0,
+            settle_three: 0.0,
+            ..Tuning::DEFAULT
+        },
+        Tuning {
+            form: Form::Spans,
+            settle: 0.0,
+            ..Tuning::DEFAULT
+        },
+        Tuning {
+            split: false,
+            settle: 0.0,
+            ..Tuning::DEFAULT
+        },
+        Tuning {
+            shortlist: Shortlist::Every,
+            settle: 0.0,
+            ..Tuning::FAST
+        },
+        Tuning::FAST,
+    ];
+    let weights = [
+        [1u32; 4],
+        [1, 2, 3, 4],
+        [3, 1, 1, 1],
+        [1, 1, 1, 0],
+        [0, 1, 2, 1],
+        [2, 2, 2, 2],
+    ];
+    (tunings, weights)
+}
+
+/// How many choices a block whose best is predicted at `best` is fitted as
+/// under `tuning`, at most: four, or fewer under each of its
+/// [`Tuning::narrow`].
+fn fitted(tuning: &Tuning, best: f32) -> usize {
+    match tuning.narrow {
+        [_, _, one] if best < one => 1,
+        [_, two, _] if best < two => 2,
+        [three, _, _] if best < three => 3,
+        _ => usize::MAX,
+    }
+}
+
+/// A block whose best choice is predicted near exact is fitted as fewer
+/// choices, as [`Tuning::narrow`] says, the first of the list; and with
+/// nothing to narrow by, as many as the list holds.
+#[test]
+fn a_block_predicted_near_exact_is_fitted_as_fewer_choices() {
+    let mut random = Random(89);
+    let mut narrowed = [0usize; 4];
+    for kind in 0..400 {
+        let texels = made(kind, &mut random);
+        let stats = Stats::of(&texels);
+        let opaque = texels.opaque();
+        for tuning in [
+            Tuning::DEFAULT,
+            Tuning {
+                narrow: [400.0, 100.0, 25.0],
+                ..Tuning::DEFAULT
+            },
+            Tuning {
+                narrow: [0.0; 3],
+                ..Tuning::DEFAULT
+            },
+        ] {
+            let every = predict::rank_in_order(&stats, opaque, &[1; 4], &tuning);
+            let mut list = [Candidate::NONE; 4];
+            let count = predict::rank(&stats, opaque, &[1; 4], &tuning, &mut list);
+            let best = every[0].predicted;
+            assert_eq!(count, every.len().min(4).min(fitted(&tuning, best)));
+            narrowed[count - 1] += 1;
+            for (a, b) in list[..count].iter().zip(&every) {
+                assert_eq!(a.choice, b.choice);
+                assert_eq!(a.predicted.to_bits(), b.predicted.to_bits());
+            }
+        }
+    }
+    // Every count is met.
+    assert!(narrowed.iter().all(|&count| count > 0), "{narrowed:?}");
+}
+
+/// A block of two or three colours laid out by a rule, `kind` of ten: halves,
+/// quarters, stripes, checks, a corner, a lone pixel, opaque or with alpha.
+/// Many partitions of such a block are predicted alike, which is where the
+/// order of choices alike shows.
+fn alike(kind: u32, random: &mut Random) -> Texels {
+    let colours: [[u8; 4]; 3] = core::array::from_fn(|_| {
+        let mut colour: [u8; 4] = core::array::from_fn(|_| random.next() as u8);
+        if kind.is_multiple_of(2) {
+            colour[3] = 255;
+        }
+        colour
+    });
+    let mut rgba = [[0u8; 4]; 16];
+    for (pixel, texel) in rgba.iter_mut().enumerate() {
+        let (x, y) = (pixel % 4, pixel / 4);
+        let at = match (kind / 2) % 5 {
+            0 => usize::from(y >= 2),
+            1 => usize::from(x >= 2) + usize::from(y >= 2),
+            2 => x % 2,
+            3 => (x + y) % 2,
+            _ => usize::from(pixel == 5) + usize::from(pixel == 15),
+        };
+        *texel = colours[at % 3];
+    }
+    Texels {
+        rgba,
+        mask: u16::MAX,
+    }
+}
+
+/// No partition into two is predicted under the least the bound finds for
+/// it, whatever its subsets: a subset at a time, or every partition at
+/// once.
+#[test]
+fn no_partition_is_predicted_under_its_least() {
+    let mut random = Random(67);
+    let (tunings, weights) = bound_cases();
+    for kind in 0..300 {
+        let texels = made(kind, &mut random);
+        let stats = Stats::of(&texels);
+        let opaque = texels.opaque();
+        for tuning in &tunings {
+            for weights in &weights {
+                let (alone, lanes) = predict::leasts_both(&stats, opaque, weights, tuning);
+                let mut every = [Candidate::NONE; MOST];
+                let count = predict::rank_listed(&stats, opaque, weights, tuning, &mut every);
+                for candidate in &every[..count] {
+                    let mode = candidate.choice.mode().number();
+                    if ![1, 3, 7].contains(&mode) {
+                        continue;
+                    }
+                    let partition = usize::from(candidate.choice.partition());
+                    let predicted = candidate.predicted;
+                    assert!(alone[partition] <= predicted, "kind {kind}, {weights:?}");
+                    if let Some(lanes) = lanes {
+                        assert!(lanes[partition] <= predicted, "kind {kind}, {weights:?}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// A list that passes over the partitions it could not take, and scores
+/// some before others, holds what the first of the whole list does, every
+/// choice offered in the predictor's order and none passed over: the same
+/// choices in the same order, predicted to the bit, read of the same
+/// parts. Blocks laid out by a rule have many choices predicted alike.
+#[test]
+fn a_short_list_is_the_head_of_the_whole_list() {
+    let mut random = Random(71);
+    let (tunings, weights) = bound_cases();
+    for kind in 0..340 {
+        let texels = if kind < 300 {
+            made(kind, &mut random)
+        } else {
+            alike(kind - 300, &mut random)
+        };
+        let stats = Stats::of(&texels);
+        let opaque = texels.opaque();
+        for tuning in &tunings {
+            for weights in &weights {
+                let every = predict::rank_in_order(&stats, opaque, weights, tuning);
+                for size in [1, 2, 4, Tuning::MOST_CHECKED] {
+                    let mut short = [Candidate::NONE; Tuning::MOST_CHECKED];
+                    let count = predict::rank(&stats, opaque, weights, tuning, &mut short[..size]);
+                    let mut whole = [Candidate::NONE; MOST];
+                    let all = predict::rank_listed(&stats, opaque, weights, tuning, &mut whole);
+                    assert_eq!(all, every.len(), "kind {kind}, {weights:?}");
+                    let fitted = every
+                        .first()
+                        .map_or(0, |best| fitted(tuning, best.predicted));
+                    assert_eq!(count, size.min(all).min(fitted), "kind {kind}, {weights:?}");
+                    for (a, b) in whole[..all].iter().zip(&every) {
+                        assert_eq!(a.choice, b.choice, "kind {kind}, {weights:?}");
+                        assert_eq!(a.predicted.to_bits(), b.predicted.to_bits());
+                        assert_eq!(a.parts, b.parts, "kind {kind}, {weights:?}");
+                    }
+                    for (a, b) in short[..count].iter().zip(&every) {
+                        assert_eq!(a.choice, b.choice, "kind {kind}, {weights:?}, {size}");
+                        assert_eq!(a.predicted.to_bits(), b.predicted.to_bits());
+                        if size > 1 {
+                            assert_eq!(a.parts, b.parts, "kind {kind}, {weights:?}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// A list keeps the same choices however they are offered: the least
+/// predicted first, and of two alike the one that comes first in the
+/// predictor's order, which is the first offered where they are offered in
+/// it.
+#[test]
+fn a_list_offered_out_of_order_keeps_the_choices_in_order() {
+    let mut random = Random(83);
+    for round in 0..2_000 {
+        let opaque = round % 2 == 0;
+        let choices = predict::in_order(opaque);
+        // Few values, so that many choices are predicted alike.
+        let offers: Vec<(Choice, f32)> = choices
+            .iter()
+            .map(|&choice| (choice, (random.next() % 6) as f32))
+            .collect();
+        for size in [1, 2, 4, 8] {
+            let in_order = predict::list_of(&offers, size);
+            // A stable sort keeps the first offered of two alike first.
+            let mut sorted = offers.clone();
+            sorted.sort_by(|a, b| a.1.total_cmp(&b.1));
+            assert_eq!(in_order, sorted[..size]);
+            let mut shuffled = offers.clone();
+            for at in (1..shuffled.len()).rev() {
+                shuffled.swap(at, random.next() as usize % (at + 1));
+            }
+            assert_eq!(predict::list_of(&shuffled, size), in_order);
+        }
+    }
+}
+
+/// The second subsets' moments summed four pixels at a time are those
+/// summed a pixel at a time.
+#[test]
+fn every_second_subset_at_once_is_each_alone() {
+    let mut random = Random(73);
+    for kind in 0..200 {
+        let texels = made(kind, &mut random);
+        let stats = Stats::of(&texels);
+        let three = stats.seconds::<3>();
+        let four = stats.seconds::<4>();
+        for (partition, &mask) in SECOND.iter().enumerate() {
+            let moments = stats.subset(mask);
+            assert_eq!(four.n[partition], moments.n as i32);
+            assert_eq!(three.n[partition], moments.n as i32);
+            for channel in 0..4 {
+                assert_eq!(four.sums[channel][partition], moments.sum[channel] as i32);
+            }
+            for channel in 0..3 {
+                assert_eq!(three.sums[channel][partition], moments.sum[channel] as i32);
+            }
+            let mut pair = 0;
+            for c in 0..4 {
+                for d in c..4 {
+                    let product = moments.products[PAIR[c][d]] as i32;
+                    assert_eq!(four.products[pair][partition], product);
+                    pair += 1;
+                }
+            }
+            let mut pair = 0;
+            for c in 0..3 {
+                for d in c..3 {
+                    let product = moments.products[PAIR[c][d]] as i32;
+                    assert_eq!(three.products[pair][partition], product);
+                    pair += 1;
+                }
+            }
+        }
+    }
+}
+
+/// The root from above is never under the square root of a normal number,
+/// and within a part in two hundred of it.
+#[test]
+fn the_root_from_above_is_over_the_root_and_near_it() {
+    let mut random = Random(79);
+    for round in 0..200_000u32 {
+        let x = match round % 4 {
+            0 => f32::from_bits(0x0080_0000 + random.next() % 0x7F00_0000),
+            1 => (random.next() % 100_000 + 1) as f32,
+            2 => f32::from_bits(0x3F80_0000 + round),
+            _ => f32::from_bits(0x0080_0000 + round),
+        };
+        assert!(x.is_normal());
+        let above = super::model::root_above(x);
+        let root = f64::from(x).sqrt();
+        assert!(f64::from(above) >= root, "{x}");
+        assert!(f64::from(above) <= root * 1.005, "{x}");
+    }
+    assert_eq!(super::model::root_above(0.0).to_bits(), 0);
 }

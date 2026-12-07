@@ -145,6 +145,10 @@ pub struct Tuning {
     /// The predicted error under which, for the best choice listed before
     /// them, partitions into three are not scored. 0 scores them always.
     pub settle_three: f32,
+    /// The predicted errors of the best choice under which fewer of the
+    /// choices listed are fitted: under the first, three at most; under the
+    /// second, two; under the third, one. 0 for never.
+    pub narrow: [f32; 3],
 }
 
 /// What the fit does for pixels whose alpha is exactly 0 or 255, in a
@@ -205,13 +209,27 @@ impl Tuning {
     /// splitting the block twice, and no block is held to the plainest
     /// mode 6 block. Against `Default` as it was, that took half the time,
     /// for RGB PSNR of 52.1 / 39.2 against 52.6 / 39.0.
+    ///
+    /// The small planes' eigenvalues are found in closed form, with one
+    /// turn of the model's power method and two of the fit's, and no
+    /// partition into three is scored where the best choice before them is
+    /// predicted under an error of 256. That took 4.5% off the time, and
+    /// on the forty whole textures left the colour PSNR at the median, the
+    /// tenth percentile and summed, with and without alpha, and the alpha
+    /// PSNR, where they were to a hundredth of a decibel.
+    ///
+    /// A block whose best choice is predicted under an error of 24 is
+    /// fitted as its best three choices, under 10 as two and under 4 as
+    /// one ([`Tuning::narrow`]): such a block is all but exact in any of
+    /// them. That took 10% off the time, and no PSNR figure of the forty
+    /// textures fell by more than 0.012 dB.
     pub const DEFAULT: Self = Self {
         model: predict::FITTED,
         modes: 0b1111_1111,
         shortlist: Shortlist::Every,
         checked: 4,
-        model_turns: 3,
-        fit_turns: 4,
+        model_turns: 1,
+        fit_turns: 2,
         insets: [[0.0, 0.0], [0.0625, 0.0625], [-0.0625, -0.0625], [0.0, 0.0]],
         inset_count: 1,
         refits: 0,
@@ -227,8 +245,9 @@ impl Tuning {
         form: Form::Curves,
         floor: false,
         extremes: Extremes::Ends,
-        closed: false,
-        settle_three: 0.0,
+        closed: true,
+        settle_three: 256.0,
+        narrow: [24.0, 10.0, 4.0],
     };
 
     /// What [`Effort::Fast`](super::Effort::Fast) uses: one choice; one
@@ -450,12 +469,12 @@ fn fit_under(
             } else {
                 &mut block.indices
             };
-            // The subset's own indices, by a mask of bytes rather than a
-            // branch a pixel.
-            for (pixel, index) in indices.iter_mut().enumerate() {
-                let own = 0u8.wrapping_sub(u8::from(mask & 1 << pixel != 0));
-                *index = (*index & !own) | ((fitted.indices[pixel] ^ flip) & own);
-            }
+            // The subset's own indices, by a mask of bytes made from its
+            // mask of bits rather than a branch a pixel, sixteen at once.
+            let own =
+                u128::from(bytes_of(mask as u8)) | u128::from(bytes_of((mask >> 8) as u8)) << 64;
+            let turned = u128::from_le_bytes(fitted.indices) ^ u128::from_le_bytes([flip; 16]);
+            *indices = ((u128::from_le_bytes(*indices) & !own) | (turned & own)).to_le_bytes();
             error += fitted.error;
             if error >= bound {
                 return Fitted { block, error };
@@ -471,6 +490,15 @@ fn fit_under(
         "every anchor's top bit is clear"
     );
     Fitted { block, error }
+}
+
+/// Each bit of `bits` widened to a byte of all ones or of none, the lowest
+/// bit the lowest byte: the byte's own bit picked out of copies of `bits`,
+/// carried into its top place by adding 127, and that place spread down.
+fn bytes_of(bits: u8) -> u64 {
+    let picked = (u64::from(bits) * 0x0101_0101_0101_0101) & 0x8040_2010_0804_0201;
+    let tops = (picked + 0x7F7F_7F7F_7F7F_7F7F) & 0x8080_8080_8080_8080;
+    (tops >> 7) * 0xFF
 }
 
 /// The square root of `x`, correctly rounded: the processor's where the

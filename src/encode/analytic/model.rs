@@ -466,6 +466,54 @@ impl Curve {
             between
         }
     }
+
+    /// For each entry, the least over it and the entries before it of
+    /// the entry's cost less the line's factor times its spread: what
+    /// [`Curve::least`] reads.
+    pub(crate) fn floors(&self) -> [f32; KNOTS] {
+        let mut floors = [0.0; KNOTS];
+        let mut least = f32::INFINITY;
+        let mut spread = 0.0;
+        for (knot, floor) in floors.iter_mut().enumerate() {
+            let term = self.cost[knot] - self.line * spread;
+            least = if term < least { term } else { least };
+            *floor = least;
+            spread = if knot == 0 { 0.125 } else { 2.0 * spread };
+        }
+        floors
+    }
+
+    /// The least a pixel of a plane can cost under this curve, the line's
+    /// part with it, where the plane's trace over its pixels' squared count
+    /// and its mean weight is `whole` and its spread, whatever its largest
+    /// eigenvalue, is at most `top`, read at `place`: no more than what
+    /// the model predicts for the plane over its pixels' count and its mean
+    /// weight, short of the rounding of a few operations. `floors` are
+    /// [`Curve::floors`].
+    ///
+    /// A plane whose spread is `s` costs `line * (whole - s) + cost(s)` a
+    /// pixel, and the cost is straight between entries, so the least over
+    /// every spread up to `top` is at `top` or at an entry below it: of
+    /// those, `floors` holds the least.
+    #[inline(always)]
+    pub(crate) fn least(&self, floors: &[f32; KNOTS], whole: f32, top: f32, place: Place) -> f32 {
+        let at_top = self.line * (whole - top) + self.read(place);
+        let below = self.line * whole + floors[place.knot];
+        if below < at_top { below } else { at_top }
+    }
+}
+
+/// A number no less than the square root of `x`, which is 0 or a normal
+/// number, and within a part in two hundred of it, by multiplications alone: the
+/// reciprocal root guessed from the bits of `x` and taken one step of
+/// Newton's method, which leaves it under the reciprocal root by at most
+/// 0.18%; `x` times that, and 0.25% more.
+#[inline(always)]
+pub(crate) fn root_above(x: f32) -> f32 {
+    let guess = f32::from_bits(0x5F37_5A86 - (x.to_bits() >> 1));
+    let reciprocal = guess * (1.5 - 0.5 * x * guess * guess);
+    // A root of nothing is nothing, and the guess at nothing is finite.
+    x * reciprocal * 1.0025
 }
 
 /// Where a curve is read at one spread, which is where every curve is

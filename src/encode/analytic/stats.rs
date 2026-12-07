@@ -85,6 +85,49 @@ pub(crate) struct Stats {
     pub(crate) whole: Moments,
 }
 
+/// The moments of the second subset of each partition into two in a
+/// block's first `N` channels, a lane a partition: its count of pixels the
+/// image has, each channel's sum, and the sum of the products of each pair
+/// of channels, the pairs in the order of the upper triangle of an `N` by
+/// `N` matrix, row by row, the rest of the ten at nothing.
+pub(crate) struct Seconds<const N: usize> {
+    /// The pixels.
+    pub(crate) n: [i32; 64],
+    /// Each channel's sum.
+    pub(crate) sums: [[i32; 64]; N],
+    /// Each pair's sum of products.
+    pub(crate) products: [[i32; 64]; 10],
+}
+
+/// Where a subset's sum of the products of two channels lies in its packed
+/// sums, in the order of [`PAIR`]: which number, and how far up it.
+const PLACES: [(usize, u32); 10] = [
+    (1, 0),
+    (1, 32),
+    (2, 0),
+    (2, 32),
+    (3, 0),
+    (3, 32),
+    (4, 0),
+    (5, 0),
+    (5, 32),
+    (4, 32),
+];
+
+/// The sum of `channel` in the packed sums `terms`.
+#[inline(always)]
+fn channel_sum(terms: &Terms, channel: usize) -> u32 {
+    (terms[0] >> (16 * channel)) as u32 & 0xFFFF
+}
+
+/// The sum of the products of the pair of channels whose place in [`PAIR`]
+/// is `pair`, in the packed sums `terms`.
+#[inline(always)]
+fn pair_sum(terms: &Terms, pair: usize) -> u32 {
+    let (number, shift) = PLACES[pair];
+    (terms[number] >> shift) as u32
+}
+
 /// One pixel's terms of the moments, packed: its four channels in the
 /// 16-bit quarters of the first number, and its ten products of two
 /// channels in the 32-bit halves of the other five, low half first: red
@@ -145,6 +188,51 @@ impl Stats {
             *terms_of = terms(r, g, b, a);
         }
         self.whole = self.subset(texels.mask);
+    }
+
+    /// The moments of the second subset of every partition into two in
+    /// the block's first `N` channels, a lane a partition.
+    ///
+    /// Each four pixels' sixteen subsets are summed once, each from a
+    /// smaller one and a pixel; a partition's subset is then four of those
+    /// added. A pixel the image lacks has no terms, so only the counts
+    /// leave it out.
+    pub(crate) fn seconds<const N: usize>(&self) -> Seconds<N> {
+        let mut quarters = [[[0u64; 6]; 16]; 4];
+        let mut counts = [[0i32; 16]; 4];
+        for (quarter, (sums, counts)) in quarters.iter_mut().zip(&mut counts).enumerate() {
+            for subset in 1..16usize {
+                let smaller = subset & (subset - 1);
+                let pixel = 4 * quarter + (subset.trailing_zeros() & 3) as usize;
+                let terms = &self.terms[pixel];
+                sums[subset] = core::array::from_fn(|at| sums[smaller][at] + terms[at]);
+                counts[subset] = counts[smaller] + i32::from(self.mask >> pixel & 1 != 0);
+            }
+        }
+        let mut seconds = Seconds {
+            n: [0; 64],
+            sums: [[0; 64]; N],
+            products: [[0; 64]; 10],
+        };
+        for (partition, &mask) in SECOND.iter().enumerate() {
+            let nibble = |quarter: usize| usize::from(mask >> (4 * quarter) & 15);
+            let [a, b, c, d] = [0, 1, 2, 3].map(nibble);
+            let terms: Terms = core::array::from_fn(|at| {
+                quarters[0][a][at] + quarters[1][b][at] + quarters[2][c][at] + quarters[3][d][at]
+            });
+            seconds.n[partition] = counts[0][a] + counts[1][b] + counts[2][c] + counts[3][d];
+            for (channel, sums) in seconds.sums.iter_mut().enumerate() {
+                sums[partition] = channel_sum(&terms, channel) as i32;
+            }
+            let mut pair = 0;
+            for (c, row) in PAIR.iter().enumerate().take(N) {
+                for &at in &row[c..N] {
+                    seconds.products[pair][partition] = pair_sum(&terms, at) as i32;
+                    pair += 1;
+                }
+            }
+        }
+        seconds
     }
 
     /// [`Stats::subset`], from the block's own moments where `mask` holds
