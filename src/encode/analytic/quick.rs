@@ -2231,7 +2231,7 @@ impl Plane<'_> {
             };
             if keep.active() {
                 let pinned = Plane { keep, ..*self }.fit_along(tuning, axis);
-                if tuning.pin_margin == 0 {
+                if tuning.pin_margin == 0 || keep.exact {
                     return pinned;
                 }
                 // Where pinning costs more than the margin's factor on the

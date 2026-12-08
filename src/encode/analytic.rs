@@ -160,9 +160,10 @@ pub struct Tuning {
     /// counted that many times more, and its error is then measured under
     /// the metric. 1 for none.
     pub alpha_weight: u32,
-    /// Where alpha's ends are pinned ([`Tuning::extremes`]), how many times
-    /// a plane's error with alpha free its error pinned may be and still be
-    /// kept: past that, the plane is fitted free. 0 pins always.
+    /// Where alpha's ends are pinned but its indices free
+    /// ([`Extremes::Ends`]), how many times a plane's error with alpha free
+    /// its error pinned may be and still be kept: past that, the plane is
+    /// fitted free. 0 pins always; [`Extremes::Exact`] pins always.
     pub pin_margin: u32,
 }
 
@@ -247,6 +248,12 @@ impl Tuning {
     /// the cost of the choices fitted, took up to a quarter off the time,
     /// but cost textures that score high, where nearly every block is
     /// under such an error, up to 1.4 dB, and over 60 dB up to 13.
+    ///
+    /// Alpha's ends are pinned to the 0 and 255 a subset holds only where
+    /// that costs no error ([`Tuning::pin_margin`] of 1). On a cut-out of
+    /// near-exact colour pinning cost 6 dB of colour PSNR; over the forty
+    /// textures this loses about two and a half times as many exact 0s and
+    /// 255s, for 3.6% more time.
     pub const DEFAULT: Self = Self {
         model: predict::FITTED,
         modes: 0b1111_1111,
@@ -275,7 +282,7 @@ impl Tuning {
         narrow: [0.0; 3],
         margin: 0.0,
         alpha_weight: 1,
-        pin_margin: 0,
+        pin_margin: 1,
     };
 
     /// What [`Effort::Fast`](super::Effort::Fast) uses: one choice; one
@@ -309,6 +316,7 @@ impl Tuning {
         settle: 256.0,
         closed: true,
         settle_three: 1280.0,
+        pin_margin: 0,
         ..Self::DEFAULT
     };
 

@@ -952,6 +952,7 @@ fn pinned_ends_reach_every_alpha_of_0_and_255_a_subset_holds() {
             for base in [Tuning::FAST, Tuning::DEFAULT] {
                 let tuning = Tuning {
                     extremes: Extremes::Ends,
+                    pin_margin: 0,
                     ..base
                 };
                 let fitted = encode(&texels, &weights, &tuning);
