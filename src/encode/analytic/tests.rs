@@ -405,6 +405,7 @@ fn the_list_is_every_choice_of_its_families_in_order_of_prediction() {
                 settle: 0.0,
                 modes: 0b1111_1010,
                 narrow: [0.0; 3],
+                margin: 0.0,
                 ..Tuning::DEFAULT
             };
             let mut list = [Candidate::NONE; MOST];
@@ -443,6 +444,7 @@ fn the_list_is_every_choice_of_its_families_in_order_of_prediction() {
         let tuning = Tuning {
             modes: 1 << 6 | 1 << 5,
             narrow: [0.0; 3],
+            margin: 0.0,
             ..Tuning::DEFAULT
         };
         let mut list = [Candidate::NONE; MOST];
@@ -464,6 +466,7 @@ fn settling_leaves_out_the_partitions_and_nothing_else() {
                 let tuning = Tuning {
                     settle,
                     narrow: [0.0; 3],
+                    margin: 0.0,
                     ..Tuning::DEFAULT
                 };
                 let mut list = [Candidate::NONE; MOST];
@@ -1487,21 +1490,34 @@ fn bound_cases() -> (Vec<Tuning>, [[u32; 4]; 6]) {
     (tunings, weights)
 }
 
-/// How many choices a block whose best is predicted at `best` is fitted as
-/// under `tuning`, at most: four, or fewer under each of its
-/// [`Tuning::narrow`].
-fn fitted(tuning: &Tuning, best: f32) -> usize {
-    match tuning.narrow {
+/// How many choices a block whose every choice is predicted as `every`
+/// says, the least first, is fitted as under `tuning`, at most: four, or
+/// fewer under each of its [`Tuning::narrow`], and no more than are
+/// predicted within its [`Tuning::margin`] of the first.
+fn fitted(tuning: &Tuning, every: &[Candidate]) -> usize {
+    let best = every[0].predicted;
+    let narrowed = match tuning.narrow {
         [_, _, one] if best < one => 1,
         [_, two, _] if best < two => 2,
         [three, _, _] if best < three => 3,
         _ => usize::MAX,
+    };
+    if tuning.margin <= 0.0 {
+        return narrowed;
     }
+    let bar = tuning.margin * best;
+    let within = 1 + every[1..]
+        .iter()
+        .take_while(|candidate| candidate.predicted <= bar)
+        .count();
+    narrowed.min(within)
 }
 
 /// A block whose best choice is predicted near exact is fitted as fewer
-/// choices, as [`Tuning::narrow`] says, the first of the list; and with
-/// nothing to narrow by, as many as the list holds.
+/// choices, as [`Tuning::narrow`] says, the first of the list; one whose
+/// later choices are predicted far over its first, as fewer, as
+/// [`Tuning::margin`] says; and with nothing to narrow by, as many as the
+/// list holds.
 #[test]
 fn a_block_predicted_near_exact_is_fitted_as_fewer_choices() {
     let mut random = Random(89);
@@ -1518,14 +1534,19 @@ fn a_block_predicted_near_exact_is_fitted_as_fewer_choices() {
             },
             Tuning {
                 narrow: [0.0; 3],
+                margin: 0.0,
+                ..Tuning::DEFAULT
+            },
+            Tuning {
+                narrow: [0.0; 3],
+                margin: 1.5,
                 ..Tuning::DEFAULT
             },
         ] {
             let every = predict::rank_in_order(&stats, opaque, &[1; 4], &tuning);
             let mut list = [Candidate::NONE; 4];
             let count = predict::rank(&stats, opaque, &[1; 4], &tuning, &mut list);
-            let best = every[0].predicted;
-            assert_eq!(count, every.len().min(4).min(fitted(&tuning, best)));
+            assert_eq!(count, every.len().min(4).min(fitted(&tuning, &every)));
             narrowed[count - 1] += 1;
             for (a, b) in list[..count].iter().zip(&every) {
                 assert_eq!(a.choice, b.choice);
@@ -1535,6 +1556,46 @@ fn a_block_predicted_near_exact_is_fitted_as_fewer_choices() {
     }
     // Every count is met.
     assert!(narrowed.iter().all(|&count| count > 0), "{narrowed:?}");
+}
+
+/// A block with alpha is coded as an encode checking
+/// [`Tuning::checked_alpha`] choices codes it, and an opaque block as one
+/// checking [`Tuning::checked`].
+#[test]
+fn a_block_with_alpha_checks_as_many_choices_as_its_own_count() {
+    let mut random = Random(97);
+    let mixed = Tuning {
+        checked: 2,
+        checked_alpha: 4,
+        ..Tuning::DEFAULT
+    };
+    let each = |checked| Tuning {
+        checked,
+        checked_alpha: 0,
+        ..mixed
+    };
+    let (two, four) = (each(2), each(4));
+    let mut apart = [false; 2];
+    for kind in 0..200 {
+        let texels = made(kind, &mut random);
+        for weights in [[1u32; 4], [2, 3, 1, 4]] {
+            let fitted = encode(&texels, &weights, &mixed);
+            let own = encode(
+                &texels,
+                &weights,
+                if texels.opaque() { &two } else { &four },
+            );
+            assert_eq!(fitted.block, own.block, "kind {kind}");
+            // Where the counts code a block apart, the right one is taken.
+            let other = encode(
+                &texels,
+                &weights,
+                if texels.opaque() { &four } else { &two },
+            );
+            apart[usize::from(texels.opaque())] |= other.block != fitted.block;
+        }
+    }
+    assert_eq!(apart, [true; 2]);
 }
 
 /// A block of two or three colours laid out by a rule, `kind` of ten: halves,
@@ -1626,9 +1687,11 @@ fn a_short_list_is_the_head_of_the_whole_list() {
                     let mut whole = [Candidate::NONE; MOST];
                     let all = predict::rank_listed(&stats, opaque, weights, tuning, &mut whole);
                     assert_eq!(all, every.len(), "kind {kind}, {weights:?}");
-                    let fitted = every
-                        .first()
-                        .map_or(0, |best| fitted(tuning, best.predicted));
+                    let fitted = if every.is_empty() {
+                        0
+                    } else {
+                        fitted(tuning, &every)
+                    };
                     assert_eq!(count, size.min(all).min(fitted), "kind {kind}, {weights:?}");
                     for (a, b) in whole[..all].iter().zip(&every) {
                         assert_eq!(a.choice, b.choice, "kind {kind}, {weights:?}");

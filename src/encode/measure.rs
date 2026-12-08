@@ -153,7 +153,8 @@ pub fn rank(rgba: &[[u8; 4]; 16], metric: Metric, tuning: &Tuning, out: &mut [Ra
 /// Runs the predictor over `blocks` as an encode under `metric` and
 /// `tuning` runs it, and gives a digest of every block's list.
 ///
-/// The list is as long as [`Tuning::checked`], and the digest is of its
+/// The list is as long as [`Tuning::checked`], or [`Tuning::checked_alpha`]
+/// for a block with alpha where that is set, and the digest is of its
 /// choices and the bits of their predictions. Blocks of one colour, which
 /// an encode codes without the predictor, are passed over. With `rank`
 /// false only each block's statistics are made, and the digest is of
@@ -162,7 +163,6 @@ pub fn rank(rgba: &[[u8; 4]; 16], metric: Metric, tuning: &Tuning, out: &mut [Ra
 #[must_use]
 pub fn predict_all(blocks: &[[[u8; 4]; 16]], metric: Metric, tuning: &Tuning, rank: bool) -> u64 {
     let weights = metric.weights();
-    let size = usize::from(tuning.checked).clamp(1, Tuning::MOST_CHECKED);
     let mut stats = Stats::EMPTY;
     let families = predict::Families::of(&tuning.model);
     let mut digest = 0xCBF2_9CE4_8422_2325u64;
@@ -178,7 +178,7 @@ pub fn predict_all(blocks: &[[[u8; 4]; 16]], metric: Metric, tuning: &Tuning, ra
             continue;
         }
         let mut list = [Candidate::NONE; Tuning::MOST_CHECKED];
-        let out = &mut list[..size];
+        let out = &mut list[..tuning.checked_for(texels.opaque())];
         let mut axes = predict::Axes::NONE;
         let count = predict::rank_with(
             &stats,

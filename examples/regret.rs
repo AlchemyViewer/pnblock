@@ -335,6 +335,22 @@ struct Args {
     tuning: Tuning,
     /// The kinds `calibrate` searches the curves of, a bit each.
     kinds: u32,
+    /// What `lists` counts a decibel lost past the tolerance for.
+    penalty: f64,
+    /// The decibels `lists` lets a texture lose.
+    tolerance: f64,
+    /// What `lists` counts a decibel lost summed over the textures for.
+    quality: f64,
+    /// Whether `lists` searches the curves.
+    search: bool,
+    /// Whether `lists` searches the margin too.
+    search_margin: bool,
+    /// How many of each block's list, the first by the given curves,
+    /// `lists` keeps: all where none is given.
+    keep: Option<usize>,
+    /// The textures `lists` searches on, by their number's lowest bit,
+    /// the others held out; all where none is given.
+    half: Option<u16>,
     rest: Vec<String>,
 }
 
@@ -364,6 +380,13 @@ fn args(list: impl Iterator<Item = String>) -> Args {
         out: None,
         tuning: Tuning::DEFAULT,
         kinds: u32::MAX,
+        penalty: 1000.0,
+        tolerance: 0.01,
+        quality: 0.0,
+        search: false,
+        search_margin: false,
+        keep: None,
+        half: None,
         rest: Vec::new(),
     };
     let mut list = list.peekable();
@@ -392,6 +415,22 @@ fn args(list: impl Iterator<Item = String>) -> Args {
             "--free" => args.tuning.extremes = Extremes::Free,
             "--closed" => args.tuning.closed = true,
             "--fast" => args.tuning = Tuning::FAST,
+            "--narrow" => {
+                let given = value("three errors");
+                let parts: Vec<f32> = given
+                    .split(',')
+                    .map(|x| x.parse().expect("an error"))
+                    .collect();
+                args.tuning.narrow = [parts[0], parts[1], parts[2]];
+            }
+            "--margin" => args.tuning.margin = value("a factor").parse().expect("a factor"),
+            "--penalty" => args.penalty = value("a penalty").parse().expect("a penalty"),
+            "--tolerance" => args.tolerance = value("decibels").parse().expect("decibels"),
+            "--quality" => args.quality = value("a weight").parse().expect("a weight"),
+            "--search" => args.search = true,
+            "--search-margin" => args.search_margin = true,
+            "--keep" => args.keep = Some(value("a count").parse().expect("a count")),
+            "--half" => args.half = Some(value("0 or 1").parse().expect("0 or 1")),
             "--settle-three" => {
                 args.tuning.settle_three = value("an error").parse().expect("an error");
             }
@@ -426,6 +465,9 @@ fn args(list: impl Iterator<Item = String>) -> Args {
             }
             "--planned" => args.tuning.model = Tuning::PLANNED.model,
             "--checked" => args.tuning.checked = value("a count").parse().expect("a count"),
+            "--checked-alpha" => {
+                args.tuning.checked_alpha = value("a count").parse().expect("a count");
+            }
             "--modes" => {
                 args.tuning.modes = value("a list of modes")
                     .split(',')
@@ -1251,6 +1293,683 @@ fn calibrate(args: &Args) {
     }
 }
 
+/// One choice of a block as the search of the lists reads it: its mode,
+/// its parts, and its quick fit's error, all of it and alpha's.
+#[derive(Clone, Copy)]
+struct Listed {
+    mode: u8,
+    parts: [Feature; 3],
+    quick: u32,
+    alpha: u32,
+}
+
+/// A block as the search of the lists reads it: every choice the
+/// predictor lists for it with every partition scored and nothing
+/// settled, each fitted.
+struct Lists {
+    texture: u16,
+    opaque: bool,
+    choices: Vec<Listed>,
+}
+
+/// What decides how many of a list an encode fits, from its tuning.
+#[derive(Clone, Copy)]
+struct Rules {
+    checked: usize,
+    checked_alpha: usize,
+    narrow: [f32; 3],
+    margin: f32,
+    settle: f32,
+    settle_three: f32,
+}
+
+impl Rules {
+    fn of(tuning: &Tuning) -> Self {
+        Self {
+            checked: usize::from(tuning.checked).clamp(1, Tuning::MOST_CHECKED),
+            checked_alpha: if tuning.checked_alpha == 0 {
+                usize::from(tuning.checked)
+            } else {
+                usize::from(tuning.checked_alpha)
+            }
+            .clamp(1, Tuning::MOST_CHECKED),
+            narrow: tuning.narrow,
+            margin: tuning.margin,
+            settle: tuning.settle,
+            settle_three: tuning.settle_three,
+        }
+    }
+}
+
+/// Writes `lists` to `path`.
+fn write_lists(path: &str, lists: &[Lists]) -> std::io::Result<()> {
+    let mut out = BufWriter::new(File::create(path)?);
+    out.write_all(b"PNBLIST2")?;
+    out.write_all(&(lists.len() as u32).to_le_bytes())?;
+    for case in lists {
+        out.write_all(&case.texture.to_le_bytes())?;
+        out.write_all(&[u8::from(case.opaque)])?;
+        out.write_all(&(case.choices.len() as u16).to_le_bytes())?;
+        for choice in &case.choices {
+            out.write_all(&[choice.mode])?;
+            out.write_all(&choice.quick.to_le_bytes())?;
+            out.write_all(&choice.alpha.to_le_bytes())?;
+            for &(kind, n, line, spread) in &choice.parts {
+                out.write_all(&[kind, n as u8])?;
+                out.write_all(&line.to_le_bytes())?;
+                out.write_all(&spread.to_le_bytes())?;
+            }
+        }
+    }
+    out.flush()
+}
+
+/// Reads what [`write_lists`] wrote.
+fn read_lists(path: &str) -> std::io::Result<Vec<Lists>> {
+    let mut file = BufReader::with_capacity(1 << 20, File::open(path)?);
+    let mut magic = [0u8; 8];
+    file.read_exact(&mut magic)?;
+    assert_eq!(&magic, b"PNBLIST2", "not a file of lists");
+    let mut take = |count: usize| -> std::io::Result<[u8; 4]> {
+        let mut bytes = [0u8; 4];
+        file.read_exact(&mut bytes[..count])?;
+        Ok(bytes)
+    };
+    let count = u32::from_le_bytes(take(4)?) as usize;
+    let mut lists = Vec::with_capacity(count);
+    for _ in 0..count {
+        let texture = u16::from_le_bytes(take(2)?[..2].try_into().expect("two bytes"));
+        let opaque = take(1)?[0] != 0;
+        let choices = u16::from_le_bytes(take(2)?[..2].try_into().expect("two bytes"));
+        let mut listed = Vec::with_capacity(usize::from(choices));
+        for _ in 0..choices {
+            let mode = take(1)?[0];
+            let quick = u32::from_le_bytes(take(4)?);
+            let alpha = u32::from_le_bytes(take(4)?);
+            let mut parts = [(u8::MAX, 0.0, 0.0, 0.0); 3];
+            for part in &mut parts {
+                let head = take(2)?;
+                let line = f32::from_le_bytes(take(4)?);
+                let spread = f32::from_le_bytes(take(4)?);
+                *part = (head[0], f32::from(head[1]), line, spread);
+            }
+            listed.push(Listed {
+                mode,
+                parts,
+                quick,
+                alpha,
+            });
+        }
+        lists.push(Lists {
+            texture,
+            opaque,
+            choices: listed,
+        });
+    }
+    Ok(lists)
+}
+
+/// Every choice the predictor lists for each sampled block not of one
+/// colour, every partition scored and nothing settled, each with its parts
+/// and its quick fit's error, all of it and alpha's.
+fn make_lists(sample: &Sample, args: &Args) -> Vec<Lists> {
+    let tuning = Tuning {
+        shortlist: Shortlist::Every,
+        settle: 0.0,
+        settle_three: 0.0,
+        gates: false,
+        correlation: false,
+        form: Form::Curves,
+        ..args.tuning
+    };
+    let blocks: Vec<&Sampled> = sample
+        .blocks
+        .iter()
+        .filter(|block| !block.solid())
+        .collect();
+    spread(&blocks, args.threads, |block| {
+        let none = Ranked {
+            choice: Choice::all().next().expect("a choice"),
+            predicted: 0.0,
+            parts: [measure::Part::default(); 3],
+        };
+        let mut ranked = vec![none; CHOICES];
+        let count = measure::rank(&block.rgba, Metric::Uniform, &tuning, &mut ranked);
+        let count = count.min(args.keep.unwrap_or(CHOICES));
+        let choices = ranked[..count]
+            .iter()
+            .map(|ranked| {
+                let (bytes, quick) =
+                    measure::fit(&block.rgba, Metric::Uniform, ranked.choice, &tuning);
+                let decoded = Block::parse(&bytes).expect("a block the fit made").decode();
+                let alpha: u64 = decoded
+                    .iter()
+                    .zip(&block.rgba)
+                    .map(|(decoded, texel)| u64::from(decoded[3].abs_diff(texel[3])).pow(2))
+                    .sum();
+                Listed {
+                    mode: ranked.choice.mode().number(),
+                    parts: ranked.parts.map(|part| {
+                        if part.n == 0.0 {
+                            (u8::MAX, 0.0, 0.0, 0.0)
+                        } else {
+                            let line = (part.trace - part.l1) / part.n;
+                            (part.kind, part.n, line, part.l1 / (part.n * part.n))
+                        }
+                    }),
+                    quick: u32::try_from(quick).expect("a block's error fits 32 bits"),
+                    alpha: u32::try_from(alpha).expect("a block's error fits 32 bits"),
+                }
+            })
+            .collect();
+        Lists {
+            texture: block.texture,
+            opaque: block.opaque(),
+            choices,
+        }
+    })
+}
+
+/// What an encode's list leaves of a block or of a texture: the colour's
+/// and alpha's error of the choice kept, that over the least of any choice
+/// listed, and roughly what fitting the list costs.
+#[derive(Clone, Copy, Default)]
+struct Left {
+    colour: f64,
+    alpha: f64,
+    regret: f64,
+    cost: f64,
+}
+
+impl Left {
+    fn add(&mut self, other: &Self) {
+        self.colour += other.colour;
+        self.alpha += other.alpha;
+        self.regret += other.regret;
+        self.cost += other.cost;
+    }
+}
+
+/// What a choice's planes cost to fit, roughly, by its mode, in a block
+/// with alpha and in an opaque one: a plane of one channel 60, two 90,
+/// three 130 and four 200; and 20 a choice.
+const COST: [[f32; 2]; 8] = [
+    [410.0, 410.0],
+    [280.0, 280.0],
+    [410.0, 410.0],
+    [280.0, 280.0],
+    [210.0, 180.0],
+    [210.0, 180.0],
+    [220.0, 150.0],
+    [420.0, 420.0],
+];
+
+/// The part of a choice's planes an encode fits before it gives the choice
+/// up, by its error over the best so far: measured on the forty textures'
+/// sample, in `Default`'s order of planes.
+fn fitted_part(ratio: f32) -> f32 {
+    match ratio {
+        r if r < 1.0 => 1.0,
+        r if r < 1.1 => 0.968,
+        r if r < 1.25 => 0.921,
+        r if r < 1.5 => 0.845,
+        r if r < 2.0 => 0.772,
+        r if r < 3.0 => 0.715,
+        _ => 0.71,
+    }
+}
+
+/// What `case` leaves under `model` and `rules`. `predicted` is room for
+/// the predictions.
+fn left_of(
+    case: &Lists,
+    model: &[Curve; KINDS],
+    rules: &Rules,
+    predicted: &mut Vec<(f32, usize)>,
+) -> Left {
+    predicted.clear();
+    let mut six = f32::INFINITY;
+    let mut least = u32::MAX;
+    for (at, choice) in case.choices.iter().enumerate() {
+        let mut sum = 0.0;
+        for &(kind, n, line, spread) in &choice.parts {
+            if kind != u8::MAX {
+                let curve = &model[usize::from(kind)];
+                sum += curve.line * line + n * curve.at(spread);
+            }
+        }
+        if choice.mode == 6 {
+            six = sum;
+        }
+        least = least.min(choice.quick);
+        predicted.push((sum, at));
+    }
+    let mode = |at: usize| case.choices[at].mode;
+    // Partitions are scored only where mode 6 is predicted at or over the
+    // settle, and into three only where nothing else is predicted under
+    // their own.
+    let settled = six < rules.settle;
+    predicted.retain(|&(_, at)| !settled || matches!(mode(at), 4..=6));
+    let others = predicted
+        .iter()
+        .filter(|&&(_, at)| mode(at) != 0 && mode(at) != 2)
+        .map(|&(sum, _)| sum)
+        .fold(f32::INFINITY, f32::min);
+    if others < rules.settle_three {
+        predicted.retain(|&(_, at)| mode(at) != 0 && mode(at) != 2);
+    }
+    let checked = if case.opaque {
+        rules.checked
+    } else {
+        rules.checked_alpha
+    };
+    let size = checked.min(predicted.len());
+    if size == 0 {
+        return Left::default();
+    }
+    let order = |a: &(f32, usize), b: &(f32, usize)| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1));
+    predicted.select_nth_unstable_by(size - 1, order);
+    let list = &mut predicted[..size];
+    list.sort_by(order);
+    let best = list[0].0;
+    let mut most = size;
+    for (fewer, &under) in rules.narrow.iter().enumerate() {
+        if best < under {
+            most = most.min(3 - fewer);
+        }
+    }
+    if rules.margin > 0.0 {
+        let bar = rules.margin * best;
+        let mut within = 1;
+        while within < most && list[within].0 <= bar {
+            within += 1;
+        }
+        most = within;
+    }
+    let mut kept = &case.choices[list[0].1];
+    let full = |choice: &Listed| COST[usize::from(choice.mode & 7)][usize::from(case.opaque)];
+    let mut cost = full(kept);
+    for &(_, at) in &list[1..most] {
+        let choice = &case.choices[at];
+        let ratio = (choice.quick as f32 + 1.0) / (kept.quick as f32 + 1.0);
+        cost += full(choice) * fitted_part(ratio);
+        if choice.quick < kept.quick {
+            kept = choice;
+        }
+    }
+    Left {
+        colour: f64::from(kept.quick - kept.alpha),
+        alpha: f64::from(kept.alpha),
+        regret: f64::from(kept.quick - least),
+        cost: f64::from(cost) / 100.0,
+    }
+}
+
+/// What every case leaves, summed by texture, over `threads` threads.
+fn left_by_texture(
+    cases: &[Lists],
+    model: &[Curve; KINDS],
+    rules: &Rules,
+    textures: usize,
+    threads: usize,
+) -> Vec<Left> {
+    let size = cases.len().div_ceil(threads.max(1)).max(1);
+    let parts: Vec<Vec<Left>> = std::thread::scope(|scope| {
+        let handles: Vec<_> = cases
+            .chunks(size)
+            .map(|chunk| {
+                scope.spawn(move || {
+                    let mut by = vec![Left::default(); textures];
+                    let mut predicted = Vec::new();
+                    for case in chunk {
+                        let left = left_of(case, model, rules, &mut predicted);
+                        by[usize::from(case.texture)].add(&left);
+                    }
+                    by
+                })
+            })
+            .collect();
+        handles
+            .into_iter()
+            .map(|handle| handle.join().expect("a worker finishes"))
+            .collect()
+    });
+    let mut by = vec![Left::default(); textures];
+    for part in parts {
+        for (by, part) in by.iter_mut().zip(&part) {
+            by.add(part);
+        }
+    }
+    by
+}
+
+/// How a search of the lists weighs what it finds.
+#[derive(Clone, Copy)]
+struct Weighing {
+    /// What a decibel of any texture's loss past the tolerance counts.
+    penalty: f64,
+    /// The decibels each texture may lose for free.
+    tolerance: f64,
+    /// What a decibel of loss summed over every texture counts, for gains.
+    quality: f64,
+}
+
+/// The lists' account under `model` and `rules`, against what `base`
+/// leaves: the score a search minimises, and a line of figures.
+struct Account {
+    score: f64,
+    line: String,
+}
+
+/// Decibels `now` is over `then`, a texture's errors: 0 where both are
+/// nothing.
+fn loss(now: f64, then: f64) -> f64 {
+    if now <= 0.0 && then <= 0.0 {
+        0.0
+    } else {
+        10.0 * ((now + 1.0) / (then + 1.0)).log10()
+    }
+}
+
+fn account(
+    cases: &[Lists],
+    base: &[Left],
+    opaque: &[bool],
+    model: &[Curve; KINDS],
+    rules: &Rules,
+    weighing: &Weighing,
+    threads: usize,
+) -> Account {
+    let by = left_by_texture(cases, model, rules, base.len(), threads);
+    let cost: f64 = by.iter().map(|left| left.cost).sum::<f64>() / cases.len() as f64;
+    let (mut over, mut summed, mut worst, mut past) = (0.0, [0.0; 3], [0f64; 3], 0);
+    for (t, (now, then)) in by.iter().zip(base).enumerate() {
+        let mut losses = vec![(usize::from(!opaque[t]), loss(now.colour, then.colour))];
+        if !opaque[t] {
+            losses.push((2, loss(now.alpha, then.alpha)));
+        }
+        for (class, loss) in losses {
+            summed[class] += loss;
+            worst[class] = worst[class].max(loss);
+            if loss > weighing.tolerance {
+                over += loss - weighing.tolerance;
+                past += 1;
+            }
+        }
+    }
+    let total = |field: fn(&Left) -> f64, of: &[Left]| of.iter().map(field).sum::<f64>();
+    let regret = total(|left| left.regret, &by);
+    let score = cost + weighing.penalty * over + weighing.quality * summed.iter().sum::<f64>();
+    Account {
+        score,
+        line: format!(
+            "| {:.3} | {:+.3} / {:+.3} / {:+.3} | {:.3} / {:.3} / {:.3} | {past} | {:.0} |",
+            cost, summed[0], summed[1], summed[2], worst[0], worst[1], worst[2], regret,
+        ),
+    }
+}
+
+/// The curves, and the margin where `margin` says, found by a search from
+/// `start` for the least score: each kind's curve, its line's factor and
+/// each of its costs, multiplied or divided by a factor that narrows, a
+/// change kept where the score falls.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the cases, what they are held to, and how the search goes"
+)]
+fn search_lists(
+    cases: &[Lists],
+    base: &[Left],
+    opaque: &[bool],
+    start: &[Curve; KINDS],
+    rules: &Rules,
+    weighing: &Weighing,
+    kinds: u32,
+    margin: bool,
+    threads: usize,
+) -> ([Curve; KINDS], Rules) {
+    let mut read = [[false; KNOTS]; KINDS];
+    for case in cases {
+        for choice in &case.choices {
+            for &(kind, _, _, spread) in &choice.parts {
+                if kind != u8::MAX {
+                    let (at, _) = knot(spread);
+                    read[usize::from(kind)][at] = true;
+                    read[usize::from(kind)][at + 1] = true;
+                }
+            }
+        }
+    }
+    let score = |model: &[Curve; KINDS], rules: &Rules| {
+        account(cases, base, opaque, model, rules, weighing, threads).score
+    };
+    let (mut model, mut rules) = (*start, *rules);
+    let mut least = score(&model, &rules);
+    for factor in [1.5f32, 1.2, 1.08, 1.03] {
+        for _ in 0..3 {
+            let mut moved = false;
+            // The margin and each error the list narrows under, as far as
+            // each goes each way.
+            for which in 0..4 {
+                for scale in [factor, 1.0 / factor] {
+                    if !margin {
+                        break;
+                    }
+                    loop {
+                        let mut trial = rules;
+                        match which {
+                            0 => trial.margin *= scale,
+                            at => trial.narrow[at - 1] *= scale,
+                        }
+                        let tried = score(&model, &trial);
+                        if tried >= least {
+                            break;
+                        }
+                        (least, rules, moved) = (tried, trial, true);
+                    }
+                }
+            }
+            for kind in (0..KINDS).filter(|kind| kinds >> kind & 1 != 0) {
+                for what in 0..KNOTS + 2 {
+                    if what >= 2 && !read[kind][what - 2] {
+                        continue;
+                    }
+                    for scale in [factor, 1.0 / factor] {
+                        let mut trial = model;
+                        let curve = &mut trial[kind];
+                        match what {
+                            0 => curve.cost.iter_mut().for_each(|cost| *cost *= scale),
+                            1 => curve.line *= scale,
+                            at => curve.cost[at - 2] *= scale,
+                        }
+                        let tried = score(&trial, &rules);
+                        if tried < least {
+                            (least, model, moved) = (tried, trial, true);
+                            break;
+                        }
+                    }
+                }
+            }
+            eprintln!(
+                "factor {factor}: score {least:.4}, margin {}, narrow {:?}",
+                rules.margin, rules.narrow
+            );
+            if !moved {
+                break;
+            }
+        }
+    }
+    (model, rules)
+}
+
+/// `regret lists IN.blocks LISTS [--search] [--search-margin] [--penalty
+/// P] [--tolerance DB] [--quality Q] [--kinds K,...] [--out CURVES]
+/// [TUNING]`: what the lists an encode fits leave under the tuning's
+/// curves and rules against `Default`'s, texture by texture, from every
+/// choice's quick fit kept in `LISTS` (made there first if it is not);
+/// with `--search` the curves, and the margin with `--search-margin`,
+/// searched for the least cost of fitting where no texture loses more
+/// than the tolerance.
+fn lists(args: &Args) {
+    let [input, file] = &*args.rest else {
+        panic!("a sample and a file of lists");
+    };
+    let cases = if let Ok(cases) = read_lists(file) {
+        cases
+    } else {
+        let sample = Sample::read(input).expect("the sample is read");
+        let started = Instant::now();
+        let cases = make_lists(&sample, args);
+        eprintln!(
+            "{} blocks' lists made in {:.0} s",
+            cases.len(),
+            started.elapsed().as_secs_f64()
+        );
+        write_lists(file, &cases).expect("the lists are written");
+        cases
+    };
+    let textures = cases
+        .iter()
+        .map(|case| usize::from(case.texture) + 1)
+        .max()
+        .unwrap_or(0);
+    let mut opaque = vec![true; textures];
+    for case in &cases {
+        opaque[usize::from(case.texture)] &= case.opaque;
+    }
+    let threads = args.threads;
+    let base = left_by_texture(
+        &cases,
+        &Tuning::DEFAULT.model,
+        &Rules::of(&Tuning::DEFAULT),
+        textures,
+        threads,
+    );
+    let rules = Rules::of(&args.tuning);
+    let weighing = Weighing {
+        penalty: args.penalty,
+        tolerance: args.tolerance,
+        quality: args.quality,
+    };
+    println!(
+        "{} blocks; checked {} ({} with alpha), narrow {:?}, margin {}, settle {}, settle three {}; penalty {}, tolerance {} dB, quality {}\n",
+        cases.len(),
+        rules.checked,
+        rules.checked_alpha,
+        rules.narrow,
+        rules.margin,
+        rules.settle,
+        rules.settle_three,
+        weighing.penalty,
+        weighing.tolerance,
+        weighing.quality,
+    );
+    println!(
+        "| Curves | Cost a block | dB lost summed by texture: opaque colour / alpha images' colour / alpha | worst | textures past | Regret |"
+    );
+    println!("|---|---|---|---|---|---|");
+    let show = |label: &str, model: &[Curve; KINDS], rules: &Rules| {
+        let account = account(&cases, &base, &opaque, model, rules, &weighing, threads);
+        println!("| {label} {}", account.line);
+    };
+    let start = args.tuning.model;
+    show(
+        "Default",
+        &Tuning::DEFAULT.model,
+        &Rules::of(&Tuning::DEFAULT),
+    );
+    show("Given", &start, &rules);
+    if let Some(out) = &args.out
+        && !args.search
+    {
+        // Each texture's errors under the given curves and rules, and
+        // `Default`'s, a line a texture.
+        let by = left_by_texture(&cases, &start, &rules, textures, threads);
+        let lines: Vec<String> = by
+            .iter()
+            .zip(&base)
+            .enumerate()
+            .map(|(t, (now, then))| {
+                format!(
+                    "{t} {} {} {} {} {} {}\n",
+                    u8::from(opaque[t]),
+                    then.colour,
+                    now.colour,
+                    then.alpha,
+                    now.alpha,
+                    now.cost,
+                )
+            })
+            .collect();
+        std::fs::write(out, lines.concat()).expect("the textures are written");
+    }
+    if !args.search {
+        return;
+    }
+    // Searched on half the textures where asked, the other half shown
+    // beside.
+    let (fit, held): (Vec<&Lists>, Vec<&Lists>) = match args.half {
+        Some(half) => cases.iter().partition(|case| case.texture % 2 == half),
+        None => (cases.iter().collect(), Vec::new()),
+    };
+    let copy = |of: &[&Lists]| -> Vec<Lists> {
+        of.iter()
+            .map(|case| Lists {
+                texture: case.texture,
+                opaque: case.opaque,
+                choices: case.choices.clone(),
+            })
+            .collect()
+    };
+    let (fit, held) = (copy(&fit), copy(&held));
+    let base_of = |cases: &[Lists]| {
+        left_by_texture(
+            cases,
+            &Tuning::DEFAULT.model,
+            &Rules::of(&Tuning::DEFAULT),
+            textures,
+            threads,
+        )
+    };
+    let (fit_base, held_base) = (base_of(&fit), base_of(&held));
+    let (model, found) = search_lists(
+        &fit,
+        &fit_base,
+        &opaque,
+        &start,
+        &rules,
+        &weighing,
+        args.kinds,
+        args.search_margin,
+        threads,
+    );
+    show(
+        &format!(
+            "Searched, margin {}, narrow {:?}",
+            found.margin, found.narrow
+        ),
+        &model,
+        &found,
+    );
+    if !held.is_empty() {
+        for (label, model, rules) in [("Given", &start, &rules), ("Searched", &model, &found)] {
+            let account = account(&held, &held_base, &opaque, model, rules, &weighing, threads);
+            println!("| {label}, held out {}", account.line);
+        }
+    }
+    if let Some(out) = &args.out {
+        let mut text = String::new();
+        for curve in &model {
+            let costs: Vec<String> = curve.cost.iter().map(f32::to_string).collect();
+            text += &curve.line.to_string();
+            text.push(' ');
+            text += &costs.join(" ");
+            text.push('\n');
+        }
+        std::fs::write(out, text).expect("the curves are written");
+    }
+}
+
 /// Prints a few opaque blocks whose mode 6 quick fit is far over the
 /// reference fit's, each with both fits' endpoints and indices.
 fn show(args: &Args) {
@@ -1531,7 +2250,7 @@ fn images(args: &Args) {
             of.iter().map(|s| 3.0 * s.pixels as f64).sum(),
         );
         print!(
-            "\nImages {label}: {}. Colour PSNR median {median:.2}, 10th percentile {tenth:.2}, summed {summed:.2}",
+            "\nImages {label}: {}. Colour PSNR median {median:.3}, 10th percentile {tenth:.3}, summed {summed:.3}",
             of.len()
         );
         if !opaque {
@@ -1547,7 +2266,7 @@ fn images(args: &Args) {
                 of.iter().map(|s| s.pixels as f64).sum(),
             );
             print!(
-                "; alpha PSNR median {median:.2}, 10th percentile {tenth:.2}, summed {summed:.2}"
+                "; alpha PSNR median {median:.3}, 10th percentile {tenth:.3}, summed {summed:.3}"
             );
         }
         println!(".");
@@ -1563,6 +2282,7 @@ fn main() {
         "oracle" => oracle(&args),
         "report" => report(&args),
         "calibrate" => calibrate(&args),
+        "lists" => lists(&args),
         "images" => images(&args),
         "exact" => exact(&args),
         "show" => show(&args),

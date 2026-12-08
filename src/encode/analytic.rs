@@ -75,6 +75,9 @@ pub struct Tuning {
     /// How many of the choices predicted best are fitted, the least error
     /// of them kept: 1 to [`Tuning::MOST_CHECKED`].
     pub checked: u8,
+    /// How many are fitted for a block with alpha, where the model is less
+    /// sure of its order: 0 for as many as [`Tuning::checked`].
+    pub checked_alpha: u8,
     /// How many times the model multiplies a vector by a scatter matrix
     /// to find its largest eigenvalue.
     pub model_turns: u8,
@@ -149,6 +152,9 @@ pub struct Tuning {
     /// choices listed are fitted: under the first, three at most; under the
     /// second, two; under the third, one. 0 for never.
     pub narrow: [f32; 3],
+    /// How many times the best choice's predicted error a later choice
+    /// may be predicted at and still be fitted: 0 fits every one listed.
+    pub margin: f32,
 }
 
 /// What the fit does for pixels whose alpha is exactly 0 or 255, in a
@@ -184,6 +190,17 @@ pub enum Extremes {
 impl Tuning {
     /// The most choices an encode fits for a block.
     pub const MOST_CHECKED: usize = 8;
+
+    /// How many of the choices listed are fitted for a block whose every
+    /// pixel is opaque or not: 1 to [`Tuning::MOST_CHECKED`].
+    pub(crate) fn checked_for(&self, opaque: bool) -> usize {
+        let checked = if opaque || self.checked_alpha == 0 {
+            self.checked
+        } else {
+            self.checked_alpha
+        };
+        usize::from(checked).clamp(1, Self::MOST_CHECKED)
+    }
 
     /// What [`Effort::Default`](super::Effort::Default) uses: the four
     /// choices predicted best, every partition scored unless mode 6 is
@@ -227,11 +244,23 @@ impl Tuning {
     /// into three passed over where the best choice before them is
     /// predicted under 768, these took 5.7% more, and no figure fell by more
     /// than 0.013 dB more.
+    ///
+    /// Three choices are checked for an opaque block and four for one with
+    /// alpha, where the model's order is less sure, by curves of its own
+    /// (`predict::LISTED`) searched for the least cost of what these rules
+    /// fit, over every block of the forty textures; a later choice
+    /// predicted over 14 times the first is not fitted ([`Tuning::margin`]);
+    /// and the narrowing searched beside them is to three under an error of
+    /// 100, which only a block with alpha checks more than, two under 16 and
+    /// one under 7.5. Against four checked by the curves searched for the
+    /// first choice alone, that took 8.9% off the time, and no figure of
+    /// the forty textures fell by more than 0.015 dB.
     pub const DEFAULT: Self = Self {
-        model: predict::FITTED,
+        model: predict::LISTED,
         modes: 0b1111_1111,
         shortlist: Shortlist::Every,
-        checked: 4,
+        checked: 3,
+        checked_alpha: 4,
         model_turns: 1,
         fit_turns: 2,
         insets: [[0.0, 0.0], [0.0625, 0.0625], [-0.0625, -0.0625], [0.0, 0.0]],
@@ -251,7 +280,8 @@ impl Tuning {
         extremes: Extremes::Ends,
         closed: true,
         settle_three: 768.0,
-        narrow: [32.0, 16.0, 12.0],
+        narrow: [100.0, 16.0, 7.5],
+        margin: 14.0,
     };
 
     /// What [`Effort::Fast`](super::Effort::Fast) uses: one choice; one
@@ -270,10 +300,16 @@ impl Tuning {
     /// two, with partitions into three under 1,280 in place of 1,024, took
     /// 3.4% off the time; on the forty whole textures no PSNR figure fell
     /// by more than 0.016 dB.
+    ///
+    /// It reads the curves searched for the first choice alone
+    /// (`predict::FITTED`), with no margin to fit within.
     pub const FAST: Self = Self {
+        model: predict::FITTED,
         modes: 0b1111_1110,
         shortlist: Shortlist::Sign(1),
         checked: 1,
+        checked_alpha: 0,
+        margin: 0.0,
         model_turns: 0,
         fit_turns: 1,
         settle: 256.0,
@@ -921,7 +957,7 @@ pub(crate) fn encode_with(
         }
         return plain(texels, stats, weights, fitted.error).unwrap_or(fitted);
     }
-    let size = usize::from(tuning.checked).clamp(1, Tuning::MOST_CHECKED);
+    let size = tuning.checked_for(opaque(stats));
     // A list of one, or as many as are fitted, filled only where it is.
     let mut one = [Candidate::NONE];
     let mut many;
