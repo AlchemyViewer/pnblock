@@ -69,11 +69,13 @@ const LANES: usize = 16;
 /// their lanes.
 const BATCH: usize = 128;
 
-/// Planes a batch's choices can have: three a block at most, rounded up to
-/// a power of two, which a place is held within by a mask.
-const PLANES: usize = (3 * BATCH).next_power_of_two();
+/// Planes a batch's choices can have: three a block at most for one
+/// choice, and as many blocks of several choices as fill it; a power of
+/// two, which a place is held within by a mask.
+const PLANES: usize = (8 * BATCH).next_power_of_two();
 
 mod fit;
+pub(super) mod listed;
 use fit::{Job, LAYOUTS};
 
 type F<S> = f32x16<S>;
@@ -204,6 +206,11 @@ struct Work {
     kept: [u8; BATCH],
     /// The rotation of modes 5 and 4 offered for each block with alpha.
     rotation: [u8; BATCH],
+    /// Where an effort fits several choices a block: each block's, as
+    /// their bits, how many, and the block's number in its image.
+    listed: [[u16; Tuning::MOST_CHECKED]; BATCH],
+    listed_count: [u8; BATCH],
+    number: [u32; BATCH],
     /// Whether each block is fitted a block at a time.
     alone: [bool; BATCH],
     /// The planes of every block's choice, in the order of the blocks.
@@ -245,6 +252,9 @@ impl Work {
             axes: [[[0.0; 4]; 4]; BATCH],
             kept: [0; BATCH],
             rotation: [0; BATCH],
+            listed: [[0; Tuning::MOST_CHECKED]; BATCH],
+            listed_count: [0; BATCH],
+            number: [0; BATCH],
             alone: [false; BATCH],
             jobs: [Job::NONE; PLANES],
             kinds: [0; PLANES],
@@ -418,8 +428,7 @@ fn batch<S: Simd>(
         weight: wf,
         unit: *weights == [1; 4],
     };
-    let mut jobs = 0;
-    let mut kinds = [0usize; KINDS + 1];
+    let mut binned = Binned::NONE;
     for at in 0..count {
         if work.solid[at].is_some() {
             continue;
@@ -444,61 +453,11 @@ fn batch<S: Simd>(
         if alone {
             continue;
         }
-        let plan = (work.choice[at] & 511) << 1 | u16::from(work.held[at]);
-        let layout = &LAYOUTS[usize::from(plan)];
-        // The pixels whose alpha is 255, and those whose alpha is 0.
-        let alpha = u8x16::from_slice(simd, &work.x[at][3]);
-        let high = alpha.simd_eq(u8x16::splat(simd, 255)).to_bitmask() as u16;
-        let low = alpha.simd_eq(u8x16::splat(simd, 0)).to_bitmask() as u16;
-        for index in 0..usize::from(layout.count) % 4 {
-            let job = jobs & (PLANES - 1);
-            let mask = layout.masks[index];
-            work.jobs[job] = Job {
-                block: at as u8,
-                at: index as u8,
-                plan,
-                channels: layout.channels[index],
-                mask,
-                pins: Job::pins_of(layout.alpha[index], mask, high, low),
-            };
-            let kind = layout.kinds[index];
-            work.kinds[job] = kind;
-            kinds[usize::from(kind) % KINDS + 1] += 1;
-            jobs += 1;
-        }
+        let extremes = extremes(simd, work, at);
+        binned.add(work, at, work.choice[at], extremes);
     }
-    debug_assert!(jobs <= PLANES, "at most three planes a block");
-    // The planes in order of kind: counted, then placed, and each kind's
-    // fitted sixteen at a time.
-    for kind in 0..KINDS {
-        kinds[kind + 1] += kinds[kind];
-    }
-    let starts = kinds;
-    for job in 0..jobs {
-        let kind = usize::from(work.kinds[job]) % KINDS;
-        let place = kinds[kind] & (PLANES - 1);
-        work.order[place] = job as u16;
-        work.place[job & (PLANES - 1)] = place as u16;
-        kinds[kind] += 1;
-    }
-    for (index, kind) in KIND_LIST.iter().enumerate() {
-        let (from, to) = (starts[index], starts[index + 1]);
-        let mut at = from;
-        while at < to {
-            let count = (to - at).min(LANES);
-            let shape = kind.shape;
-            match (kind.n, fit::settings_of(&shape)) {
-                (1, _) => fit::fit::<S, 1, 2>(simd, work, stats, at, count, shape, weights),
-                (2, _) => fit::fit::<S, 2, 2>(simd, work, stats, at, count, shape, weights),
-                (3, 0) => fit::fit::<S, 3, 0>(simd, work, stats, at, count, shape, weights),
-                (3, 1) => fit::fit::<S, 3, 1>(simd, work, stats, at, count, shape, weights),
-                (3, 3) => fit::fit::<S, 3, 3>(simd, work, stats, at, count, shape, weights),
-                (3, _) => fit::fit::<S, 3, 2>(simd, work, stats, at, count, shape, weights),
-                _ => fit::fit::<S, 4, 0>(simd, work, stats, at, count, shape, weights),
-            }
-            at += count;
-        }
-    }
+    debug_assert!(binned.jobs <= PLANES, "at most three planes a block");
+    fit_planes(simd, work, stats, &binned, weights, &FAST);
 
     // The blocks: each one's planes' shares and its choice's own bits, or
     // its choice fitted alone.
@@ -553,6 +512,103 @@ fn batch<S: Simd>(
         check_block(stats, work, at, weights, (packed, error));
         *bytes = packed;
         report.count(Mode::ALL[usize::from(bits & 7)], mask.count_ones(), error);
+    }
+}
+
+/// The planes of a batch's choices, a job each in the order of the blocks
+/// and their choices, and how many there are of each kind.
+struct Binned {
+    jobs: usize,
+    kinds: [usize; KINDS + 1],
+}
+
+impl Binned {
+    /// No plane yet.
+    const NONE: Self = Self {
+        jobs: 0,
+        kinds: [0; KINDS + 1],
+    };
+
+    /// Adds the planes of the choice `bits` of the `at`th block, whose
+    /// pixels at an alpha of 255 and of 0 are `extremes`, to `work`'s jobs.
+    #[inline(always)]
+    fn add(&mut self, work: &mut Work, at: usize, bits: u16, extremes: (u16, u16)) {
+        let plan = (bits & 511) << 1 | u16::from(work.held[at]);
+        let layout = &LAYOUTS[usize::from(plan)];
+        let (high, low) = extremes;
+        for index in 0..usize::from(layout.count) % 4 {
+            let job = self.jobs & (PLANES - 1);
+            let mask = layout.masks[index];
+            work.jobs[job] = Job {
+                block: at as u8,
+                at: index as u8,
+                plan,
+                channels: layout.channels[index],
+                mask,
+                pins: Job::pins_of(layout.alpha[index], mask, high, low),
+            };
+            let kind = layout.kinds[index];
+            work.kinds[job] = kind;
+            self.kinds[usize::from(kind) % KINDS + 1] += 1;
+            self.jobs += 1;
+        }
+    }
+}
+
+/// The pixels of the `at`th block whose alpha is 255, and those whose
+/// alpha is 0, a bit each.
+#[inline(always)]
+fn extremes<S: Simd>(simd: S, work: &Work, at: usize) -> (u16, u16) {
+    let alpha = u8x16::from_slice(simd, &work.x[at][3]);
+    let high = alpha.simd_eq(u8x16::splat(simd, 255)).to_bitmask() as u16;
+    let low = alpha.simd_eq(u8x16::splat(simd, 0)).to_bitmask() as u16;
+    (high, low)
+}
+
+/// Fits every plane of `binned`, in order of kind, sixteen at a time,
+/// under `tuning`: each plane's share and error kept in `work` at its
+/// place in that order, which `work.place` gives a job.
+#[cfg_attr(debug_assertions, inline(never))]
+#[cfg_attr(not(debug_assertions), inline(always))]
+fn fit_planes<S: Simd>(
+    simd: S,
+    work: &mut Work,
+    stats: &mut Stats,
+    binned: &Binned,
+    weights: &[u32; 4],
+    tuning: &Tuning,
+) {
+    // The planes in order of kind: counted, then placed.
+    let mut kinds = binned.kinds;
+    for kind in 0..KINDS {
+        kinds[kind + 1] += kinds[kind];
+    }
+    let starts = kinds;
+    for job in 0..binned.jobs {
+        let kind = usize::from(work.kinds[job]) % KINDS;
+        let place = kinds[kind] & (PLANES - 1);
+        work.order[place] = job as u16;
+        work.place[job & (PLANES - 1)] = place as u16;
+        kinds[kind] += 1;
+    }
+    for (index, kind) in KIND_LIST.iter().enumerate() {
+        let (from, to) = (starts[index], starts[index + 1]);
+        let mut at = from;
+        while at < to {
+            let count = (to - at).min(LANES);
+            let shape = kind.shape;
+            let (w, t) = (weights, tuning);
+            match (kind.n, fit::settings_of(&shape)) {
+                (1, _) => fit::group::<S, 1, 2>(simd, work, stats, at, count, shape, w, t),
+                (2, _) => fit::group::<S, 2, 2>(simd, work, stats, at, count, shape, w, t),
+                (3, 0) => fit::group::<S, 3, 0>(simd, work, stats, at, count, shape, w, t),
+                (3, 1) => fit::group::<S, 3, 1>(simd, work, stats, at, count, shape, w, t),
+                (3, 3) => fit::group::<S, 3, 3>(simd, work, stats, at, count, shape, w, t),
+                (3, _) => fit::group::<S, 3, 2>(simd, work, stats, at, count, shape, w, t),
+                _ => fit::group::<S, 4, 0>(simd, work, stats, at, count, shape, w, t),
+            }
+            at += count;
+        }
     }
 }
 
@@ -1690,7 +1746,7 @@ mod tests {
     /// A made-up image of `width` by `height` pixels: ramps, noise, hard
     /// edges, flat runs, small steps and alpha of every kind, a kind a row
     /// of blocks.
-    fn image(width: usize, height: usize, seed: u64) -> Vec<u8> {
+    pub(super) fn image(width: usize, height: usize, seed: u64) -> Vec<u8> {
         let mut state = seed;
         let mut rgba = vec![0u8; 4 * width * height];
         for y in 0..height {

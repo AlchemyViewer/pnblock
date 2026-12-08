@@ -1,10 +1,9 @@
-//! [`Effort::Fast`](crate::Effort::Fast)'s fit with planes in vector
-//! lanes: the quick fit of the planes of a batch's choices, sixteen planes
-//! at a time.
+//! The analytical efforts' fit with planes in vector lanes: the quick fit
+//! of the planes of a batch's choices, sixteen planes at a time.
 //!
 //! The quick fit takes a plane at a time ([`Plane::fit_along`]): under
-//! [`Tuning::FAST`](super::super::super::Tuning::FAST), one first
-//! assignment, solved once, rounded by the form, and its indices corrected.
+//! [`Tuning::FAST`] and [`Tuning::DEFAULT`], one first assignment, solved
+//! once, rounded by the form, and its indices corrected.
 //! Its steps are short sums over a plane's sixteen pixels and long chains
 //! of scalar arithmetic, each waiting on the last. Here a lane is a plane
 //! instead. The planes of a batch's choices are binned by how they are
@@ -27,8 +26,12 @@
 //! P-bits and its subset's indices in their places, the plane's two ends
 //! changed about where its anchor's index has its top bit set.
 //!
-//! A plane whose pixels are all one value in its channels has no axis, and
-//! is fitted by the quick fit, a plane at a time.
+//! A plane whose pixels are all one value in its channels has no axis: it
+//! takes one index, each setting of the P-bits and each index of the lower
+//! half tried, as [`Plane::fit_along`] fits it, in lanes too. Where alpha's
+//! ends are pinned and a tuning's margin asks, a plane is fitted pinned and
+//! free and the free fit kept where the pinned one's error is over it by
+//! more than the margin.
 
 use core::ops::{Add, Mul, Sub};
 
@@ -44,7 +47,7 @@ use super::super::super::quick::{
     Fitted, Keep, LANE_WEIGHT, Plane, SETTING_COUNTS, SETTINGS, WEIGHT_MAGIC,
 };
 use super::super::super::stats::Stats;
-use super::super::super::{FAST, Tuning};
+use super::super::super::{Extremes, Tuning};
 use super::{F, LANES, M, U, Work, bit, lanes, pick, turn};
 
 type I<S> = i32x16<S>;
@@ -125,14 +128,38 @@ pub(super) const fn settings_of(shape: &Shape) -> usize {
     }
 }
 
-/// Fits the `count` planes of `work` at `at` in the planes' order, all of
-/// `N` channels stored as `shape` and of the settings of the P-bits of row
-/// `KIND`: [`Plane::fit_along`] in every lane. Each plane's share of its
-/// block and its error are kept in `work` in the same order; a plane with
-/// no axis is fitted alone, its block's statistics made in `stats`.
-#[cfg_attr(debug_assertions, inline(never))]
-#[cfg_attr(not(debug_assertions), inline(always))]
-pub(super) fn fit<S: Simd, const N: usize, const KIND: usize>(
+/// Whether the lanes fit `tuning` as [`Plane::fit_along`] does: one first
+/// assignment over the pixels' own span, solved once, its indices corrected
+/// and nothing refitted; alpha's ends pinned, with a margin of at most 15,
+/// so that a margin's product with an error stays within 32 bits.
+const fn fits(tuning: &Tuning) -> bool {
+    tuning.insets[0][0] == 0.0
+        && tuning.insets[0][1] == 0.0
+        && tuning.inset_count == 1
+        && tuning.refits == 0
+        && tuning.corrected
+        && !tuning.exact_indices
+        && !tuning.packed
+        && matches!(tuning.extremes, Extremes::Ends)
+        && tuning.pin_margin <= 15
+}
+
+const _: () = assert!(
+    fits(&Tuning::FAST) && fits(&Tuning::DEFAULT),
+    "the efforts' fits the lanes'"
+);
+
+/// [`fit`] as a function of its own, made for `simd`'s instruction set, so
+/// that a batch's frame holds no group's values and each group's frame only
+/// its own. Inlined into the batch, every kind's group fit was kept side by
+/// side in some optimised builds, in frames of up to a megabyte, past a
+/// main thread's stack.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the planes, where they are kept, and how they are stored, weighed and fitted"
+)]
+#[inline(never)]
+pub(super) fn group<S: Simd, const N: usize, const KIND: usize>(
     simd: S,
     work: &mut Work,
     stats: &mut Stats,
@@ -140,28 +167,75 @@ pub(super) fn fit<S: Simd, const N: usize, const KIND: usize>(
     count: usize,
     shape: Shape,
     weights: &[u32; 4],
+    tuning: &Tuning,
+) {
+    simd.vectorize(
+        #[inline(always)]
+        || fit::<S, N, KIND>(simd, work, stats, at, count, shape, weights, tuning),
+    );
+}
+
+/// Fits the `count` planes of `work` at `at` in the planes' order, all of
+/// `N` channels stored as `shape` and of the settings of the P-bits of row
+/// `KIND`, under `tuning`: [`Plane::fit_along`] in every lane. Each plane's
+/// share of its block and its error are kept in `work` in the same order;
+/// a plane fitted alone has its block's statistics made in `stats`.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the planes, where they are kept, and how they are stored, weighed and fitted"
+)]
+#[cfg_attr(debug_assertions, inline(never))]
+#[cfg_attr(not(debug_assertions), inline(always))]
+fn fit<S: Simd, const N: usize, const KIND: usize>(
+    simd: S,
+    work: &mut Work,
+    stats: &mut Stats,
+    at: usize,
+    count: usize,
+    shape: Shape,
+    weights: &[u32; 4],
+    tuning: &Tuning,
 ) {
     debug_assert_eq!(settings_of(&shape), KIND, "the kind's settings");
     debug_assert!(
         weights.iter().sum::<u32>() <= LANE_WEIGHT,
         "weights whose numbers fit the lanes"
     );
+    debug_assert!(fits(tuning), "a tuning the lanes fit");
     let mut jobs = [work.jobs[usize::from(work.order[at])]; LANES];
     for (job, &plane) in jobs.iter_mut().zip(&work.order[at..at + count]) {
         *job = work.jobs[usize::from(plane)];
     }
     let unit = weights.iter().all(|&weight| weight == 1);
     let planes = load::<S, N>(simd, work, &jobs, weights);
-    let first = first::<S, N>(simd, &planes, shape.index_bits);
+    let first = first::<S, N>(simd, &planes, shape.index_bits, tuning);
     let pins = pins_of::<S, N>(simd, &jobs, &first.targets, shape);
-    let ends = round::<S, N, KIND>(simd, &first, &planes.w, pins.as_ref(), shape);
-    let (indices, errors) = corrected::<S, N>(simd, &planes, &ends, shape.index_bits, unit);
-    pack::<S, N>(simd, work, at, &jobs, &ends, &indices, errors, shape);
-    // A plane of one value in its channels has no axis: fitted alone.
-    let mut flat = u32::from(first.flat) & ((1u32 << count) - 1);
-    while flat != 0 {
-        let lane = (flat.trailing_zeros() & 15) as usize;
-        flat &= flat - 1;
+    let mut fitted = solve::<S, N, KIND>(simd, &planes, &first, pins.as_ref(), shape, unit);
+    // Pinned, and free where the pinned fit's error is over the free one's
+    // by more than the margin.
+    let margin = tuning.pin_margin;
+    if margin != 0 && pins.is_some() {
+        let free = solve::<S, N, KIND>(simd, &planes, &first, None, shape, unit);
+        fitted.keep_free(&free, margin);
+    }
+    let lanes = (1u32 << count) - 1;
+    let flat = u32::from(first.flat) & lanes;
+    let mut alone = 0;
+    if flat != 0 {
+        let mut one = one_value::<S, N, KIND>(simd, &planes, &first, pins.as_ref(), shape);
+        alone = u32::from(one.unreached) & flat;
+        if margin != 0 && pins.is_some() {
+            let free = one_value::<S, N, KIND>(simd, &planes, &first, None, shape);
+            one.fitted.keep_free(&free.fitted, margin);
+        }
+        fitted.take(&one.fitted, flat as u16);
+    }
+    pack::<S, N>(simd, work, at, &jobs, &fitted, shape);
+    // A plane of one value where no setting and index keeps alpha as
+    // pinned: fitted alone.
+    while alone != 0 {
+        let lane = (alone.trailing_zeros() & 15) as usize;
+        alone &= alone - 1;
         let job = &jobs[lane];
         let block = usize::from(job.block);
         stats.set(
@@ -169,7 +243,7 @@ pub(super) fn fit<S: Simd, const N: usize, const KIND: usize>(
             work.texels[block].mask,
             &work.moments[block],
         );
-        let fitted = plane_of(stats, job, shape, weights).fit_along(&FAST, None);
+        let fitted = plane_of(stats, job, shape, weights).fit_along(tuning, None);
         let bits = share_of(job.spec(), &fitted, shape);
         work.low[at + lane] = bits as u64;
         work.high[at + lane] = (bits >> 64) as u64;
@@ -179,7 +253,187 @@ pub(super) fn fit<S: Simd, const N: usize, const KIND: usize>(
     }
     #[cfg(debug_assertions)]
     for (lane, job) in jobs.iter().enumerate().take(count) {
-        check(work, job, at + lane, shape, weights);
+        check(work, job, at + lane, shape, weights, tuning);
+    }
+}
+
+/// The planes as fitted, a lane a plane: each end's channels as stored and
+/// each end's P-bit, each pixel's index, and the error.
+struct Fits<S: Simd, const N: usize> {
+    stored: [[U<S>; N]; 2],
+    p: [U<S>; 2],
+    indices: [U<S>; 16],
+    errors: U<S>,
+}
+
+impl<S: Simd, const N: usize> Fits<S, N> {
+    /// Takes `other`'s fit of each lane of `lanes`, a bit each.
+    #[inline(always)]
+    fn take(&mut self, other: &Self, lanes: u16) {
+        let simd = other.errors.simd;
+        let lanes = M::from_bitmask(simd, u64::from(lanes));
+        self.take_where(other, lanes);
+    }
+
+    /// Takes `other`'s fit of each lane of `lanes`.
+    #[inline(always)]
+    fn take_where(&mut self, other: &Self, lanes: M<S>) {
+        for (stored, other) in self.stored.iter_mut().zip(&other.stored) {
+            for (stored, &other) in stored.iter_mut().zip(other) {
+                *stored = lanes.select(other, *stored);
+            }
+        }
+        for (p, &other) in self.p.iter_mut().zip(&other.p) {
+            *p = lanes.select(other, *p);
+        }
+        for (index, &other) in self.indices.iter_mut().zip(&other.indices) {
+            *index = lanes.select(other, *index);
+        }
+        self.errors = lanes.select(other.errors, self.errors);
+    }
+
+    /// Takes the free fit `free` of each lane whose error is over `margin`
+    /// times the free one's: both whole numbers under 2^28, and the
+    /// margin at most 15.
+    #[inline(always)]
+    fn keep_free(&mut self, free: &Self, margin: u32) {
+        let over = self
+            .errors
+            .simd_gt(free.errors * U::splat(free.errors.simd, margin));
+        self.take_where(free, over);
+    }
+}
+
+/// The endpoints of the planes `planes`, whose first assignment is `first`,
+/// rounded with alpha's ends as `pins` say, and their last indices and
+/// error: [`round`] and [`corrected`].
+#[inline(always)]
+fn solve<S: Simd, const N: usize, const KIND: usize>(
+    simd: S,
+    planes: &Planes<S, N>,
+    first: &First<S, N>,
+    pins: Option<&Pins<S, N>>,
+    shape: Shape,
+    unit: bool,
+) -> Fits<S, N> {
+    let ends = round::<S, N, KIND>(simd, first, &planes.w, pins, shape);
+    let (indices, errors) = corrected::<S, N>(simd, planes, &ends, shape.index_bits, unit);
+    Fits {
+        stored: ends.stored,
+        p: ends.p,
+        indices,
+        errors,
+    }
+}
+
+/// The fit of planes of one value in their channels, and the lanes where
+/// no setting and index keeps alpha as pinned, a bit each.
+struct OneValue<S: Simd, const N: usize> {
+    fitted: Fits<S, N>,
+    unreached: u16,
+}
+
+/// The fit of the planes `planes` whose pixels are each of one value in
+/// their channels, of the settings of the P-bits of row `KIND`, stored as
+/// `shape`, with alpha's ends as `pins` say: [`Plane::fit_along`]'s fit of
+/// a plane without an axis, a lane a plane. Each setting and each index of
+/// the lower half is tried, every pixel at that index, and each channel
+/// takes the pair of the two codes beside its value under each end's P-bit
+/// that decodes nearest it, the first of those as near, alpha only where it
+/// decodes exactly where pinned; the first of the least error is kept.
+#[cfg_attr(debug_assertions, inline(never))]
+#[cfg_attr(not(debug_assertions), inline(always))]
+fn one_value<S: Simd, const N: usize, const KIND: usize>(
+    simd: S,
+    planes: &Planes<S, N>,
+    first: &First<S, N>,
+    pins: Option<&Pins<S, N>>,
+    shape: Shape,
+) -> OneValue<S, N> {
+    let settings = &SETTINGS[KIND][..SETTING_COUNTS[KIND]];
+    let paired = shape.p != PBits::None;
+    let precision = shape.bits + u8::from(paired);
+    let levels = tables::weights(shape.index_bits);
+    let zero = I::splat(simd, 0);
+    let most = I::splat(simd, i32::MAX);
+    let none = M::from_bitmask(simd, 0);
+    // Each channel's one value, its sum over the count exactly; the codes
+    // beside it over each P-bit; and where alpha must decode exactly.
+    let mut value = [zero; N];
+    let mut codes = [[[U::splat(simd, 0); 4]; N]; 2];
+    let mut exact = [none; N];
+    for k in 0..N {
+        value[k] = (first.sum[k] / first.n).to_int::<I<S>>();
+        for (bit, codes) in codes.iter_mut().enumerate() {
+            codes[k] = beside(
+                value[k].cast_unsigned(),
+                precision,
+                paired,
+                U::splat(simd, bit as u32),
+            );
+        }
+        if let Some(pins) = pins {
+            exact[k] = pins.alpha[k];
+        }
+    }
+    let mut least = most;
+    let mut best = Fits {
+        stored: [[U::splat(simd, 0); N]; 2],
+        p: [U::splat(simd, 0); 2],
+        indices: [U::splat(simd, 0); 16],
+        errors: U::splat(simd, 0),
+    };
+    let mut level_kept = U::splat(simd, 0);
+    for setting in settings {
+        let (p0, p1) = (usize::from(setting[0] & 1), usize::from(setting[1] & 1));
+        for (level, &w) in levels[..levels.len() / 2].iter().enumerate() {
+            let (w0, w1) = (
+                I::splat(simd, 64 - i32::from(w)),
+                I::splat(simd, i32::from(w)),
+            );
+            let mut total = zero;
+            let mut dead = none;
+            let mut pair = [[U::splat(simd, 0); N]; 2];
+            for k in 0..N {
+                let (low, high) = (&codes[p0][k], &codes[p1][k]);
+                let mut nearest = most;
+                let (mut under, mut over) = (low[0], high[0]);
+                for (l, h) in [(0, 0), (0, 1), (1, 0), (1, 1)] {
+                    let (e0, e1) = (low[2 * l + 1].cast_signed(), high[2 * h + 1].cast_signed());
+                    let decoded = (w0 * e0 + w1 * e1 + I::splat(simd, 32)) >> 6;
+                    let difference = (decoded - value[k]).abs();
+                    let allowed = !exact[k] | difference.simd_eq(zero);
+                    let better = allowed & difference.simd_lt(nearest);
+                    nearest = better.select(difference, nearest);
+                    under = better.select(low[2 * l], under);
+                    over = better.select(high[2 * h], over);
+                }
+                dead |= nearest.simd_eq(most);
+                total += planes.wi[k] * (nearest * nearest);
+                pair[0][k] = under;
+                pair[1][k] = over;
+            }
+            let total = dead.select(most, total);
+            let take = total.simd_lt(least);
+            least = take.select(total, least);
+            for (stored, pair) in best.stored.iter_mut().zip(&pair) {
+                for (stored, &pair) in stored.iter_mut().zip(pair) {
+                    *stored = take.select(pair, *stored);
+                }
+            }
+            for (end, p) in best.p.iter_mut().enumerate() {
+                *p = take.select(U::splat(simd, u32::from(setting[end])), *p);
+            }
+            level_kept = take.select(U::splat(simd, level as u32), level_kept);
+        }
+    }
+    // Every pixel at the index kept, each as far from the value as any.
+    best.indices = [level_kept; 16];
+    let count = first.n.to_int::<I<S>>();
+    best.errors = (count * least).cast_unsigned();
+    OneValue {
+        unreached: least.simd_eq(most).to_bitmask() as u16,
+        fitted: best,
     }
 }
 
@@ -237,9 +491,9 @@ fn share_of(spec: &Spec, fitted: &Fitted, shape: Shape) -> u128 {
 /// Holds the share and error kept for the plane `job` at `at` to the quick
 /// fit's of it, a plane at a time.
 #[cfg(debug_assertions)]
-fn check(work: &Work, job: &Job, at: usize, shape: Shape, weights: &[u32; 4]) {
+fn check(work: &Work, job: &Job, at: usize, shape: Shape, weights: &[u32; 4], tuning: &Tuning) {
     let stats = Stats::of(&work.texels[usize::from(job.block)]);
-    let fitted = plane_of(&stats, job, shape, weights).fit_along(&FAST, None);
+    let fitted = plane_of(&stats, job, shape, weights).fit_along(tuning, None);
     let bits = share_of(job.spec(), &fitted, shape);
     assert_eq!(
         (work.low[at], work.high[at], u64::from(work.errors[at])),
@@ -329,19 +583,17 @@ struct First<S: Simd, const N: usize> {
     flat: u16,
 }
 
-// The span the first assignment spreads the levels over is the pixels'
-// own, neither drawn in nor pushed out, and so never under nothing.
-const _: () = assert!(
-    Tuning::FAST.insets[0][0] == 0.0 && Tuning::FAST.insets[0][1] == 0.0,
-    "the first assignment's span the pixels' own"
-);
-
 /// The first assignment of the planes `planes` of `index_bits`-bit indices,
 /// and the real endpoints of least squares it gives: the quick fit's axis,
 /// span, spread and sums, and its targets.
 #[cfg_attr(debug_assertions, inline(never))]
 #[cfg_attr(not(debug_assertions), inline(always))]
-fn first<S: Simd, const N: usize>(simd: S, planes: &Planes<S, N>, index_bits: u8) -> First<S, N> {
+fn first<S: Simd, const N: usize>(
+    simd: S,
+    planes: &Planes<S, N>,
+    index_bits: u8,
+    tuning: &Tuning,
+) -> First<S, N> {
     let zero = F::splat(simd, 0.0);
     let (x, keep, w) = (&planes.x, &planes.keep, &planes.w);
     let n = planes.mask.count_ones().to_float::<F<S>>();
@@ -376,7 +628,7 @@ fn first<S: Simd, const N: usize>(simd: S, planes: &Planes<S, N>, index_bits: u8
             s[c][d] = n * products[c][d] - sum[c] * sum[d];
         }
     }
-    let (axis, flat) = axis::<S, N>(&s, w);
+    let (axis, flat) = axis::<S, N>(&s, w, tuning.fit_turns);
     // Each pixel's place along the axis, from nothing in the channels'
     // order, and the least and greatest of the subset's.
     let mut scale = [zero; N];
@@ -401,7 +653,7 @@ fn first<S: Simd, const N: usize>(simd: S, planes: &Planes<S, N>, index_bits: u8
     // at or above nothing, so that each midpoint passed adds the step
     // between the levels either side of it.
     let span = high - low;
-    let [inset_low, inset_high] = FAST.insets[0];
+    let [inset_low, inset_high] = tuning.insets[0];
     let from = low + F::splat(simd, inset_low) * span;
     let to = high - F::splat(simd, inset_high) * span;
     let reach = to - from;
@@ -474,12 +726,12 @@ fn first<S: Simd, const N: usize>(simd: S, planes: &Planes<S, N>, index_bits: u8
 }
 
 /// The quick fit's axis of the scatter matrices `s` of `N` channels weighed
-/// by `w`, a lane a plane, by the tuning's turns: the same floats by the
+/// by `w`, a lane a plane, by `turns` multiplications: the same floats by the
 /// same operations in the same order. With it the lanes whose trace is
 /// not above nothing, a bit each, whose axis is none.
 #[cfg_attr(debug_assertions, inline(never))]
 #[cfg_attr(not(debug_assertions), inline(always))]
-fn axis<S: Simd, const N: usize>(s: &[[F<S>; N]; N], w: &[F<S>; N]) -> ([F<S>; N], u16) {
+fn axis<S: Simd, const N: usize>(s: &[[F<S>; N]; N], w: &[F<S>; N], turns: u8) -> ([F<S>; N], u16) {
     let simd = s[0][0].simd;
     let zero = F::splat(simd, 0.0);
     // The trace, and the channel whose row, each entry by its channel's
@@ -522,7 +774,7 @@ fn axis<S: Simd, const N: usize>(s: &[[F<S>; N]; N], w: &[F<S>; N]) -> ([F<S>; N
         }
         *axis = entry;
     }
-    for _ in 0..FAST.fit_turns {
+    for _ in 0..turns {
         let mut scaled = [zero; N];
         for k in 0..N {
             scaled[k] = w[k] * axis[k];
@@ -1358,14 +1610,10 @@ fn place_words<S: Simd>(
 }
 
 /// Keeps the shares of their blocks' bits of the planes `jobs`, those at
-/// `at` in the planes' order, fitted to `ends` with `indices` and of error
-/// `errors`, stored as `shape`: as [`share_of`] makes each, in lanes, the
-/// places of each plane's fields turned from [`PLACES`]. Sixteen are kept
-/// whatever the count, those past the group's end to be written again.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "the planes, where they are kept, and what was fitted"
-)]
+/// `at` in the planes' order, as `fitted`, stored as `shape`: as
+/// [`share_of`] makes each, in lanes, the places of each plane's fields
+/// turned from [`PLACES`]. Sixteen are kept whatever the count, those past
+/// the group's end to be written again.
 #[cfg_attr(debug_assertions, inline(never))]
 #[cfg_attr(not(debug_assertions), inline(always))]
 fn pack<S: Simd, const N: usize>(
@@ -1373,11 +1621,10 @@ fn pack<S: Simd, const N: usize>(
     work: &mut Work,
     at: usize,
     jobs: &[Job; LANES],
-    ends: &Ends<S, N>,
-    indices: &[U<S>; 16],
-    errors: U<S>,
+    fitted: &Fits<S, N>,
     shape: Shape,
 ) {
+    let (indices, errors) = (&fitted.indices, fitted.errors);
     let mut rows = [u8x16::splat(simd, 0); 16];
     for (row, job) in rows.iter_mut().zip(jobs) {
         let places = &PLACES[usize::from(job.plan) & 1023][usize::from(job.at) % 3];
@@ -1422,14 +1669,14 @@ fn pack<S: Simd, const N: usize>(
     let zero = u64x8::splat(simd, 0);
     let (mut low, mut high) = ([zero; 2], [zero; 2]);
     for k in 0..N {
-        let (a, b) = (ends.stored[0][k], ends.stored[1][k]);
+        let (a, b) = (fitted.stored[0][k], fitted.stored[1][k]);
         let pair = turn.select(b, a) | turn.select(a, b) << u32::from(shape.bits);
         place_words(simd, &mut low, &mut high, pair, words_of(places[k]));
     }
     if shape.p != PBits::None {
         // An end's P-bit apiece, or one the subset's.
         let next = u32::from(shape.p == PBits::Endpoint);
-        let (a, b) = (ends.p[0], ends.p[1]);
+        let (a, b) = (fitted.p[0], fitted.p[1]);
         let pair = turn.select(b, a) | turn.select(a, b) << next;
         place_words(simd, &mut low, &mut high, pair, words_of(places[4]));
     }

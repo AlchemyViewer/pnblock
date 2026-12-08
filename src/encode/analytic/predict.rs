@@ -106,6 +106,20 @@ pub(crate) fn encode_image(
     fearless_simd::dispatch!(level, simd => lanes::encode_in(simd, pixels, blocks, across, weights))
 }
 
+/// Encodes the image `pixels` into `blocks`, `across` a row, as
+/// [`Effort::Default`](crate::Effort::Default) encodes a block at a time,
+/// with the planes of the choices it checks in the lanes of `level`'s
+/// vectors: see [`lanes::listed`].
+pub(crate) fn encode_listed(
+    level: fearless_simd::Level,
+    pixels: &Pixels<'_>,
+    blocks: &mut [[u8; 16]],
+    across: usize,
+    weights: &[u32; 4],
+) -> Report {
+    fearless_simd::dispatch!(level, simd => lanes::listed::encode_in(simd, pixels, blocks, across, weights))
+}
+
 /// The most choices a block is given a prediction for: mode 6, mode 5's
 /// four rotations, mode 4's eight, two modes of 64 partitions into two,
 /// and mode 0's 16 and mode 2's 64 partitions into three.

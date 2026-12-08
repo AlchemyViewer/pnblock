@@ -80,6 +80,11 @@ pub enum Effort {
     /// The few choices a block's statistics predict best, of every
     /// partition, each fitted in closed form as [`Effort::Fast`] fits one,
     /// and the one whose block decodes nearest the pixels kept.
+    ///
+    /// The fit runs as vector code, sixteen planes of the blocks' choices at
+    /// a time, at the machine's best instruction set or the one the encoder
+    /// is held to, and makes the same blocks at every one; the prediction is
+    /// scalar.
     Default,
     /// Everything: every mode a block's alpha allows, every partition,
     /// every rotation and index selection, each fitted by least squares,
@@ -273,8 +278,8 @@ impl Encoder {
     /// is held to, or the machine's best. None on a machine with none of
     /// [`Level`]'s, where it runs scalar code. Of the efforts,
     /// [`Effort::Fastest`], [`Effort::Faster`] and [`Effort::Fast`] run as
-    /// vector code so far; the rest is scalar code, what the build's target
-    /// makes it.
+    /// vector code so far, and [`Effort::Default`]'s fit; the rest is
+    /// scalar code, what the build's target makes it.
     #[must_use]
     pub fn level(&self) -> Option<Level> {
         crate::decode::named(self.level.unwrap_or_else(crate::decode::best))
@@ -414,6 +419,17 @@ impl Encoder {
         if self.settings.effort == Effort::Fast && choices.is_none() {
             let weights = &self.weights;
             return Ok(analytic::predict::encode_image(
+                level, pixels, blocks, across, weights,
+            ));
+        }
+        // Default's fit, with the planes of the choices it checks in vector
+        // lanes, likewise, under its own tuning.
+        if self.settings.effort == Effort::Default
+            && choices.is_none()
+            && core::ptr::eq(tuning, &raw const analytic::DEFAULT)
+        {
+            let weights = &self.weights;
+            return Ok(analytic::predict::encode_listed(
                 level, pixels, blocks, across, weights,
             ));
         }
