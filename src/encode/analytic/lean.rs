@@ -142,7 +142,7 @@ struct Outline {
 /// The outline of the scatter matrix of `moments` in `channels`, each
 /// channel's unit of error counted as its weight in `wf`: [`outline_in`]
 /// of its entries.
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn outline<const N: usize>(
     moments: &Moments,
     channels: [usize; N],
@@ -160,7 +160,7 @@ fn outline<const N: usize>(
 /// channel whose row is greatest in sum, the eigenvalue read from the last
 /// vector before the last multiplication and the axis the last vector.
 /// Every step is in 32-bit floats in the order written here.
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn outline_in<const N: usize>(
     entries: &Scatter,
     channels: [usize; N],
@@ -268,13 +268,13 @@ fn outline_in<const N: usize>(
 }
 
 /// `a` where `take`, `b` otherwise, by a select.
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn pick(take: bool, a: f32, b: f32) -> f32 {
     select_unpredictable(take, a, b)
 }
 
 /// The lesser of `a` and `b`, `b` where `a` is no number.
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn least(a: f32, b: f32) -> f32 {
     if a < b { a } else { b }
 }
@@ -289,7 +289,7 @@ struct Count {
 }
 
 impl Count {
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     fn of(n: u32) -> Self {
         let n = n as f32;
         let each = 1.0 / n;
@@ -304,7 +304,7 @@ impl Count {
 /// What the model reads of a plane of `count` pixels with the outline
 /// `outline`, its channels' mean weight `mean`: what no line reaches over
 /// the count, the mean weight, and where its curves are read.
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn reading(outline: &Outline, count: Count, mean: f32) -> (f32, f32, Place) {
     let line = (outline.trace - outline.l1) * count.each;
     let spread = outline.l1 * count.square;
@@ -338,7 +338,7 @@ impl Best {
         }
     }
 
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     fn offer(&mut self, choice: Choice, cost: f32) {
         let [second, third] = self.next;
         let (best, over_second, over_third) = (cost < self.cost, cost < second.1, cost < third.1);
@@ -359,7 +359,7 @@ impl Best {
     /// The best, and as many of the next as there are of the `checks` asked
     /// for past the first.
     #[cfg(test)]
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     fn choices(&self, checks: u8) -> Choices {
         let mut more = [None; 2];
         for (at, &(choice, cost)) in self.next.iter().enumerate() {
@@ -442,7 +442,7 @@ pub(crate) fn encode_by_block(
 
 /// [`encode_by_block`] with the vectors of `simd`.
 #[cfg(test)]
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn encode_in<S: Simd>(
     simd: S,
     pixels: &Pixels<'_>,
@@ -472,7 +472,7 @@ fn encode_in<S: Simd>(
 /// colour by rule, or the choice estimated best fitted once. Its statistics
 /// are made in `stats`, a place the caller keeps from block to block.
 #[cfg(test)]
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn block_in<S: Simd>(
     simd: S,
     stats: &mut Stats,
@@ -518,7 +518,7 @@ fn block_in<S: Simd>(
 }
 
 /// The moments of the pixels of `mask` that the image has.
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn subset<S: Simd>(stats: &Stats, xf: &[f32x16<S>; 4], mask: u16) -> Moments {
     let _ = xf;
     stats.subset(mask)
@@ -528,7 +528,7 @@ fn subset<S: Simd>(stats: &Stats, xf: &[f32x16<S>; 4], mask: u16) -> Moments {
 /// 255: mode 6, mode 5's rotations (and mode 4's where asked), and modes 1
 /// and 3 by one partition, then 0 and 2, where mode 6 does not settle it.
 #[cfg(test)]
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn decide_held<S: Simd>(
     simd: S,
     stats: &Stats,
@@ -609,7 +609,7 @@ fn decide_held<S: Simd>(
 /// rotations, and mode 4, where asked), and mode 7 by one partition where
 /// mode 6 does not settle it.
 #[cfg(test)]
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn decide_alpha<S: Simd>(
     simd: S,
     stats: &Stats,
@@ -687,7 +687,7 @@ fn decide_alpha<S: Simd>(
 /// A pixel's place is a lane's sum of products. The mean's, times the
 /// count, is made from the channels' sums in a fixed order, so that no sum
 /// of lanes, whose order the instruction set would set, decides.
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn sign<S: Simd, const N: usize>(
     simd: S,
     stats: &Stats,
@@ -712,7 +712,7 @@ fn sign<S: Simd, const N: usize>(
 /// side of its mean each lies on along `axis` in `channels` ([`sign`]),
 /// either way round.
 #[cfg(test)]
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn sign_partition<S: Simd, const N: usize>(
     simd: S,
     stats: &Stats,
@@ -728,7 +728,7 @@ fn sign_partition<S: Simd, const N: usize>(
 /// Modes 0 and 2 offered to `best`, each with the one partition into three
 /// found by splitting the block twice: at the mean along `axis`, and the
 /// half of greater spread again between its darkest and brightest pixels.
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn threes<S: Simd>(
     stats: &Stats,
     xf: &[f32x16<S>; 4],
@@ -861,7 +861,7 @@ struct Planed {
 /// The block for the pixels of `stats` coded as `choice`, each plane by the
 /// lean fit, with the axes and sums the estimates found in `known`. `xf`
 /// are the block's pixels as floats.
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn fit_in<S: Simd>(
     simd: S,
     stats: &Stats,
@@ -922,13 +922,13 @@ struct Pass<'a, S: Simd> {
 }
 
 /// The sixteen bytes `x` as floats.
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn floats<S: Simd>(simd: S, x: &[u8; 16]) -> f32x16<S> {
     floats_of(u8x16::from_slice(simd, x))
 }
 
 /// The sixteen bytes of `bytes` as floats.
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn floats_of<S: Simd>(bytes: u8x16<S>) -> f32x16<S> {
     let (low, high) = bytes.widen();
     let (a, b) = low.widen();
@@ -939,14 +939,14 @@ fn floats_of<S: Simd>(bytes: u8x16<S>) -> f32x16<S> {
 }
 
 /// Four whole numbers under 2^31 as floats.
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn quarter<S: Simd>(v: u32x4<S>) -> f32x4<S> {
     v.cast_signed().to_float::<f32x4<S>>()
 }
 
 /// The planes of a mode of one set of indices, a subset each, fitted into
 /// `block`; their error.
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn subsets<S: Simd>(
     pass: &Pass<'_, S>,
     block: &mut Block,
@@ -1032,7 +1032,7 @@ fn subsets<S: Simd>(
 
 /// The two planes of modes 4 and 5, the colours and the lone channel,
 /// fitted into `block`; their error.
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn dual<S: Simd>(
     pass: &Pass<'_, S>,
     block: &mut Block,
@@ -1127,7 +1127,7 @@ fn dual<S: Simd>(
     clippy::too_many_arguments,
     reason = "a plane and where each of its parts goes"
 )]
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn put(
     block: &mut Block,
     subset: usize,
@@ -1186,7 +1186,7 @@ impl Pins {
 
     /// What each end must decode to, the second the end of higher alpha
     /// where `turned` is false.
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     fn wanted(&self, high: usize) -> [Option<u8>; 2] {
         let mut wanted = [None; 2];
         if self.every {
@@ -1220,7 +1220,7 @@ impl Pins {
 /// rounding is by adding and taking away a float whose last bit is a unit,
 /// and a sum of whole numbers is exact in any order. So every instruction
 /// set makes the same numbers.
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn plane<S: Simd, const N: usize>(
     pass: &Pass<'_, S>,
     moments: &Moments,
@@ -1338,7 +1338,7 @@ const ROUND: f32 = 12_582_912.0;
 
 /// What alpha's ends must keep in a plane of `channels` over the pixels
 /// `present`: nothing unless alpha is among them and counts.
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn pins_of<const N: usize>(
     stats: &Stats,
     present: u16,
@@ -1377,7 +1377,7 @@ fn pins_of<const N: usize>(
 /// `wanted` where it is at `at`. Where `flat` says every pixel took one
 /// level, the first end rounds down and the second up, so that the levels
 /// between them can reach the mean.
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn round_ends<const N: usize>(
     targets: &[[f32; N]; 2],
     channels: [usize; N],
@@ -1465,7 +1465,7 @@ fn round_ends<const N: usize>(
 /// The value of `row` nearest `target`, of the two beside it: as stored, as
 /// it widens, and its distance. Where `forced`, the one over it is taken
 /// where `up`, and the one under otherwise.
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn code(row: &[[u8; 4]; 256], target: f32, up: bool, forced: bool) -> (u8, i32, f32) {
     let entry = row[target as u8 as usize];
     let (under, over) = (target - f32::from(entry[1]), f32::from(entry[3]) - target);
@@ -1486,7 +1486,7 @@ fn code(row: &[[u8; 4]; 256], target: f32, up: bool, forced: bool) -> (u8, i32, 
 /// The decode is the format's, `e0 + ((w * (e1 - e0) + 32) >> 6)`, in
 /// floats: the product and the sum are whole numbers, the shift a division
 /// by 64, exact, and a rounding down.
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn last<S: Simd, const N: usize, const UNIT: bool>(
     pass: &Pass<'_, S>,
     channels: [usize; N],

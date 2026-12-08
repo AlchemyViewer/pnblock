@@ -278,7 +278,7 @@ const NOTHING: Moments = Moments {
 /// [`Effort::Fast`](crate::Effort::Fast) does a block at a time, with the
 /// predictor's blocks and the fit's planes in the lanes of `simd`'s
 /// vectors.
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 pub(super) fn encode_in<S: Simd>(
     simd: S,
     pixels: &Pixels<'_>,
@@ -531,7 +531,7 @@ impl Binned {
 
     /// Adds the planes of the choice `bits` of the `at`th block, whose
     /// pixels at an alpha of 255 and of 0 are `extremes`, to `work`'s jobs.
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     fn add(&mut self, work: &mut Work, at: usize, bits: u16, extremes: (u16, u16)) {
         let plan = (bits & 511) << 1 | u16::from(work.held[at]);
         let layout = &LAYOUTS[usize::from(plan)];
@@ -557,7 +557,7 @@ impl Binned {
 
 /// The pixels of the `at`th block whose alpha is 255, and those whose
 /// alpha is 0, a bit each.
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn extremes<S: Simd>(simd: S, work: &Work, at: usize) -> (u16, u16) {
     let alpha = u8x16::from_slice(simd, &work.x[at][3]);
     let high = alpha.simd_eq(u8x16::splat(simd, 255)).to_bitmask() as u16;
@@ -648,7 +648,7 @@ fn check_block(
 /// Makes `stats` the statistics of the `at`th block, with the moments of
 /// the second subset of its partition into two known where its choice is
 /// of that partition; its choice.
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn settle(stats: &mut Stats, work: &Work, at: usize) -> Choice {
     stats.set(&work.x[at], work.texels[at].mask, &work.moments[at]);
     let Some(choice) = Choice::from_bits(work.choice[at]) else {
@@ -666,7 +666,7 @@ fn settle(stats: &mut Stats, work: &Work, at: usize) -> Choice {
 /// Makes `axes` the axes the predictor keeps for the `at`th block that the
 /// fit of `choice` would find again: none for any other choice, and none
 /// for a plane of no trace.
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn axes_of<'a>(axes: &'a mut Axes, work: &Work, at: usize, choice: Choice) -> &'a Axes {
     axes.keys = [0; 7];
     let held = work.held[at];
@@ -695,7 +695,7 @@ fn axes_of<'a>(axes: &'a mut Axes, work: &Work, at: usize, choice: Choice) -> &'
 
 /// Puts in `axes` at `place.0`, with `key`, the `place.1`th axis kept for
 /// the `at`th block, where one is kept.
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn keep_for_fit(axes: &mut Axes, work: &Work, at: usize, place: (usize, usize), key: u16) {
     let (to, plane) = place;
     if work.kept[at] >> plane & 1 != 0 {
@@ -753,7 +753,7 @@ fn check(texels: &Texels, stats: &Stats, weights: &[u32; 4], whole: &Principal, 
 /// stored and read as such: a row is never read back from the bytes stored
 /// for it, nor the block in one read of more, which would wait for the
 /// rows' stores to finish.
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn cut<S: Simd>(
     simd: S,
     pixels: &Pixels<'_>,
@@ -793,7 +793,7 @@ fn cut<S: Simd>(
 /// The four rows of pixels `rows`, each four pixels of red, green, blue and
 /// alpha, as a plane of sixteen bytes a channel: each two rows' bytes
 /// parted into the even and the odd, and those again.
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn planes_of<S: Simd>(simd: S, rows: &[u8x16<S>; 4]) -> [u8x16<S>; 4] {
     let (even, odd) = (
         [
@@ -817,7 +817,7 @@ fn planes_of<S: Simd>(simd: S, rows: &[u8x16<S>; 4]) -> [u8x16<S>; 4] {
 /// `p`th byte of each row, in the rows' order. Four rounds, each zipping
 /// every row with the one eight on, which turns the place of a byte, as
 /// eight bits of row and column, one bit to the left.
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn turn<S: Simd>(simd: S, rows: [u8x16<S>; 16]) -> [u8x16<S>; 16] {
     let mut a = rows;
     for _ in 0..4 {
@@ -848,7 +848,7 @@ fn lanes<S: Simd>(simd: S, rows: [&[u8; 16]; 16]) -> [F<S>; 16] {
 }
 
 /// The sixteen bytes of `bytes` as floats.
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn floats_of<S: Simd>(bytes: u8x16<S>) -> F<S> {
     let (low, high) = bytes.widen();
     let (a, b) = low.widen();
@@ -859,32 +859,32 @@ fn floats_of<S: Simd>(bytes: u8x16<S>) -> F<S> {
 }
 
 /// Four whole numbers under 2^31 as floats.
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn quarter<S: Simd>(v: u32x4<S>) -> f32x4<S> {
     v.cast_signed().to_float::<f32x4<S>>()
 }
 
 /// A lane for each of `values`.
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn vector<S: Simd>(simd: S, values: &[f32; LANES]) -> F<S> {
     F::from_slice(simd, values)
 }
 
 /// Each lane's bit `bit` of `bits` set, as a mask.
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn bit<S: Simd>(simd: S, bits: U<S>, bit: usize) -> M<S> {
     (bits & U::splat(simd, 1 << bit)).simd_ne(U::splat(simd, 0))
 }
 
 /// `a` where `take`, `b` otherwise.
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn pick<S: Simd>(take: M<S>, a: F<S>, b: F<S>) -> F<S> {
     take.select(a, b)
 }
 
 /// Whether each lane is not at or under nothing: [`super::something`],
 /// which takes no number as some.
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn something<S: Simd>(x: F<S>) -> M<S> {
     !x.simd_le(F::splat(x.simd, 0.0))
 }
@@ -948,7 +948,7 @@ fn sums<S: Simd, const C: usize>(x: &[[F<S>; 16]; C]) -> ([F<S>; C], [[F<S>; C];
 /// The scatter matrix times the count `n` of pixels whose sums are `sum`
 /// and `products`: whole numbers under 2^24, exact, the entries
 /// [`Moments::scatter`](super::Moments::scatter) makes.
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn scatter<S: Simd, const C: usize>(
     n: F<S>,
     sum: &[F<S>; C],
@@ -964,7 +964,7 @@ fn scatter<S: Simd, const C: usize>(
 }
 
 /// The part of the matrix `s` in `channels`.
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn part<S: Simd, const C: usize, const N: usize>(
     s: &[[F<S>; C]; C],
     channels: [usize; N],
@@ -979,7 +979,7 @@ fn part<S: Simd, const C: usize, const N: usize>(
 }
 
 /// The weights `wf` of `channels`, a lane each.
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn weighed<S: Simd, const N: usize>(simd: S, wf: &[f32; 4], channels: [usize; N]) -> [F<S>; N] {
     let mut w = [F::splat(simd, 0.0); N];
     for (w, &channel) in w.iter_mut().zip(&channels) {
@@ -990,7 +990,7 @@ fn weighed<S: Simd, const N: usize>(simd: S, wf: &[f32; 4], channels: [usize; N]
 
 /// The mean weight of `channels`, as the predictor reads it: their
 /// weights summed in their order, over their count.
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn mean_of(wf: &[f32; 4], channels: &[usize]) -> f32 {
     let mut sum = 0.0;
     for &channel in channels {
@@ -1104,7 +1104,7 @@ fn turned<S: Simd, const N: usize>(s: &[[F<S>; N]; N], w: &[F<S>; N]) -> (Outlin
 /// The outline of a plane of one channel whose entry of the scatter
 /// matrix is `s`, of weight `w`, in closed form, a lane a plane: what
 /// [`super::closed_of`] gives of it.
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn alone<S: Simd>(s: F<S>, w: F<S>) -> Outline<S> {
     let zero = F::splat(s.simd, 0.0);
     let trace = w * s;
@@ -1215,7 +1215,7 @@ fn costs<S: Simd>(
 }
 
 /// The entries of `column` the bytes `indices` pick out, a lane each.
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn entries<S: Simd>(simd: S, column: &[f32; 32], indices: u8x64<S>) -> F<S> {
     let low = F::from_slice(simd, &column[..16]).bitcast::<u8x64<S>>();
     let high = F::from_slice(simd, &column[16..]).bitcast::<u8x64<S>>();
@@ -1233,7 +1233,7 @@ struct Ranked<S: Simd> {
 impl<S: Simd> Ranked<S> {
     /// [`Best::offer`] in every lane, a choice having been offered: taken
     /// unless predicted at or over the best.
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     fn offer(&mut self, choice: U<S>, cost: F<S>) {
         let keep = cost.simd_ge(self.cost);
         self.choice = keep.select(self.choice, choice);
@@ -1241,7 +1241,7 @@ impl<S: Simd> Ranked<S> {
     }
 
     /// The choices and predictions of the blocks of `group` as kept.
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     fn load(simd: S, work: &Work, group: &[u8]) -> Self {
         let mut choices = [0u32; LANES];
         let mut costs = [0f32; LANES];
@@ -1256,7 +1256,7 @@ impl<S: Simd> Ranked<S> {
     }
 
     /// Keeps the choices and predictions of the blocks of `group`.
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     fn store(&self, work: &mut Work, group: &[u8]) {
         let choices: [u32; LANES] = self.choice.into();
         let costs: [f32; LANES] = self.cost.into();
@@ -1359,7 +1359,7 @@ fn keep_moments<S: Simd, const C: usize>(
 }
 
 /// Each lane of `x`, a whole number under 2^24, as one.
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn whole_numbers<S: Simd>(x: F<S>) -> [u32; LANES] {
     x.to_int::<U<S>>().into()
 }

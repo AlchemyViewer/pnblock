@@ -54,7 +54,7 @@ const _: () = assert!(
 /// Encodes the image `pixels` into `blocks`, `across` a row, as
 /// [`Effort::Default`](crate::Effort::Default) does a block at a time,
 /// with the planes of its choices in the lanes of `simd`'s vectors.
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 pub(in super::super) fn encode_in<S: Simd>(
     simd: S,
     pixels: &Pixels<'_>,

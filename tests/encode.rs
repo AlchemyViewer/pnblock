@@ -815,6 +815,36 @@ fn every_machine_makes_the_same_blocks() {
     );
 }
 
+/// Each quick effort encodes [`mixed_images`] at every level the machine
+/// has within half the stack of a Windows program's main thread, as a
+/// program links the library: the efforts that take their blocks in
+/// batches hold large arrays of them, and the vector code a level compiles
+/// is inlined deep.
+#[test]
+fn quick_efforts_fit_half_a_main_threads_stack() {
+    const HALF_MAIN_STACK: usize = 512 * 1024;
+    std::thread::Builder::new()
+        .stack_size(HALF_MAIN_STACK)
+        .spawn(|| {
+            for image in mixed_images() {
+                for effort in QUICK {
+                    let settings = Settings::new(effort);
+                    for level in Level::available() {
+                        let encoder =
+                            Encoder::at(&settings, level).expect("a level the machine has");
+                        let mut blocks = vec![0u8; 16 * image.blocks()];
+                        encoder
+                            .encode(image.pixels(), &mut blocks)
+                            .expect("sizes that agree");
+                    }
+                }
+            }
+        })
+        .expect("a thread starts")
+        .join()
+        .expect("the encodes fit the stack");
+}
+
 #[test]
 fn bands_of_an_image_encode_apart_and_their_reports_add_up() {
     let image = Image::made(10, 12, 2, 0, 3);

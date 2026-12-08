@@ -90,7 +90,7 @@ impl Job {
     /// What alpha's ends must keep in a plane whose alpha is its `at`th
     /// channel (4 for none), over the pixels `mask`, of a block whose alpha
     /// is 255 at the pixels `high` and 0 at those `low`: [`Job::pins`].
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     pub(super) const fn pins_of(at: u8, mask: u16, high: u16, low: u16) -> u8 {
         if at > 3 {
             return 0;
@@ -104,13 +104,13 @@ impl Job {
     }
 
     /// The block's channel the plane's `k`th channel is.
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     const fn channel(&self, k: usize) -> usize {
         (self.channels >> (2 * (k & 3)) & 3) as usize
     }
 
     /// The plane's place in its choice's plan.
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     fn spec(&self) -> &'static Spec {
         let plan = &PLANS[usize::from(self.plan >> 1) & 511][usize::from(self.plan & 1)];
         &plan.specs[usize::from(self.at) % 3]
@@ -268,7 +268,7 @@ struct Fits<S: Simd, const N: usize> {
 
 impl<S: Simd, const N: usize> Fits<S, N> {
     /// Takes `other`'s fit of each lane of `lanes`, a bit each.
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     fn take(&mut self, other: &Self, lanes: u16) {
         let simd = other.errors.simd;
         let lanes = M::from_bitmask(simd, u64::from(lanes));
@@ -276,7 +276,7 @@ impl<S: Simd, const N: usize> Fits<S, N> {
     }
 
     /// Takes `other`'s fit of each lane of `lanes`.
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     fn take_where(&mut self, other: &Self, lanes: M<S>) {
         for (stored, other) in self.stored.iter_mut().zip(&other.stored) {
             for (stored, &other) in stored.iter_mut().zip(other) {
@@ -295,7 +295,7 @@ impl<S: Simd, const N: usize> Fits<S, N> {
     /// Takes the free fit `free` of each lane whose error is over `margin`
     /// times the free one's: both whole numbers under 2^28, and the
     /// margin at most 15.
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     fn keep_free(&mut self, free: &Self, margin: u32) {
         let over = self
             .errors
@@ -307,7 +307,7 @@ impl<S: Simd, const N: usize> Fits<S, N> {
 /// The endpoints of the planes `planes`, whose first assignment is `first`,
 /// rounded with alpha's ends as `pins` say, and their last indices and
 /// error: [`round`] and [`corrected`].
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn solve<S: Simd, const N: usize, const KIND: usize>(
     simd: S,
     planes: &Planes<S, N>,
@@ -794,7 +794,7 @@ fn axis<S: Simd, const N: usize>(s: &[[F<S>; N]; N], w: &[F<S>; N], turns: u8) -
 /// it in every lane, lie under `x`, a lane each: by halves, each step
 /// keeping the upper or the lower half of those left as `x` is over their
 /// middle or not. `T` is one less than a power of two.
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn under<S: Simd, const T: usize>(simd: S, x: F<S>, sorted: &[F<S>; 15]) -> I<S> {
     let zero = I::splat(simd, 0);
     let mut left = *sorted;
@@ -813,7 +813,7 @@ fn under<S: Simd, const T: usize>(simd: S, x: F<S>, sorted: &[F<S>; 15]) -> I<S>
 }
 
 /// [`under`] for whole numbers.
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn under_whole<S: Simd, const T: usize>(simd: S, x: I<S>, sorted: &[I<S>; 15]) -> I<S> {
     let zero = I::splat(simd, 0);
     let mut left = *sorted;
@@ -832,7 +832,7 @@ fn under_whole<S: Simd, const T: usize>(simd: S, x: I<S>, sorted: &[I<S>; 15]) -
 }
 
 /// `x` held within 0 and 255, as `f32::clamp` holds it.
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn clamp<S: Simd>(x: F<S>) -> F<S> {
     let simd = x.simd;
     let low = x.simd_lt(F::splat(simd, 0.0));
@@ -855,20 +855,20 @@ struct Twin<S: Simd>([mask64x8<S>; 2]);
 
 impl<S: Simd> Wide<S> {
     /// The sixteen lanes of `x`, exactly.
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     fn of(x: F<S>) -> Self {
         let (low, high) = x.widen();
         Self([low, high])
     }
 
     /// `x` in every lane.
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     fn splat(simd: S, x: f64) -> Self {
         Self([D::splat(simd, x); 2])
     }
 
     /// Whether each lane is under `other`'s.
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     fn under(self, other: Self) -> Twin<S> {
         Twin([self.0[0].simd_lt(other.0[0]), self.0[1].simd_lt(other.0[1])])
     }
@@ -877,7 +877,7 @@ impl<S: Simd> Wide<S> {
 impl<S: Simd> Add for Wide<S> {
     type Output = Self;
 
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     fn add(self, rhs: Self) -> Self {
         Self([self.0[0] + rhs.0[0], self.0[1] + rhs.0[1]])
     }
@@ -886,7 +886,7 @@ impl<S: Simd> Add for Wide<S> {
 impl<S: Simd> Sub for Wide<S> {
     type Output = Self;
 
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     fn sub(self, rhs: Self) -> Self {
         Self([self.0[0] - rhs.0[0], self.0[1] - rhs.0[1]])
     }
@@ -895,7 +895,7 @@ impl<S: Simd> Sub for Wide<S> {
 impl<S: Simd> Mul for Wide<S> {
     type Output = Self;
 
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     fn mul(self, rhs: Self) -> Self {
         Self([self.0[0] * rhs.0[0], self.0[1] * rhs.0[1]])
     }
@@ -903,7 +903,7 @@ impl<S: Simd> Mul for Wide<S> {
 
 impl<S: Simd> Twin<S> {
     /// The lanes of the bits `bits`, the lowest the first.
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     fn of(simd: S, bits: u16) -> Self {
         Self([
             mask64x8::from_bitmask(simd, u64::from(bits & 0xFF)),
@@ -912,13 +912,13 @@ impl<S: Simd> Twin<S> {
     }
 
     /// A bit a lane, the first lowest.
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     fn bits(self) -> u16 {
         (self.0[0].to_bitmask() | self.0[1].to_bitmask() << 8) as u16
     }
 
     /// `a` where set, `b` otherwise.
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     fn select(self, a: Wide<S>, b: Wide<S>) -> Wide<S> {
         Wide([
             self.0[0].select(a.0[0], b.0[0]),
@@ -934,7 +934,7 @@ impl<S: Simd> Twin<S> {
 /// a later one kept only where its form is less. `turn` says the first
 /// real end lies above the second, as a mask and a bit a lane. The pair
 /// kept is the lanes that take each end's upper value, a bit a lane.
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn least_pair<S: Simd>(
     forms: &[[Wide<S>; 2]; 2],
     turn: Twin<S>,
@@ -1061,7 +1061,7 @@ impl<S: Simd, const N: usize> Pins<S, N> {
     /// The codes beside the end `end`'s real value in channel `k`,
     /// `values`, made its pin where the end is pinned there and its P-bit
     /// reaches the pin, `reach`.
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     fn apply(&self, values: &mut [U<S>; 4], end: usize, k: usize, reach: M<S>) {
         let take = self.alpha[k] & self.pinned[end] & reach;
         values[0] = take.select(self.code[end], values[0]);
@@ -1073,7 +1073,7 @@ impl<S: Simd, const N: usize> Pins<S, N> {
     /// The lanes where the P-bit of the end `end`, set where `ones`,
     /// reaches what the end is pinned to: 255 is the greatest value stored
     /// over a P-bit of 1 and 0 the least over 0. Without P-bits, every.
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     fn reach(&self, end: usize, ones: M<S>, paired: bool) -> M<S> {
         if paired {
             (ones & self.high[end]) | (!ones & !self.high[end])
@@ -1084,7 +1084,7 @@ impl<S: Simd, const N: usize> Pins<S, N> {
 
     /// The lanes where the setting of the P-bits `setting` cannot reach
     /// what is pinned, a bit each.
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     fn dead(&self, setting: [u8; 2], paired: bool) -> u16 {
         let mut dead = 0;
         if paired {
@@ -1110,7 +1110,7 @@ struct Ends<S: Simd, const N: usize> {
 }
 
 /// `code` of `precision` bits as the decoder widens it to eight.
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn widen<S: Simd>(code: U<S>, precision: u32) -> U<S> {
     (code << (8 - precision)) | (code >> (2 * precision - 8))
 }
@@ -1171,7 +1171,7 @@ fn whole_under<S: Simd>(x: Wide<S>, bits: u32, flat: u16) -> bool {
 
 /// `n * wide - sum`: an end's value in a channel, `wide` as it widens, in
 /// the form's measure, `n` times it less the channel's sum.
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn about<S: Simd>(n: F<S>, wide: U<S>, sum: F<S>) -> Wide<S> {
     Wide::of(n * wide.cast_signed().to_float::<F<S>>() - sum)
 }
@@ -1552,7 +1552,7 @@ static PLACES: [[[u8; 16]; 3]; 1024] = {
 };
 
 /// The sixteen bytes of `bytes` as whole numbers.
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn words_of<S: Simd>(bytes: u8x16<S>) -> U<S> {
     let (low, high) = bytes.widen();
     let (a, b) = low.widen();
@@ -1564,7 +1564,7 @@ fn words_of<S: Simd>(bytes: u8x16<S>) -> U<S> {
 /// vector, its low 64 bits in `low` and its high 64 in `high`: what does
 /// not reach the high half shifted out of it, and the shift of each half
 /// held under 64, which every instruction set takes alike.
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn place<S: Simd>(simd: S, halves: (&mut u64x8<S>, &mut u64x8<S>), value: u64x8<S>, at: u64x8<S>) {
     let (low, high) = halves;
     let most = u64x8::splat(simd, 63);
@@ -1577,7 +1577,7 @@ fn place<S: Simd>(simd: S, halves: (&mut u64x8<S>, &mut u64x8<S>), value: u64x8<
 }
 
 /// [`place`] for sixteen lanes, each half of `value` and `at`.
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn place_wide<S: Simd>(
     simd: S,
     low: &mut [u64x8<S>; 2],
@@ -1596,7 +1596,7 @@ fn place_wide<S: Simd>(
 }
 
 /// [`place`] for sixteen lanes of values and places within 32 bits.
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn place_words<S: Simd>(
     simd: S,
     low: &mut [u64x8<S>; 2],
