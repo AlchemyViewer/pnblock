@@ -33,6 +33,7 @@ mod texels;
 
 use crate::block::Mode;
 use crate::choice::Choice;
+use crate::decode::Level;
 use crate::error::Error;
 use crate::pixels::Pixels;
 use fit::Fitted;
@@ -56,10 +57,11 @@ pub enum Effort {
     /// The fit spreads a plane's pixels over the levels along its axis,
     /// solves once for the endpoints by least squares, rounds each to the
     /// nearest value stored, and takes each index by one multiplication
-    /// and a rounding. Its passes over the pixels are vector code at the
-    /// machine's best instruction set, and make the same bytes at every
-    /// one. The error of each block is measured once, at the end, for the
-    /// [`Report`].
+    /// and a rounding. The error of each block is measured once, at the
+    /// end, for the [`Report`]. It all runs as vector code, sixteen blocks
+    /// at a time, at the machine's best instruction set or the one the
+    /// encoder is held to ([`Encoder::at`]), and makes the same bytes at
+    /// every one.
     Fastest,
     /// [`Effort::Fastest`] with more estimates: mode 4 with both index
     /// selections on every block, every rotation on blocks with alpha, and
@@ -216,16 +218,20 @@ impl Report {
 /// A BC7 encoder: how it encodes, chosen once and used for any number of
 /// images.
 ///
-/// The same pixels and settings make the same blocks on every machine. An
-/// encode starts no threads and allocates nothing, and encodes of separate
-/// rows of blocks are independent, so a caller that wants threads can give
-/// each a band of the image and [merge](Report::merge) the reports.
+/// The same pixels and settings make the same blocks on every machine, at
+/// every instruction set. An encode starts no threads and allocates
+/// nothing, and encodes of separate rows of blocks are independent, so a
+/// caller that wants threads can give each a band of the image and
+/// [merge](Report::merge) the reports.
 #[derive(Clone, Copy, Debug)]
 pub struct Encoder {
     settings: Settings,
     weights: [u32; 4],
     /// The analytical encoder's constants for the effort.
     tuning: &'static analytic::Tuning,
+    /// The instruction set the vector code runs on where the encoder is
+    /// held to one; otherwise the machine's best, found at each encode.
+    level: Option<fearless_simd::Level>,
 }
 
 impl Encoder {
@@ -239,7 +245,33 @@ impl Encoder {
                 Effort::Fastest | Effort::Faster | Effort::Fast => &analytic::FAST,
                 Effort::Default | Effort::Reference => &analytic::DEFAULT,
             },
+            level: None,
         }
+    }
+
+    /// An encoder with `settings` held to `level`; none where the machine
+    /// lacks it. [`Level::available`] gives the levels it has.
+    ///
+    /// The level changes how fast an encode runs and nothing it writes:
+    /// every level makes the same blocks. A build whose target has a level
+    /// already (one built for x86-64-v3 has [`Level::Avx2`]) holds no code
+    /// for a lesser one, and an encoder held to a lesser one there runs the
+    /// target's.
+    #[must_use]
+    pub fn at(settings: &Settings, level: Level) -> Option<Self> {
+        let mut encoder = Self::new(settings);
+        encoder.level = Some(level.within(crate::decode::best())?);
+        Some(encoder)
+    }
+
+    /// The instruction set the encoder's vector code runs on: the one it
+    /// is held to, or the machine's best. None on a machine with none of
+    /// [`Level`]'s, where it runs scalar code. Of the efforts,
+    /// [`Effort::Fastest`] and [`Effort::Faster`] run as vector code so
+    /// far; the others' scalar code is what the build's target makes it.
+    #[must_use]
+    pub fn level(&self) -> Option<Level> {
+        crate::decode::named(self.level.unwrap_or_else(crate::decode::best))
     }
 
     /// The settings the encoder was made with.
@@ -362,11 +394,7 @@ impl Encoder {
             Effort::Faster => Some(&analytic::lean::FASTER),
             _ => None,
         };
-        let level = if lean.is_some() {
-            crate::decode::best()
-        } else {
-            fearless_simd::Level::baseline()
-        };
+        let level = self.level.unwrap_or_else(crate::decode::best);
         if let Some(lean) = lean
             && choices.is_none()
         {

@@ -9,9 +9,9 @@ and from nothing else.
 
 Version 0.1.0 decodes BC7 and encodes it at five efforts. `Fastest` and
 `Faster` estimate how each block is coded from a few closed forms of its
-statistics and fit it once, in vector code. `Fast` and `Default`, scalar
-so far, predict how each block is coded from its statistics and fit it in
-closed form: one choice, or the best of four.
+statistics and fit it once, in vector code, sixteen blocks at a time.
+`Fast` and `Default`, scalar so far, predict how each block is coded from
+its statistics and fit it in closed form: one choice, or the best of four.
 `Reference` tries every way a block can be coded, each fitted as well
 as scalar code can fit it, at milliseconds a block, and is what the
 others are measured against. Vector code is planned, then BC4 and BC5,
@@ -49,10 +49,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
   mode's partition, or its rotation and index selection):
   `Encoder::encode` decides for itself and `Encoder::encode_as` is told.
   The `Report` holds the error of the blocks as they decode, the worst
-  block and the count of blocks by mode. The same
-  pixels make the same bytes on every machine. An opaque block decodes
-  opaque (unless the metric gives alpha no weight), and a block of one
-  colour decodes to it exactly.
+  block and the count of blocks by mode. The same pixels make the same
+  bytes on every machine and at every instruction set; `Encoder::at`
+  holds an encoder to one. An opaque block decodes opaque (unless the
+  metric gives alpha no weight), and a block of one colour decodes to it
+  exactly.
 - `block::Block` holds a block's fields, with `parse` and `pack` between
   them and the sixteen bytes.
 

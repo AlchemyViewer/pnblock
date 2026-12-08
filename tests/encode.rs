@@ -12,7 +12,7 @@
 
 use pnblock::block::{Block, Mode};
 use pnblock::{
-    Choice, Decoder, Effort, Encoder, Error, Metric, PixelFormat, Pixels, PixelsMut, Report,
+    Choice, Decoder, Effort, Encoder, Error, Level, Metric, PixelFormat, Pixels, PixelsMut, Report,
     Settings,
 };
 use proptest::prelude::*;
@@ -737,6 +737,82 @@ fn weights_of_one_are_uniform_and_of_none_count_nothing(effort: Effort) {
             .sum();
         assert!(weighed.error() <= uniform_alpha);
     }
+}
+
+/// Made-up images for the tests of every level and every machine: noise,
+/// edges, ramps and flat colour, with alpha of every kind, and blocks past
+/// the edges.
+fn mixed_images() -> [Image; 4] {
+    [
+        Image::made(37, 29, 0, 0, 1),
+        Image::made(70, 21, 2, 5, 2),
+        Image::made(43, 37, 1, 4, 3),
+        Image::made(29, 45, 3, 2, 4),
+    ]
+}
+
+/// FNV-1a of `bytes`.
+fn digest(bytes: &[u8]) -> u64 {
+    bytes.iter().fold(0xCBF2_9CE4_8422_2325, |hash, &byte| {
+        (hash ^ u64::from(byte)).wrapping_mul(0x100_0000_01B3)
+    })
+}
+
+/// Each quick effort makes the same blocks and report at every level the
+/// machine has, held to it, as at its best.
+#[test]
+fn every_level_makes_the_same_blocks() {
+    for image in mixed_images() {
+        for effort in QUICK {
+            for metric in [Metric::Uniform, Metric::Weights([3, 5, 1, 2])] {
+                let settings = Settings::new(effort).with_metric(metric);
+                let mut expected = vec![0u8; 16 * image.blocks()];
+                let report = Encoder::new(&settings)
+                    .encode(image.pixels(), &mut expected)
+                    .expect("sizes that agree");
+                for level in Level::available() {
+                    let encoder = Encoder::at(&settings, level).expect("a level the machine has");
+                    let mut blocks = vec![0u8; expected.len()];
+                    let at = encoder
+                        .encode(image.pixels(), &mut blocks)
+                        .expect("sizes that agree");
+                    assert!(
+                        blocks == expected && at == report,
+                        "{effort:?} at {level:?}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// What the quick efforts make of [`mixed_images`], with the uniform
+/// metric, as digests: the same on every machine and at every instruction
+/// set, which the tests' runs on other architectures hold.
+#[test]
+fn every_machine_makes_the_same_blocks() {
+    let mut digests = Vec::new();
+    for effort in QUICK {
+        let encoder = Encoder::new(&Settings::new(effort));
+        let mut all = Vec::new();
+        for image in mixed_images() {
+            let mut blocks = vec![0u8; 16 * image.blocks()];
+            encoder
+                .encode(image.pixels(), &mut blocks)
+                .expect("sizes that agree");
+            all.extend_from_slice(&blocks);
+        }
+        digests.push(digest(&all));
+    }
+    assert_eq!(
+        digests,
+        [
+            0x9d00_9ed8_d6a8_671e,
+            0xb0d9_90cd_f3f7_ef32,
+            0xc0ed_0fee_3c8e_4bb4,
+            0x9155_3a08_1890_2de5
+        ]
+    );
 }
 
 #[test]

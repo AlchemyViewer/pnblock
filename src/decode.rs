@@ -49,6 +49,15 @@ pub(crate) fn best() -> fearless_simd::Level {
     fearless_simd::Level::try_detect().unwrap_or(fearless_simd::Level::baseline())
 }
 
+/// The level vector code made with `token` runs on, as the crate names it:
+/// the better of `token` and what the build's target has, of [`Level`]'s.
+pub(crate) fn named(token: fearless_simd::Level) -> Option<Level> {
+    let target = fearless_simd::Level::baseline();
+    LEVELS
+        .into_iter()
+        .find(|level| level.within(token).or(level.within(target)).is_some())
+}
+
 /// Every instruction set the vector code can run here, as it names them:
 /// the scalar fallback, the build's baseline, and each level the machine
 /// has. What the tests hold to the same results.
@@ -80,7 +89,7 @@ impl Level {
 
     /// The level as the vector code names it, where `token`, a level of
     /// its naming, has it: itself or a better one.
-    fn within(self, token: fearless_simd::Level) -> Option<fearless_simd::Level> {
+    pub(crate) fn within(self, token: fearless_simd::Level) -> Option<fearless_simd::Level> {
         match self {
             #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
             Self::Avx512 => token.as_avx512().map(fearless_simd::Level::Avx512),
@@ -162,12 +171,7 @@ impl Decoder {
         let Path::Fast(token) = self.path else {
             return None;
         };
-        // The best level the decoder was made with or the build's target
-        // has: the vector code runs the better of the two.
-        let target = fearless_simd::Level::baseline();
-        LEVELS
-            .into_iter()
-            .find(|level| level.within(token).or(level.within(target)).is_some())
+        named(token)
     }
 
     /// Decodes an image of `width` by `height` pixels from `blocks` into

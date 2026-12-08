@@ -23,11 +23,13 @@
 //!   every block written as it decodes. Of the
 //!   [`Effort`]s, [`Effort::Fastest`] and [`Effort::Faster`] estimate each
 //!   block's choice from a few closed forms of its statistics and fit it
-//!   once, in vector code; [`Effort::Fast`] and [`Effort::Default`] predict
+//!   once, in vector code, sixteen blocks at a time; [`Effort::Fast`] and [`Effort::Default`] predict
 //!   each block's choice from its statistics and fit it in closed form, one
 //!   choice or the best of a few; [`Effort::Reference`] fits every choice
 //!   a block allows as well as scalar code can, at milliseconds a block,
-//!   and is what the others are measured against.
+//!   and is what the others are measured against. [`Encoder::at`] holds
+//!   an encoder to an instruction set, which changes how fast it runs and
+//!   nothing it writes.
 //! - [`block::Block`] holds a block's fields, with
 //!   [`parse`](block::Block::parse) and [`pack`](block::Block::pack)
 //!   between them and the sixteen bytes.
@@ -72,10 +74,10 @@
 //! # Features
 //!
 //! `std`, on by default, finds the machine's instruction sets when a
-//! [`Decoder`] is made. Without it the crate is `no_std` and cannot ask
-//! the machine, so a decoder has what the build's target has: build for
-//! the instruction set that is wanted. The encoder is the same with it
-//! and without.
+//! [`Decoder`] is made and when an [`Encoder`] encodes. Without it the
+//! crate is `no_std` and cannot ask the machine, so both have what the
+//! build's target has: build for the instruction set that is wanted. The
+//! encoder writes the same bytes with it and without.
 //!
 //! `unstable-measure` exposes hooks into the analytical encoder (its
 //! predictions, its quick fit and its constants) for this repository's
