@@ -164,6 +164,7 @@ pub fn predict_all(blocks: &[[[u8; 4]; 16]], metric: Metric, tuning: &Tuning, ra
     let weights = metric.weights();
     let size = usize::from(tuning.checked).clamp(1, Tuning::MOST_CHECKED);
     let mut stats = Stats::EMPTY;
+    let families = predict::Families::of(&tuning.model);
     let mut digest = 0xCBF2_9CE4_8422_2325u64;
     let mut add = |value: u64| digest = (digest ^ value).wrapping_mul(0x100_0000_01B3);
     for rgba in blocks {
@@ -177,7 +178,17 @@ pub fn predict_all(blocks: &[[[u8; 4]; 16]], metric: Metric, tuning: &Tuning, ra
             continue;
         }
         let mut list = [Candidate::NONE; Tuning::MOST_CHECKED];
-        let count = predict::rank(&stats, texels.opaque(), &weights, tuning, &mut list[..size]);
+        let out = &mut list[..size];
+        let mut axes = predict::Axes::NONE;
+        let count = predict::rank_with(
+            &stats,
+            texels.opaque(),
+            &weights,
+            tuning,
+            &families,
+            out,
+            &mut axes,
+        );
         for candidate in &list[..count] {
             add(u64::from(candidate.choice.bits()));
             add(u64::from(candidate.predicted.to_bits()));

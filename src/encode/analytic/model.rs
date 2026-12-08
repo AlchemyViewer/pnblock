@@ -174,6 +174,21 @@ pub(crate) fn principal_of<const N: usize, const UNIT: bool>(
     weight: &[f32; 4],
     turns: u8,
 ) -> Principal {
+    principal_turned::<N, UNIT>(entry, channels, weight, turns).0
+}
+
+/// [`principal_of`], and the vector it multiplied `turns` times taken one
+/// turn more, which the eigenvalue is read from: the axis the quick fit
+/// finds by `turns + 1` turns of its own from the same matrix, the same
+/// floats by the same operations in the same order, wherever the trace is
+/// above nothing (`quick::axis`).
+#[inline(always)]
+pub(crate) fn principal_turned<const N: usize, const UNIT: bool>(
+    entry: impl Fn(usize, usize) -> f32,
+    channels: &[usize],
+    weight: &[f32; 4],
+    turns: u8,
+) -> (Principal, [f32; N]) {
     let mut scatter = [[0f32; N]; N];
     let mut w = [0f32; N];
     for i in 0..N {
@@ -242,11 +257,12 @@ pub(crate) fn principal_of<const N: usize, const UNIT: bool>(
     for (wide, &axis) in wide.iter_mut().zip(&axis) {
         *wide = pick(some, axis, 0.0);
     }
-    Principal {
+    let outline = Principal {
         trace: pick(some, trace, 0.0),
         l1: pick(some, l1, 0.0),
         axis: wide,
-    }
+    };
+    (outline, next)
 }
 
 /// Whether `trace` is not at or under nothing: the test a plane is told
@@ -523,6 +539,74 @@ impl Curve {
         let at_top = self.line * (whole - top) + self.read(place);
         let below = self.line * whole + floors[place.knot.min(KNOTS - 2)];
         if below < at_top { below } else { at_top }
+    }
+}
+
+/// One entry of several kinds' curves, as [`Laid`] holds them: each kind's
+/// cost at the entry, and the step from it to the next entry's, nothing at
+/// the last.
+#[derive(Clone, Copy, Debug)]
+#[repr(C, align(32))]
+pub(crate) struct Row {
+    at: [f32; 4],
+    step: [f32; 4],
+}
+
+/// Four kinds' curves laid out entry by entry, for a plane costed as all
+/// of them to read each kind's cost at once: a row an entry, padded to 32
+/// so that a place's entry needs no check, and each kind's line's factor.
+#[derive(Clone, Copy, Debug)]
+#[repr(C, align(32))]
+pub(crate) struct Laid {
+    rows: [Row; 32],
+    line: [f32; 4],
+}
+
+impl Laid {
+    /// The curves of `kinds` of `model` laid out.
+    pub(crate) const fn of(model: &[Curve], kinds: [usize; 4]) -> Self {
+        let mut laid = Self {
+            rows: [Row {
+                at: [0.0; 4],
+                step: [0.0; 4],
+            }; 32],
+            line: [0.0; 4],
+        };
+        let mut lane = 0;
+        while lane < 4 {
+            let curve = &model[kinds[lane]];
+            laid.line[lane] = curve.line;
+            let mut knot = 0;
+            while knot < KNOTS {
+                let next = if knot + 1 < KNOTS { knot + 1 } else { knot };
+                laid.rows[knot].at[lane] = curve.cost[knot];
+                laid.rows[knot].step[lane] = curve.cost[next] - curve.cost[knot];
+                knot += 1;
+            }
+            lane += 1;
+        }
+        laid
+    }
+
+    /// The error each kind predicts for a plane of `nf` pixels, what no
+    /// line reaches of it `line` over that count, its channels' mean weight
+    /// `mean`, read at `place`: what each kind's [`Curve::read`] and the
+    /// sum of the line's part and the cost a pixel give, to the bit, the
+    /// same operations in the same order. `UNIT` says the mean weight is 1.
+    #[inline(always)]
+    pub(crate) fn costs<const UNIT: bool>(
+        &self,
+        nf: f32,
+        (line, mean, place): (f32, f32, Place),
+    ) -> [f32; 4] {
+        let row = &self.rows[place.knot & 31];
+        let mut costs = [0f32; 4];
+        for (lane, cost) in costs.iter_mut().enumerate() {
+            let read = row.at[lane] + place.along * row.step[lane];
+            let per = if UNIT { read } else { mean * read };
+            *cost = self.line[lane] * line + nf * per;
+        }
+        costs
     }
 }
 

@@ -346,6 +346,47 @@ fn a_curve_is_read_between_its_entries() {
     }
 }
 
+/// Four kinds' curves laid out entry by entry give each kind's cost as its
+/// own curve read at the same place gives it, to the bit: under each entry,
+/// between entries, past the last, by a mean weight and by none.
+#[test]
+fn curves_laid_out_are_read_as_each_curve() {
+    use super::model::{Laid, Place};
+    let mut random = Random(61);
+    for model in [predict::FITTED, predict::PLANNED] {
+        let kinds = [
+            predict::M5_COLOR,
+            predict::M4_LONE_2,
+            predict::M1,
+            predict::M6,
+        ];
+        let laid = Laid::of(&model, kinds);
+        for round in 0..20_000 {
+            let spread = match round % 4 {
+                0 => (random.next() % 1000) as f32 / 4096.0,
+                1 => (random.next() % 20_000) as f32,
+                2 => 0.125 * (1u32 << (random.next() % 19)) as f32,
+                _ => f32::from_bits(random.next() >> 1) % 1e6,
+            };
+            let (line, mean, nf) = (
+                (random.next() % 50_000) as f32 / 7.0,
+                (1 + random.next() % 9) as f32 / 3.0,
+                (1 + random.next() % 16) as f32,
+            );
+            let place = Place::of(spread);
+            let unit = laid.costs::<true>(nf, (line, mean, place));
+            let weighted = laid.costs::<false>(nf, (line, mean, place));
+            for (lane, &kind) in kinds.iter().enumerate() {
+                let curve = &model[kind];
+                let read = curve.read(place);
+                let own = |cost: f32| (curve.line * line + nf * cost).to_bits();
+                assert_eq!(unit[lane].to_bits(), own(read), "{spread} as {kind}");
+                assert_eq!(weighted[lane].to_bits(), own(mean * read), "{spread}");
+            }
+        }
+    }
+}
+
 #[test]
 fn the_list_is_every_choice_of_its_families_in_order_of_prediction() {
     let mut random = Random(17);

@@ -328,15 +328,18 @@ impl Encoder {
 
         let mut report = Report::default();
         let (blocks, _) = blocks.as_chunks_mut::<16>();
-        // Each block's statistics are made in the one place.
+        // Each block's statistics are made in the one place, and the
+        // tuning's curves laid out once.
         let mut stats = analytic::stats::Stats::EMPTY;
+        let families = analytic::predict::Families::of(&tuning.model);
         for (n, bytes) in blocks.iter_mut().enumerate() {
             let texels = Texels::cut(pixels, 4 * (n % across), 4 * (n / across));
             let fitted = match choices {
                 None => match self.settings.effort {
                     Effort::Reference => exhaustive::best(&texels, &self.weights),
                     Effort::Fast | Effort::Default => {
-                        analytic::encode_with(&mut stats, &texels, &self.weights, tuning)
+                        let (weights, stats) = (&self.weights, &mut stats);
+                        analytic::encode_with(stats, &texels, weights, tuning, &families)
                     }
                 },
                 Some(choices) => self.fit_as(&texels, choices[n], tuning),

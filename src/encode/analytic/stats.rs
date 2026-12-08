@@ -141,7 +141,7 @@ fn total(a: &[u8; 16]) -> u32 {
 /// memory, the compiler makes each dot product a vector's lanes at a time,
 /// and where it sees the planes being made it does not.
 #[inline(never)]
-fn moments_into(x: &[[u8; 16]; 4], n: u32, moments: &mut Moments) {
+pub(crate) fn moments_into(x: &[[u8; 16]; 4], n: u32, moments: &mut Moments) {
     moments.n = n;
     for (sum, plane) in moments.sum.iter_mut().zip(x) {
         *sum = total(plane);

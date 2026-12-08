@@ -120,7 +120,7 @@ use crate::block::PBits;
 use crate::tables;
 
 use super::model::principal;
-use super::stats::Stats;
+use super::stats::{PAIR, Stats};
 use super::{Extremes, Tuning};
 
 /// A value of `precision` bits as the decoder widens it to eight: the bits
@@ -947,6 +947,16 @@ impl Plane<'_> {
 
     /// [`Plane::sums`] for a plane of `N` channels, the pixels of `mask`
     /// being `n`.
+    ///
+    /// The sums are moments of four planes of sixteen ([`moments_into`]):
+    /// each pixel's weight, 0 outside the mask, and the plane's first three
+    /// channels. The weights' sum is `W1`, their products with themselves
+    /// `W2` and with each channel each `w * x`; a fourth channel's are by
+    /// the pixel. Made so, the compiler makes each sum sixteen lanes at a
+    /// time, which, written for themselves, the sums are not: with the
+    /// planes' other products, which nothing reads, they cost less.
+    ///
+    /// [`moments_into`]: super::stats::moments_into
     #[inline(always)]
     fn sums_of<const N: usize>(
         &self,
@@ -956,28 +966,36 @@ impl Plane<'_> {
         sum: &[i64; 4],
     ) -> Sums {
         let weights = &PADDED[usize::from(self.index_bits - 2) % 3];
-        let w: [i16; 16] = core::array::from_fn(|pixel| {
-            i16::from(weights[usize::from(indices[pixel] & 15)]) * i16::from(mask >> pixel & 1 != 0)
-        });
-        let dot = |x: &[i16; 16]| -> i64 {
-            let products = w.iter().zip(x);
-            i64::from(
-                products
-                    .map(|(&w, &x)| i32::from(w) * i32::from(x))
-                    .sum::<i32>(),
-            )
-        };
+        let x = &self.stats.x;
+        let mut planes = [[0u8; 16]; 4];
+        for (pixel, w) in planes[0].iter_mut().enumerate() {
+            *w = weights[usize::from(indices[pixel] & 15)] * u8::from(mask >> pixel & 1 != 0);
+        }
+        for (plane, &channel) in planes[1..].iter_mut().zip(&self.channels[..N.min(3)]) {
+            *plane = x[channel & 3];
+        }
+        let mut moments = super::stats::Moments::default();
+        super::stats::moments_into(&planes, 0, &mut moments);
+        let products = &moments.products;
+        let mut wx = [0i64; 4];
+        for (wx, &pair) in wx.iter_mut().zip(&PAIR[0][1..]) {
+            *wx = i64::from(products[pair]);
+        }
+        if N == 4 {
+            let mut fourth = 0;
+            for (&w, &x) in planes[0].iter().zip(&x[self.channels[3] & 3]) {
+                fourth += u32::from(w) * u32::from(x);
+            }
+            wx[3] = i64::from(fourth);
+        }
         let mut sums = Sums {
             n: i64::from(n),
-            w1: i64::from(w.iter().map(|&w| i32::from(w)).sum::<i32>()),
-            w2: dot(&w),
+            w1: i64::from(moments.sum[0]),
+            w2: i64::from(products[PAIR[0][0]]),
             ..Sums::default()
         };
-        // Of `w * x` first, a channel each: `Q` is that times `n`, less
-        // the channel's sum times `W1`.
         for channel in 0..N {
-            let wx = dot(&self.stats.x[self.channels[channel] & 3].map(i16::from));
-            sums.q[channel] = sums.n * wx - sum[channel] * sums.w1;
+            sums.q[channel] = sums.n * wx[channel] - sum[channel] * sums.w1;
         }
         sums
     }
@@ -2193,14 +2211,26 @@ impl Plane<'_> {
     ///
     /// A subset with no pixel of the image is fitted to the block's mean
     /// in each of the plane's channels.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "for the tests: an encode fits by `fit_along`")
+    )]
     pub(crate) fn fit(&self, tuning: &Tuning) -> Fitted {
+        self.fit_along(tuning, None)
+    }
+
+    /// [`Plane::fit`], with the axis the fit would find given where it is
+    /// known already: what [`axis`] gives for the plane's channels of its
+    /// pixels by [`Tuning::fit_turns`], to the bit, the plane's trace being
+    /// above nothing.
+    pub(crate) fn fit_along(&self, tuning: &Tuning, axis: Option<[f32; 4]>) -> Fitted {
         if tuning.extremes != Extremes::Free && !self.keep.active() {
             let keep = Keep {
                 exact: tuning.extremes == Extremes::Exact,
                 ..self.keep_of(self.mask & self.stats.mask)
             };
             if keep.active() {
-                return Plane { keep, ..*self }.fit(tuning);
+                return Plane { keep, ..*self }.fit_along(tuning, axis);
             }
         }
         // Both efforts' way: one first assignment, solved once, and the
@@ -2212,10 +2242,10 @@ impl Plane<'_> {
             && !tuning.packed
         {
             return match self.count {
-                1 => self.small::<1>(tuning),
-                2 => self.small::<2>(tuning),
-                3 => self.small::<3>(tuning),
-                _ => self.small::<4>(tuning),
+                1 => self.small::<1>(tuning, None),
+                2 => self.small::<2>(tuning, None),
+                3 => self.small::<3>(tuning, axis),
+                _ => self.small::<4>(tuning, axis),
             };
         }
         self.general(tuning)
@@ -2225,9 +2255,10 @@ impl Plane<'_> {
     /// under a tuning of one first assignment, no refit and the last
     /// indices corrected, as both efforts are: the steps of
     /// [`Plane::general`] for that tuning, in the same arithmetic, each
-    /// over a fixed count of channels.
+    /// over a fixed count of channels. `given` is the axis where it is
+    /// known already ([`Plane::fit_along`]).
     #[inline(never)]
-    fn small<const N: usize>(&self, tuning: &Tuning) -> Fitted {
+    fn small<const N: usize>(&self, tuning: &Tuning, given: Option<[f32; 4]>) -> Fitted {
         let mask = self.mask & self.stats.mask;
         let moments = self.stats.moments(mask);
         if moments.n == 0 {
@@ -2239,7 +2270,18 @@ impl Plane<'_> {
         let channels: [usize; N] = core::array::from_fn(|channel| self.channels[channel] & 3);
         let weight: [f32; N] =
             core::array::from_fn(|channel| self.weight[channels[channel]] as f32);
-        let Some(axis) = axis::<N>(&moments, &channels, &weight, tuning.fit_turns) else {
+        let found = match given {
+            Some(given) => Some(core::array::from_fn(|channel| given[channel])),
+            None => axis::<N>(&moments, &channels, &weight, tuning.fit_turns),
+        };
+        debug_assert!(
+            given.is_none()
+                || found.map(|found| found.map(f32::to_bits))
+                    == axis::<N>(&moments, &channels, &weight, tuning.fit_turns)
+                        .map(|found| found.map(f32::to_bits)),
+            "the axis given is the fit's own"
+        );
+        let Some(axis) = found else {
             let mean = mean(&moments);
             let value = core::array::from_fn(|channel| mean[self.channels[channel]]);
             return self.flat(&value, mask);

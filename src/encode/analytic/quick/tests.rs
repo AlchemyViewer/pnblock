@@ -689,6 +689,131 @@ fn the_fit_in_fixed_counts_is_the_general_fit() {
     assert!(small > 4000, "{small} planes in fixed counts");
 }
 
+/// The sums of an assignment, made as moments of the weights' plane and
+/// the channels', are the sums by the pixel: of each weight, of its
+/// square, and of its product with each channel's value, over the mask's
+/// pixels, for every count of channels, every width of index, and channels
+/// in any order.
+#[test]
+fn the_sums_by_moments_are_the_sums_by_the_pixel() {
+    let mut random = Random(67);
+    for round in 0..20_000 {
+        let stats = Stats::of(&noise(&mut random));
+        let count = 1 + round % 4;
+        let index_bits = [2, 3, 4][(round / 4) % 3];
+        let mut plane = Plane {
+            index_bits,
+            ..plane(&stats, 6, count, random.next() as u16)
+        };
+        for channel in &mut plane.channels[..count] {
+            *channel = random.next() as usize % 4;
+        }
+        let top = (1u32 << index_bits) - 1;
+        let indices: [u8; 16] = core::array::from_fn(|_| (random.next() % (top + 1)) as u8);
+        let sum: [i64; 4] = core::array::from_fn(|_| i64::from(random.next() % 4081));
+        let n = plane.mask.count_ones();
+        let sums = plane.sums(&indices, plane.mask, &sum);
+        let weights = tables::weights(index_bits);
+        let (mut w1, mut w2, mut wx) = (0i64, 0i64, [0i64; 4]);
+        for pixel in (0..16).filter(|&pixel| plane.mask >> pixel & 1 != 0) {
+            let w = i64::from(weights[usize::from(indices[pixel])]);
+            w1 += w;
+            w2 += w * w;
+            for (wx, &channel) in wx.iter_mut().zip(&plane.channels[..count]) {
+                *wx += w * i64::from(stats.x[channel][pixel]);
+            }
+        }
+        let n = i64::from(n);
+        assert_eq!((sums.n, sums.w1, sums.w2), (n, w1, w2), "round {round}");
+        for channel in 0..count {
+            let q = n * wx[channel] - sum[channel] * w1;
+            assert_eq!(sums.q[channel], q, "round {round}, channel {channel}");
+        }
+    }
+}
+
+/// Each axis the predictor keeps for the fit is the fit's own, to the bit:
+/// what [`axis`] finds for the plane's channels of its pixels, by one turn
+/// more than the model takes, for blocks opaque and with alpha, with all
+/// their pixels and some, under several weights and turns.
+#[test]
+fn the_axes_the_predictor_keeps_are_the_fits_own() {
+    use super::super::predict;
+    let mut random = Random(59);
+    let tunings = [
+        Tuning::FAST,
+        Tuning::DEFAULT,
+        // Partitions scored on every block.
+        Tuning {
+            settle: 0.0,
+            ..Tuning::FAST
+        },
+        Tuning {
+            model_turns: 0,
+            fit_turns: 1,
+            settle: 0.0,
+            ..Tuning::FAST
+        },
+        Tuning {
+            model_turns: 3,
+            fit_turns: 4,
+            ..Tuning::DEFAULT
+        },
+    ];
+    let weights = [[1u32; 4], [1, 2, 3, 4], [3, 1, 1, 1], [2, 2, 2, 2]];
+    let mut kept = [0usize; 2];
+    for round in 0..400 {
+        let mut texels = noise(&mut random);
+        if round % 3 == 0 {
+            // Near a line.
+            let base: [u8; 4] = core::array::from_fn(|_| random.next() as u8);
+            for (pixel, texel) in texels.rgba.iter_mut().enumerate() {
+                for (channel, value) in texel.iter_mut().enumerate() {
+                    let jitter = (random.next() % 5) as i32 - 2;
+                    let step = [7, -5, 3, 9][channel] * pixel as i32;
+                    *value = (i32::from(base[channel]) + step + jitter).clamp(0, 255) as u8;
+                }
+            }
+        }
+        if round % 2 == 0 {
+            for texel in &mut texels.rgba {
+                texel[3] = 255;
+            }
+        }
+        if round % 5 == 0 {
+            texels.mask = random.next() as u16 | 1;
+            for (pixel, texel) in texels.rgba.iter_mut().enumerate() {
+                if texels.mask >> pixel & 1 == 0 {
+                    *texel = [0; 4];
+                }
+            }
+        }
+        let stats = Stats::of(&texels);
+        for tuning in &tunings {
+            for weights in &weights {
+                let axes = predict::axes_of(&stats, texels.opaque(), weights, tuning);
+                for (channels, mask, given) in axes {
+                    let moments = stats.moments(mask & stats.mask);
+                    let weight = |channel: usize| weights[channel] as f32;
+                    let turns = tuning.fit_turns;
+                    let found = match *channels.as_slice() {
+                        [a, b, c] => axis::<3>(&moments, &[a, b, c], &[a, b, c].map(weight), turns)
+                            .map(|[x, y, z]| [x, y, z, 0.0]),
+                        [a, b, c, d] => {
+                            axis::<4>(&moments, &[a, b, c, d], &[a, b, c, d].map(weight), turns)
+                        }
+                        _ => panic!("{channels:?}: an axis is kept of three or four channels"),
+                    };
+                    let bits = |axis: [f32; 4]| axis.map(f32::to_bits);
+                    assert_eq!(found.map(bits), Some(bits(given)), "round {round}");
+                    kept[usize::from(mask != u16::MAX)] += 1;
+                }
+            }
+        }
+    }
+    assert!(kept[0] > 4000 && kept[1] > 1000, "{kept:?} axes kept");
+}
+
 #[test]
 fn a_subset_of_one_value_is_fitted_within_a_code_value() {
     // Every value of a channel beside a few of the others, in each mode

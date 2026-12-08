@@ -45,7 +45,7 @@ use crate::encode::texels::Texels;
 use crate::tables;
 
 use model::Curve;
-use predict::{Candidate, Form, KINDS, Shortlist};
+use predict::{Axes, Candidate, Form, KINDS, Shortlist};
 use quick::{Keep, Plane};
 use stats::Stats;
 
@@ -258,21 +258,27 @@ impl Tuning {
     /// partition into two, nearest the split of the block's places at
     /// their mean ([`Shortlist::Sign`]); none where mode 6 is predicted
     /// under an error of 256, and none into three where the best choice
-    /// before them is predicted under 1,024, mode 0 left out; the small
-    /// planes' eigenvalues in closed form, and one turn of the model's
-    /// power method and two of the fit's.
+    /// before them is predicted under 1,280, mode 0 left out; the small
+    /// planes' eigenvalues in closed form, and no turn of the model's
+    /// power method before the one its eigenvalue is read from, which is
+    /// the fit's one turn.
     ///
     /// It took 706 ns a block over the sample, 3.3 times the speed of
     /// `Fast` as it was, for RGB PSNR of 50.96 / 38.57.
+    ///
+    /// No turn before the eigenvalue's, and one of the fit's in place of
+    /// two, with partitions into three under 1,280 in place of 1,024, took
+    /// 3.4% off the time; on the forty whole textures no PSNR figure fell
+    /// by more than 0.016 dB.
     pub const FAST: Self = Self {
         modes: 0b1111_1110,
         shortlist: Shortlist::Sign(1),
         checked: 1,
-        model_turns: 1,
-        fit_turns: 2,
+        model_turns: 0,
+        fit_turns: 1,
         settle: 256.0,
         closed: true,
-        settle_three: 1024.0,
+        settle_three: 1280.0,
         ..Self::DEFAULT
     };
 
@@ -325,14 +331,23 @@ pub(crate) fn fit(
     weights: &[u32; 4],
     tuning: &Tuning,
 ) -> Fitted {
-    fit_under(texels, stats, choice, weights, tuning, u64::MAX)
+    fit_under(
+        texels,
+        stats,
+        choice,
+        weights,
+        tuning,
+        u64::MAX,
+        &Axes::NONE,
+    )
 }
 
 /// [`fit`], given up as soon as the error reaches `bound`: past the plane
 /// that takes it there, nothing more is fitted, and what is returned is an
 /// unfinished block with an error at or over `bound`. A choice is kept
 /// only where its error is under the best so far, so one fitted under
-/// that bound is kept where, and as, it would be fitted whole.
+/// that bound is kept where, and as, it would be fitted whole. A plane
+/// whose axis the predictor kept in `axes` is fitted along it.
 fn fit_under(
     texels: &Texels,
     stats: &Stats,
@@ -340,6 +355,7 @@ fn fit_under(
     weights: &[u32; 4],
     tuning: &Tuning,
     bound: u64,
+    axes: &Axes,
 ) -> Fitted {
     let mode = choice.mode();
     let m = mode.info();
@@ -415,7 +431,7 @@ fn fit_under(
         };
         let anchor = usize::from(anchors[usize::from(subset)] & 15);
         let subset = usize::from(subset);
-        for layer in &layers[..count] {
+        for (at, layer) in layers[..count].iter().enumerate() {
             let slots = &layer.slots[..layer.count];
             let holds = held && slots.contains(&alpha);
             if holds {
@@ -448,7 +464,9 @@ fn fit_under(
             if plane.count == 0 {
                 continue;
             }
-            let fitted = plane.fit(tuning);
+            let channels = &plane.channels[..plane.count];
+            let axis = axes.of(tuning, choice, subset, at == 0, channels);
+            let fitted = plane.fit_along(tuning, axis);
             // The anchor's index is stored without its top bit, which must
             // be clear: where it is set, the plane's two ends change places
             // and every index of the subset turns about, which decodes the
@@ -754,16 +772,19 @@ fn extreme(stats: &Stats) -> bool {
 #[cfg(test)]
 pub(crate) fn encode(texels: &Texels, weights: &[u32; 4], tuning: &Tuning) -> Fitted {
     let mut stats = Stats::EMPTY;
-    encode_with(&mut stats, texels, weights, tuning)
+    let families = predict::Families::of(&tuning.model);
+    encode_with(&mut stats, texels, weights, tuning, &families)
 }
 
 /// [`encode`], its block's statistics made in `stats`, a place the caller
-/// keeps from block to block.
+/// keeps from block to block, and the tuning's curves read as `families`
+/// lays them out, which the caller makes once.
 pub(crate) fn encode_with(
     stats: &mut Stats,
     texels: &Texels,
     weights: &[u32; 4],
     tuning: &Tuning,
+    families: &predict::Families,
 ) -> Fitted {
     if let Some(color) = texels.solid() {
         return Fitted {
@@ -783,18 +804,51 @@ pub(crate) fn encode_with(
         }
         return plain(texels, stats, weights, fitted.error).unwrap_or(fitted);
     }
-    let mut list = [Candidate::NONE; Tuning::MOST_CHECKED];
     let size = usize::from(tuning.checked).clamp(1, Tuning::MOST_CHECKED);
-    let count = predict::rank(stats, opaque(stats), weights, tuning, &mut list[..size]);
+    // A list of one, or as many as are fitted, filled only where it is.
+    let mut one = [Candidate::NONE];
+    let mut many;
+    let out: &mut [Candidate] = if size == 1 {
+        &mut one
+    } else {
+        many = [Candidate::NONE; Tuning::MOST_CHECKED];
+        &mut many[..size]
+    };
+    // The axes the predictor finds on the way, for the fit not to find
+    // them again.
+    let mut axes = Axes::NONE;
+    let count = predict::rank_with(
+        stats,
+        opaque(stats),
+        weights,
+        tuning,
+        families,
+        out,
+        &mut axes,
+    );
+    if count == 1 && !floor {
+        // One choice and no floor: its fit is the block, made where it is
+        // returned.
+        let choice = out[0].choice;
+        return fit_under(texels, stats, choice, weights, tuning, u64::MAX, &axes);
+    }
     let six = mode_6();
     let mut best: Option<Fitted> = None;
     let mut has_six = false;
-    for candidate in &list[..count] {
+    for candidate in &out[..count] {
         has_six |= candidate.choice == six;
         // A choice need only be fitted while it may still beat the best:
         // it is given up as soon as its error reaches that.
         let bound = best.map_or(u64::MAX, |best| best.error);
-        let fitted = fit_under(texels, stats, candidate.choice, weights, tuning, bound);
+        let fitted = fit_under(
+            texels,
+            stats,
+            candidate.choice,
+            weights,
+            tuning,
+            bound,
+            &axes,
+        );
         if best.is_none_or(|best| fitted.error < best.error) {
             best = Some(fitted);
         }
