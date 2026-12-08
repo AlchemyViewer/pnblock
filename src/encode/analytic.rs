@@ -228,38 +228,21 @@ impl Tuning {
     /// for RGB PSNR of 52.1 / 39.2 against 52.6 / 39.0.
     ///
     /// The small planes' eigenvalues are found in closed form, with one
-    /// turn of the model's power method and two of the fit's, and no
-    /// partition into three is scored where the best choice before them is
-    /// predicted under an error of 256 (768 since: see below). That took
-    /// 4.5% off the time, and
-    /// on the forty whole textures left the colour PSNR at the median, the
-    /// tenth percentile and summed, with and without alpha, and the alpha
-    /// PSNR, where they were to a hundredth of a decibel.
+    /// turn of the model's power method and two of the fit's.
     ///
-    /// A block whose best choice is predicted under an error of 32 is
-    /// fitted as its best three choices, under 16 as two and under 12 as
-    /// one ([`Tuning::narrow`]): such a block is all but exact in any of
-    /// them. Under 24, 10 and 4 that took 10% off the time, and no PSNR
-    /// figure of the forty textures fell by more than 0.012 dB; with partitions
-    /// into three passed over where the best choice before them is
-    /// predicted under 768, these took 5.7% more, and no figure fell by more
-    /// than 0.013 dB more.
-    ///
-    /// Three choices are checked for an opaque block and four for one with
-    /// alpha, where the model's order is less sure, by curves of its own
-    /// (`predict::LISTED`) searched for the least cost of what these rules
-    /// fit, over every block of the forty textures; a later choice
-    /// predicted over 14 times the first is not fitted ([`Tuning::margin`]);
-    /// and the narrowing searched beside them is to three under an error of
-    /// 100, which only a block with alpha checks more than, two under 16 and
-    /// one under 7.5. Against four checked by the curves searched for the
-    /// first choice alone, that took 8.9% off the time, and no figure of
-    /// the forty textures fell by more than 0.015 dB.
+    /// Every block is fitted as its best four choices, by the curves
+    /// searched for the first choice alone, and every partition into three
+    /// is scored. Fitting fewer where the best is predicted under a set
+    /// error ([`Tuning::narrow`]), passing over partitions into three
+    /// likewise ([`Tuning::settle_three`]), or reading curves searched for
+    /// the cost of the choices fitted, took up to a quarter off the time,
+    /// but cost textures that score high, where nearly every block is
+    /// under such an error, up to 1.4 dB, and over 60 dB up to 13.
     pub const DEFAULT: Self = Self {
-        model: predict::LISTED,
+        model: predict::FITTED,
         modes: 0b1111_1111,
         shortlist: Shortlist::Every,
-        checked: 3,
+        checked: 4,
         checked_alpha: 4,
         model_turns: 1,
         fit_turns: 2,
@@ -279,9 +262,9 @@ impl Tuning {
         floor: false,
         extremes: Extremes::Ends,
         closed: true,
-        settle_three: 768.0,
-        narrow: [100.0, 16.0, 7.5],
-        margin: 14.0,
+        settle_three: 0.0,
+        narrow: [0.0; 3],
+        margin: 0.0,
     };
 
     /// What [`Effort::Fast`](super::Effort::Fast) uses: one choice; one
