@@ -87,6 +87,24 @@ use super::model::{
 };
 use super::stats::{Moments, PAIR, SECOND, Seconds, Stats};
 use crate::block::Mode;
+use crate::encode::Report;
+use crate::pixels::Pixels;
+
+mod lanes;
+
+/// Encodes the image `pixels` into `blocks`, `across` a row, as
+/// [`Effort::Fast`](crate::Effort::Fast) encodes a block at a time, with
+/// the predictor's blocks in the lanes of `level`'s vectors: see
+/// [`lanes`].
+pub(crate) fn encode_image(
+    level: fearless_simd::Level,
+    pixels: &Pixels<'_>,
+    blocks: &mut [[u8; 16]],
+    across: usize,
+    weights: &[u32; 4],
+) -> Report {
+    fearless_simd::dispatch!(level, simd => lanes::encode_in(simd, pixels, blocks, across, weights))
+}
 
 /// The most choices a block is given a prediction for: mode 6, mode 5's
 /// four rotations, mode 4's eight, two modes of 64 partitions into two,
@@ -1575,10 +1593,12 @@ impl Axes {
 
     /// The key of `channels`.
     #[inline(always)]
-    fn key(channels: &[usize]) -> u16 {
+    const fn key(channels: &[usize]) -> u16 {
         let mut key = 0;
-        for (at, &channel) in channels.iter().enumerate() {
-            key |= (channel as u16 + 1) << (4 * at);
+        let mut at = 0;
+        while at < channels.len() {
+            key |= (channels[at] as u16 + 1) << (4 * at);
+            at += 1;
         }
         key
     }

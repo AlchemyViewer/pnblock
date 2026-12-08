@@ -51,10 +51,11 @@ fn encodes_in_every_mode_fit_a_main_threads_stack() {
         .expect("the encodes fit the stack");
 }
 
-/// An encode with each lean effort fits half the stack of a Windows
-/// program's main thread unoptimised: its batch of blocks, and the frames
-/// of its vector code, where every value of every function inlined into
-/// the batch is kept.
+/// An encode with each effort that takes its blocks in batches through
+/// vector code, the lean efforts and [`Effort::Fast`], fits half the stack
+/// of a Windows program's main thread unoptimised: its batch of blocks,
+/// and the frames of its vector code, where every value of every function
+/// inlined into the batch is kept.
 #[test]
 fn lean_encodes_fit_a_main_threads_stack() {
     std::thread::Builder::new()
@@ -75,7 +76,7 @@ fn lean_encodes_fit_a_main_threads_stack() {
                 .collect();
             let pixels = Pixels::rgba8(&rgba, width as u32, height as u32, 4 * width);
             let mut blocks = vec![0u8; 16 * width.div_ceil(4) * height.div_ceil(4)];
-            for effort in [Effort::Fastest, Effort::Faster] {
+            for effort in [Effort::Fastest, Effort::Faster, Effort::Fast] {
                 Encoder::new(&Settings::new(effort))
                     .encode(pixels, &mut blocks)
                     .expect("sizes that agree");
