@@ -8,8 +8,8 @@
 //! regret oracle IN.blocks OUT.oracle [--threads T] [--first N]
 //! regret report IN.blocks IN.oracle [--threads T] [TUNING]
 //! regret calibrate IN.blocks [--threads T] [--out CURVES] [TUNING]
-//! regret images [--threads T] [TUNING] FILE.png...
-//! regret exact [--threads T] [TUNING] FILE.png...
+//! regret images [--threads T] [TUNING | --effort E] FILE.png...
+//! regret exact [--threads T] [TUNING | --effort E] FILE.png...
 //! regret show IN.blocks [--per STEP] [--first N] [TUNING]
 //! ```
 //!
@@ -351,7 +351,20 @@ struct Args {
     /// The textures `lists` searches on, by their number's lowest bit,
     /// the others held out; all where none is given.
     half: Option<u16>,
+    /// The effort `images` and `exact` encode with through `Encoder`, in
+    /// place of the tuning.
+    effort: Option<Effort>,
     rest: Vec<String>,
+}
+
+/// Encodes `pixels` into `blocks` as `args` says: with its effort through
+/// `Encoder` where one is given, and otherwise under its tuning.
+fn encode_as_told(args: &Args, pixels: Pixels<'_>, blocks: &mut [u8]) -> pnblock::Report {
+    match args.effort {
+        Some(effort) => Encoder::new(&Settings::new(effort)).encode(pixels, blocks),
+        None => measure::encode(pixels, blocks, Metric::Uniform, &args.tuning),
+    }
+    .expect("sizes that agree")
 }
 
 /// The curves a `calibrate` run wrote to `path`: a line a curve, the
@@ -387,6 +400,7 @@ fn args(list: impl Iterator<Item = String>) -> Args {
         search_margin: false,
         keep: None,
         half: None,
+        effort: None,
         rest: Vec::new(),
     };
     let mut list = list.peekable();
@@ -415,6 +429,14 @@ fn args(list: impl Iterator<Item = String>) -> Args {
             "--free" => args.tuning.extremes = Extremes::Free,
             "--closed" => args.tuning.closed = true,
             "--fast" => args.tuning = Tuning::FAST,
+            "--effort" => {
+                args.effort = Some(match value("an effort").as_str() {
+                    "fastest" => Effort::Fastest,
+                    "fast" => Effort::Fast,
+                    "default" => Effort::Default,
+                    _ => panic!("--effort takes fastest, fast or default"),
+                });
+            }
             "--narrow" => {
                 let given = value("three errors");
                 let parts: Vec<f32> = given
@@ -2039,12 +2061,11 @@ struct Scored {
     digest: u64,
 }
 
-fn score(image: &Image, tuning: &Tuning) -> Scored {
+fn score(image: &Image, args: &Args) -> Scored {
     let (width, height) = (image.width, image.height);
     let mut blocks = vec![0u8; 16 * (width.div_ceil(4) * height.div_ceil(4)) as usize];
     let pixels = Pixels::rgba8(&image.rgba, width, height, 4 * width as usize);
-    let report =
-        measure::encode(pixels, &mut blocks, Metric::Uniform, tuning).expect("sizes that agree");
+    let report = encode_as_told(args, pixels, &mut blocks);
     let mut decoded = vec![0u8; image.rgba.len()];
     let out = pnblock::PixelsMut::new(
         &mut decoded,
@@ -2093,8 +2114,7 @@ fn exact(args: &Args) {
         let across = width.div_ceil(4);
         let mut blocks = vec![0u8; 16 * across * height.div_ceil(4)];
         let pixels = Pixels::rgba8(&image.rgba, image.width, image.height, 4 * width);
-        measure::encode(pixels, &mut blocks, Metric::Uniform, &args.tuning)
-            .expect("sizes that agree");
+        encode_as_told(args, pixels, &mut blocks);
         let mut exact = Exact::default();
         if image.rgba.as_chunks::<4>().0.iter().all(|p| p[3] == 255) {
             return None;
@@ -2194,7 +2214,7 @@ fn exact(args: &Args) {
 fn images(args: &Args) {
     let scored = spread(&args.rest, args.threads, |path| {
         let image = load(path).unwrap_or_else(|error| panic!("{path}: {error}"));
-        score(&image, &args.tuning)
+        score(&image, args)
     });
     let tuning = &args.tuning;
     println!(
@@ -2222,11 +2242,11 @@ fn images(args: &Args) {
         let alpha = if scored.opaque {
             "-".to_string()
         } else {
-            format!("{:.2}", psnr(scored.alpha as f64, scored.pixels as f64))
+            format!("{:.3}", psnr(scored.alpha as f64, scored.pixels as f64))
         };
         let modes: Vec<String> = scored.modes.iter().map(u64::to_string).collect();
         println!(
-            "| {} | {:.2} | {alpha} | {} | {:016x} |",
+            "| {} | {:.3} | {alpha} | {} | {:016x} |",
             name(path),
             psnr(scored.color as f64, 3.0 * scored.pixels as f64),
             modes.join(" "),

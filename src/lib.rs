@@ -21,8 +21,10 @@
 //!   [`Encoder::encode`] decides for itself and
 //!   [`Encoder::encode_as`] is told. The [`Report`] holds the error of
 //!   every block written as it decodes. Of the
-//!   [`Effort`]s, [`Effort::Fast`] and [`Effort::Default`] predict each
-//!   block's choice from its statistics and fit it in closed form, one
+//!   [`Effort`]s, [`Effort::Fastest`] estimates each block's choice from a
+//!   few closed forms of its statistics and fits it once, in vector code;
+//!   [`Effort::Fast`] and [`Effort::Default`] predict
+//!   each block's choice from its statistics and fit it in closed form, one
 //!   choice or the best of a few; [`Effort::Reference`] fits every choice
 //!   a block allows as well as scalar code can, at milliseconds a block,
 //!   and is what the others are measured against.

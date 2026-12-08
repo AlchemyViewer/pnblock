@@ -7,9 +7,11 @@ defined by [`ARB_texture_compression_bptc`] and the BPTC chapter of the
 [Khronos Data Format Specification]; the crate is written from those two
 and from nothing else.
 
-Version 0.1.0 decodes BC7 and encodes it at three efforts, all scalar
-so far. `Fast` and `Default` predict how each block is coded from its
-statistics and fit it in closed form: one choice, or the best of four.
+Version 0.1.0 decodes BC7 and encodes it at four efforts. `Fastest`
+estimates how each block is coded from a few closed forms of its
+statistics and fits it once, in vector code. `Fast` and `Default`, scalar
+so far, predict how each block is coded from its statistics and fit it in
+closed form: one choice, or the best of four.
 `Reference` tries every way a block can be coded, each fitted as well
 as scalar code can fit it, at milliseconds a block, and is what the
 others are measured against. Vector code is planned, then BC4 and BC5,

@@ -10,12 +10,14 @@
 //! has already found by the decoder's own arithmetic, which a build with
 //! debug assertions checks against a decode, as the tests do.
 //!
-//! Three efforts exist so far. [`Effort::Fast`] and [`Effort::Default`]
-//! predict each block's choice from its statistics and fit it in closed
-//! form: one choice, or the best of a few. [`Effort::Reference`] fits
-//! every choice a block allows as well as scalar code can: the oracle the
-//! others are held to, and many thousands of times too slow for anything
-//! else.
+//! Four efforts exist so far. [`Effort::Fastest`] estimates each block's
+//! choice from a few closed forms of its statistics and fits it once, in
+//! vector code.
+//! [`Effort::Fast`] and [`Effort::Default`] predict each block's choice
+//! from its statistics and fit it in closed form: one choice, or the best
+//! of a few. [`Effort::Reference`] fits every choice a block allows as
+//! well as scalar code can: the oracle the others are held to, and many
+//! thousands of times too slow for anything else.
 
 mod analytic;
 mod exhaustive;
@@ -40,6 +42,25 @@ use texels::Texels;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum Effort {
+    /// One choice a block, estimated from a few closed forms of the
+    /// block's statistics and fitted once.
+    ///
+    /// An opaque block is estimated as mode 6, as mode 5 with each
+    /// rotation, and, where mode 6 is not estimated low, as modes 1 and 3
+    /// with one partition, the one nearest the split of the pixels by the
+    /// side of the block's mean each lies on along its axis. A block with
+    /// alpha is estimated as mode 6, as modes 5 and 4 with alpha alone, and
+    /// as mode 7 with such a partition; the two it estimates best are both
+    /// fitted, and the one whose error is the less kept.
+    ///
+    /// The fit spreads a plane's pixels over the levels along its axis,
+    /// solves once for the endpoints by least squares, rounds each to the
+    /// nearest value stored, and takes each index by one multiplication
+    /// and a rounding. Its passes over the pixels are vector code at the
+    /// machine's best instruction set, and make the same bytes at every
+    /// one. The error of each block is measured once, at the end, for the
+    /// [`Report`].
+    Fastest,
     /// One choice a block, predicted from the block's statistics with one
     /// partition a mode, and fitted in closed form, and no other tried.
     Fast,
@@ -209,7 +230,7 @@ impl Encoder {
             settings: *settings,
             weights: settings.metric.weights(),
             tuning: match settings.effort {
-                Effort::Fast => &analytic::FAST,
+                Effort::Fastest | Effort::Fast => &analytic::FAST,
                 Effort::Default | Effort::Reference => &analytic::DEFAULT,
             },
         }
@@ -328,6 +349,25 @@ impl Encoder {
 
         let mut report = Report::default();
         let (blocks, _) = blocks.as_chunks_mut::<16>();
+        // The lean efforts' vector code, at the machine's best instruction
+        // set, runs a loop of its own.
+        let lean = match self.settings.effort {
+            Effort::Fastest => Some(&analytic::lean::FASTEST),
+            _ => None,
+        };
+        let level = if lean.is_some() {
+            crate::decode::best()
+        } else {
+            fearless_simd::Level::baseline()
+        };
+        if let Some(lean) = lean
+            && choices.is_none()
+        {
+            let weights = &self.weights;
+            return Ok(analytic::lean::encode_image(
+                level, pixels, blocks, across, weights, lean,
+            ));
+        }
         // Each block's statistics are made in the one place, and the
         // tuning's curves laid out once.
         let mut stats = analytic::stats::Stats::EMPTY;
@@ -335,14 +375,14 @@ impl Encoder {
         for (n, bytes) in blocks.iter_mut().enumerate() {
             let texels = Texels::cut(pixels, 4 * (n % across), 4 * (n / across));
             let fitted = match choices {
-                None => match self.settings.effort {
-                    Effort::Reference => exhaustive::best(&texels, &self.weights),
-                    Effort::Fast | Effort::Default => {
-                        let (weights, stats) = (&self.weights, &mut stats);
-                        analytic::encode_with(stats, &texels, weights, tuning, &families)
-                    }
-                },
-                Some(choices) => self.fit_as(&texels, choices[n], tuning),
+                None if self.settings.effort == Effort::Reference => {
+                    exhaustive::best(&texels, &self.weights)
+                }
+                None => {
+                    let (weights, stats) = (&self.weights, &mut stats);
+                    analytic::encode_with(stats, &texels, weights, tuning, &families)
+                }
+                Some(choices) => self.fit_as(&texels, choices[n], tuning, level),
             };
             // The quick fit's error is the decoder's own arithmetic, and
             // needs no decode to know; the reference effort's is measured.
@@ -364,7 +404,13 @@ impl Encoder {
 
     /// The block for `texels` coded as `choice` says, by the effort's
     /// fitter.
-    fn fit_as(&self, texels: &Texels, choice: Choice, tuning: &analytic::Tuning) -> Fitted {
+    fn fit_as(
+        &self,
+        texels: &Texels,
+        choice: Choice,
+        tuning: &analytic::Tuning,
+        level: fearless_simd::Level,
+    ) -> Fitted {
         // The rule for a block of one colour is the fit of its choice, so
         // that an encode's own choices make its blocks again.
         if choice == solid::CHOICE
@@ -374,6 +420,14 @@ impl Encoder {
                 block: solid::block(color),
                 error: 0,
             };
+        }
+        let lean = match self.settings.effort {
+            Effort::Fastest => Some(&analytic::lean::FASTEST),
+            _ => None,
+        };
+        if let Some(lean) = lean {
+            let stats = analytic::stats::Stats::of(texels);
+            return analytic::lean::fit_chosen(&stats, choice, &self.weights, lean, level);
         }
         if self.settings.effort != Effort::Reference {
             let stats = analytic::stats::Stats::of(texels);

@@ -190,13 +190,13 @@ const fn beside(value: u8, precision: u8, paired: bool, p: u8) -> [u8; 4] {
 
 /// The row of [`BESIDE`] for codes of `precision` bits, 5 to 8, the lowest
 /// a P-bit and that `p` where `paired`.
-const fn row(precision: u8, paired: bool, p: u8) -> u8 {
+pub(super) const fn row(precision: u8, paired: bool, p: u8) -> u8 {
     3 * (precision - 5) + if paired { 1 + (p & 1) } else { 0 }
 }
 
 /// [`beside`] for every value, a row for each precision of 5 to 8 bits,
 /// without a P-bit and over each P-bit: 12 kilobytes.
-static BESIDE: [[[u8; 4]; 256]; 12] = {
+pub(super) static BESIDE: [[[u8; 4]; 256]; 12] = {
     let mut table = [[[0; 4]; 256]; 12];
     let mut precision = 5;
     while precision <= 8 {
