@@ -1733,3 +1733,45 @@ fn the_root_from_above_is_over_the_root_and_near_it() {
     }
     assert_eq!(super::model::root_above(0.0).to_bits(), 0);
 }
+
+/// Partitions into two scored at once, from every second subset's moments
+/// summed together, are what the general way makes of them, a batch of
+/// four outlined from each subset's moments: the same choices in the same
+/// order, predicted to the bit, read of the same parts; under every tuning
+/// and weights the bound is held to, and on blocks laid out by a rule.
+#[test]
+fn partitions_scored_at_once_are_scored_as_the_general_way_scores_them() {
+    let mut random = Random(97);
+    let (tunings, weights) = bound_cases();
+    let mut compared = 0;
+    for kind in 0..240 {
+        let texels = if kind < 200 {
+            made(kind, &mut random)
+        } else {
+            alike(kind - 200, &mut random)
+        };
+        let stats = Stats::of(&texels);
+        let opaque = texels.opaque();
+        for tuning in &tunings {
+            for weights in &weights {
+                let [general, at_once] = predict::partitions_both(&stats, opaque, weights, tuning);
+                if at_once.is_empty() {
+                    continue;
+                }
+                compared += 1;
+                assert_eq!(general.len(), at_once.len(), "kind {kind}, {weights:?}");
+                for (a, b) in general.iter().zip(&at_once) {
+                    assert_eq!(a.choice, b.choice, "kind {kind}, {weights:?}");
+                    assert_eq!(
+                        a.predicted.to_bits(),
+                        b.predicted.to_bits(),
+                        "kind {kind}, {weights:?}, {:?}",
+                        a.choice
+                    );
+                    assert_eq!(a.parts, b.parts, "kind {kind}, {weights:?}");
+                }
+            }
+        }
+    }
+    assert!(compared > 1_000, "{compared}");
+}

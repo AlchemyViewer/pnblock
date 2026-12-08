@@ -213,16 +213,20 @@ impl Tuning {
     /// The small planes' eigenvalues are found in closed form, with one
     /// turn of the model's power method and two of the fit's, and no
     /// partition into three is scored where the best choice before them is
-    /// predicted under an error of 256. That took 4.5% off the time, and
+    /// predicted under an error of 256 (768 since: see below). That took
+    /// 4.5% off the time, and
     /// on the forty whole textures left the colour PSNR at the median, the
     /// tenth percentile and summed, with and without alpha, and the alpha
     /// PSNR, where they were to a hundredth of a decibel.
     ///
-    /// A block whose best choice is predicted under an error of 24 is
-    /// fitted as its best three choices, under 10 as two and under 4 as
+    /// A block whose best choice is predicted under an error of 32 is
+    /// fitted as its best three choices, under 16 as two and under 12 as
     /// one ([`Tuning::narrow`]): such a block is all but exact in any of
-    /// them. That took 10% off the time, and no PSNR figure of the forty
-    /// textures fell by more than 0.012 dB.
+    /// them. Under 24, 10 and 4 that took 10% off the time, and no PSNR
+    /// figure of the forty textures fell by more than 0.012 dB; with partitions
+    /// into three passed over where the best choice before them is
+    /// predicted under 768, these took 5.7% more, and no figure fell by more
+    /// than 0.013 dB more.
     pub const DEFAULT: Self = Self {
         model: predict::FITTED,
         modes: 0b1111_1111,
@@ -246,8 +250,8 @@ impl Tuning {
         floor: false,
         extremes: Extremes::Ends,
         closed: true,
-        settle_three: 256.0,
-        narrow: [24.0, 10.0, 4.0],
+        settle_three: 768.0,
+        narrow: [32.0, 16.0, 12.0],
     };
 
     /// What [`Effort::Fast`](super::Effort::Fast) uses: one choice; one

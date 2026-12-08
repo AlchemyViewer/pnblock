@@ -776,19 +776,20 @@ impl Model<'_> {
 /// For each partition into two, a lane each, the least error the model can
 /// predict for it in any of `kinds`, whatever its subsets' outlines, and
 /// held under by [`MARGIN`]: what [`Model::least`] gives its two subsets,
-/// summed, found for every partition at once. The planes are the block's
+/// summed, found for every partition at once from the second subsets'
+/// moments `seconds` and the block's `whole`. The planes are the block's
 /// first `N` channels, each of some weight, and `UNIT` says each weight is
 /// 1. The model reads its curves.
 fn leasts<const N: usize, const UNIT: bool>(
-    stats: &Stats,
+    seconds: &Seconds<N>,
+    whole: &Moments,
     model: &Model<'_>,
     kinds: &[usize],
 ) -> [f32; 64] {
-    let seconds = stats.seconds::<N>();
     let mut reaches = [Reaches::NONE; 2];
     let [first, second] = &mut reaches;
-    reach_lanes::<N, UNIT, true>(&seconds, &stats.whole, model, first);
-    reach_lanes::<N, UNIT, false>(&seconds, &stats.whole, model, second);
+    reach_lanes::<N, UNIT, true>(seconds, whole, model, first);
+    reach_lanes::<N, UNIT, false>(seconds, whole, model, second);
     // The kinds' curves as one, which is under each of them: at each
     // entry the least of their costs, and the least of their lines' factors.
     // Straight between entries, it is under each curve between them too.
@@ -816,17 +817,32 @@ fn leasts<const N: usize, const UNIT: bool>(
             floors[knot],
         ];
     }
+    // Four lanes at a time: each lane's row looked up alone, and the rest
+    // made in the four lanes together.
     let mut out = [0f32; 64];
-    for (lane, out) in out.iter_mut().enumerate() {
-        let mut least = 0.0;
-        for reach in &reaches {
-            let [at, step, floor] = rows[reach.knot[lane] as usize & 31];
-            let (whole, top) = (reach.whole[lane], reach.top[lane]);
-            let at_top = line * (whole - top) + (at + reach.along[lane] * step);
-            let below = line * whole + floor;
-            least += reach.scale[lane] * if below < at_top { below } else { at_top };
+    for (chunk, out) in out.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+        let mut gathered = [[[0f32; 4]; 3]; 2];
+        for (reach, gathered) in reaches.iter().zip(&mut gathered) {
+            for j in 0..4 {
+                let row = rows[reach.knot[4 * chunk + j] as usize & 31];
+                for (gathered, value) in gathered.iter_mut().zip(row) {
+                    gathered[j] = value;
+                }
+            }
         }
-        *out = least * MARGIN;
+        let mut least = [0f32; 4];
+        for (reach, [at, step, floor]) in reaches.iter().zip(&gathered) {
+            for j in 0..4 {
+                let lane = 4 * chunk + j;
+                let (whole, top) = (reach.whole[lane], reach.top[lane]);
+                let at_top = line * (whole - top) + (at[j] + reach.along[lane] * step[j]);
+                let below = line * whole + floor[j];
+                least[j] += reach.scale[lane] * if below < at_top { below } else { at_top };
+            }
+        }
+        for (out, least) in out.iter_mut().zip(least) {
+            *out = least * MARGIN;
+        }
     }
     out
 }
@@ -2093,79 +2109,40 @@ fn partitions_of<S: Sink>(
     chosen: u64,
     sink: &mut S,
 ) {
-    let whole = &stats.whole;
     let mut rest = chosen;
-    let bound = Bound::new(stats, model, channels, modes, rest.count_ones());
+    // Where more than eight partitions are scored in the block's first
+    // channels, every one's least is found at once, and the partitions
+    // under what the list takes are scored from the same sums.
+    if rest.count_ones() > 8 && !model.spans() {
+        let unit = model.unit;
+        match (channels, unit) {
+            ([0, 1, 2], false) => {
+                return partitions_at_once::<3, false, S>(stats, model, modes, chosen, sink);
+            }
+            ([0, 1, 2], true) => {
+                return partitions_at_once::<3, true, S>(stats, model, modes, chosen, sink);
+            }
+            ([0, 1, 2, 3], false) => {
+                return partitions_at_once::<4, false, S>(stats, model, modes, chosen, sink);
+            }
+            ([0, 1, 2, 3], true) => {
+                return partitions_at_once::<4, true, S>(stats, model, modes, chosen, sink);
+            }
+            _ => {}
+        }
+    }
+    let whole = &stats.whole;
+    let bound = Bound::new(model, modes, rest.count_ones());
     let mut batch = [0usize; LANES / 2];
     let mut moments = [Moments::default(); LANES];
     let mut count = 0;
-    // Where many partitions are under what the list takes, the least of
-    // them are scored first, as many as the lanes hold, so that the list
-    // takes the best soon and passes over the most. A sink that keeps the
-    // order of choices alike keeps the same choices offered so.
-    if S::ORDERED
-        && let Some(leasts) = &bound.leasts
-    {
-        let bar = sink.bar();
-        let mut least = [u64::MAX; LANES / 2];
-        let mut under = 0;
-        let mut all = chosen;
-        while all != 0 {
-            let partition = all.trailing_zeros() as usize;
-            all &= all - 1;
-            let bound = leasts[partition & 63];
-            #[expect(
-                clippy::neg_cmp_op_on_partial_ord,
-                reason = "a partition is under the bar only where its bound is a number under it"
-            )]
-            let over = !(bound < bar);
-            if over {
-                continue;
-            }
-            under += 1;
-            // Its least as bits, which keep the order of numbers not
-            // under nothing, and its number under them.
-            let key = u64::from(bound.to_bits()) << 6 | partition as u64;
-            let mut at = least.len();
-            while at > 0 && least[at - 1] > key {
-                if at < least.len() {
-                    least[at] = least[at - 1];
-                }
-                at -= 1;
-            }
-            if at < least.len() {
-                least[at] = key;
-            }
-        }
-        if under > 2 * LANES {
-            for &key in &least {
-                let partition = (key & 63) as usize;
-                let second = stats.subset(SECOND[partition]);
-                moments[2 * count] = whole.less(&second);
-                moments[2 * count + 1] = second;
-                batch[count] = partition;
-                count += 1;
-                rest &= !(1 << partition);
-            }
-            partitions(stats, model, channels, modes, &batch, &moments, sink);
-            count = 0;
-        }
-    }
     while rest != 0 {
         let partition = rest.trailing_zeros() as usize;
         rest &= rest - 1;
         let bar = sink.bar();
-        // Strictly over: a partition offered first may have taken the last
-        // place, and one alike that comes before it would take it back.
-        if let Some(leasts) = &bound.leasts
-            && leasts[partition & 63] > bar
-        {
-            continue;
-        }
         let second = stats.subset(SECOND[partition]);
         let first = whole.less(&second);
-        if bound.leasts.is_none()
-            && bound.kinds.is_some()
+        if bound.kinds.is_some()
             && bar < f32::INFINITY
             && bound.least(model, channels, &first, &second) >= bar
         {
@@ -2193,76 +2170,51 @@ fn partitions_of<S: Sink>(
     }
 }
 
-/// What passes over the partitions into two that could not be taken: the
-/// least error the model can predict for a partition in the modes asked
-/// for, whatever its subsets' outlines, which where it is at or over what
-/// a list takes no longer says the partition would not be taken. Under the
-/// curves only.
+/// The kinds of the modes in `modes` (each one's number and kind) that the
+/// tuning predicts, one or two, and how many.
+fn wanted(model: &Model<'_>, modes: &[(u8, usize)]) -> ([usize; 2], usize) {
+    let mut kinds = [0; 2];
+    let mut wanted = 0;
+    for &(mode, kind) in modes {
+        if model.tuning.modes >> mode & 1 != 0 && wanted < 2 {
+            kinds[wanted] = kind;
+            wanted += 1;
+        }
+    }
+    (kinds, wanted)
+}
+
+/// What passes over the partitions into two that could not be taken, a
+/// partition at a time: the least error the model can predict for a
+/// partition in the modes asked for, whatever its subsets' outlines, which
+/// where it is at or over what a list takes no longer says the partition
+/// would not be taken. Under the curves only. (Where many partitions are
+/// scored, every one's least is found at once: see
+/// [`partitions_at_once`].)
 struct Bound {
     /// The kinds of the modes asked for, one or two, and each one's
     /// curve's floors; none where the spans form is read or no mode of
     /// two subsets is asked for.
     kinds: Option<([usize; 2], [[f32; KNOTS]; 2], usize)>,
-    /// Every partition's least, found at once, where it is: where many
-    /// partitions are scored in the block's first channels.
-    leasts: Option<[f32; 64]>,
 }
 
 impl Bound {
     /// No bound: every partition is scored.
-    const NONE: Self = Self {
-        kinds: None,
-        leasts: None,
-    };
+    const NONE: Self = Self { kinds: None };
 
-    /// The bound for `count` partitions of the block `stats` is of, in
-    /// `channels`, for `modes` (each one's number and kind, as many as the
-    /// tuning predicts): every partition's least at once where more than
-    /// eight are scored in the block's first channels, and otherwise each
-    /// one's as it comes. None for fewer than two.
-    fn new(
-        stats: &Stats,
-        model: &Model<'_>,
-        channels: &[usize],
-        modes: &[(u8, usize)],
-        count: u32,
-    ) -> Self {
+    /// The bound for `count` partitions, for `modes` (each one's number and
+    /// kind, as many as the tuning predicts). None for fewer than two.
+    fn new(model: &Model<'_>, modes: &[(u8, usize)], count: u32) -> Self {
         if count < 2 || model.spans() {
             return Self::NONE;
         }
-        let mut kinds = [0; 2];
-        let mut wanted = 0;
-        for &(mode, kind) in modes {
-            if model.tuning.modes >> mode & 1 != 0 && wanted < 2 {
-                kinds[wanted] = kind;
-                wanted += 1;
-            }
-        }
+        let (kinds, wanted) = wanted(model, modes);
         if wanted == 0 {
             return Self::NONE;
-        }
-        let at_once = &kinds[..wanted];
-        let leasts = if count > 8 {
-            match (channels, model.unit) {
-                ([0, 1, 2], false) => Some(leasts::<3, false>(stats, model, at_once)),
-                ([0, 1, 2], true) => Some(leasts::<3, true>(stats, model, at_once)),
-                ([0, 1, 2, 3], false) => Some(leasts::<4, false>(stats, model, at_once)),
-                ([0, 1, 2, 3], true) => Some(leasts::<4, true>(stats, model, at_once)),
-                _ => None,
-            }
-        } else {
-            None
-        };
-        if leasts.is_some() {
-            return Self {
-                kinds: None,
-                leasts,
-            };
         }
         let floors = kinds.map(|kind| model.tuning.model[kind].floors());
         Self {
             kinds: Some((kinds, floors, wanted)),
-            leasts: None,
         }
     }
 
@@ -2342,6 +2294,373 @@ fn partitions(
             });
         }
     }
+}
+
+/// [`partitions_of`] where more than eight partitions of `chosen` are
+/// scored in the block's first `N` channels under the curves, `UNIT`
+/// saying every weight is 1: every partition's least is found at once
+/// ([`leasts`]), and those that may be taken are scored from the same sums
+/// of their second subsets, four at a time ([`scored`]).
+///
+/// Where many partitions are under what the list takes, the four least of
+/// them are scored first, so that the list takes the best soon and passes
+/// over the most. A sink that keeps the order of choices alike keeps the
+/// same choices offered so.
+#[inline(never)]
+fn partitions_at_once<const N: usize, const UNIT: bool, S: Sink>(
+    stats: &Stats,
+    model: &Model<'_>,
+    modes: &[(u8, usize)],
+    chosen: u64,
+    sink: &mut S,
+) {
+    let (kinds, wanted) = wanted(model, modes);
+    if wanted == 0 {
+        return;
+    }
+    let whole = &stats.whole;
+    let seconds = stats.seconds::<N>();
+    let leasts = leasts::<N, UNIT>(&seconds, whole, model, &kinds[..wanted]);
+    let mut rest = chosen;
+    if S::ORDERED {
+        let bar = sink.bar();
+        let mut under = 0u64;
+        for (partition, &least) in leasts.iter().enumerate() {
+            under |= u64::from(least < bar) << partition;
+        }
+        under &= chosen;
+        if under.count_ones() > 16 {
+            // The four least, each as its bits, which keep the order of
+            // numbers not under nothing, its number under them: kept in
+            // order by taking the lesser of two at each place.
+            let mut least = [u64::MAX; 4];
+            let mut all = under;
+            while all != 0 {
+                let partition = all.trailing_zeros() as usize;
+                all &= all - 1;
+                let mut key = u64::from(leasts[partition & 63].to_bits()) << 6 | partition as u64;
+                for kept in &mut least {
+                    let (low, high) = if key < *kept {
+                        (key, *kept)
+                    } else {
+                        (*kept, key)
+                    };
+                    *kept = low;
+                    key = high;
+                }
+            }
+            let batch = least.map(|key| (key & 63) as usize);
+            for &partition in &batch {
+                rest &= !(1 << partition);
+            }
+            scored::<N, UNIT>(&seconds, whole, model, modes, &batch, sink);
+        }
+    }
+    let mut batch = [0usize; 4];
+    let mut count = 0;
+    while rest != 0 {
+        let partition = rest.trailing_zeros() as usize;
+        rest &= rest - 1;
+        // Strictly over: a partition offered first may have taken the last
+        // place, and one alike that comes before it would take it back.
+        if leasts[partition & 63] > sink.bar() {
+            continue;
+        }
+        batch[count] = partition;
+        count += 1;
+        if count == batch.len() {
+            scored::<N, UNIT>(&seconds, whole, model, modes, &batch, sink);
+            count = 0;
+        }
+    }
+    if count > 0 {
+        scored::<N, UNIT>(&seconds, whole, model, modes, &batch[..count], sink);
+    }
+}
+
+/// `w` times `x`, or `x` where every weight is 1 (`UNIT`): the same number.
+#[inline(always)]
+fn by<const UNIT: bool>(w: f32, x: f32) -> f32 {
+    if UNIT { x } else { w * x }
+}
+
+/// The partitions into two of `batch`, four at most, offered to `sink` in
+/// order in each of `modes` that the tuning predicts, a pair of its number
+/// and its kind. Their subsets' moments are the block's `whole` less the
+/// second subset's and the second subset's in `seconds`, in the block's
+/// first `N` channels, `UNIT` saying every weight is 1.
+///
+/// The subsets are outlined together, a lane each, by the steps of
+/// [`principals`] in the same order, and read as [`Model::read`] and
+/// [`Model::cost_of`] read them: the same numbers, to the bit, with each
+/// choice between lanes made by selecting.
+fn scored<const N: usize, const UNIT: bool>(
+    seconds: &Seconds<N>,
+    whole: &Moments,
+    model: &Model<'_>,
+    modes: &[(u8, usize)],
+    batch: &[usize],
+    sink: &mut impl Sink,
+) {
+    /// The lanes: the partitions' first subsets, then their second.
+    const L: usize = 8;
+    /// Where a partition's second subset is, after its first.
+    const H: usize = L / 2;
+    let w: [f32; N] = core::array::from_fn(|c| model.weight[c]);
+    // The second subsets' sums, a lane a partition, looked up a partition
+    // at a time; lanes past the batch hold no pixel.
+    let mut count = [0i32; H];
+    let mut sums = [[0i32; H]; N];
+    let mut products = [[0i32; H]; 10];
+    for (at, &partition) in batch.iter().take(H).enumerate() {
+        let p = partition & 63;
+        count[at] = seconds.n[p];
+        for (sums, column) in sums.iter_mut().zip(&seconds.sums) {
+            sums[at] = column[p];
+        }
+        for (products, column) in products
+            .iter_mut()
+            .zip(&seconds.products)
+            .take(N * (N + 1) / 2)
+        {
+            products[at] = column[p];
+        }
+    }
+    // Each subset's count and the entries of its scatter matrix times its
+    // count, at their places in `PAIR`: whole numbers under 2^24, made
+    // exactly in floats, the first subsets' as the block's less the
+    // second's. A partition past the batch has a first subset of every
+    // pixel, which no offer reads.
+    let mut n = [0f32; L];
+    let mut e = [[0f32; L]; 10];
+    let (whole_n, whole_sums) = (whole.n as f32, whole.sum.map(|sum| sum as f32));
+    let mut s = [[0f32; L]; N];
+    for at in 0..H {
+        let second = count[at] as f32;
+        n[at] = whole_n - second;
+        n[H + at] = second;
+    }
+    for c in 0..N {
+        for at in 0..H {
+            let second = sums[c][at] as f32;
+            s[c][at] = whole_sums[c] - second;
+            s[c][H + at] = second;
+        }
+    }
+    let mut pair = 0;
+    for c in 0..N {
+        for d in c..N {
+            let whole_product = whole.products[PAIR[c][d]] as f32;
+            let mut product = [0f32; L];
+            for at in 0..H {
+                let second = products[pair][at] as f32;
+                product[at] = whole_product - second;
+                product[H + at] = second;
+            }
+            for lane in 0..L {
+                e[PAIR[c][d]][lane] = n[lane] * product[lane] - s[c][lane] * s[d][lane];
+            }
+            pair += 1;
+        }
+    }
+    let [trace, l1] = outlined::<N, UNIT>(&mut e, &w, model.tuning.model_turns);
+    // What the model reads of each subset: what no line reaches over its
+    // count, and where the curves are read, at the spread over the mean
+    // weight (see `Place::of`): the entry at or under it, never the last,
+    // how far toward the next, and whether it is past the last.
+    let mut sum = 0.0;
+    for &w in &w {
+        sum += w;
+    }
+    let mean = sum / N as f32;
+    let mut lines = [0f32; L];
+    let mut spreads = [0f32; L];
+    for lane in 0..L {
+        lines[lane] = (trace[lane] - l1[lane]) / n[lane];
+    }
+    for lane in 0..L {
+        spreads[lane] = l1[lane] / (n[lane] * n[lane]);
+    }
+    if !UNIT {
+        for spread in &mut spreads {
+            *spread /= mean;
+        }
+    }
+    let mut knots = [0usize; L];
+    let mut along = [0f32; L];
+    let mut past = [false; L];
+    for (lane, &at) in spreads.iter().enumerate() {
+        let small = at < 0.125;
+        let bits = at.to_bits();
+        let knot = ((bits >> 23) as i32 - (127 - 3) + 1).clamp(0, 31);
+        knots[lane] = if small {
+            0
+        } else {
+            knot.min(KNOTS as i32 - 2) as usize
+        };
+        along[lane] = if small {
+            at * 8.0
+        } else {
+            f32::from_bits(bits & 0x007F_FFFF | 0x3F80_0000) - 1.0
+        };
+        past[lane] = !small && knot >= KNOTS as i32 - 1;
+    }
+    // Each subset's cost in each kind predicted, as `Model::cost_of` makes
+    // it: the curve's entries either side looked up a lane at a time.
+    let mut costs = [[0f32; L]; 2];
+    let mut wanted = [(0, 0); 2];
+    let mut count = 0;
+    for &(mode, kind) in modes {
+        if model.tuning.modes >> mode & 1 == 0 || count == 2 {
+            continue;
+        }
+        let curve = &model.tuning.model[kind];
+        let (mut low, mut high) = ([0f32; L], [0f32; L]);
+        for lane in 0..L {
+            low[lane] = curve.cost[knots[lane]];
+            high[lane] = curve.cost[knots[lane] + 1];
+        }
+        for lane in 0..L {
+            let between = low[lane] + along[lane] * (high[lane] - low[lane]);
+            let read = if past[lane] {
+                curve.cost[KNOTS - 1]
+            } else {
+                between
+            };
+            let cost = if UNIT { read } else { mean * read };
+            let cost = curve.line * lines[lane] + n[lane] * cost;
+            costs[count][lane] = if n[lane] == 0.0 { 0.0 } else { cost };
+        }
+        wanted[count] = (mode, kind);
+        count += 1;
+    }
+    let none = Part::default();
+    for (at, &partition) in batch.iter().take(L / 2).enumerate() {
+        for (&(mode, kind), costs) in wanted.iter().zip(&costs).take(count) {
+            let part = |lane: usize| Part {
+                kind: kind as u8,
+                n: n[lane] as u8,
+                trace: trace[lane],
+                l1: l1[lane],
+                span: 0.0,
+                weight: sum,
+            };
+            let predicted = costs[at] + costs[H + at];
+            sink.offer(choice(mode, partition as u8, 0, false), predicted, || {
+                [part(at), part(H + at), none]
+            });
+        }
+    }
+}
+
+/// The vector of each of eight lanes `v` multiplied by its lane's scaled
+/// matrix in `e` (at the places of `PAIR`), the channels by their weights
+/// `w`, `UNIT` saying each is 1: a step of the power method of
+/// [`outlined`], sums from the first channel.
+#[inline(always)]
+fn times<const N: usize, const UNIT: bool>(
+    e: &[[f32; 8]; 10],
+    w: &[f32; N],
+    v: &[[f32; 8]; N],
+) -> [[f32; 8]; N] {
+    let mut out = [[0f32; 8]; N];
+    for (i, out) in out.iter_mut().enumerate() {
+        for (lane, out) in out.iter_mut().enumerate() {
+            let mut total = e[PAIR[i][0]][lane] * by::<UNIT>(w[0], v[0][lane]);
+            for k in 1..N {
+                total += e[PAIR[i][k]][lane] * by::<UNIT>(w[k], v[k][lane]);
+            }
+            *out = total;
+        }
+    }
+    out
+}
+
+/// The outlines of eight subsets in the block's first `N` channels whose
+/// scatter matrices times their counts are `e`, a lane each, at their
+/// places in `PAIR`, each channel of weight `w` (`UNIT` saying each is 1),
+/// by `turns` multiplications: the trace and the largest eigenvalue of
+/// each, as [`principals`] finds them, by the same steps in the same
+/// order, every choice between lanes made by selecting. `e` is scaled on
+/// the way.
+#[inline(always)]
+fn outlined<const N: usize, const UNIT: bool>(
+    e: &mut [[f32; 8]; 10],
+    w: &[f32; N],
+    turns: u8,
+) -> [[f32; 8]; 2] {
+    const L: usize = 8;
+    // The trace, and the channel to begin from: the last whose row is
+    // greater in sum than every one before, each entry by its two
+    // channels' weights, or the first.
+    let mut trace = [0f32; L];
+    let mut most = [0f32; L];
+    let mut more = [[false; L]; N];
+    for (i, more) in more.iter_mut().enumerate() {
+        for lane in 0..L {
+            trace[lane] += by::<UNIT>(w[i], e[PAIR[i][i]][lane]);
+            let mut total = by::<UNIT>(w[0], e[PAIR[i][0]][lane].abs());
+            for k in 1..N {
+                total += by::<UNIT>(w[k], e[PAIR[i][k]][lane].abs());
+            }
+            let total = by::<UNIT>(w[i], total);
+            more[lane] = total > most[lane];
+            most[lane] = if more[lane] { total } else { most[lane] };
+        }
+    }
+    let mut scale = [0f32; L];
+    for (scale, &trace) in scale.iter_mut().zip(&trace) {
+        *scale = 1.0 / trace;
+    }
+    for i in 0..N {
+        for j in i..N {
+            for (entry, &scale) in e[PAIR[i][j]].iter_mut().zip(&scale) {
+                *entry *= scale;
+            }
+        }
+    }
+    let e = &*e;
+    // The column of that channel.
+    let mut axis = [[0f32; L]; N];
+    for (r, axis) in axis.iter_mut().enumerate() {
+        *axis = e[PAIR[r][0]];
+        for (i, more) in more.iter().enumerate().skip(1) {
+            for lane in 0..L {
+                axis[lane] = if more[lane] {
+                    e[PAIR[r][i]][lane]
+                } else {
+                    axis[lane]
+                };
+            }
+        }
+    }
+    for _ in 0..turns {
+        axis = times::<N, UNIT>(e, w, &axis);
+    }
+    let next = times::<N, UNIT>(e, w, &axis);
+    let (mut over, mut under) = ([0f32; L], [0f32; L]);
+    for k in 0..N {
+        for lane in 0..L {
+            let scaled = by::<UNIT>(w[k], axis[k][lane]);
+            let (a, b) = (scaled * next[k][lane], scaled * axis[k][lane]);
+            over[lane] = if k == 0 { a } else { over[lane] + a };
+            under[lane] = if k == 0 { b } else { under[lane] + b };
+        }
+    }
+    let mut l1 = [0f32; L];
+    for lane in 0..L {
+        l1[lane] = over[lane] / under[lane];
+    }
+    for lane in 0..L {
+        let t = trace[lane];
+        let root = at_most(t * l1[lane], t);
+        let root = if under[lane] > 0.0 { root } else { 0.0 };
+        // A plane of one value has no outline.
+        let flat = t <= 0.0;
+        l1[lane] = if flat { 0.0 } else { root };
+        trace[lane] = if flat { 0.0 } else { t };
+    }
+    [trace, l1]
 }
 
 /// Modes 5 and 4 offered to `sink`: mode 5's four rotations, then mode 4's
@@ -2870,16 +3189,95 @@ pub(crate) fn leasts_both(
     } else {
         &[(7, M7)]
     };
-    let (few, many) = (
-        Bound::new(stats, &model, channels, modes, 2),
-        Bound::new(stats, &model, channels, modes, 64),
-    );
+    let few = Bound::new(&model, modes, 2);
     let alone = core::array::from_fn(|partition| {
         let second = stats.subset(SECOND[partition]);
         let first = stats.whole.less(&second);
         few.least(&model, channels, &first, &second)
     });
-    (alone, many.leasts)
+    let (kinds, wanted) = wanted(&model, modes);
+    let kinds = &kinds[..wanted];
+    let whole = &stats.whole;
+    let many = if model.spans() || wanted == 0 {
+        None
+    } else {
+        match (channels, model.unit) {
+            ([0, 1, 2], false) => Some(leasts::<3, false>(&stats.seconds(), whole, &model, kinds)),
+            ([0, 1, 2], true) => Some(leasts::<3, true>(&stats.seconds(), whole, &model, kinds)),
+            ([0, 1, 2, 3], false) => {
+                Some(leasts::<4, false>(&stats.seconds(), whole, &model, kinds))
+            }
+            ([0, 1, 2, 3], true) => Some(leasts::<4, true>(&stats.seconds(), whole, &model, kinds)),
+            _ => None,
+        }
+    };
+    (alone, many)
+}
+
+/// Every partition into two of the block `stats` is of, offered in order in
+/// the modes of two subsets the tuning asks for, nothing passed over: the
+/// general way, a batch of four outlined by [`Model::outlines`] from the
+/// moments of each subset, and the way of [`partitions_at_once`], from
+/// every second subset's moments summed at once, where that way is taken
+/// (and nothing otherwise). For the tests to hold the two alike.
+#[cfg(test)]
+pub(crate) fn partitions_both(
+    stats: &Stats,
+    opaque: bool,
+    weights: &[u32; 4],
+    tuning: &Tuning,
+) -> [std::vec::Vec<Candidate>; 2] {
+    let model = Model {
+        tuning,
+        weight: weights.map(|weight| weight as f32),
+        unit: *weights == [1; 4],
+    };
+    let channels: &[usize] = if opaque { &[0, 1, 2] } else { &[0, 1, 2, 3] };
+    let (channels, count) = counted(channels, weights);
+    let channels = &channels[..count];
+    let modes: &[(u8, usize)] = if opaque {
+        &[(1, M1), (3, M3)]
+    } else {
+        &[(7, M7)]
+    };
+    let mut general = Every(std::vec::Vec::new());
+    for batch in (0..64).collect::<std::vec::Vec<usize>>().chunks(LANES / 2) {
+        let mut moments = [Moments::default(); LANES];
+        for (at, &partition) in batch.iter().enumerate() {
+            let second = stats.subset(SECOND[partition]);
+            moments[2 * at] = stats.whole.less(&second);
+            moments[2 * at + 1] = second;
+        }
+        partitions(
+            stats,
+            &model,
+            channels,
+            modes,
+            batch,
+            &moments,
+            &mut general,
+        );
+    }
+    let mut at_once = Every(std::vec::Vec::new());
+    if !model.spans() {
+        let every = &mut at_once;
+        match (channels, model.unit) {
+            ([0, 1, 2], false) => {
+                partitions_at_once::<3, false, _>(stats, &model, modes, !0, every);
+            }
+            ([0, 1, 2], true) => {
+                partitions_at_once::<3, true, _>(stats, &model, modes, !0, every);
+            }
+            ([0, 1, 2, 3], false) => {
+                partitions_at_once::<4, false, _>(stats, &model, modes, !0, every);
+            }
+            ([0, 1, 2, 3], true) => {
+                partitions_at_once::<4, true, _>(stats, &model, modes, !0, every);
+            }
+            _ => {}
+        }
+    }
+    [general.0, at_once.0]
 }
 
 /// [`Model::outline_in`] of `N` channels known where it is called, made
