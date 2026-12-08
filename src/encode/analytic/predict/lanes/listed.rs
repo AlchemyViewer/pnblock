@@ -1,12 +1,14 @@
-//! [`Effort::Default`](crate::Effort::Default)'s encode with the planes of
-//! every choice it checks in vector lanes: what
-//! [`super::super::encode_listed`] runs.
+//! [`Effort::Default`](crate::Effort::Default)'s encode with its
+//! predictor's blocks and the planes of every choice it checks in vector
+//! lanes: what [`super::super::encode_listed`] runs.
 //!
-//! The predictor lists each block's choices a block at a time, as the
-//! encode a block at a time lists them ([`super::super::rank_with`]). The
-//! planes of every choice listed for a batch's blocks are then binned by
-//! how they are stored and fitted sixteen at a time ([`super::fit`]), and
-//! each block is the first of its choices of least error.
+//! A batch of blocks is cut from the image and binned, the opaque blocks
+//! and the others, as Fast's are. The predictor's lists are made sixteen
+//! blocks at a time ([`rank`]), each block's four choices those
+//! [`rank_with`](super::super::rank_with) lists. The planes of every choice
+//! listed are then binned by how they are stored and fitted sixteen at a
+//! time ([`super::fit`]), and each block is the first of its choices of
+//! least error.
 //!
 //! That is the block the encode a block at a time keeps. There a choice
 //! after the first is fitted only while its error may still beat the best
@@ -15,14 +17,16 @@
 //! way, and its error is under the best's exactly where the one fitted
 //! under the bound is.
 //!
-//! A batch takes blocks until it holds [`BATCH`] or the planes of one more
-//! block's choices might not fit in its places. A block of one colour is
-//! coded by rule. Under a metric that gives some channel no weight, or
-//! whose weights sum to more than the fit's lanes hold, and for a block
-//! the image has only some pixels of, the block is encoded a block at a
-//! time.
+//! The planes are fitted as many blocks at a time as their places hold. A
+//! block of one colour is coded by rule. Under a metric that gives some
+//! channel no weight, or whose weights sum to more than the fit's lanes
+//! hold, and for a block the image has only some pixels of, the block is
+//! encoded a block at a time.
 
-use fearless_simd::Simd;
+mod rank;
+
+use fearless_simd::prelude::*;
+use fearless_simd::u8x16;
 
 use crate::block::Mode;
 use crate::encode::Report;
@@ -32,10 +36,10 @@ use crate::pixels::Pixels;
 
 use super::super::super::quick::LANE_WEIGHT;
 use super::super::super::stats::{PAIR, Stats};
-use super::super::super::{DEFAULT, Tuning, encode_with, mode_6, opaque};
-use super::super::{Axes, Candidate, Families, rank_with};
+use super::super::super::{DEFAULT, Tuning, encode_with};
+use super::super::Families;
 use super::fit::LAYOUTS;
-use super::{BATCH, Binned, PLANES, Work, extremes, fit_planes};
+use super::{BATCH, Binned, LANES, PLANES, Work, cut, extremes, fit_planes, planes_of};
 
 /// The tuning's curves, laid out once.
 static FAMILIES: Families = Families::of(&Tuning::DEFAULT.model);
@@ -45,15 +49,24 @@ const MOST_PLANES: usize = 3 * Tuning::MOST_CHECKED;
 
 // A block is the best of its choices fitted: no weight on alpha's error
 // apart from the metric's, no floor of the plainest block, and no block
-// coded straight from its extreme pixels.
+// coded straight from its extreme pixels. The list is the predictor's
+// whole: none of its choices left unfitted for being predicted far over
+// the best.
 const _: () = assert!(
-    Tuning::DEFAULT.alpha_weight <= 1 && !Tuning::DEFAULT.floor && Tuning::DEFAULT.flat <= 0.0,
-    "the best of the choices fitted is the block"
+    Tuning::DEFAULT.alpha_weight <= 1
+        && !Tuning::DEFAULT.floor
+        && Tuning::DEFAULT.flat <= 0.0
+        && Tuning::DEFAULT.margin <= 0.0
+        && Tuning::DEFAULT.narrow[0] <= 0.0
+        && Tuning::DEFAULT.narrow[1] <= 0.0
+        && Tuning::DEFAULT.narrow[2] <= 0.0,
+    "the best of the choices listed is the block"
 );
 
 /// Encodes the image `pixels` into `blocks`, `across` a row, as
 /// [`Effort::Default`](crate::Effort::Default) does a block at a time,
-/// with the planes of its choices in the lanes of `simd`'s vectors.
+/// with its predictor's blocks and the planes of its choices in the lanes
+/// of `simd`'s vectors.
 #[cfg_attr(not(debug_assertions), inline(always))]
 pub(in super::super) fn encode_in<S: Simd>(
     simd: S,
@@ -64,43 +77,44 @@ pub(in super::super) fn encode_in<S: Simd>(
 ) -> Report {
     let mut report = Report::default();
     let mut stats = Stats::EMPTY;
+    // The lanes hold the fit's numbers where every weight counts and they
+    // sum to little; otherwise a block at a time.
+    if weights.contains(&0) || weights.iter().sum::<u32>() > LANE_WEIGHT {
+        for (n, bytes) in blocks.iter_mut().enumerate() {
+            let texels = Texels::cut(pixels, 4 * (n % across), 4 * (n / across));
+            let fitted = encode_with(&mut stats, &texels, weights, &DEFAULT, &FAMILIES);
+            let packed = fitted.block.bytes();
+            debug_assert_eq!(
+                crate::encode::fit::pack(&texels, &fitted.block, weights),
+                (packed, fitted.error),
+                "the fit's account against the decoder's"
+            );
+            *bytes = packed;
+            report.count(fitted.block.mode, texels.mask.count_ones(), fitted.error);
+        }
+        return report;
+    }
     let mut work = Work::new();
-    // The fit's lanes hold its numbers where every weight counts and they
-    // sum to little.
-    let in_lanes = !weights.contains(&0) && weights.iter().sum::<u32>() <= LANE_WEIGHT;
-    let mut next = 0;
-    while next < blocks.len() {
-        let place = Place {
-            next,
-            across,
-            in_lanes,
-        };
-        next = batch(
+    let mut start = 0;
+    for chunk in blocks.chunks_mut(BATCH) {
+        batch(
             simd,
             &mut work,
             &mut stats,
             pixels,
-            blocks,
-            place,
+            chunk,
+            (start, across),
             weights,
             &mut report,
         );
+        start += chunk.len();
     }
     report
 }
 
-/// Where a batch starts in its image: the number of its first block, how
-/// many blocks a row has, and whether its blocks are fitted in lanes.
-#[derive(Clone, Copy)]
-struct Place {
-    next: usize,
-    across: usize,
-    in_lanes: bool,
-}
-
-/// Encodes a batch of the blocks `blocks` of the image `pixels` from
-/// `place` on, in `work`, each block's statistics made in `stats`; the
-/// number of the block after the batch's last.
+/// Encodes the blocks `out` of the image `pixels`, the first of them the
+/// `place.0`th of the image, `place.1` a row, in `work`, each block's
+/// statistics made in `stats` where they are wanted.
 #[expect(
     clippy::too_many_arguments,
     reason = "a batch, where it is in the image, and how it is coded"
@@ -112,115 +126,208 @@ fn batch<S: Simd>(
     work: &mut Work,
     stats: &mut Stats,
     pixels: &Pixels<'_>,
-    blocks: &mut [[u8; 16]],
-    place: Place,
+    out: &mut [[u8; 16]],
+    place: (usize, usize),
     weights: &[u32; 4],
     report: &mut Report,
-) -> usize {
-    // The blocks, each one's choices listed and their planes binned.
-    let mut binned = Binned::NONE;
-    let mut taken = 0;
-    let mut next = place.next;
-    let mut axes = Axes::NONE;
-    let mut list = [Candidate::NONE; Tuning::MOST_CHECKED];
-    while next < blocks.len() && taken < BATCH && binned.jobs + MOST_PLANES <= PLANES {
-        let n = next;
-        next += 1;
-        let across = place.across;
-        let texels = Texels::cut(pixels, 4 * (n % across), 4 * (n / across));
-        if let Some(color) = texels.solid() {
-            blocks[n] = solid::bytes(color);
-            report.count(Mode::ALL[5], texels.mask.count_ones(), 0);
+) {
+    let (start, across) = place;
+    let count = out.len();
+    // The blocks: of one colour by rule; of only some pixels of the image a
+    // block at a time; the rest binned, the opaque and the others.
+    let mut held = [0u8; BATCH];
+    let mut free = [0u8; BATCH];
+    let (mut held_count, mut free_count) = (0, 0);
+    for (at, bytes) in out.iter_mut().enumerate() {
+        let n = start + at;
+        let (left, top) = (4 * (n % across), 4 * (n / across));
+        let (rows, solid) = cut(simd, pixels, left, top, &mut work.texels[at]);
+        work.solid[at] = solid;
+        work.alone[at] = false;
+        let mask = work.texels[at].mask;
+        if let Some(color) = solid {
+            *bytes = solid::bytes(color);
+            report.count(Mode::ALL[5], mask.count_ones(), 0);
             continue;
         }
-        // A block the image has only some pixels of, or under weights the
-        // lanes do not take, a block at a time.
-        if !place.in_lanes || texels.mask != u16::MAX {
-            let fitted = encode_with(stats, &texels, weights, &DEFAULT, &FAMILIES);
+        if mask != u16::MAX {
+            let fitted = encode_with(stats, &work.texels[at], weights, &DEFAULT, &FAMILIES);
             let packed = fitted.block.bytes();
             debug_assert_eq!(
-                crate::encode::fit::pack(&texels, &fitted.block, weights),
+                crate::encode::fit::pack(&work.texels[at], &fitted.block, weights),
                 (packed, fitted.error),
                 "the fit's account against the decoder's"
             );
-            blocks[n] = packed;
-            report.count(fitted.block.mode, texels.mask.count_ones(), fitted.error);
+            *bytes = packed;
+            report.count(fitted.block.mode, mask.count_ones(), fitted.error);
+            work.alone[at] = true;
             continue;
         }
-        stats.fill(&texels);
-        let at = taken;
-        taken += 1;
-        let opaque = opaque(stats);
-        work.texels[at] = texels;
-        work.x[at] = stats.x;
-        work.moments[at] = stats.whole;
+        let planes = planes_of(simd, &rows);
+        for (plane, x) in planes.iter().zip(work.x[at].iter_mut()) {
+            plane.store_slice(x);
+        }
+        // Opaque, every pixel's alpha 255; alpha counts, so it is held.
+        let opaque = planes[3].simd_eq(u8x16::splat(simd, 255)).to_bitmask() as u16 == u16::MAX;
         work.held[at] = opaque;
-        work.number[at] = n as u32;
-        let size = DEFAULT.checked_for(opaque);
-        let out = &mut list[..size];
-        let count = rank_with(stats, opaque, weights, &DEFAULT, &FAMILIES, out, &mut axes);
-        let extremes = extremes(simd, work, at);
-        if count == 0 {
-            // No choice listed: mode 6.
-            let bits = mode_6().bits();
-            work.listed[at][0] = bits;
-            work.listed_count[at] = 1;
-            binned.add(work, at, bits, extremes);
-            continue;
+        if opaque {
+            held[held_count] = at as u8;
+            held_count += 1;
+        } else {
+            free[free_count] = at as u8;
+            free_count += 1;
         }
-        for (index, candidate) in list[..count].iter().enumerate() {
-            let bits = candidate.choice.bits();
-            work.listed[at][index] = bits;
-            binned.add(work, at, bits, extremes);
-        }
-        work.listed_count[at] = count as u8;
     }
-    fit_planes(simd, work, stats, &binned, weights, &DEFAULT);
+    let mut wf = [0f32; 4];
+    for (wf, &weight) in wf.iter_mut().zip(weights) {
+        *wf = weight as f32;
+    }
 
-    // Each block: of its choices, the first of the least error, its
-    // planes' shares and its own bits.
-    let mut job = 0;
-    for at in 0..taken {
-        let held = u16::from(work.held[at]);
-        let (mut best, mut best_error, mut best_job) = (0, u64::MAX, job);
-        let count = usize::from(work.listed_count[at]);
-        for (index, &bits) in work.listed[at][..count].iter().enumerate() {
-            let layout = &LAYOUTS[usize::from((bits & 511) << 1 | held)];
-            let mut error = 0;
-            if layout.opaque {
-                // A mode that stores no alpha decodes it to 255: the sum of
-                // each pixel's `(255 - a)^2` from the count, the sum and
-                // the sum of squares of the block's alpha.
-                let whole = &work.moments[at];
-                let squares = u64::from(whole.products[PAIR[3][3]]);
-                let below = 65_025 * u64::from(whole.n) + squares - 510 * u64::from(whole.sum[3]);
-                error = u64::from(weights[3]) * below;
+    // Each block's list: the whole block's choices, then for those mode 6
+    // leaves open every partition into two, and for the opaque ones of
+    // those the partitions into three.
+    let mut opened = [0u8; BATCH];
+    let mut opened_count = 0;
+    for group in held[..held_count].chunks(LANES) {
+        let settled = rank::whole::<S, true>(simd, work, group, &wf);
+        for (lane, &at) in group.iter().enumerate() {
+            if settled >> lane & 1 == 0 {
+                opened[opened_count] = at;
+                opened_count += 1;
             }
-            let planes = usize::from(layout.count);
-            for &place in &work.place[job..job + planes] {
-                error += u64::from(work.errors[usize::from(place)]);
-            }
-            // A choice kept only where it is better than the best so far.
-            if index == 0 || error < best_error {
-                (best, best_error, best_job) = (index, error, job);
-            }
-            job += planes;
         }
-        let bits = work.listed[at][best];
-        let layout = &LAYOUTS[usize::from((bits & 511) << 1 | held)];
-        let mut packed = layout.header;
-        let planes = usize::from(layout.count);
-        for &place in &work.place[best_job..best_job + planes] {
-            let place = usize::from(place);
-            packed |= u128::from(work.low[place]) | u128::from(work.high[place]) << 64;
-        }
-        let packed = packed.to_le_bytes();
-        #[cfg(debug_assertions)]
-        check(work, at, weights, (packed, best_error));
-        blocks[work.number[at] as usize] = packed;
-        report.count(Mode::ALL[usize::from(bits & 7)], 16, best_error);
     }
-    next
+    for group in opened[..opened_count].chunks(LANES) {
+        rank::partitions::<S, true>(simd, work, group, &wf);
+    }
+    opened_count = 0;
+    for group in free[..free_count].chunks(LANES) {
+        let settled = rank::whole::<S, false>(simd, work, group, &wf);
+        for (lane, &at) in group.iter().enumerate() {
+            if settled >> lane & 1 == 0 {
+                opened[opened_count] = at;
+                opened_count += 1;
+            }
+        }
+    }
+    for group in opened[..opened_count].chunks(LANES) {
+        rank::partitions::<S, false>(simd, work, group, &wf);
+    }
+
+    #[cfg(debug_assertions)]
+    for at in 0..count {
+        if work.solid[at].is_none() && !work.alone[at] {
+            stats.set(&work.x[at], work.texels[at].mask, &work.moments[at]);
+            check_list(stats, work, at, weights);
+        }
+    }
+
+    // The planes of the blocks' choices, fitted as many blocks at a time as
+    // their places hold; then each block, of its choices the first of the
+    // least error, its planes' shares and its own bits.
+    let mut from = 0;
+    while from < count {
+        let mut binned = Binned::NONE;
+        let mut to = from;
+        while to < count && binned.jobs + MOST_PLANES <= PLANES {
+            if work.solid[to].is_none() && !work.alone[to] {
+                let extremes = extremes(simd, work, to);
+                let size = usize::from(work.listed_count[to]);
+                for place in 0..size {
+                    let bits = work.listed[to][place];
+                    binned.add(work, to, bits, extremes);
+                }
+            }
+            to += 1;
+        }
+        fit_planes(simd, work, stats, &binned, weights, &DEFAULT);
+        let mut job = 0;
+        for (at, bytes) in out.iter_mut().enumerate().take(to).skip(from) {
+            if work.solid[at].is_some() || work.alone[at] {
+                continue;
+            }
+            let held = u16::from(work.held[at]);
+            let (mut best, mut best_error, mut best_job) = (0, u64::MAX, job);
+            let size = usize::from(work.listed_count[at]);
+            for (index, &bits) in work.listed[at][..size].iter().enumerate() {
+                let layout = &LAYOUTS[usize::from((bits & 511) << 1 | held)];
+                let mut error = 0;
+                if layout.opaque {
+                    // A mode that stores no alpha decodes it to 255: the
+                    // sum of each pixel's `(255 - a)^2` from the count, the
+                    // sum and the sum of squares of the block's alpha.
+                    let whole = &work.moments[at];
+                    let squares = u64::from(whole.products[PAIR[3][3]]);
+                    let below =
+                        65_025 * u64::from(whole.n) + squares - 510 * u64::from(whole.sum[3]);
+                    error = u64::from(weights[3]) * below;
+                }
+                let planes = usize::from(layout.count);
+                for &place in &work.place[job..job + planes] {
+                    error += u64::from(work.errors[usize::from(place)]);
+                }
+                // A choice kept only where it is better than the best so
+                // far.
+                if index == 0 || error < best_error {
+                    (best, best_error, best_job) = (index, error, job);
+                }
+                job += planes;
+            }
+            let bits = work.listed[at][best];
+            let layout = &LAYOUTS[usize::from((bits & 511) << 1 | held)];
+            let mut packed = layout.header;
+            let planes = usize::from(layout.count);
+            for &place in &work.place[best_job..best_job + planes] {
+                let place = usize::from(place);
+                packed |= u128::from(work.low[place]) | u128::from(work.high[place]) << 64;
+            }
+            let packed = packed.to_le_bytes();
+            #[cfg(debug_assertions)]
+            check(work, at, weights, (packed, best_error));
+            *bytes = packed;
+            report.count(Mode::ALL[usize::from(bits & 7)], 16, best_error);
+        }
+        from = to;
+    }
+}
+
+/// Holds the list made of the `at`th block, whose statistics are `stats`,
+/// to the predictor's, a block at a time: the same choices, the same
+/// predictions to the bit, in the same order.
+#[cfg(debug_assertions)]
+fn check_list(stats: &Stats, work: &Work, at: usize, weights: &[u32; 4]) {
+    let made = Stats::of(&work.texels[at]);
+    assert_eq!(
+        (made.x, made.whole, made.mask),
+        (stats.x, stats.whole, stats.mask),
+        "the statistics a block at a time"
+    );
+    let opaque = super::super::super::opaque(stats);
+    let mut out = [super::super::Candidate::NONE; Tuning::MOST_CHECKED];
+    let size = DEFAULT.checked_for(opaque);
+    let mut axes = super::super::Axes::NONE;
+    let count = super::super::rank_with(
+        stats,
+        opaque,
+        weights,
+        &DEFAULT,
+        &FAMILIES,
+        &mut out[..size],
+        &mut axes,
+    );
+    let mut expected = [(0u16, 0u32); Tuning::MOST_CHECKED];
+    for (expected, candidate) in expected.iter_mut().zip(&out[..count]) {
+        *expected = (candidate.choice.bits(), candidate.predicted.to_bits());
+    }
+    let mut made = [(0u16, 0u32); Tuning::MOST_CHECKED];
+    let listed = usize::from(work.listed_count[at]);
+    for (place, made) in made.iter_mut().enumerate().take(listed) {
+        *made = (
+            work.listed[at][place],
+            work.listed_cost[at][place].to_bits(),
+        );
+    }
+    assert_eq!((listed, made), (count, expected), "the predictor's list");
 }
 
 /// Holds the bytes and error made of the `at`th block, `made`, to those of

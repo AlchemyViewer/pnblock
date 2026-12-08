@@ -276,9 +276,8 @@ impl Encoder {
 
     /// The instruction set the encoder's vector code runs on: the one it
     /// is held to, or the machine's best. None on a machine with none of
-    /// [`Level`]'s, where it runs scalar code. Of the efforts,
-    /// [`Effort::Fastest`], [`Effort::Faster`] and [`Effort::Fast`] run as
-    /// vector code so far, and [`Effort::Default`]'s fit; the rest is
+    /// [`Level`]'s, where it runs scalar code. Every effort but
+    /// [`Effort::Reference`] runs as vector code; the reference effort is
     /// scalar code, what the build's target makes it.
     #[must_use]
     pub fn level(&self) -> Option<Level> {

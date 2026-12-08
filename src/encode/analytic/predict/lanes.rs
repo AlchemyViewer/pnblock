@@ -207,10 +207,10 @@ struct Work {
     /// The rotation of modes 5 and 4 offered for each block with alpha.
     rotation: [u8; BATCH],
     /// Where an effort fits several choices a block: each block's, as
-    /// their bits, how many, and the block's number in its image.
+    /// their bits, their predictions, and how many.
     listed: [[u16; Tuning::MOST_CHECKED]; BATCH],
+    listed_cost: [[f32; Tuning::MOST_CHECKED]; BATCH],
     listed_count: [u8; BATCH],
-    number: [u32; BATCH],
     /// Whether each block is fitted a block at a time.
     alone: [bool; BATCH],
     /// The planes of every block's choice, in the order of the blocks.
@@ -253,8 +253,8 @@ impl Work {
             kept: [0; BATCH],
             rotation: [0; BATCH],
             listed: [[0; Tuning::MOST_CHECKED]; BATCH],
+            listed_cost: [[0.0; Tuning::MOST_CHECKED]; BATCH],
             listed_count: [0; BATCH],
-            number: [0; BATCH],
             alone: [false; BATCH],
             jobs: [Job::NONE; PLANES],
             kinds: [0; PLANES],
@@ -1028,13 +1028,16 @@ fn times<S: Simd, const N: usize>(m: &[[F<S>; N]; N], w: &[F<S>; N], v: &[F<S>; 
 }
 
 /// [`super::principal_turned`] of the matrix `s` of `N` channels, three
-/// or four, weighed by `w`, with no turn before the one the eigenvalue is
-/// read from, as [`Tuning::FAST`] takes it, a lane a plane: the outline,
-/// whose axis is the column the vector began as, and that vector one
-/// multiplication on.
+/// or four, weighed by `w`, by `turns` multiplications before the one the
+/// eigenvalue is read from, a lane a plane: the outline, whose axis is the
+/// vector after those turns, and that vector one multiplication on.
 #[cfg_attr(debug_assertions, inline(never))]
 #[cfg_attr(not(debug_assertions), inline(always))]
-fn turned<S: Simd, const N: usize>(s: &[[F<S>; N]; N], w: &[F<S>; N]) -> (Outline<S>, [F<S>; N]) {
+fn turned<S: Simd, const N: usize>(
+    s: &[[F<S>; N]; N],
+    w: &[F<S>; N],
+    turns: u8,
+) -> (Outline<S>, [F<S>; N]) {
     let simd = s[0][0].simd;
     let zero = F::splat(simd, 0.0);
     // The trace, and the channel whose row is greatest in sum: a mask a
@@ -1075,6 +1078,9 @@ fn turned<S: Simd, const N: usize>(s: &[[F<S>; N]; N], w: &[F<S>; N]) -> (Outlin
             entry = pick(first[k], m[i][k], entry);
         }
         *column = entry;
+    }
+    for _ in 0..turns {
+        column = times(&m, w, &column);
     }
     let next = times(&m, w, &column);
     let mut over = w[0] * column[0] * next[0];
@@ -1378,7 +1384,8 @@ fn held_whole<S: Simd>(
 ) -> u64 {
     let colours = [0, 1, 2];
     let mean = mean_of(wf, &colours);
-    let (six, six_next) = turned::<S, 3>(s, &weighed(simd, wf, colours));
+    let turns = Tuning::FAST.model_turns;
+    let (six, six_next) = turned::<S, 3>(s, &weighed(simd, wf, colours), turns);
     keep_axis(work, group, 0, &six_next, something(six.trace));
     let reading = read(&six, n, mean);
     let laid = &CURVES;
@@ -1440,7 +1447,8 @@ fn free_whole<S: Simd>(
 ) -> u64 {
     let every = [0, 1, 2, 3];
     let mean = mean_of(wf, &every);
-    let (six, six_next) = turned::<S, 4>(s, &weighed(simd, wf, every));
+    let turns = Tuning::FAST.model_turns;
+    let (six, six_next) = turned::<S, 4>(s, &weighed(simd, wf, every), turns);
     keep_axis(work, group, 0, &six_next, something(six.trace));
     let zero = F::splat(simd, 0.0);
     let no = M::from_bitmask(simd, 0);
@@ -1458,7 +1466,8 @@ fn free_whole<S: Simd>(
     for rotation in 0..4 {
         let colours = COLOURS[rotation];
         let alone_at = ALONE[rotation];
-        let (three, next) = turned::<S, 3>(&part(s, colours), &weighed(simd, wf, colours));
+        let w = weighed(simd, wf, colours);
+        let (three, next) = turned::<S, 3>(&part(s, colours), &w, turns);
         nexts[rotation] = (next, something(three.trace));
         let one = alone(s[alone_at][alone_at], F::splat(simd, wf[alone_at]));
         let mean_three = mean_of(wf, &colours);
@@ -1676,7 +1685,7 @@ fn partition_of<S: Simd, const C: usize>(
         .enumerate()
     {
         let s = scatter::<S, C>(count, sum, products);
-        let (outline, next) = turned::<S, C>(&s, &w);
+        let (outline, next) = turned::<S, C>(&s, &w, Tuning::FAST.model_turns);
         keep_axis(work, group, 2 + subset, &next, something(outline.trace));
         let parts = costs(
             &CURVES.two,

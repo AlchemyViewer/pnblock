@@ -108,8 +108,8 @@ pub(crate) fn encode_image(
 
 /// Encodes the image `pixels` into `blocks`, `across` a row, as
 /// [`Effort::Default`](crate::Effort::Default) encodes a block at a time,
-/// with the planes of the choices it checks in the lanes of `level`'s
-/// vectors: see [`lanes::listed`].
+/// with the predictor's blocks and the planes of the choices it checks in
+/// the lanes of `level`'s vectors: see [`lanes::listed`].
 pub(crate) fn encode_listed(
     level: fearless_simd::Level,
     pixels: &Pixels<'_>,
