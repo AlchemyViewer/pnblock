@@ -10,8 +10,9 @@ and from nothing else.
 Version 0.1.0 decodes BC7 and encodes it at five efforts. `Fastest` and
 `Faster` estimate how each block is coded from a few closed forms of its
 statistics and fit it once, in vector code, sixteen blocks at a time.
-`Fast` and `Default`, scalar so far, predict how each block is coded from
-its statistics and fit it in closed form: one choice, or the best of four.
+`Fast` and `Default` predict how each block is coded from its statistics
+and fit it in closed form: one choice, or the best of four; `Fast` in
+vector code, sixteen blocks or planes at a time, `Default` scalar so far.
 `Reference` tries every way a block can be coded, each fitted as well
 as scalar code can fit it, at milliseconds a block, and is what the
 others are measured against. Vector code is planned, then BC4 and BC5,

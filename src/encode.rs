@@ -72,9 +72,10 @@ pub enum Effort {
     /// One choice a block, predicted from the block's statistics with one
     /// partition a mode, and fitted in closed form, and no other tried.
     ///
-    /// The prediction runs as vector code, sixteen blocks at a time, at the
-    /// machine's best instruction set or the one the encoder is held to,
-    /// and makes the same choices at every one; the fit is scalar.
+    /// The prediction and the fit run as vector code, sixteen blocks or
+    /// sixteen planes of them at a time, at the machine's best instruction
+    /// set or the one the encoder is held to, and make the same blocks at
+    /// every one.
     Fast,
     /// The few choices a block's statistics predict best, of every
     /// partition, each fitted in closed form as [`Effort::Fast`] fits one,
@@ -271,9 +272,9 @@ impl Encoder {
     /// The instruction set the encoder's vector code runs on: the one it
     /// is held to, or the machine's best. None on a machine with none of
     /// [`Level`]'s, where it runs scalar code. Of the efforts,
-    /// [`Effort::Fastest`] and [`Effort::Faster`] run as vector code so
-    /// far, and [`Effort::Fast`]'s prediction; the rest is scalar code,
-    /// what the build's target makes it.
+    /// [`Effort::Fastest`], [`Effort::Faster`] and [`Effort::Fast`] run as
+    /// vector code so far; the rest is scalar code, what the build's target
+    /// makes it.
     #[must_use]
     pub fn level(&self) -> Option<Level> {
         crate::decode::named(self.level.unwrap_or_else(crate::decode::best))
@@ -408,7 +409,8 @@ impl Encoder {
                 level, pixels, blocks, across, weights, lean,
             ));
         }
-        // Fast's predictor, with blocks in vector lanes, likewise.
+        // Fast's predictor and fit, with blocks and planes in vector lanes,
+        // likewise.
         if self.settings.effort == Effort::Fast && choices.is_none() {
             let weights = &self.weights;
             return Ok(analytic::predict::encode_image(

@@ -62,7 +62,7 @@ use super::quick::{BESIDE, row};
 use super::stats::{Moments, PAIR, SECOND, Stats};
 use super::{bytes_of, opaque, sqrt};
 
-mod lanes;
+pub(super) mod lanes;
 
 /// What a lean effort estimates and how.
 #[derive(Clone, Copy, Debug)]
@@ -834,15 +834,15 @@ pub(crate) fn fit_chosen(
 
 /// How a mode stores one plane.
 #[derive(Clone, Copy, Debug, PartialEq)]
-struct Shape {
+pub(super) struct Shape {
     /// The bits stored of each channel of an endpoint.
-    bits: u8,
+    pub(super) bits: u8,
     /// The P-bits.
-    p: PBits,
+    pub(super) p: PBits,
     /// Whether the P-bits are held at 1, as under an opaque block's alpha.
-    held: bool,
+    pub(super) held: bool,
     /// The bits of an index.
-    index_bits: u8,
+    pub(super) index_bits: u8,
 }
 
 /// A plane as fitted.

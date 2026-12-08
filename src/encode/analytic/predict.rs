@@ -94,8 +94,8 @@ mod lanes;
 
 /// Encodes the image `pixels` into `blocks`, `across` a row, as
 /// [`Effort::Fast`](crate::Effort::Fast) encodes a block at a time, with
-/// the predictor's blocks in the lanes of `level`'s vectors: see
-/// [`lanes`].
+/// the predictor's blocks and the fit's planes in the lanes of `level`'s
+/// vectors: see [`lanes`].
 pub(crate) fn encode_image(
     level: fearless_simd::Level,
     pixels: &Pixels<'_>,

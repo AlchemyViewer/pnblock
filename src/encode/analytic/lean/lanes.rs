@@ -104,14 +104,14 @@ impl Job {
 
 /// How a kind of plane is stored, and its count of channels.
 #[derive(Clone, Copy, Debug)]
-struct Kind {
-    n: u8,
-    shape: Shape,
+pub(in crate::encode::analytic) struct Kind {
+    pub(in crate::encode::analytic) n: u8,
+    pub(in crate::encode::analytic) shape: Shape,
 }
 
 /// Every kind of plane a choice can have: its count of channels, its bits,
 /// its P-bits, whether they are held, and its index bits.
-static KIND_LIST: [Kind; KINDS] = {
+pub(in crate::encode::analytic) static KIND_LIST: [Kind; KINDS] = {
     const fn kind(n: u8, bits: u8, p: PBits, held: bool, index_bits: u8) -> Kind {
         Kind {
             n,
@@ -144,7 +144,7 @@ static KIND_LIST: [Kind; KINDS] = {
 };
 
 /// How many kinds of plane there are.
-const KINDS: usize = 16;
+pub(in crate::encode::analytic) const KINDS: usize = 16;
 
 /// The kind of a plane of `n` channels stored as `shape`.
 const fn kind_of(n: usize, shape: &Shape) -> u8 {
@@ -168,40 +168,40 @@ const fn kind_of(n: usize, shape: &Shape) -> u8 {
 /// One plane of a choice: which subset and slots of the block it fills,
 /// from which of the block's channels, over which pixels, of which kind.
 #[derive(Clone, Copy, Debug)]
-struct Spec {
+pub(in crate::encode::analytic) struct Spec {
     subset: u8,
     /// The plane's channels: the block's channel each is, and the slot of
     /// the endpoints each goes in, `count` of them.
-    channels: [u8; 4],
+    pub(in crate::encode::analytic) channels: [u8; 4],
     slots: [usize; 4],
-    count: u8,
-    kind: u8,
-    mask: u16,
-    anchor: u8,
+    pub(in crate::encode::analytic) count: u8,
+    pub(in crate::encode::analytic) kind: u8,
+    pub(in crate::encode::analytic) mask: u16,
+    pub(in crate::encode::analytic) anchor: u8,
     secondary: bool,
     /// Where the plane's fields go in the block's 128 bits: each channel's
     /// two ends, the two ends' P-bits, and its first index; each pixel's
     /// index follows those before it, an anchor's a bit short.
-    ends: [[u8; 2]; 4],
-    p_at: [u8; 2],
-    index_at: u8,
+    pub(in crate::encode::analytic) ends: [[u8; 2]; 4],
+    pub(in crate::encode::analytic) p_at: [u8; 2],
+    pub(in crate::encode::analytic) index_at: u8,
     /// The pixels that are their subset's anchor, in the choice's
     /// partition.
-    anchors: u16,
+    pub(in crate::encode::analytic) anchors: u16,
 }
 
 /// The planes of a choice, as [`super::subsets`] and [`super::dual`] fit
 /// them, in their order, and the block's bits that are no plane's: its
 /// mode, partition, rotation and index selection, and alpha held at 255.
 #[derive(Clone, Copy, Debug)]
-struct Plan {
-    specs: [Spec; 3],
-    count: u8,
-    header: u128,
+pub(in crate::encode::analytic) struct Plan {
+    pub(in crate::encode::analytic) specs: [Spec; 3],
+    pub(in crate::encode::analytic) count: u8,
+    pub(in crate::encode::analytic) header: u128,
 }
 
 /// The planes of every choice, by its bits, with its alpha free and held.
-static PLANS: [[Plan; 2]; 512] = {
+pub(in crate::encode::analytic) static PLANS: [[Plan; 2]; 512] = {
     let none = Plan {
         specs: [SPEC; 3],
         count: 0,

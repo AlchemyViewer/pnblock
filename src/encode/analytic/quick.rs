@@ -219,7 +219,7 @@ pub(super) static BESIDE: [[[u8; 4]; 256]; 12] = {
 /// The settings of the P-bits of each kind of plane, in the order
 /// [`Plane::settings`] gives them: a P-bit an endpoint, one a subset, none,
 /// and both held at 1.
-const SETTINGS: [[[u8; 2]; 4]; 4] = [
+pub(super) const SETTINGS: [[[u8; 2]; 4]; 4] = [
     [[0, 0], [0, 1], [1, 0], [1, 1]],
     [[0, 0], [1, 1], [0, 0], [0, 0]],
     [[0, 0]; 4],
@@ -227,7 +227,7 @@ const SETTINGS: [[[u8; 2]; 4]; 4] = [
 ];
 
 /// How many settings each row of [`SETTINGS`] holds.
-const SETTING_COUNTS: [usize; 4] = [4, 2, 1, 1];
+pub(super) const SETTING_COUNTS: [usize; 4] = [4, 2, 1, 1];
 
 /// The weights of 2-, 3- and 4-bit indices, each made up to sixteen with
 /// 64s, so that a table of every level's value is sixteen lanes whatever
@@ -271,12 +271,12 @@ fn palette<const N: usize>(ends: &Ends, index_bits: u8) -> [[u8; 16]; N] {
 /// The most the weights of a plane's channels may sum to for its last
 /// indices to be found in 32-bit lanes ([`Plane::corrected_lanes`]): a
 /// projection times 128 is then at most `128 * 255 * 255^2`, under `2^31`.
-const LANE_WEIGHT: u32 = 255;
+pub(super) const LANE_WEIGHT: u32 = 255;
 
 /// For 2-, 3- and 4-bit indices, the factor that makes a level's weight of
 /// the level: `w = ((128 * k + top) * magic) >> 16`, the format's
 /// `round(64 * k / top)`, the quotient of `128 * k + top` by `2 * top`.
-const WEIGHT_MAGIC: [i32; 3] = [10_923, 4_682, 2_185];
+pub(super) const WEIGHT_MAGIC: [i32; 3] = [10_923, 4_682, 2_185];
 
 /// `w` times `x`, or `x` where every weight is 1 (`UNIT`): the same number.
 #[inline(always)]
