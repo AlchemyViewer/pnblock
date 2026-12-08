@@ -23,21 +23,28 @@ fn reference() -> Encoder {
 }
 
 /// Every effort.
-const EFFORTS: [Effort; 4] = [
+const EFFORTS: [Effort; 5] = [
     Effort::Reference,
     Effort::Fastest,
+    Effort::Faster,
     Effort::Fast,
     Effort::Default,
 ];
 
 /// The efforts that decide in closed form, quick enough for many images.
-const QUICK: [Effort; 3] = [Effort::Fastest, Effort::Fast, Effort::Default];
+const QUICK: [Effort; 4] = [
+    Effort::Fastest,
+    Effort::Faster,
+    Effort::Fast,
+    Effort::Default,
+];
 
 /// Any effort.
 fn efforts() -> impl Strategy<Value = Effort> {
     prop_oneof![
         Just(Effort::Reference),
         Just(Effort::Fastest),
+        Just(Effort::Faster),
         Just(Effort::Fast),
         Just(Effort::Default)
     ]

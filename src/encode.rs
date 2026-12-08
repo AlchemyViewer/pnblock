@@ -10,9 +10,9 @@
 //! has already found by the decoder's own arithmetic, which a build with
 //! debug assertions checks against a decode, as the tests do.
 //!
-//! Four efforts exist so far. [`Effort::Fastest`] estimates each block's
-//! choice from a few closed forms of its statistics and fits it once, in
-//! vector code.
+//! Five efforts exist so far. [`Effort::Fastest`] and [`Effort::Faster`]
+//! estimate each block's choice from a few closed forms of its statistics
+//! and fit it once, in vector code.
 //! [`Effort::Fast`] and [`Effort::Default`] predict each block's choice
 //! from its statistics and fit it in closed form: one choice, or the best
 //! of a few. [`Effort::Reference`] fits every choice a block allows as
@@ -61,6 +61,12 @@ pub enum Effort {
     /// one. The error of each block is measured once, at the end, for the
     /// [`Report`].
     Fastest,
+    /// [`Effort::Fastest`] with more estimates: mode 4 with both index
+    /// selections on every block, every rotation on blocks with alpha, and
+    /// modes 0 and 2 with one partition each, found by splitting the block
+    /// twice, where nothing before them is estimated low. A block with
+    /// alpha fits the three it estimates best.
+    Faster,
     /// One choice a block, predicted from the block's statistics with one
     /// partition a mode, and fitted in closed form, and no other tried.
     Fast,
@@ -230,7 +236,7 @@ impl Encoder {
             settings: *settings,
             weights: settings.metric.weights(),
             tuning: match settings.effort {
-                Effort::Fastest | Effort::Fast => &analytic::FAST,
+                Effort::Fastest | Effort::Faster | Effort::Fast => &analytic::FAST,
                 Effort::Default | Effort::Reference => &analytic::DEFAULT,
             },
         }
@@ -353,6 +359,7 @@ impl Encoder {
         // set, runs a loop of its own.
         let lean = match self.settings.effort {
             Effort::Fastest => Some(&analytic::lean::FASTEST),
+            Effort::Faster => Some(&analytic::lean::FASTER),
             _ => None,
         };
         let level = if lean.is_some() {
@@ -423,6 +430,7 @@ impl Encoder {
         }
         let lean = match self.settings.effort {
             Effort::Fastest => Some(&analytic::lean::FASTEST),
+            Effort::Faster => Some(&analytic::lean::FASTER),
             _ => None,
         };
         if let Some(lean) = lean {

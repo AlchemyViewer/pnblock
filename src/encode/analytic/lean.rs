@@ -1,4 +1,5 @@
-//! The lean path: what [`Effort::Fastest`](crate::Effort::Fastest) runs.
+//! The lean path: what [`Effort::Fastest`](crate::Effort::Fastest) and
+//! [`Effort::Faster`](crate::Effort::Faster) run.
 //!
 //! Where the other analytical efforts rank their choices and fit them by a
 //! fit that decodes as it goes, this path decides from a few closed-form
@@ -76,9 +77,9 @@ pub(crate) struct Lean {
     /// How many times a vector is multiplied by a scatter matrix to find
     /// its axis: 1 or more.
     pub(crate) turns: u8,
-    /// Whether a block with alpha is fitted as its two choices estimated
-    /// best, and the one whose error is the less kept.
-    pub(crate) checks_alpha: bool,
+    /// How many of the choices a block with alpha is estimated best at it
+    /// is fitted as, the one whose error is the least kept: 1 to 3.
+    pub(crate) checks_alpha: u8,
 }
 
 /// What [`Effort::Fastest`](crate::Effort::Fastest) uses.
@@ -90,7 +91,19 @@ pub(crate) static FASTEST: Lean = Lean {
     settle: 256.0,
     settle_three: f32::INFINITY,
     turns: 1,
-    checks_alpha: true,
+    checks_alpha: 2,
+};
+
+/// What [`Effort::Faster`](crate::Effort::Faster) uses.
+pub(crate) static FASTER: Lean = Lean {
+    three: true,
+    four: true,
+    four_alpha: true,
+    rotations: false,
+    settle: 256.0,
+    settle_three: 1280.0,
+    turns: 1,
+    checks_alpha: 3,
 };
 
 /// The model's curves the estimates read, laid out once.
@@ -289,49 +302,61 @@ fn reading(outline: &Outline, count: Count, mean: f32) -> (f32, f32, Place) {
     (line, mean, Place::of(spread))
 }
 
-/// The choice estimated best so far, and its estimate: of two alike, the
-/// first offered.
+/// The choice estimated best so far, and its estimate, and the next two:
+/// of two alike, the first offered first.
 #[derive(Clone, Copy, Debug)]
 struct Best {
     choice: Choice,
     cost: f32,
-    /// The second best, and its estimate.
-    second: Choice,
-    second_cost: f32,
+    /// The second and third best, and their estimates.
+    next: [(Choice, f32); 2],
 }
 
 impl Best {
     /// Mode 6 estimated at `cost`, and nothing else yet.
     const fn of(cost: f32) -> Self {
+        let none = (choice(6, 0, 0, false), f32::INFINITY);
         Self {
             choice: choice(6, 0, 0, false),
             cost,
-            second: choice(6, 0, 0, false),
-            second_cost: f32::INFINITY,
+            next: [none; 2],
         }
     }
 
     #[inline(always)]
     fn offer(&mut self, choice: Choice, cost: f32) {
-        let better = cost < self.cost;
-        let next = !better && cost < self.second_cost;
-        self.second = select_unpredictable(
-            better,
-            self.choice,
-            select_unpredictable(next, choice, self.second),
+        let [second, third] = self.next;
+        let (best, over_second, over_third) = (cost < self.cost, cost < second.1, cost < third.1);
+        self.next[1] = select_unpredictable(
+            over_second,
+            second,
+            select_unpredictable(over_third, (choice, cost), third),
         );
-        self.second_cost = pick(better, self.cost, pick(next, cost, self.second_cost));
-        self.choice = select_unpredictable(better, choice, self.choice);
-        self.cost = pick(better, cost, self.cost);
+        self.next[0] = select_unpredictable(
+            best,
+            (self.choice, self.cost),
+            select_unpredictable(over_second, (choice, cost), second),
+        );
+        self.choice = select_unpredictable(best, choice, self.choice);
+        self.cost = pick(best, cost, self.cost);
     }
 
-    /// The best, and the second where `both` and there is one.
+    /// The best, and as many of the next as there are of the `checks` asked
+    /// for past the first.
     #[inline(always)]
-    fn choices(&self, both: bool) -> (Choice, Option<Choice>) {
-        let second = both && self.second_cost < f32::INFINITY;
-        (self.choice, second.then_some(self.second))
+    fn choices(&self, checks: u8) -> Choices {
+        let mut more = [None; 2];
+        for (at, &(choice, cost)) in self.next.iter().enumerate() {
+            if usize::from(checks) > at + 1 && cost < f32::INFINITY {
+                more[at] = Some(choice);
+            }
+        }
+        (self.choice, more)
     }
 }
+
+/// The choice estimated best, and the next ones to fit as well.
+type Choices = (Choice, [Option<Choice>; 2]);
 
 /// The choice of `mode` with these fields, which the caller knows it has.
 const fn choice(mode: u8, partition: u8, rotation: u8, selector: bool) -> Choice {
@@ -437,25 +462,24 @@ fn block_in<S: Simd>(
     let wf = weights.map(|weight| weight as f32);
     let held = opaque(stats) && weights[3] != 0;
     let mut known = Known::NONE;
-    let (choice, second) = if held {
-        (decide_held(simd, stats, &xf, &wf, lean, &mut known), None)
+    let (choice, more) = if held {
+        (
+            decide_held(simd, stats, &xf, &wf, lean, &mut known),
+            [None; 2],
+        )
     } else {
         decide_alpha(simd, stats, &xf, &wf, lean, &mut known)
     };
-    let fitted = fit_in(simd, stats, &xf, choice, weights, lean, &known);
-    // On a block with alpha, where asked, the second best too, and the one
-    // whose error is the less kept.
-    match second {
-        Some(second) => {
-            let other = fit_in(simd, stats, &xf, second, weights, lean, &known);
-            if other.error < fitted.error {
-                other
-            } else {
-                fitted
-            }
+    let mut fitted = fit_in(simd, stats, &xf, choice, weights, lean, &known);
+    // On a block with alpha, where asked, the next best too, and the one
+    // whose error is the least kept, the first of those as good.
+    for choice in more.into_iter().flatten() {
+        let other = fit_in(simd, stats, &xf, choice, weights, lean, &known);
+        if other.error < fitted.error {
+            fitted = other;
         }
-        None => fitted,
     }
+    fitted
 }
 
 /// The moments of the pixels of `mask` that the image has.
@@ -556,7 +580,7 @@ fn decide_alpha<S: Simd>(
     wf: &[f32; 4],
     lean: &Lean,
     known: &mut Known,
-) -> (Choice, Option<Choice>) {
+) -> Choices {
     let whole = &stats.whole;
     let count = Count::of(whole.n);
     let entries = scatter(whole);
@@ -1555,7 +1579,7 @@ mod tests {
         let pixels = Pixels::rgba8(&rgba, width as u32, height as u32, 4 * width);
         let across = width.div_ceil(4);
         let count = across * height.div_ceil(4);
-        for lean in [&FASTEST] {
+        for lean in [&FASTEST, &FASTER] {
             for weights in [[1; 4], [3, 5, 1, 0], [1, 1, 1, 7]] {
                 let mut results = Vec::new();
                 for level in [Level::fallback(), Level::baseline(), crate::decode::best()] {

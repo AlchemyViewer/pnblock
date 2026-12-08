@@ -432,9 +432,10 @@ fn args(list: impl Iterator<Item = String>) -> Args {
             "--effort" => {
                 args.effort = Some(match value("an effort").as_str() {
                     "fastest" => Effort::Fastest,
+                    "faster" => Effort::Faster,
                     "fast" => Effort::Fast,
                     "default" => Effort::Default,
-                    _ => panic!("--effort takes fastest, fast or default"),
+                    _ => panic!("--effort takes fastest, faster, fast or default"),
                 });
             }
             "--narrow" => {
