@@ -87,6 +87,11 @@ pub(crate) struct Lean {
     /// How many of the choices a block with alpha is estimated best at it
     /// is fitted as, the one whose error is the least kept: 1 to 3.
     pub(crate) checks_alpha: u8,
+    /// Where a block whose alpha is held has its second choice estimated
+    /// at no more than this many times its first, both are fitted and the
+    /// one whose error is the less kept, the first of two alike; nothing
+    /// past the first is fitted at 0.
+    pub(crate) margin: f32,
 }
 
 /// What [`Effort::Fastest`](crate::Effort::Fastest) uses.
@@ -99,6 +104,7 @@ pub(crate) static FASTEST: Lean = Lean {
     settle_three: f32::INFINITY,
     turns: 1,
     checks_alpha: 2,
+    margin: 0.0,
 };
 
 /// What [`Effort::Faster`](crate::Effort::Faster) uses.
@@ -111,6 +117,7 @@ pub(crate) static FASTER: Lean = Lean {
     settle_three: 1280.0,
     turns: 1,
     checks_alpha: 3,
+    margin: 1.5,
 };
 
 /// The model's curves the estimates read, laid out once.
@@ -491,10 +498,10 @@ fn block_in<S: Simd>(
     let held = opaque(stats) && weights[3] != 0;
     let mut known = Known::NONE;
     let (choice, more) = if held {
-        (
-            decide_held(simd, stats, &xf, &wf, lean, &mut known),
-            [None; 2],
-        )
+        let best = decide_held(simd, stats, &xf, &wf, lean, &mut known);
+        let (second, cost) = best.next[0];
+        let within = lean.margin > 0.0 && cost <= lean.margin * best.cost;
+        (best.choice, [within.then_some(second), None])
     } else {
         decide_alpha(simd, stats, &xf, &wf, lean, &mut known)
     };
@@ -529,7 +536,7 @@ fn decide_held<S: Simd>(
     wf: &[f32; 4],
     lean: &Lean,
     known: &mut Known,
-) -> Choice {
+) -> Best {
     let whole = &stats.whole;
     let count = Count::of(whole.n);
     let entries = scatter(whole);
@@ -567,7 +574,7 @@ fn decide_held<S: Simd>(
         }
     }
     if settled {
-        return best.choice;
+        return best;
     }
     let partition = sign_partition::<S, 3>(simd, stats, xf, colours, wf, &six.axis);
     let second = subset(stats, xf, SECOND[usize::from(partition)]);
@@ -594,7 +601,7 @@ fn decide_held<S: Simd>(
     if lean.three && best.cost >= lean.settle_three {
         threes(stats, xf, wf, lean, &six.axis, &mut best);
     }
-    best.choice
+    best
 }
 
 /// The choice estimated best for a block with alpha, or whose alpha is

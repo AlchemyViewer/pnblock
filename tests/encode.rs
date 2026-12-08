@@ -808,7 +808,7 @@ fn every_machine_makes_the_same_blocks() {
         digests,
         [
             0x9d00_9ed8_d6a8_671e,
-            0xb0d9_90cd_f3f7_ef32,
+            0xf3d3_a7bb_590f_f842,
             0xc0ed_0fee_3c8e_4bb4,
             0x9155_3a08_1890_2de5
         ]

@@ -627,6 +627,9 @@ fn batch<S: Simd>(
                     choices = next + 1;
                 }
             }
+        } else if lean.margin > 0.0 && kept.cost[1] <= lean.margin * kept.cost[0] {
+            // The second as well where it is estimated near the first.
+            choices = 2;
         }
         work.choices[at] = choices as u8;
         let mask = work.mask[at];
