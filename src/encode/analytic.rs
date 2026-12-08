@@ -339,8 +339,13 @@ pub(crate) fn fit(
         tuning,
         u64::MAX,
         &Axes::NONE,
+        IN_ORDER,
     )
 }
+
+/// The planes of a choice in the order the block holds them: its subsets
+/// in turn, or the colours and then the lone channel.
+const IN_ORDER: [u8; 3] = [0, 1, 2];
 
 /// [`fit`], given up as soon as the error reaches `bound`: past the plane
 /// that takes it there, nothing more is fitted, and what is returned is an
@@ -348,6 +353,16 @@ pub(crate) fn fit(
 /// only where its error is under the best so far, so one fitted under
 /// that bound is kept where, and as, it would be fitted whole. A plane
 /// whose axis the predictor kept in `axes` is fitted along it.
+///
+/// The planes are fitted in the order `order` gives them, a permutation of
+/// the choice's planes as [`IN_ORDER`] numbers them, the rest of it
+/// unread. Each plane is fitted alone, so a choice fitted whole is the
+/// same block in any order, and one given up is given up in any order:
+/// only how soon changes.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the block, the choice, how it is fitted, and what it must beat and how"
+)]
 fn fit_under(
     texels: &Texels,
     stats: &Stats,
@@ -356,6 +371,7 @@ fn fit_under(
     tuning: &Tuning,
     bound: u64,
     axes: &Axes,
+    order: [u8; 3],
 ) -> Fitted {
     let mode = choice.mode();
     let m = mode.info();
@@ -376,11 +392,20 @@ fn fit_under(
 
     let mut error = 0;
     if m.alpha_bits == 0 {
-        // A mode that stores no alpha decodes it to 255.
-        for texel in texels.present() {
-            let difference = u64::from(255 - texel[3]);
-            error += u64::from(weights[3]) * difference * difference;
-        }
+        // A mode that stores no alpha decodes it to 255: the sum of each
+        // pixel's `(255 - a)^2` is `255^2 n - 510 s + q`, from the count,
+        // the sum and the sum of squares of the block's alpha.
+        let whole = &stats.whole;
+        let squares = u64::from(whole.products[stats::PAIR[3][3]]);
+        let below = 65_025 * u64::from(whole.n) + squares - 510 * u64::from(whole.sum[3]);
+        error = u64::from(weights[3]) * below;
+        debug_assert_eq!(
+            below,
+            texels
+                .present()
+                .map(|texel| u64::from(255 - texel[3]).pow(2))
+                .sum::<u64>()
+        );
         if error >= bound {
             return Fitted { block, error };
         }
@@ -419,7 +444,16 @@ fn fit_under(
     // Each subset's pixels, a bit each, and its anchor.
     let subset_of = tables::partition(m.subsets, choice.partition());
     let anchors = tables::anchors(m.subsets, choice.partition());
-    for subset in 0..m.subsets {
+    // A mode has several subsets or several layers, not both.
+    let planes = usize::from(m.subsets) * count;
+    debug_assert!(m.subsets == 1 || count == 1);
+    debug_assert!((0..planes).all(|plane| order[..planes].contains(&(plane as u8))));
+    for &plane_at in &order[..planes] {
+        let (subset, layer) = if count == 1 {
+            (plane_at, &layers[0])
+        } else {
+            (0, &layers[usize::from(plane_at & 1)])
+        };
         let mask = if m.subsets == 1 {
             u16::MAX
         } else {
@@ -429,78 +463,78 @@ fn fit_under(
             }
             mask
         };
-        let anchor = usize::from(anchors[usize::from(subset)] & 15);
-        let subset = usize::from(subset);
-        for (at, layer) in layers[..count].iter().enumerate() {
-            let slots = &layer.slots[..layer.count];
-            let holds = held && slots.contains(&alpha);
-            if holds {
-                // The greatest value stored widens to 255.
-                let most = ((1u16 << layer.bits) - 1) as u8;
-                block.endpoints[subset][0][alpha] = most;
-                block.endpoints[subset][1][alpha] = most;
-            }
-            let mut plane = Plane {
-                stats,
-                mask,
-                channels: [0; 4],
-                count: 0,
-                weight: *weights,
-                bits: layer.bits,
-                p: mode.p_bits(),
-                p_one: holds && mode.p_bits() != PBits::None,
-                index_bits: layer.index_bits,
-                keep: Keep::NONE,
-            };
-            let mut fitted_slots = [0; 4];
-            for &slot in slots {
-                if holds && slot == alpha {
-                    continue;
-                }
-                plane.channels[plane.count] = source[slot];
-                fitted_slots[plane.count] = slot;
-                plane.count += 1;
-            }
-            if plane.count == 0 {
+        // Under 3, which the bounds of the anchors and endpoints need not
+        // check.
+        let subset = usize::from(subset) % 3;
+        let anchor = usize::from(anchors[subset] & 15);
+        let slots = &layer.slots[..layer.count];
+        let holds = held && slots.contains(&alpha);
+        if holds {
+            // The greatest value stored widens to 255.
+            let most = ((1u16 << layer.bits) - 1) as u8;
+            block.endpoints[subset][0][alpha] = most;
+            block.endpoints[subset][1][alpha] = most;
+        }
+        let mut plane = Plane {
+            stats,
+            mask,
+            channels: [0; 4],
+            count: 0,
+            weight: *weights,
+            bits: layer.bits,
+            p: mode.p_bits(),
+            p_one: holds && mode.p_bits() != PBits::None,
+            index_bits: layer.index_bits,
+            keep: Keep::NONE,
+        };
+        let mut fitted_slots = [0; 4];
+        for &slot in slots {
+            if holds && slot == alpha {
                 continue;
             }
-            let channels = &plane.channels[..plane.count];
-            let axis = axes.of(tuning, choice, subset, at == 0, channels);
-            let fitted = plane.fit_along(tuning, axis);
-            // The anchor's index is stored without its top bit, which must
-            // be clear: where it is set, the plane's two ends change places
-            // and every index of the subset turns about, which decodes the
-            // same. By selects, since which way it goes is the block's own.
-            let top = 1u8 << (layer.index_bits - 1);
-            let turn = fitted.indices[anchor] & top != 0;
-            let flip = select_unpredictable(turn, 2 * top - 1, 0);
-            let [low, high] = fitted.stored.map(u32::from_le_bytes);
-            let first = select_unpredictable(turn, high, low).to_le_bytes();
-            let second = select_unpredictable(turn, low, high).to_le_bytes();
-            let ends = &mut block.endpoints[subset];
-            for (channel, &slot) in fitted_slots[..plane.count].iter().enumerate() {
-                ends[0][slot] = first[channel];
-                ends[1][slot] = second[channel];
-            }
-            if mode.p_bits() != PBits::None {
-                let [p0, p1] = fitted.p;
-                block.p_bits[subset] = select_unpredictable(turn, [p1, p0], [p0, p1]);
-            }
-            let indices = if layer.secondary {
-                &mut block.indices2
-            } else {
-                &mut block.indices
-            };
-            // The subset's own indices, by a mask of bytes made from its
-            // mask of bits rather than a branch a pixel, sixteen at once.
-            let own =
-                u128::from(bytes_of(mask as u8)) | u128::from(bytes_of((mask >> 8) as u8)) << 64;
-            let turned = u128::from_le_bytes(fitted.indices) ^ u128::from_le_bytes([flip; 16]);
-            *indices = ((u128::from_le_bytes(*indices) & !own) | (turned & own)).to_le_bytes();
-            error += fitted.error;
-            if error >= bound {
-                return Fitted { block, error };
-            }
+            plane.channels[plane.count] = source[slot];
+            fitted_slots[plane.count] = slot;
+            plane.count += 1;
+        }
+        if plane.count == 0 {
+            continue;
+        }
+        let channels = &plane.channels[..plane.count];
+        let colours = count == 1 || plane_at & 1 == 0;
+        let axis = axes.of(tuning, choice, subset, colours, channels);
+        let fitted = plane.fit_along(tuning, axis);
+        // The anchor's index is stored without its top bit, which must
+        // be clear: where it is set, the plane's two ends change places
+        // and every index of the subset turns about, which decodes the
+        // same. By selects, since which way it goes is the block's own.
+        let top = 1u8 << (layer.index_bits - 1);
+        let turn = fitted.indices[anchor] & top != 0;
+        let flip = select_unpredictable(turn, 2 * top - 1, 0);
+        let [low, high] = fitted.stored.map(u32::from_le_bytes);
+        let first = select_unpredictable(turn, high, low).to_le_bytes();
+        let second = select_unpredictable(turn, low, high).to_le_bytes();
+        let ends = &mut block.endpoints[subset];
+        for (channel, &slot) in fitted_slots[..plane.count].iter().enumerate() {
+            ends[0][slot] = first[channel];
+            ends[1][slot] = second[channel];
+        }
+        if mode.p_bits() != PBits::None {
+            let [p0, p1] = fitted.p;
+            block.p_bits[subset] = select_unpredictable(turn, [p1, p0], [p0, p1]);
+        }
+        let indices = if layer.secondary {
+            &mut block.indices2
+        } else {
+            &mut block.indices
+        };
+        // The subset's own indices, by a mask of bytes made from its
+        // mask of bits rather than a branch a pixel, sixteen at once.
+        let own = u128::from(bytes_of(mask as u8)) | u128::from(bytes_of((mask >> 8) as u8)) << 64;
+        let turned = u128::from_le_bytes(fitted.indices) ^ u128::from_le_bytes([flip; 16]);
+        *indices = ((u128::from_le_bytes(*indices) & !own) | (turned & own)).to_le_bytes();
+        error += fitted.error;
+        if error >= bound {
+            return Fitted { block, error };
         }
     }
     debug_assert!(
@@ -765,6 +799,89 @@ fn extreme(stats: &Stats) -> bool {
         .any(|(pixel, &alpha)| stats.mask >> pixel & 1 != 0 && (alpha == 0 || alpha == 255))
 }
 
+/// The order in which to fit the planes of `choice` for the block `stats`
+/// is of where it must beat a best so far ([`fit_under`]): the plane
+/// likely to have most error for the time it takes first, so that a
+/// choice that loses is given up after fewer.
+///
+/// A partition's subsets go by their count of pixels in a whole block,
+/// the greatest first ([`BY_SIZE`]). Mode 4's lone channel goes first
+/// where its scatter's trace, by its weight, is over a third of the
+/// colours': a plane of one channel takes about a third of the time of
+/// three. Mode 5's lone channel, of eight bits stored, goes last.
+///
+/// On the forty textures' sample, the planes of `Default`'s choices that
+/// lose took 0.92 of the time they took in the block's order, against
+/// 0.84 in the best order there is (by the planes' own errors, which are
+/// not known beforehand).
+fn order(choice: Choice, stats: &Stats, weights: &[u32; 4]) -> [u8; 3] {
+    let mode = choice.mode();
+    let m = mode.info();
+    if m.subsets > 1 {
+        let partition = usize::from(choice.partition() & 63);
+        return BY_SIZE[usize::from(m.subsets == 3)][partition];
+    }
+    if mode.number() != 4 {
+        return IN_ORDER;
+    }
+    // The lone channel, and the colours with it under a rotation; alpha
+    // apart where it is held.
+    let lone = usize::from(choice.rotation()).wrapping_sub(1) & 3;
+    let held = opaque(stats) && weights[3] != 0;
+    let trace = |channel: usize| {
+        let scatter = u64::from(stats.whole.scatter(channel, channel).unsigned_abs());
+        u64::from(weights[channel]) * scatter
+    };
+    let mut colours = 0;
+    for channel in 0..4 {
+        if channel != lone && !(held && channel == 3) {
+            colours += trace(channel);
+        }
+    }
+    if 3 * trace(lone) > colours {
+        [1, 0, 2]
+    } else {
+        IN_ORDER
+    }
+}
+
+/// For each partition into two, and each into three, its subsets in order
+/// of their count of pixels, the greatest first, and of two as many the
+/// earlier: what [`order`] gives a partition.
+static BY_SIZE: [[[u8; 3]; 64]; 2] = {
+    let mut orders = [[[0; 3]; 64]; 2];
+    let mut partition = 0;
+    while partition < 64 {
+        let (mut two, mut three) = ([0u8; 3], [0u8; 3]);
+        let mut pixel = 0;
+        while pixel < 16 {
+            two[tables::PARTITIONS2[partition][pixel] as usize] += 1;
+            three[tables::PARTITIONS3[partition][pixel] as usize] += 1;
+            pixel += 1;
+        }
+        orders[0][partition] = by_size(two);
+        orders[1][partition] = by_size(three);
+        partition += 1;
+    }
+    orders
+};
+
+/// The numbers of three subsets of `sizes` pixels, the greatest first, of
+/// two alike the earlier: an insertion sort.
+const fn by_size(sizes: [u8; 3]) -> [u8; 3] {
+    let mut order = [0, 1, 2];
+    let mut at = 1;
+    while at < 3 {
+        let mut back = at;
+        while back > 0 && sizes[order[back] as usize] > sizes[order[back - 1] as usize] {
+            order.swap(back - 1, back);
+            back -= 1;
+        }
+        at += 1;
+    }
+    order
+}
+
 /// The block for `texels` the analytical encoder makes under `tuning`:
 /// the best by its error of the first [`Tuning::checked`] choices the
 /// predictor lists, each fitted by the quick fit, held to the floor where
@@ -830,7 +947,16 @@ pub(crate) fn encode_with(
         // One choice and no floor: its fit is the block, made where it is
         // returned.
         let choice = out[0].choice;
-        return fit_under(texels, stats, choice, weights, tuning, u64::MAX, &axes);
+        return fit_under(
+            texels,
+            stats,
+            choice,
+            weights,
+            tuning,
+            u64::MAX,
+            &axes,
+            IN_ORDER,
+        );
     }
     let six = mode_6();
     let mut best: Option<Fitted> = None;
@@ -838,8 +964,12 @@ pub(crate) fn encode_with(
     for candidate in &out[..count] {
         has_six |= candidate.choice == six;
         // A choice need only be fitted while it may still beat the best:
-        // it is given up as soon as its error reaches that.
-        let bound = best.map_or(u64::MAX, |best| best.error);
+        // it is given up as soon as its error reaches that, the sooner for
+        // its planes of most error first.
+        let (bound, order) = match best {
+            Some(best) => (best.error, order(candidate.choice, stats, weights)),
+            None => (u64::MAX, IN_ORDER),
+        };
         let fitted = fit_under(
             texels,
             stats,
@@ -848,6 +978,7 @@ pub(crate) fn encode_with(
             tuning,
             bound,
             &axes,
+            order,
         );
         if best.is_none_or(|best| fitted.error < best.error) {
             best = Some(fitted);

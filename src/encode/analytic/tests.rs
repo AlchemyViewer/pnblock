@@ -1816,3 +1816,96 @@ fn partitions_scored_at_once_are_scored_as_the_general_way_scores_them() {
     }
     assert!(compared > 1_000, "{compared}");
 }
+
+/// A choice's planes fitted in any order make the same block where the
+/// choice is fitted whole, and give it up where its error reaches the
+/// bound, in any order: under each bound from nothing to past the whole
+/// error, each order of the planes the choice has gives a block of error
+/// at or over the bound exactly where the whole fit's error is, and the
+/// whole fit's block where it is under.
+#[test]
+fn a_choices_planes_in_any_order_are_kept_or_given_up_alike() {
+    let mut random = Random(101);
+    let orders: [[u8; 3]; 6] = [
+        [0, 1, 2],
+        [0, 2, 1],
+        [1, 0, 2],
+        [1, 2, 0],
+        [2, 0, 1],
+        [2, 1, 0],
+    ];
+    let mut given_up = 0;
+    for kind in 0..60 {
+        let texels = made(kind, &mut random);
+        let stats = Stats::of(&texels);
+        for weights in [[1u32; 4], [3, 4, 2, 1]] {
+            for choice in choices() {
+                let whole = fit(&texels, &stats, choice, &weights, &Tuning::DEFAULT);
+                let m = choice.mode().info();
+                let planes = usize::from(m.subsets) * if m.index_bits2 == 0 { 1 } else { 2 };
+                for bound in [0, 1, whole.error / 2, whole.error, whole.error + 1] {
+                    for order in orders {
+                        // Only the orders of the planes there are.
+                        if order[..planes]
+                            .iter()
+                            .any(|&plane| usize::from(plane) >= planes)
+                        {
+                            continue;
+                        }
+                        let fitted = super::fit_under(
+                            &texels,
+                            &stats,
+                            choice,
+                            &weights,
+                            &Tuning::DEFAULT,
+                            bound,
+                            &predict::Axes::NONE,
+                            order,
+                        );
+                        if whole.error < bound {
+                            assert_eq!(fitted.block, whole.block, "{choice:?} {order:?}");
+                            assert_eq!(fitted.error, whole.error, "{choice:?} {order:?}");
+                        } else {
+                            assert!(fitted.error >= bound, "{choice:?} {order:?} {bound}");
+                            given_up += 1;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(given_up > 1_000, "{given_up}");
+}
+
+/// The order a later choice's planes are fitted in is a permutation of
+/// its planes, for every choice, block and weights; a partition's subsets
+/// go by their count of pixels, the greatest first.
+#[test]
+fn a_later_choices_order_is_of_its_planes() {
+    let mut random = Random(103);
+    for kind in 0..60 {
+        let texels = made(kind, &mut random);
+        let stats = Stats::of(&texels);
+        for weights in [[1u32; 4], [3, 4, 2, 1], [1, 1, 1, 0]] {
+            for choice in Choice::all() {
+                let m = choice.mode().info();
+                let planes = usize::from(m.subsets) * if m.index_bits2 == 0 { 1 } else { 2 };
+                let order = super::order(choice, &stats, &weights);
+                let mut seen = [false; 3];
+                for &plane in &order[..planes] {
+                    let plane = usize::from(plane);
+                    assert!(plane < planes, "{choice:?} {order:?}");
+                    assert!(!seen[plane], "{choice:?} {order:?}");
+                    seen[plane] = true;
+                }
+                if m.subsets > 1 {
+                    let of = tables::partition(m.subsets, choice.partition());
+                    let size = |subset: u8| of.iter().map(|&at| u8::from(at == subset)).sum::<u8>();
+                    for pair in order[..planes].windows(2) {
+                        assert!(size(pair[0]) >= size(pair[1]), "{choice:?} {order:?}");
+                    }
+                }
+            }
+        }
+    }
+}
