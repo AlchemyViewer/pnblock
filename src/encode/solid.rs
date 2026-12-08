@@ -54,6 +54,15 @@ pub(crate) fn block(color: [u8; 4]) -> Block {
     block
 }
 
+/// The sixteen bytes of [`block`] of `color`, packed where the block is
+/// made.
+#[inline(always)]
+pub(crate) fn bytes(color: [u8; 4]) -> [u8; 16] {
+    let bytes = block(color).bytes_in::<5>();
+    debug_assert_eq!(bytes, block(color).bytes());
+    bytes
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

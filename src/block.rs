@@ -405,7 +405,7 @@ impl Block {
 
     /// [`Block::bytes`] of a block of mode `MODE`.
     #[inline(always)]
-    fn bytes_in<const MODE: u8>(&self) -> [u8; 16] {
+    pub(crate) fn bytes_in<const MODE: u8>(&self) -> [u8; 16] {
         let mode = Mode(MODE);
         let (m, at) = (mode.info(), mode.layout());
         let mut bits = 1u128 << MODE;

@@ -49,6 +49,24 @@ pub(crate) fn best() -> fearless_simd::Level {
     fearless_simd::Level::try_detect().unwrap_or(fearless_simd::Level::baseline())
 }
 
+/// Every instruction set the vector code can run here, as it names them:
+/// the scalar fallback, the build's baseline, and each level the machine
+/// has. What the tests hold to the same results.
+#[cfg(test)]
+pub(crate) fn every_level() -> impl Iterator<Item = fearless_simd::Level> {
+    let best = best();
+    [
+        fearless_simd::Level::fallback(),
+        fearless_simd::Level::baseline(),
+    ]
+    .into_iter()
+    .chain(
+        LEVELS
+            .into_iter()
+            .filter_map(move |level| level.within(best)),
+    )
+}
+
 impl Level {
     /// The levels this machine has, the best first: those [`Decoder::at`]
     /// gives a decoder for. Without the `std` feature the crate cannot ask

@@ -27,15 +27,18 @@
 //!
 //! # Vectors
 //!
-//! Each pass over a block's pixels is vector code, sixteen lanes of 32-bit
-//! floats, through `fearless_simd`: an encode runs at the best instruction
-//! set the machine has. Every lane holds a whole number, or one of a few
-//! bits past the point, exactly, and every float the passes make is so: a
-//! rounding is by adding and taking away a float whose last bit is a unit,
-//! and a sum of whole numbers under 2^24 is exact in any order. So every
-//! instruction set, and the scalar fallback, makes the same numbers and the
-//! same blocks. Where a sum is not of whole numbers, it is made from sums
-//! that are, in scalar code in a fixed order.
+//! An encode runs with blocks in vector lanes, sixteen at a time
+//! ([`lanes`]); this module's own passes, with a block's pixels in the
+//! lanes, fit one block to a choice it is told ([`fit_chosen`]), and the
+//! tests hold the two alike. Both are vector code of 32-bit floats through
+//! `fearless_simd`, at the best instruction set the machine has. Every lane
+//! holds a whole number, or one of a few bits past the point, exactly, and
+//! every float the passes make is so: a rounding is by adding and taking
+//! away a float whose last bit is a unit, and a sum of whole numbers under
+//! 2^24 is exact in any order. So every instruction set, and the scalar
+//! fallback, makes the same numbers and the same blocks. Where a sum is not
+//! of whole numbers, it is made from sums that are, in scalar code in a
+//! fixed order.
 
 use core::hint::select_unpredictable;
 
@@ -46,7 +49,9 @@ use crate::block::{Block, Mode, PBits};
 use crate::choice::Choice;
 use crate::encode::Report;
 use crate::encode::fit::Fitted;
+#[cfg(test)]
 use crate::encode::solid;
+#[cfg(test)]
 use crate::encode::texels::Texels;
 use crate::pixels::Pixels;
 use crate::tables;
@@ -56,6 +61,8 @@ use super::predict::{self, Families};
 use super::quick::{BESIDE, row};
 use super::stats::{Moments, PAIR, SECOND, Stats};
 use super::{bytes_of, opaque, sqrt};
+
+mod lanes;
 
 /// What a lean effort estimates and how.
 #[derive(Clone, Copy, Debug)]
@@ -314,6 +321,7 @@ struct Best {
 
 impl Best {
     /// Mode 6 estimated at `cost`, and nothing else yet.
+    #[cfg(test)]
     const fn of(cost: f32) -> Self {
         let none = (choice(6, 0, 0, false), f32::INFINITY);
         Self {
@@ -343,6 +351,7 @@ impl Best {
 
     /// The best, and as many of the next as there are of the `checks` asked
     /// for past the first.
+    #[cfg(test)]
     #[inline(always)]
     fn choices(&self, checks: u8) -> Choices {
         let mut more = [None; 2];
@@ -356,6 +365,7 @@ impl Best {
 }
 
 /// The choice estimated best, and the next ones to fit as well.
+#[cfg(test)]
 type Choices = (Choice, [Option<Choice>; 2]);
 
 /// The choice of `mode` with these fields, which the caller knows it has.
@@ -396,7 +406,23 @@ impl Known {
 /// Encodes the image `pixels` into `blocks` under `lean`, `across` blocks a
 /// row, in vector code of `level`'s instruction set: what
 /// [`Encoder::encode`](crate::Encoder::encode) does with a lean effort.
+/// The blocks are those `encode_by_block` makes, made with blocks in
+/// vector lanes ([`lanes`]).
 pub(crate) fn encode_image(
+    level: Level,
+    pixels: &Pixels<'_>,
+    blocks: &mut [[u8; 16]],
+    across: usize,
+    weights: &[u32; 4],
+    lean: &Lean,
+) -> Report {
+    dispatch!(level, simd => lanes::encode_in(simd, pixels, blocks, across, weights, lean))
+}
+
+/// [`encode_image`] a block at a time, each by [`block_in`]: what the
+/// tests hold the encode with blocks in lanes to.
+#[cfg(test)]
+pub(crate) fn encode_by_block(
     level: Level,
     pixels: &Pixels<'_>,
     blocks: &mut [[u8; 16]],
@@ -407,7 +433,8 @@ pub(crate) fn encode_image(
     dispatch!(level, simd => encode_in(simd, pixels, blocks, across, weights, lean))
 }
 
-/// [`encode_image`] with the vectors of `simd`.
+/// [`encode_by_block`] with the vectors of `simd`.
+#[cfg(test)]
 #[inline(always)]
 fn encode_in<S: Simd>(
     simd: S,
@@ -437,6 +464,7 @@ fn encode_in<S: Simd>(
 /// The block for `texels` the lean path makes under `lean`: one of solid
 /// colour by rule, or the choice estimated best fitted once. Its statistics
 /// are made in `stats`, a place the caller keeps from block to block.
+#[cfg(test)]
 #[inline(always)]
 fn block_in<S: Simd>(
     simd: S,
@@ -492,6 +520,7 @@ fn subset<S: Simd>(stats: &Stats, xf: &[f32x16<S>; 4], mask: u16) -> Moments {
 /// The choice estimated best for an opaque block whose alpha is held at
 /// 255: mode 6, mode 5's rotations (and mode 4's where asked), and modes 1
 /// and 3 by one partition, then 0 and 2, where mode 6 does not settle it.
+#[cfg(test)]
 #[inline(always)]
 fn decide_held<S: Simd>(
     simd: S,
@@ -572,6 +601,7 @@ fn decide_held<S: Simd>(
 /// free: mode 6 in four channels, mode 5 with alpha alone (and the other
 /// rotations, and mode 4, where asked), and mode 7 by one partition where
 /// mode 6 does not settle it.
+#[cfg(test)]
 #[inline(always)]
 fn decide_alpha<S: Simd>(
     simd: S,
@@ -674,6 +704,7 @@ fn sign<S: Simd, const N: usize>(
 /// The partition into two nearest the split of the block's pixels by the
 /// side of its mean each lies on along `axis` in `channels` ([`sign`]),
 /// either way round.
+#[cfg(test)]
 #[inline(always)]
 fn sign_partition<S: Simd, const N: usize>(
     simd: S,
@@ -795,7 +826,7 @@ pub(crate) fn fit_chosen(
 }
 
 /// How a mode stores one plane.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 struct Shape {
     /// The bits stored of each channel of an endpoint.
     bits: u8,
@@ -1560,9 +1591,10 @@ mod tests {
     }
 
     /// The lean efforts make the same blocks and report at every
-    /// instruction set the build can run, the scalar fallback included: on
-    /// a thread of a large stack, since the fallback's lanes, one at a
-    /// time and unoptimised, take far more than a test thread has.
+    /// instruction set the machine has, the scalar fallback included, a
+    /// block at a time and with blocks in lanes alike: on a thread of a
+    /// large stack, since the fallback's lanes, one at a time and
+    /// unoptimised, take far more than a test thread has.
     #[test]
     fn every_level_makes_the_same_blocks() {
         std::thread::Builder::new()
@@ -1574,20 +1606,33 @@ mod tests {
     }
 
     fn every_level_alike() {
-        let (width, height) = (37, 29);
-        let rgba = image(width, height, 7);
-        let pixels = Pixels::rgba8(&rgba, width as u32, height as u32, 4 * width);
-        let across = width.div_ceil(4);
-        let count = across * height.div_ceil(4);
-        for lean in [&FASTEST, &FASTER] {
-            for weights in [[1; 4], [3, 5, 1, 0], [1, 1, 1, 7]] {
-                let mut results = Vec::new();
-                for level in [Level::fallback(), Level::baseline(), crate::decode::best()] {
-                    let mut blocks = vec![[0u8; 16]; count];
-                    let report = encode_image(level, &pixels, &mut blocks, across, &weights, lean);
-                    results.push((blocks, report));
+        // One batch with blocks past the image's edges, and several.
+        for (width, height, seed) in [(37, 29, 7), (130, 45, 8)] {
+            let rgba = image(width, height, seed);
+            let pixels = Pixels::rgba8(&rgba, width as u32, height as u32, 4 * width);
+            let across = width.div_ceil(4);
+            let count = across * height.div_ceil(4);
+            for lean in [&FASTEST, &FASTER] {
+                for weights in [[1; 4], [3, 5, 1, 0], [1, 1, 1, 7], [2, 1, 1, 1]] {
+                    let mut first = vec![[0u8; 16]; count];
+                    let baseline = Level::baseline();
+                    let expected =
+                        encode_by_block(baseline, &pixels, &mut first, across, &weights, lean);
+                    for level in crate::decode::every_level() {
+                        for by_block in [false, true] {
+                            let mut blocks = vec![[0u8; 16]; count];
+                            let report = if by_block {
+                                encode_by_block(level, &pixels, &mut blocks, across, &weights, lean)
+                            } else {
+                                encode_image(level, &pixels, &mut blocks, across, &weights, lean)
+                            };
+                            assert!(
+                                blocks == first && report == expected,
+                                "{level:?}, by block {by_block}, weights {weights:?}"
+                            );
+                        }
+                    }
                 }
-                assert!(results.windows(2).all(|pair| pair[0] == pair[1]));
             }
         }
     }
