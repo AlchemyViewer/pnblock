@@ -45,7 +45,7 @@ const LEVELS: [Level; 5] = [
 
 /// The most the machine has, or, where the build cannot ask it, the most
 /// the build's target has.
-fn best() -> fearless_simd::Level {
+pub(crate) fn best() -> fearless_simd::Level {
     fearless_simd::Level::try_detect().unwrap_or(fearless_simd::Level::baseline())
 }
 

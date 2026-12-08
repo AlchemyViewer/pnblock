@@ -1096,7 +1096,7 @@ fn moves_apart(whole: &Moments, opaque: bool) -> bool {
 
 /// For each partition into three, the pixels of its second subset and of
 /// its third: a bit a pixel, the lowest the first.
-static THIRD: [[u16; 2]; 64] = {
+pub(super) static THIRD: [[u16; 2]; 64] = {
     let mut masks = [[0; 2]; 64];
     let mut partition = 0;
     while partition < 64 {
@@ -1512,16 +1512,16 @@ impl Sink for Best {
 pub(crate) struct Families {
     /// The colours of three channels in modes 5, 4 with two-bit indices and
     /// 4 with three.
-    colour: Laid,
+    pub(super) colour: Laid,
     /// The same with alpha held among them: two channels.
-    paired: Laid,
+    pub(super) paired: Laid,
     /// Their lone channels, in the same order: mode 5's, and mode 4's with
     /// three-bit and two-bit indices.
-    lone: Laid,
+    pub(super) lone: Laid,
     /// A subset of modes 1, 3 and 7.
-    two: Laid,
+    pub(super) two: Laid,
     /// Mode 6 with alpha held, and fitted.
-    six: Laid,
+    pub(super) six: Laid,
 }
 
 impl Families {

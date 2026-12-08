@@ -23,12 +23,28 @@ fn reference() -> Encoder {
 }
 
 /// Every effort.
-const EFFORTS: [Effort; 3] = [Effort::Reference, Effort::Fast, Effort::Default];
+const EFFORTS: [Effort; 5] = [
+    Effort::Reference,
+    Effort::Fastest,
+    Effort::Faster,
+    Effort::Fast,
+    Effort::Default,
+];
+
+/// The efforts that decide in closed form, quick enough for many images.
+const QUICK: [Effort; 4] = [
+    Effort::Fastest,
+    Effort::Faster,
+    Effort::Fast,
+    Effort::Default,
+];
 
 /// Any effort.
 fn efforts() -> impl Strategy<Value = Effort> {
     prop_oneof![
         Just(Effort::Reference),
+        Just(Effort::Fastest),
+        Just(Effort::Faster),
         Just(Effort::Fast),
         Just(Effort::Default)
     ]
@@ -341,11 +357,11 @@ proptest! {
     #![proptest_config(cases(96, 768))]
 
     #[test]
-    fn the_fast_and_default_efforts_keep_their_promises(
+    fn the_quick_efforts_keep_their_promises(
         image in images(17),
-        fast in any::<bool>(),
+        effort in 0..QUICK.len(),
     ) {
-        an_effort_keeps_its_promises(&image, if fast { Effort::Fast } else { Effort::Default });
+        an_effort_keeps_its_promises(&image, QUICK[effort]);
     }
 }
 
@@ -442,15 +458,15 @@ proptest! {
     #![proptest_config(cases(24, 256))]
 
     #[test]
-    fn every_choice_is_obeyed_by_the_fast_and_default_efforts(
+    fn every_choice_is_obeyed_by_the_quick_efforts(
         (width, height) in (1..=4u32, 1..=4u32),
         color in 0..4u8,
         alpha in prop_oneof![3 => Just(4u8), 1 => Just(5u8), 2 => 0..4u8],
         seed in any::<u64>(),
-        fast in any::<bool>(),
+        effort in 0..QUICK.len(),
     ) {
         let image = Image::made(width, height, color, alpha, seed);
-        every_choice_is_obeyed_by_the_quick_fit(&image, if fast { Effort::Fast } else { Effort::Default });
+        every_choice_is_obeyed_by_the_quick_fit(&image, QUICK[effort]);
     }
 }
 
@@ -726,7 +742,7 @@ fn weights_of_one_are_uniform_and_of_none_count_nothing(effort: Effort) {
 #[test]
 fn bands_of_an_image_encode_apart_and_their_reports_add_up() {
     let image = Image::made(10, 12, 2, 0, 3);
-    for effort in [Effort::Fast, Effort::Default] {
+    for effort in QUICK {
         let encoder = Encoder::new(&Settings::new(effort));
         let mut whole = vec![0u8; 16 * image.blocks()];
         let report = encoder
