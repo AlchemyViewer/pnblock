@@ -387,8 +387,28 @@ impl Block {
     /// block where either matters, and a debug assertion holds the two
     /// alike.
     pub(crate) fn bytes(&self) -> [u8; 16] {
-        let (m, at) = (self.mode.info(), self.mode.layout());
-        let mut bits = 1u128 << self.mode.0;
+        // Each mode's own packer, where every field's width and place is a
+        // constant.
+        let bytes = match self.mode.0 {
+            0 => self.bytes_in::<0>(),
+            1 => self.bytes_in::<1>(),
+            2 => self.bytes_in::<2>(),
+            3 => self.bytes_in::<3>(),
+            4 => self.bytes_in::<4>(),
+            5 => self.bytes_in::<5>(),
+            6 => self.bytes_in::<6>(),
+            _ => self.bytes_in::<7>(),
+        };
+        debug_assert_eq!(self.pack(), Ok(bytes), "a block's fields fit its mode");
+        bytes
+    }
+
+    /// [`Block::bytes`] of a block of mode `MODE`.
+    #[inline(always)]
+    fn bytes_in<const MODE: u8>(&self) -> [u8; 16] {
+        let mode = Mode(MODE);
+        let (m, at) = (mode.info(), mode.layout());
+        let mut bits = 1u128 << MODE;
         // A field of no width may lie at the block's end, where no shift
         // reaches.
         if m.partition_bits != 0 {
@@ -415,8 +435,21 @@ impl Block {
         }
         // Each set of indices gathered in 64 bits, which hold any (sixteen
         // of four bits less an anchor's top one), and put in place once.
-        let anchors = self.anchor_mask();
+        // With one subset the only anchor is the first pixel, and every
+        // index has a place known beforehand.
+        let anchors = if m.subsets == 1 {
+            1
+        } else {
+            self.anchor_mask()
+        };
         let gather = |indices: &[u8; 16], width: u8| -> (u64, u8) {
+            if m.subsets == 1 {
+                let mut set = u64::from(indices[0]);
+                for (pixel, &index) in (1u8..).zip(&indices[1..]) {
+                    set |= u64::from(index) << (pixel * width - 1);
+                }
+                return (set, 16 * width - 1);
+            }
             let (mut set, mut shift) = (0u64, 0u8);
             for (pixel, &index) in indices.iter().enumerate() {
                 set |= u64::from(index) << shift;
@@ -430,9 +463,7 @@ impl Block {
             let (set, _) = gather(&self.indices2, m.index_bits2);
             bits |= u128::from(set) << (at.indices + length);
         }
-        let bytes = bits.to_le_bytes();
-        debug_assert_eq!(self.pack(), Ok(bytes), "a block's fields fit its mode");
-        bytes
+        bits.to_le_bytes()
     }
 
     /// The subset `pixel` is in, by the block's partition.

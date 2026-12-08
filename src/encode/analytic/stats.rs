@@ -8,10 +8,15 @@
 //! Nothing is taken of any channel's least or greatest value.
 //!
 //! The pixels are held as four planes of sixteen bytes, a plane a channel,
-//! which is how vector code wants them: a subset is then a mask of sixteen
-//! bits, and its moments are sums under the mask of the terms the one pass
-//! made, each pixel's packed into six 64-bit numbers. The other subset of a
-//! partition into two is the block's totals less the first.
+//! the pixels the image lacks at nothing, which is how vector code wants
+//! them: a subset is then a mask of sixteen bits, and its moments are four
+//! sums and ten dot products of sixteen lanes, the planes cleared outside
+//! the mask. The other subset of a partition into two is the block's totals
+//! less the first. Where every partition's subsets are summed at once
+//! ([`Stats::seconds`]), each pixel's terms are packed into six 64-bit
+//! numbers first, so that a sum of pixels is six additions.
+
+use core::cell::OnceCell;
 
 use crate::encode::texels::Texels;
 use crate::tables::PARTITIONS2;
@@ -69,20 +74,105 @@ impl Moments {
     }
 }
 
-/// A block's pixels as planes, what one pass over them made, and the
-/// moments of all of them.
-#[derive(Clone, Copy, Debug)]
+/// A block's pixels as planes, and the moments of all of them: what an
+/// encode reads of every block, in the first two of the cache's lines.
+#[derive(Clone, Debug)]
+#[repr(C, align(64))]
 pub(crate) struct Stats {
     /// Each channel's sixteen values: red, green, blue, alpha. A pixel
     /// the image lacks is zeros.
     pub(crate) x: [[u8; 16]; 4],
-    /// A bit a pixel, set where the image has it.
-    pub(crate) mask: u16,
-    /// Each pixel's terms of the moments, packed so that a subset's sums
-    /// are six additions a pixel (see [`Terms`]).
-    terms: [Terms; 16],
     /// The moments of every pixel the image has.
     pub(crate) whole: Moments,
+    /// A bit a pixel, set where the image has it.
+    pub(crate) mask: u16,
+    /// Each pixel's terms of the moments, packed (see [`Terms`]): made
+    /// only where every partition's subsets are summed at once
+    /// ([`Stats::seconds`]), and from then on what a subset's sums are
+    /// made of, six additions a pixel.
+    terms: OnceCell<[Terms; 16]>,
+}
+
+/// The two channels of each sum of products, in the order of [`PAIR`].
+const PAIRS: [(usize, usize); 10] = [
+    (0, 0),
+    (0, 1),
+    (0, 2),
+    (0, 3),
+    (1, 1),
+    (1, 2),
+    (1, 3),
+    (2, 2),
+    (2, 3),
+    (3, 3),
+];
+
+/// The sum of the sixteen lanes of `a` by those of `b`: a dot product of
+/// whole numbers, each product under 2^16 and the sum under 2^21.
+#[inline(always)]
+fn dot(a: &[u8; 16], b: &[u8; 16]) -> u32 {
+    let mut total = 0;
+    for (&a, &b) in a.iter().zip(b) {
+        total += u32::from(a) * u32::from(b);
+    }
+    total
+}
+
+/// The sum of the sixteen lanes of `a`: in the four 16-bit lanes of a
+/// number, pairs of bytes from each half, and those four added by a
+/// multiplication into the top lane.
+#[inline(always)]
+fn total(a: &[u8; 16]) -> u32 {
+    const EVEN: u64 = 0x00FF_00FF_00FF_00FF;
+    let [low, high] = [0, 8].map(|at| {
+        let mut half = [0; 8];
+        half.copy_from_slice(&a[at..at + 8]);
+        u64::from_le_bytes(half)
+    });
+    let pairs = (low & EVEN) + (low >> 8 & EVEN) + (high & EVEN) + (high >> 8 & EVEN);
+    (pairs.wrapping_mul(0x0001_0001_0001_0001) >> 48) as u32
+}
+
+/// Makes `moments` those of the pixels of the planes `x`, of which there
+/// are `n`, every other lane at nothing: four sums and ten dot products of
+/// sixteen lanes, each written where it is kept.
+///
+/// Made apart from its callers: as a loop over planes it reads from
+/// memory, the compiler makes each dot product a vector's lanes at a time,
+/// and where it sees the planes being made it does not.
+#[inline(never)]
+fn moments_into(x: &[[u8; 16]; 4], n: u32, moments: &mut Moments) {
+    moments.n = n;
+    for (sum, plane) in moments.sum.iter_mut().zip(x) {
+        *sum = total(plane);
+    }
+    for (product, &(c, d)) in moments.products.iter_mut().zip(&PAIRS) {
+        *product = dot(&x[c], &x[d]);
+    }
+}
+
+/// The moments of the pixels of the planes `x`, of which there are `n`:
+/// see [`moments_into`].
+#[inline(always)]
+fn moments_of(x: &[[u8; 16]; 4], n: u32) -> Moments {
+    let mut moments = Moments::default();
+    moments_into(x, n, &mut moments);
+    moments
+}
+
+/// The planes `x` with every lane outside `mask` cleared: each a 128-bit
+/// number and a byte of all ones or of none for each bit of the mask.
+#[inline(always)]
+fn masked(x: &[[u8; 16]; 4], mask: u16) -> [[u8; 16]; 4] {
+    // Each byte's own bit picked out of copies of a half of the mask,
+    // carried into its top place by adding 127, and spread down.
+    let half = |bits: u16| {
+        let picked = (u64::from(bits & 0xFF) * 0x0101_0101_0101_0101) & 0x8040_2010_0804_0201;
+        let tops = (picked + 0x7F7F_7F7F_7F7F_7F7F) & 0x8080_8080_8080_8080;
+        (tops >> 7) * 0xFF
+    };
+    let keep = u128::from(half(mask)) | u128::from(half(mask >> 8)) << 64;
+    x.map(|plane| (u128::from_le_bytes(plane) & keep).to_le_bytes())
 }
 
 /// The moments of the second subset of each partition into two in a
@@ -162,49 +252,68 @@ impl Stats {
     }
 
     /// Statistics of no block, to be filled.
+    #[expect(
+        clippy::declare_interior_mutable_const,
+        reason = "a new value each time, for a place an encode keeps and fills"
+    )]
     pub(crate) const EMPTY: Self = Self {
         x: [[0; 16]; 4],
-        mask: 0,
-        terms: [[0; 6]; 16],
         whole: Moments {
             n: 0,
             sum: [0; 4],
             products: [0; 10],
         },
+        mask: 0,
+        terms: OnceCell::new(),
     };
 
     /// Makes these the statistics of `texels`, every field written: what
     /// [`Stats::of`] gives, in a place an encode keeps from block to block
     /// rather than a new one to clear and copy each time.
     pub(crate) fn fill(&mut self, texels: &Texels) {
-        self.mask = texels.mask;
-        for (pixel, (&[r, g, b, a], terms_of)) in
-            texels.rgba.iter().zip(&mut self.terms).enumerate()
-        {
-            self.x[0][pixel] = r;
-            self.x[1][pixel] = g;
-            self.x[2][pixel] = b;
-            self.x[3][pixel] = a;
-            *terms_of = terms(r, g, b, a);
+        let mask = texels.mask;
+        self.mask = mask;
+        // The planes. (Taken as bytes of each pixel's number, the first
+        // plane is made and stored in pieces.)
+        for (channel, plane) in self.x.iter_mut().enumerate() {
+            for (value, pixel) in plane.iter_mut().zip(&texels.rgba) {
+                *value = pixel[channel];
+            }
         }
-        self.whole = self.subset(texels.mask);
+        // Each pixel the image lacks at nothing, whatever the texels hold
+        // there: at an image's edge only.
+        if mask != u16::MAX {
+            self.x = masked(&self.x, mask);
+        }
+        moments_into(&self.x, count(mask), &mut self.whole);
+        self.terms = OnceCell::new();
+    }
+
+    /// Each pixel's terms, made the first time they are asked for.
+    fn terms(&self) -> &[Terms; 16] {
+        self.terms.get_or_init(|| {
+            let x = &self.x;
+            core::array::from_fn(|pixel| terms(x[0][pixel], x[1][pixel], x[2][pixel], x[3][pixel]))
+        })
     }
 
     /// The moments of the second subset of every partition into two in
     /// the block's first `N` channels, a lane a partition.
     ///
-    /// Each four pixels' sixteen subsets are summed once, each from a
-    /// smaller one and a pixel; a partition's subset is then four of those
-    /// added. A pixel the image lacks has no terms, so only the counts
-    /// leave it out.
+    /// Each pixel's terms are packed first ([`Terms`]), and kept for every
+    /// subset asked for after. Each four pixels' sixteen subsets are summed
+    /// once, each from a smaller one and a pixel; a partition's subset is
+    /// then four of those added. A pixel the image lacks has no terms, so
+    /// only the counts leave it out.
     pub(crate) fn seconds<const N: usize>(&self) -> Seconds<N> {
+        let each = self.terms();
         let mut quarters = [[[0u64; 6]; 16]; 4];
         let mut counts = [[0i32; 16]; 4];
         for (quarter, (sums, counts)) in quarters.iter_mut().zip(&mut counts).enumerate() {
             for subset in 1..16usize {
                 let smaller = subset & (subset - 1);
                 let pixel = 4 * quarter + (subset.trailing_zeros() & 3) as usize;
-                let terms = &self.terms[pixel];
+                let terms = &each[pixel];
                 sums[subset] = core::array::from_fn(|at| sums[smaller][at] + terms[at]);
                 counts[subset] = counts[smaller] + i32::from(self.mask >> pixel & 1 != 0);
             }
@@ -247,18 +356,24 @@ impl Stats {
 
     /// The moments of the pixels of `mask` that the image has.
     ///
-    /// The sums are of whole numbers, so their order does not matter: a
-    /// pixel at a time, of the mask's pixels only, its packed terms added
-    /// as they are and taken apart at the end.
+    /// The sums are of whole numbers, so their order does not matter.
+    /// Where the pixels' packed terms are made, a pixel at a time, of the
+    /// mask's pixels only, its terms added as they are and taken apart at
+    /// the end; otherwise the planes cleared outside the mask, and their
+    /// sums and dot products over all sixteen lanes, which costs less than
+    /// making the terms for a few subsets.
     pub(crate) fn subset(&self, mask: u16) -> Moments {
         let mask = mask & self.mask;
+        let Some(terms) = self.terms.get() else {
+            return moments_of(&masked(&self.x, mask), count(mask));
+        };
         let mut total = [0u64; 6];
         let mut bits = mask;
         while bits != 0 {
             // Under 16, which the bounds of the terms need not check.
             let pixel = (bits.trailing_zeros() & 15) as usize;
             bits &= bits - 1;
-            for (total, &term) in total.iter_mut().zip(&self.terms[pixel]) {
+            for (total, &term) in total.iter_mut().zip(&terms[pixel]) {
                 *total += term;
             }
         }
@@ -266,7 +381,7 @@ impl Stats {
         let quarter = |at: u32| (sums >> at) as u32 & 0xFFFF;
         let (low, high) = (|pair: u64| pair as u32, |pair: u64| (pair >> 32) as u32);
         Moments {
-            n: mask.count_ones(),
+            n: count(mask),
             sum: [quarter(0), quarter(16), quarter(32), quarter(48)],
             products: [
                 low(rr_rg),
@@ -281,5 +396,23 @@ impl Stats {
                 high(ga_aa),
             ],
         }
+    }
+}
+
+/// The count of set bits of `x`: by pairs, fours, eights and the two
+/// halves, which is fewer steps than a count of one bit at a time where
+/// the target has no instruction for it.
+#[inline(always)]
+pub(crate) fn count(x: u16) -> u32 {
+    #[cfg(target_feature = "popcnt")]
+    {
+        x.count_ones()
+    }
+    #[cfg(not(target_feature = "popcnt"))]
+    {
+        let x = x - ((x >> 1) & 0x5555);
+        let x = (x & 0x3333) + ((x >> 2) & 0x3333);
+        let x = (x + (x >> 4)) & 0x0F0F;
+        u32::from((x + (x >> 8)) & 0x001F)
     }
 }

@@ -1176,7 +1176,10 @@ fn the_rotations_of_a_block_whose_channels_all_count_are_the_general_ones() {
         let opaque = texels.opaque();
         for tuning in &tunings {
             for weights in &weights {
-                let [general, lean] = predict::rotations_both(&stats, opaque, weights, tuning);
+                let [
+                    (general, outline, settled),
+                    (lean, lean_outline, lean_settled),
+                ] = predict::rotations_both(&stats, opaque, weights, tuning);
                 assert!(!general.is_empty());
                 assert_eq!(general.len(), lean.len(), "kind {kind}, {weights:?}");
                 for (a, b) in general.iter().zip(&lean) {
@@ -1184,6 +1187,11 @@ fn the_rotations_of_a_block_whose_channels_all_count_are_the_general_ones() {
                     assert_eq!(a.predicted.to_bits(), b.predicted.to_bits());
                     assert_eq!(a.parts, b.parts, "kind {kind}, {weights:?}");
                 }
+                assert_eq!(settled, lean_settled);
+                let bits = |outline: &super::model::Principal| {
+                    [outline.trace, outline.l1, outline.axis[0], outline.axis[1]].map(f32::to_bits)
+                };
+                assert_eq!(bits(&outline), bits(&lean_outline));
             }
         }
     }
@@ -1666,6 +1674,42 @@ fn every_second_subset_at_once_is_each_alone() {
                 }
             }
         }
+    }
+}
+
+/// A subset's moments are the same made from the planes as from the
+/// pixels' packed terms, which are made once every partition's subsets
+/// have been summed at once; and a pixel the image lacks is nothing in the
+/// planes and in every sum, whatever the texels hold there.
+#[test]
+fn a_subsets_moments_are_alike_by_planes_and_by_terms() {
+    let mut random = Random(83);
+    for kind in 0..200 {
+        let mut texels = made(kind, &mut random);
+        // What the texels hold where the image has no pixel is not read.
+        let mask = texels.mask;
+        for (pixel, texel) in texels.rgba.iter_mut().enumerate() {
+            if mask >> pixel & 1 == 0 {
+                *texel = core::array::from_fn(|_| random.next() as u8);
+            }
+        }
+        let planes = Stats::of(&texels);
+        let terms = Stats::of(&texels);
+        let _ = terms.seconds::<4>();
+        for plane in &planes.x {
+            for (pixel, &value) in plane.iter().enumerate() {
+                assert!(texels.has(pixel) || value == 0);
+            }
+        }
+        for round in 0..64 {
+            let mask = match round {
+                0 => u16::MAX,
+                1 => 0,
+                _ => random.next() as u16,
+            };
+            assert_eq!(planes.subset(mask), terms.subset(mask), "{mask:016b}");
+        }
+        assert_eq!(planes.whole, planes.subset(u16::MAX));
     }
 }
 

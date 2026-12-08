@@ -62,6 +62,8 @@
 //!
 //! [`Tuning::model`]: super::Tuning::model
 
+use core::hint::select_unpredictable;
+
 use super::stats::{Moments, PAIR};
 
 /// A subset's scatter matrix in outline: its trace, its largest
@@ -187,21 +189,23 @@ pub(crate) fn principal_of<const N: usize, const UNIT: bool>(
     // where the one that varies most does so alone while two lesser ones
     // move as one: its column has no part of their axis, which is the
     // longer.
+    //
+    // Every choice here is a select, not a branch: which way it goes is
+    // the block's own.
     let mut trace = 0.0;
     let mut first = 0;
     let mut most = 0.0;
     for i in 0..N {
         trace += by::<UNIT>(w[i], scatter[i][i]);
         let row = &scatter[i];
-        let total = sum::<N>(|k| by::<UNIT>(w[k], row[k].abs()));
-        if by::<UNIT>(w[i], total) > most {
-            most = by::<UNIT>(w[i], total);
-            first = i;
-        }
+        let total = by::<UNIT>(w[i], sum::<N>(|k| by::<UNIT>(w[k], row[k].abs())));
+        let more = total > most;
+        most = pick(more, total, most);
+        first = select_unpredictable(more, i, first);
     }
-    if trace <= 0.0 {
-        return Principal::default();
-    }
+    // A matrix of no trace has the outline of nothing; the rest is made
+    // all the same, of numbers that are then not read.
+    let some = something(trace);
     let scale = 1.0 / trace;
     for row in &mut scatter {
         for entry in row {
@@ -217,7 +221,13 @@ pub(crate) fn principal_of<const N: usize, const UNIT: bool>(
             sum::<N>(|k| row[k] * scaled[k])
         })
     };
-    let mut axis: [f32; N] = core::array::from_fn(|i| scatter[i][first]);
+    let mut axis: [f32; N] = core::array::from_fn(|i| scatter[i][0]);
+    for k in 1..N {
+        let take = first == k;
+        for (axis, row) in axis.iter_mut().zip(&scatter) {
+            *axis = pick(take, row[k], *axis);
+        }
+    }
     for _ in 0..turns {
         axis = times(&axis);
     }
@@ -227,18 +237,34 @@ pub(crate) fn principal_of<const N: usize, const UNIT: bool>(
     // The column the vector began as has a part in the channel it is the
     // column of, so it is never nothing; a quotient of the smallest floats
     // could be, and then the line is taken to reach nothing.
-    let l1 = if under > 0.0 {
-        at_most(trace * (over / under), trace)
-    } else {
-        0.0
-    };
+    let l1 = pick(under > 0.0, at_most(trace * (over / under), trace), 0.0);
     let mut wide = [0f32; 4];
-    wide[..N].copy_from_slice(&axis);
+    for (wide, &axis) in wide.iter_mut().zip(&axis) {
+        *wide = pick(some, axis, 0.0);
+    }
     Principal {
-        trace,
-        l1,
+        trace: pick(some, trace, 0.0),
+        l1: pick(some, l1, 0.0),
         axis: wide,
     }
+}
+
+/// Whether `trace` is not at or under nothing: the test a plane is told
+/// to have some outline by, which takes no number as some.
+#[inline(always)]
+#[expect(
+    clippy::neg_cmp_op_on_partial_ord,
+    reason = "the test the outline of nothing was taken by, no number passing it"
+)]
+pub(crate) fn something(trace: f32) -> bool {
+    !(trace <= 0.0)
+}
+
+/// `a` where `take`, and `b` otherwise: a select the compiler is told is
+/// unpredictable, as which way a block goes is, rather than a branch.
+#[inline(always)]
+pub(crate) fn pick(take: bool, a: f32, b: f32) -> f32 {
+    select_unpredictable(take, a, b)
 }
 
 /// The lesser of `l1` and `trace`, where `trace` is above nothing: what
@@ -456,15 +482,12 @@ impl Curve {
     }
 
     /// The cost a pixel at the spread `place` was found for: what
-    /// [`Curve::at`] gives for it.
+    /// [`Curve::at`] gives for it. Past the last entry, both ends of the
+    /// gap read are the last entry, which is then what is read, to the bit.
     pub(crate) fn read(&self, place: Place) -> f32 {
-        let (low, high) = (self.cost[place.knot], self.cost[place.knot + 1]);
-        let between = low + place.along * (high - low);
-        if place.past {
-            self.cost[KNOTS - 1]
-        } else {
-            between
-        }
+        let next = (place.knot + 1).min(KNOTS - 1);
+        let (low, high) = (self.cost[place.knot], self.cost[next]);
+        low + place.along * (high - low)
     }
 
     /// For each entry, the least over it and the entries before it of
@@ -498,7 +521,7 @@ impl Curve {
     #[inline(always)]
     pub(crate) fn least(&self, floors: &[f32; KNOTS], whole: f32, top: f32, place: Place) -> f32 {
         let at_top = self.line * (whole - top) + self.read(place);
-        let below = self.line * whole + floors[place.knot];
+        let below = self.line * whole + floors[place.knot.min(KNOTS - 2)];
         if below < at_top { below } else { at_top }
     }
 }
@@ -521,14 +544,12 @@ pub(crate) fn root_above(x: f32) -> f32 {
 /// is costed as.
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct Place {
-    /// The entry at or below the spread; never the last.
+    /// The entry at or below the spread: the last where the spread is at
+    /// or past its own.
     knot: usize,
     /// How far the spread is from that entry toward the next, as a part
     /// of the way.
     along: f32,
-    /// Whether the spread is at or past the last entry's, where the last
-    /// entry is read.
-    past: bool,
 }
 
 impl Place {
@@ -536,26 +557,24 @@ impl Place {
     pub(crate) const NOWHERE: Self = Self {
         knot: 0,
         along: 0.0,
-        past: false,
     };
 
-    /// Where `spread`, which is not negative, is read.
+    /// Where `spread`, which is not negative, is read: under an eighth,
+    /// along the first gap; otherwise its exponent says which power of two
+    /// it is at or over, and its fraction how far it is toward the next.
+    ///
+    /// By selects, not branches, which way a plane goes being its own.
+    #[inline(always)]
     pub(crate) fn of(spread: f32) -> Self {
-        if spread < 0.125 {
-            return Self {
-                knot: 0,
-                along: spread * 8.0,
-                past: false,
-            };
-        }
-        // The exponent is which power of two the spread is at or over,
-        // and the fraction how far it is toward the next.
+        let small = spread < 0.125;
         let bits = spread.to_bits();
-        let knot = (bits >> 23) as usize - (127 - 3) + 1;
+        // Not under 0 where the spread is not small; what it is where the
+        // spread is small is not used.
+        let knot = ((bits >> 23) as usize).wrapping_sub(127 - 3 - 1);
+        let fraction = f32::from_bits(bits & 0x007F_FFFF | 0x3F80_0000) - 1.0;
         Self {
-            knot: knot.min(KNOTS - 2),
-            along: f32::from_bits(bits & 0x007F_FFFF | 0x3F80_0000) - 1.0,
-            past: knot >= KNOTS - 1,
+            knot: select_unpredictable(small, 0, knot.min(KNOTS - 1)),
+            along: pick(small, spread * 8.0, fraction),
         }
     }
 }
