@@ -2230,7 +2230,23 @@ impl Plane<'_> {
                 ..self.keep_of(self.mask & self.stats.mask)
             };
             if keep.active() {
-                return Plane { keep, ..*self }.fit_along(tuning, axis);
+                let pinned = Plane { keep, ..*self }.fit_along(tuning, axis);
+                if tuning.pin_margin == 0 {
+                    return pinned;
+                }
+                // Where pinning costs more than the margin's factor on the
+                // error the plane is fitted to with alpha free, it is not
+                // pinned.
+                let free = Tuning {
+                    extremes: Extremes::Free,
+                    ..*tuning
+                };
+                let unpinned = self.fit_along(&free, axis);
+                return if pinned.error > u64::from(tuning.pin_margin) * unpinned.error {
+                    unpinned
+                } else {
+                    pinned
+                };
             }
         }
         // Both efforts' way: one first assignment, solved once, and the

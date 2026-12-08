@@ -424,6 +424,12 @@ fn args(list: impl Iterator<Item = String>) -> Args {
                 args.tuning.narrow = [parts[0], parts[1], parts[2]];
             }
             "--margin" => args.tuning.margin = value("a factor").parse().expect("a factor"),
+            "--pin-margin" => {
+                args.tuning.pin_margin = value("a factor").parse().expect("a factor");
+            }
+            "--alpha-weight" => {
+                args.tuning.alpha_weight = value("a factor").parse().expect("a factor");
+            }
             "--penalty" => args.penalty = value("a penalty").parse().expect("a penalty"),
             "--tolerance" => args.tolerance = value("decibels").parse().expect("decibels"),
             "--quality" => args.quality = value("a weight").parse().expect("a weight"),

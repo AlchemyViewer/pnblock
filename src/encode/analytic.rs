@@ -155,6 +155,15 @@ pub struct Tuning {
     /// How many times the best choice's predicted error a later choice
     /// may be predicted at and still be fitted: 0 fits every one listed.
     pub margin: f32,
+    /// A factor on alpha's weight in a block with alpha, where alpha has
+    /// some: the block is predicted, fitted and chosen as though alpha
+    /// counted that many times more, and its error is then measured under
+    /// the metric. 1 for none.
+    pub alpha_weight: u32,
+    /// Where alpha's ends are pinned ([`Tuning::extremes`]), how many times
+    /// a plane's error with alpha free its error pinned may be and still be
+    /// kept: past that, the plane is fitted free. 0 pins always.
+    pub pin_margin: u32,
 }
 
 /// What the fit does for pixels whose alpha is exactly 0 or 255, in a
@@ -265,6 +274,8 @@ impl Tuning {
         settle_three: 0.0,
         narrow: [0.0; 3],
         margin: 0.0,
+        alpha_weight: 1,
+        pin_margin: 0,
     };
 
     /// What [`Effort::Fast`](super::Effort::Fast) uses: one choice; one
@@ -795,6 +806,24 @@ pub(crate) fn fit_chosen(
     weights: &[u32; 4],
     tuning: &Tuning,
 ) -> Fitted {
+    match heavier(stats, weights, tuning) {
+        Some(heavier) => measured(
+            texels,
+            weights,
+            fit_chosen_under(texels, stats, choice, &heavier, tuning),
+        ),
+        None => fit_chosen_under(texels, stats, choice, weights, tuning),
+    }
+}
+
+/// [`fit_chosen`] under the weights the encode chose by.
+fn fit_chosen_under(
+    texels: &Texels,
+    stats: &Stats,
+    choice: Choice,
+    weights: &[u32; 4],
+    tuning: &Tuning,
+) -> Fitted {
     let fitted = fit(texels, stats, choice, weights, tuning);
     if choice != mode_6() || !floors(stats, weights, tuning) {
         return fitted;
@@ -930,6 +959,46 @@ pub(crate) fn encode_with(
     }
     stats.fill(texels);
     let stats = &*stats;
+    match heavier(stats, weights, tuning) {
+        Some(heavier) => measured(
+            texels,
+            weights,
+            encode_filled(texels, stats, &heavier, tuning, families),
+        ),
+        None => encode_filled(texels, stats, weights, tuning, families),
+    }
+}
+
+/// The weights a block with alpha is predicted, fitted and chosen under
+/// where [`Tuning::alpha_weight`] asks for alpha to count more, and alpha
+/// counts at all.
+fn heavier(stats: &Stats, weights: &[u32; 4], tuning: &Tuning) -> Option<[u32; 4]> {
+    if tuning.alpha_weight <= 1 || weights[3] == 0 || opaque(stats) {
+        return None;
+    }
+    let [r, g, b, a] = *weights;
+    Some([r, g, b, a.saturating_mul(tuning.alpha_weight)])
+}
+
+/// `fitted` with its error measured again under `weights`: what the block
+/// decodes to against the pixels the image has.
+fn measured(texels: &Texels, weights: &[u32; 4], fitted: Fitted) -> Fitted {
+    let bytes = fitted.block.bytes();
+    Fitted {
+        block: fitted.block,
+        error: texels.error(&crate::reference::texels(&bytes), weights),
+    }
+}
+
+/// [`encode_with`] for a block whose statistics are made and which is not
+/// of one colour.
+fn encode_filled(
+    texels: &Texels,
+    stats: &Stats,
+    weights: &[u32; 4],
+    tuning: &Tuning,
+    families: &predict::Families,
+) -> Fitted {
     let floor = floors(stats, weights, tuning);
     if tuning.flat > 0.0
         && let Some(fitted) = flat(stats, weights, tuning)

@@ -1972,3 +1972,39 @@ fn a_later_choices_order_is_of_its_planes() {
         }
     }
 }
+
+/// A block weighed with alpha counting more ([`Tuning::alpha_weight`]),
+/// and fitted with alpha's ends unpinned past a margin
+/// ([`Tuning::pin_margin`]), reports the error the metric gives what it
+/// decodes to, and an encode's own choice makes it again.
+#[test]
+fn a_block_weighed_otherwise_reports_the_metrics_error() {
+    let mut random = Random(107);
+    for (alpha_weight, pin_margin) in [(2, 0), (3, 1), (1, 2)] {
+        for tuning in [Tuning::FAST, Tuning::DEFAULT] {
+            let tuning = Tuning {
+                alpha_weight,
+                pin_margin,
+                ..tuning
+            };
+            for kind in 0..60 {
+                let texels = made(kind, &mut random);
+                for weights in [[1u32; 4], [3, 4, 2, 1]] {
+                    let fitted = encode(&texels, &weights, &tuning);
+                    let bytes = fitted.block.bytes();
+                    let decoded = crate::reference::texels(&bytes);
+                    assert_eq!(texels.error(&decoded, &weights), fitted.error, "{kind}");
+                    // A block of one colour is coded by rule, not chosen.
+                    if texels.solid().is_some() {
+                        continue;
+                    }
+                    let choice = Choice::of(&fitted.block).expect("a choice");
+                    let stats = Stats::of(&texels);
+                    let again = super::fit_chosen(&texels, &stats, choice, &weights, &tuning);
+                    assert_eq!(again.block, fitted.block, "{kind} made again");
+                    assert_eq!(again.error, fitted.error, "{kind} made again");
+                }
+            }
+        }
+    }
+}
