@@ -115,7 +115,7 @@ pub(crate) static FASTER: Lean = Lean {
     four: true,
     four_alpha: true,
     rotations: false,
-    settle: 256.0,
+    settle: 128.0,
     settle_three: 1280.0,
     turns: 1,
     checks_alpha: 3,
