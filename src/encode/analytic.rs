@@ -286,9 +286,11 @@ impl Tuning {
         pin_margin: 1,
     };
 
-    /// What [`Effort::Fast`](super::Effort::Fast) uses: one choice; one
-    /// partition into two, nearest the split of the block's places at
-    /// their mean ([`Shortlist::Sign`]); none where mode 6 is predicted
+    /// What [`Effort::Fast`](super::Effort::Fast) uses: the two choices
+    /// predicted best, the second fitted only where it is predicted within
+    /// 1.1 times the first, and the better kept; one partition into two,
+    /// nearest the split of the block's places at their mean
+    /// ([`Shortlist::Sign`]); none where mode 6 is predicted
     /// under an error of 256, and none into three where the best choice
     /// before them is predicted under 1,280, mode 0 left out; the small
     /// planes' eigenvalues in closed form, and no turn of the model's
@@ -304,14 +306,18 @@ impl Tuning {
     /// by more than 0.016 dB.
     ///
     /// It reads the curves searched for the first choice alone
-    /// (`predict::FITTED`), with no margin to fit within.
+    /// (`predict::FITTED`).
+    ///
+    /// The second choice within 1.1 times the first took 15 ns a block more
+    /// over the sample at AVX-512, and 21 more held to AVX2, from 82 and 132;
+    /// within 1.25 times, 20 and 30 more, and within 1.5 times, 24 and 36.
     pub const FAST: Self = Self {
         model: predict::FITTED,
         modes: 0b1111_1110,
         shortlist: Shortlist::Sign(1),
-        checked: 1,
+        checked: 2,
         checked_alpha: 0,
-        margin: 0.0,
+        margin: 1.1,
         model_turns: 0,
         fit_turns: 1,
         settle: 256.0,

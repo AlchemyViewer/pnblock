@@ -14,8 +14,8 @@
 //! estimate each block's choice from a few closed forms of its statistics
 //! and fit it once, in vector code.
 //! [`Effort::Fast`] and [`Effort::Default`] predict each block's choice
-//! from its statistics and fit it in closed form: one choice, or the best
-//! of a few. [`Effort::Reference`] fits every choice a block allows as
+//! from its statistics and fit it in closed form: the better of one or
+//! two choices, or the best of a few. [`Effort::Reference`] fits every choice a block allows as
 //! well as scalar code can: the oracle the others are held to, and many
 //! thousands of times too slow for anything else.
 
@@ -69,8 +69,10 @@ pub enum Effort {
     /// twice, where nothing before them is estimated low. A block with
     /// alpha fits the three it estimates best.
     Faster,
-    /// One choice a block, predicted from the block's statistics with one
-    /// partition a mode, and fitted in closed form, and no other tried.
+    /// The choice a block's statistics predict best, with one partition a
+    /// mode, and the next where it is predicted near the first, each fitted
+    /// in closed form, and the one whose block decodes nearest the pixels
+    /// kept; no other tried.
     ///
     /// The prediction and the fit run as vector code, sixteen blocks or
     /// sixteen planes of them at a time, at the machine's best instruction
@@ -81,10 +83,10 @@ pub enum Effort {
     /// partition, each fitted in closed form as [`Effort::Fast`] fits one,
     /// and the one whose block decodes nearest the pixels kept.
     ///
-    /// The fit runs as vector code, sixteen planes of the blocks' choices at
-    /// a time, at the machine's best instruction set or the one the encoder
-    /// is held to, and makes the same blocks at every one; the prediction is
-    /// scalar.
+    /// The prediction and the fit run as vector code, sixteen blocks or
+    /// planes of the blocks' choices at a time, at the machine's best
+    /// instruction set or the one the encoder is held to, and make the same
+    /// blocks at every one.
     Default,
     /// Everything: every mode a block's alpha allows, every partition,
     /// every rotation and index selection, each fitted by least squares,
