@@ -86,13 +86,14 @@ pub(crate) struct Lean {
     /// How many times a vector is multiplied by a scatter matrix to find
     /// its axis: 1 or more.
     pub(crate) turns: u8,
-    /// How many of the choices a block with alpha is estimated best at it
-    /// is fitted as, the one whose error is the least kept: 1 to 3.
+    /// How many of the choices a block with alpha, or whose alpha is held at
+    /// 0, is estimated best at it is fitted as, the one whose error is the
+    /// least kept: 1 to 3.
     pub(crate) checks_alpha: u8,
-    /// Where a block whose alpha is held has its second choice estimated
-    /// at no more than this many times its first, both are fitted and the
-    /// one whose error is the less kept, the first of two alike; nothing
-    /// past the first is fitted at 0.
+    /// Where an opaque block whose alpha is held has its second choice
+    /// estimated at no more than this many times its first, both are fitted
+    /// and the one whose error is the less kept, the first of two alike;
+    /// nothing past the first is fitted at 0.
     pub(crate) margin: f32,
     /// What it costs, in squared error, for a pixel whose alpha is 0 or 255
     /// to decode to anything else: each such pixel is moved to the level
@@ -521,12 +522,16 @@ fn block_in<S: Simd>(
     ];
     let wf = weights.map(|weight| weight as f32);
     let held = opaque(stats) && weights[3] != 0;
+    let clear = !held && clear(stats) && weights[3] != 0;
     let mut known = Known::NONE;
     let (choice, more) = if held {
-        let best = decide_held(simd, stats, &xf, &wf, lean, &mut known);
+        let best = decide_held(simd, stats, &xf, &wf, lean, false, &mut known);
         let (second, cost) = best.next[0];
         let within = lean.margin > 0.0 && cost <= lean.margin * best.cost;
         (best.choice, [within.then_some(second), None])
+    } else if clear {
+        // Estimated as held, at 0, and checked as a block with alpha.
+        decide_held(simd, stats, &xf, &wf, lean, true, &mut known).choices(lean.checks_alpha)
     } else {
         decide_alpha(simd, stats, &xf, &wf, lean, &mut known)
     };
@@ -542,6 +547,13 @@ fn block_in<S: Simd>(
     fitted
 }
 
+/// Whether every pixel the image has in the block has an alpha of 0: then
+/// alpha is held at 0 where it counts, as an opaque block's is at 255, in
+/// the modes that store it.
+const fn clear(stats: &Stats) -> bool {
+    stats.whole.sum[3] == 0
+}
+
 /// The moments of the pixels of `mask` that the image has.
 #[cfg_attr(not(debug_assertions), inline(always))]
 fn subset<S: Simd>(stats: &Stats, xf: &[f32x16<S>; 4], mask: u16) -> Moments {
@@ -552,6 +564,11 @@ fn subset<S: Simd>(stats: &Stats, xf: &[f32x16<S>; 4], mask: u16) -> Moments {
 /// The choice estimated best for an opaque block whose alpha is held at
 /// 255: mode 6, mode 5's rotations (and mode 4's where asked), and modes 1
 /// and 3 by one partition, then 0 and 2, where mode 6 does not settle it.
+/// For a block whose alpha is held at 0 (`clear`), which the modes that
+/// store no alpha would decode to 255: mode 4's as on a block with alpha,
+/// and mode 7 by the one partition, its subsets three channels of five
+/// bits and a P-bit held, of two bits of index, as mode 2's are, in place
+/// of modes 0 to 3.
 #[cfg(test)]
 #[cfg_attr(not(debug_assertions), inline(always))]
 fn decide_held<S: Simd>(
@@ -560,6 +577,7 @@ fn decide_held<S: Simd>(
     xf: &[f32x16<S>; 4],
     wf: &[f32; 4],
     lean: &Lean,
+    clear: bool,
     known: &mut Known,
 ) -> Best {
     let whole = &stats.whole;
@@ -574,9 +592,10 @@ fn decide_held<S: Simd>(
     let settled = best.cost < lean.settle;
     // Rotation 0's colours are mode 6's, and its lone channel the alpha
     // held.
+    let four = if clear { lean.four_alpha } else { lean.four };
     let costs = FAMILIES.colour.costs::<false>(count.n, read);
     best.offer(choice(5, 0, 0, false), costs[0]);
-    if lean.four {
+    if four {
         best.offer(choice(4, 0, 0, false), costs[1]);
         best.offer(choice(4, 0, 0, true), costs[2]);
     }
@@ -593,7 +612,7 @@ fn decide_held<S: Simd>(
             .lone
             .costs::<false>(count.n, reading(&one, count, wf[alone]));
         best.offer(choice(5, 0, rotation, false), paired[0] + lone[0]);
-        if lean.four {
+        if four {
             best.offer(choice(4, 0, rotation, false), paired[1] + lone[1]);
             best.offer(choice(4, 0, rotation, true), paired[2] + lone[2]);
         }
@@ -609,21 +628,24 @@ fn decide_held<S: Simd>(
         outline::<3>(&second, colours, wf, lean.turns),
     ];
     let mut cost = [0f32; 4];
+    let laid = if clear { &THREE } else { &FAMILIES.two };
     for (moments, outline) in [&first, &second].into_iter().zip(&outlines) {
         let count = Count::of(moments.n);
-        let costs = FAMILIES
-            .two
-            .costs::<false>(count.n, reading(outline, count, mean));
+        let costs = laid.costs::<false>(count.n, reading(outline, count, mean));
         for (cost, part) in cost.iter_mut().zip(costs) {
             *cost += pick(moments.n != 0, part, 0.0);
         }
     }
-    best.offer(choice(1, partition, 0, false), cost[0]);
-    best.offer(choice(3, partition, 0, false), cost[1]);
+    if clear {
+        best.offer(choice(7, partition, 0, false), cost[1]);
+    } else {
+        best.offer(choice(1, partition, 0, false), cost[0]);
+        best.offer(choice(3, partition, 0, false), cost[1]);
+    }
     known.partition = Some(partition);
     known.second = second;
     known.axes = [outlines[0].axis, outlines[1].axis];
-    if lean.three && best.cost >= lean.settle_three {
+    if !clear && lean.three && best.cost >= lean.settle_three {
         threes(stats, xf, wf, lean, &six.axis, &mut best);
     }
     best
@@ -903,6 +925,9 @@ fn fit_in<S: Simd>(
     block.rotation = choice.rotation();
     block.index_selector = choice.index_selector();
     let held = m.alpha_bits != 0 && opaque(stats) && weights[3] != 0;
+    // Alpha held at 0, as at 255 on an opaque block, where every pixel's is
+    // 0 and the mode stores it.
+    let clear = m.alpha_bits != 0 && !held && clear(stats) && weights[3] != 0;
     let mut error = 0;
     if m.alpha_bits == 0 {
         // A mode that stores no alpha decodes it to 255.
@@ -919,7 +944,9 @@ fn fit_in<S: Simd>(
         weights,
         wf: &wf,
         lean,
+        held_p: u8::from(!clear),
     };
+    let held = held || clear;
     if m.index_bits2 != 0 {
         error += dual(&pass, &mut block, choice, held, known);
     } else {
@@ -937,13 +964,17 @@ fn fit_in<S: Simd>(
 }
 
 /// What every plane of a block's fit reads: its statistics, its pixels as
-/// floats, the metric and the effort.
+/// floats, the metric and the effort, and what alpha is held at.
 struct Pass<'a, S: Simd> {
     stats: &'a Stats,
     xf: &'a [f32x16<S>; 4],
     weights: &'a [u32; 4],
     wf: &'a [f32; 4],
     lean: &'a Lean,
+    /// What alpha is held at, where it is, as its P-bits and its ends'
+    /// stored values say: 1 and the greatest on an opaque block, 0 and 0
+    /// where every pixel's alpha is 0.
+    held_p: u8,
 }
 
 /// The sixteen bytes `x` as floats.
@@ -1033,8 +1064,8 @@ fn subsets<S: Simd>(
             plane::<S, 4>(pass, moments, mask, [0, 1, 2, 3], shape, axis)
         };
         if held {
-            // The greatest value stored widens to 255.
-            let most = ((1u16 << m.alpha_bits) - 1) as u8;
+            // The greatest value stored widens to 255, and 0 to 0.
+            let most = held_end(m.alpha_bits, pass.held_p);
             block.endpoints[subset][0][3] = most;
             block.endpoints[subset][1][3] = most;
         }
@@ -1093,7 +1124,7 @@ fn dual<S: Simd>(
     let mut error = 0;
     // The colours: three slots, less alpha where it is held there.
     if held && alpha != 3 {
-        let most = ((1u16 << m.color_bits) - 1) as u8;
+        let most = held_end(m.color_bits, pass.held_p);
         block.endpoints[0][0][alpha] = most;
         block.endpoints[0][1][alpha] = most;
         let slots: [usize; 2] = match alpha {
@@ -1132,7 +1163,7 @@ fn dual<S: Simd>(
     }
     // The lone channel, unless it is alpha held.
     if held && alpha == 3 {
-        let most = ((1u16 << m.alpha_bits) - 1) as u8;
+        let most = held_end(m.alpha_bits, pass.held_p);
         block.endpoints[0][0][3] = most;
         block.endpoints[0][1][3] = most;
     } else {
@@ -1141,6 +1172,16 @@ fn dual<S: Simd>(
         error += planed.error;
     }
     error
+}
+
+/// The value stored of `bits` bits that alpha is held at: the greatest,
+/// which widens to 255, where `held_p` is 1, and 0 where it is 0.
+const fn held_end(bits: u8, held_p: u8) -> u8 {
+    if held_p == 0 {
+        0
+    } else {
+        ((1u16 << bits) - 1) as u8
+    }
 }
 
 /// Puts the plane `planed` of `subset` into `block`: its endpoints in
@@ -1259,7 +1300,7 @@ fn plane<S: Simd, const N: usize>(
     let present = mask & stats.mask;
     let n = moments.n;
     let mut planed = Planed {
-        p: if shape.held { [1, 1] } else { [0, 0] },
+        p: if shape.held { [pass.held_p; 2] } else { [0, 0] },
         ..Planed::default()
     };
     if n == 0 {
@@ -1343,7 +1384,15 @@ fn plane<S: Simd, const N: usize>(
     } else {
         [None; 2]
     };
-    let ends = round_ends::<N>(&targets, channels, wf, shape, pins.at, wanted, divisor == 0);
+    let ends = round_ends::<N>(
+        &targets,
+        channels,
+        wf,
+        (shape, pass.held_p),
+        pins.at,
+        wanted,
+        divisor == 0,
+    );
     planed.stored = ends.0;
     planed.p = ends.2;
     let (mut indices, mut error) = if weights.iter().all(|&weight| weight == 1) {
@@ -1476,15 +1525,16 @@ fn pins_of<const N: usize>(
 /// they widen, and their P-bits. Each end's P-bit is the one that leaves its
 /// channels nearest, each channel's distance by its weight, summed (both
 /// ends together where a subset shares one); alpha's ends are those
-/// `wanted` where it is at `at`. Where `flat` says every pixel took one
-/// level, the first end rounds down and the second up, so that the levels
-/// between them can reach the mean.
+/// `wanted` where it is at `at`. Where `shape` holds the P-bits, both are
+/// `held_p`. Where `flat` says every pixel took one level, the first end
+/// rounds down and the second up, so that the levels between them can
+/// reach the mean.
 #[cfg_attr(not(debug_assertions), inline(always))]
 fn round_ends<const N: usize>(
     targets: &[[f32; N]; 2],
     channels: [usize; N],
     wf: &[f32; 4],
-    shape: Shape,
+    (shape, held_p): (Shape, u8),
     at: usize,
     wanted: [Option<u8>; 2],
     flat: bool,
@@ -1495,8 +1545,9 @@ fn round_ends<const N: usize>(
     let mut stored = [[0u8; 4]; 2];
     let mut wide = [[0i32; N]; 2];
     if !paired || shape.held {
-        // One row of values: no P-bits, or both held at 1.
-        let row = &BESIDE[usize::from(row(precision, paired, u8::from(paired))) % BESIDE.len()];
+        // One row of values: no P-bits, or both held, at `held_p`.
+        let p = if paired { held_p & 1 } else { 0 };
+        let row = &BESIDE[usize::from(row(precision, paired, p)) % BESIDE.len()];
         for end in 0..2 {
             for c in 0..N {
                 let (code, value, _) = code(row, targets[end][c], flat && end == 1, flat);
@@ -1510,8 +1561,7 @@ fn round_ends<const N: usize>(
                 wide[end][at] = i32::from(value);
             }
         }
-        let p = if paired { [1, 1] } else { [0, 0] };
-        return (stored, wide, p);
+        return (stored, wide, [p; 2]);
     }
     // Two rows, a P-bit each: each end under each, and its distance.
     let rows = [
@@ -1665,7 +1715,8 @@ mod tests {
 
     /// A made-up image of `width` by `height` pixels: ramps, noise, hard
     /// edges, flat runs and alpha of every kind, a kind a row of blocks;
-    /// where `soft`, alpha's soft edges among them.
+    /// where `soft`, alpha's soft edges among them, and blocks clear
+    /// throughout.
     fn image(width: usize, height: usize, seed: u64, soft: bool) -> Vec<u8> {
         let mut state = seed;
         let mut rgba = vec![0u8; 4 * width * height];
@@ -1702,6 +1753,8 @@ mod tests {
                             _ => 255 - noise[7] % 6,
                         };
                     }
+                    // Clear: alpha 0 throughout, over colours of every kind.
+                    3 if soft => rgba[at + 3] = 0,
                     _ => {}
                 }
             }

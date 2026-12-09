@@ -53,7 +53,7 @@ use crate::tables;
 
 use super::super::model::Laid;
 use super::super::predict::Families;
-use super::super::predict::{FITTED, THIRD};
+use super::super::predict::{FITTED, M0, M2, THIRD};
 use super::super::quick::WEIGHT_MAGIC;
 use super::super::stats::{SECOND, Stats};
 use super::{Best, Lean, ROUND, Shape, choice, floats, threes};
@@ -451,8 +451,10 @@ pub(crate) struct Work {
     mask: [u16; BATCH],
     /// Each block's one colour, where it has one.
     solid: [Option<[u8; 4]>; BATCH],
-    /// Whether each block's alpha is held.
+    /// Whether each block's alpha is held, and whether at 0 (every pixel's
+    /// alpha 0) in place of 255 (opaque).
     held: [bool; BATCH],
+    clear: [bool; BATCH],
     /// Each block's estimates.
     kept: [Kept; BATCH],
     /// Each block's axis in mode 6's channels.
@@ -480,6 +482,7 @@ impl Work {
             mask: [0; BATCH],
             solid: [None; BATCH],
             held: [false; BATCH],
+            clear: [false; BATCH],
             kept: [Kept {
                 choice: [0; 3],
                 cost: [0.0; 3],
@@ -552,7 +555,8 @@ fn batch<S: Simd>(
     let count = out.len();
     let mut held = [0u8; BATCH];
     let mut free = [0u8; BATCH];
-    let (mut held_count, mut free_count) = (0, 0);
+    let mut clear = [0u8; BATCH];
+    let (mut held_count, mut clear_count, mut free_count) = (0, 0, 0);
     for at in 0..count {
         let n = place.start + at;
         let (left, top) = (4 * (n % place.across), 4 * (n / place.across));
@@ -562,14 +566,21 @@ fn batch<S: Simd>(
         if solid.is_some() {
             continue;
         }
-        // Opaque, as the sum of alpha over the pixels the image has says.
+        // Opaque, or every pixel's alpha 0, as the sum of alpha over the
+        // pixels the image has says; where alpha counts, it is held.
         let alpha = u8x16::from_slice(simd, &work.x[at][3]);
         let opaque = alpha.simd_eq(u8x16::splat(simd, 255)).to_bitmask() as u16 | !mask == u16::MAX;
+        let nothing = alpha.simd_eq(u8x16::splat(simd, 0)).to_bitmask() as u16 | !mask == u16::MAX;
         let is_held = opaque && weights[3] != 0;
-        work.held[at] = is_held;
+        let is_clear = !is_held && nothing && weights[3] != 0;
+        work.held[at] = is_held || is_clear;
+        work.clear[at] = is_clear;
         if is_held {
             held[held_count] = at as u8;
             held_count += 1;
+        } else if is_clear {
+            clear[clear_count] = at as u8;
+            clear_count += 1;
         } else {
             free[free_count] = at as u8;
             free_count += 1;
@@ -584,7 +595,7 @@ fn batch<S: Simd>(
     let mut open = [0u8; BATCH];
     let mut open_count = 0;
     for group in held[..held_count].chunks(LANES) {
-        let settled = estimate::<S, true>(simd, work, group, &wf, lean);
+        let settled = estimate::<S, true, false>(simd, work, group, &wf, lean);
         for (lane, &at) in group.iter().enumerate() {
             if settled >> lane & 1 == 0 {
                 open[open_count] = at;
@@ -593,11 +604,24 @@ fn batch<S: Simd>(
         }
     }
     for group in open[..open_count].chunks(LANES) {
-        partition::<S, true>(simd, work, group, &wf, lean);
+        partition::<S, true, false>(simd, work, group, &wf, lean);
+    }
+    open_count = 0;
+    for group in clear[..clear_count].chunks(LANES) {
+        let settled = estimate::<S, true, true>(simd, work, group, &wf, lean);
+        for (lane, &at) in group.iter().enumerate() {
+            if settled >> lane & 1 == 0 {
+                open[open_count] = at;
+                open_count += 1;
+            }
+        }
+    }
+    for group in open[..open_count].chunks(LANES) {
+        partition::<S, true, true>(simd, work, group, &wf, lean);
     }
     open_count = 0;
     for group in free[..free_count].chunks(LANES) {
-        let settled = estimate::<S, false>(simd, work, group, &wf, lean);
+        let settled = estimate::<S, false, false>(simd, work, group, &wf, lean);
         for (lane, &at) in group.iter().enumerate() {
             if settled >> lane & 1 == 0 {
                 open[open_count] = at;
@@ -606,7 +630,7 @@ fn batch<S: Simd>(
         }
     }
     for group in open[..open_count].chunks(LANES) {
-        partition::<S, false>(simd, work, group, &wf, lean);
+        partition::<S, false, false>(simd, work, group, &wf, lean);
     }
 
     // The planes of each choice to fit, counted by kind.
@@ -619,7 +643,8 @@ fn batch<S: Simd>(
         let kept = &work.kept[at];
         let block_held = work.held[at];
         let mut choices = 1;
-        if !block_held {
+        // A block whose alpha is held at 0 is checked as one with alpha.
+        if !block_held || work.clear[at] {
             for (next, &cost) in kept.cost.iter().enumerate().skip(1) {
                 if usize::from(lean.checks_alpha) > next && cost < f32::INFINITY {
                     choices = next + 1;
@@ -708,7 +733,13 @@ fn batch<S: Simd>(
         }
         let bits = kept.choice[best];
         let layout = &LAYOUTS[usize::from((bits & 511) << 1 | block_held)];
-        let mut packed = layout.header;
+        // Alpha held at 0 sets none of the block's bits: the header of the
+        // choice with alpha free, the same fields but alpha's.
+        let mut packed = if work.clear[at] {
+            LAYOUTS[usize::from((bits & 511) << 1)].header
+        } else {
+            layout.header
+        };
         for plane in best_job..best_job + usize::from(layout.count) {
             packed |= u128::from(work.low[plane]) | u128::from(work.high[plane]) << 64;
         }
@@ -1252,6 +1283,7 @@ struct Curves {
     paired: Columns,
     lone: Columns,
     two: Columns,
+    three: Columns,
 }
 
 /// The model's curves the estimates read, laid out once, a kind at a time.
@@ -1263,6 +1295,7 @@ static CURVES: Curves = {
         paired: columns(&families.paired),
         lone: columns(&families.lone),
         two: columns(&families.two),
+        three: columns(&Laid::of(&FITTED, [M0, M2, M0, M2])),
     }
 };
 
@@ -1404,7 +1437,7 @@ impl<S: Simd> Ranked<S> {
 /// partitions. Whether mode 6 settles each block, a bit a lane.
 #[cfg_attr(debug_assertions, inline(never))]
 #[cfg_attr(not(debug_assertions), inline(always))]
-fn estimate<S: Simd, const HELD: bool>(
+fn estimate<S: Simd, const HELD: bool, const CLEAR: bool>(
     simd: S,
     work: &mut Work,
     group: &[u8],
@@ -1415,7 +1448,7 @@ fn estimate<S: Simd, const HELD: bool>(
         let (x, _, n) = gather::<S, 3>(simd, work, group);
         let (sum, products) = sums::<S, 3>(&x);
         let s = scatter::<S, 3>(n, &sum, &products);
-        held_estimate(simd, work, group, wf, lean, n, &s)
+        held_estimate(simd, work, group, (wf, lean, CLEAR), n, &s)
     } else {
         let (x, _, n) = gather::<S, 4>(simd, work, group);
         let (sum, products) = sums::<S, 4>(&x);
@@ -1424,16 +1457,15 @@ fn estimate<S: Simd, const HELD: bool>(
     }
 }
 
-/// [`estimate`] for blocks whose alpha is held, of the scatter matrix `s`
-/// of their colours and their counts of pixels `n`.
+/// [`estimate`] for blocks whose alpha is held, at 0 where `clear`, of the
+/// scatter matrix `s` of their colours and their counts of pixels `n`.
 #[cfg_attr(debug_assertions, inline(never))]
 #[cfg_attr(not(debug_assertions), inline(always))]
 fn held_estimate<S: Simd>(
     simd: S,
     work: &mut Work,
     group: &[u8],
-    wf: &[f32; 4],
-    lean: &Lean,
+    (wf, lean, clear): (&[f32; 4], &Lean, bool),
     n: F<S>,
     s: &[[F<S>; 3]; 3],
 ) -> u64 {
@@ -1452,8 +1484,8 @@ fn held_estimate<S: Simd>(
     let mut ranked = Ranked::of(six_cost);
     let settled = six_cost.simd_lt(F::splat(simd, lean.settle));
     // Rotation 0's colours are mode 6's, and its lone channel the alpha
-    // held.
-    let four = lean.four;
+    // held. Mode 4 as on a block with alpha where alpha is held at 0.
+    let four = if clear { lean.four_alpha } else { lean.four };
     let kinds = [true, four, four, false];
     let colour = costs(&CURVES.colour, &count, &read, mean, kinds);
     ranked.offer(Ranked::one(simd, choice(5, 0, 0, false)), colour[0]);
@@ -1596,7 +1628,7 @@ fn keep_estimates<S: Simd>(work: &mut Work, group: &[u8], ranked: &Ranked<S>, ax
 /// (with modes 0 and 2 where the effort asks) or `decide_alpha`.
 #[cfg_attr(debug_assertions, inline(never))]
 #[cfg_attr(not(debug_assertions), inline(always))]
-fn partition<S: Simd, const HELD: bool>(
+fn partition<S: Simd, const HELD: bool, const CLEAR: bool>(
     simd: S,
     work: &mut Work,
     group: &[u8],
@@ -1605,28 +1637,25 @@ fn partition<S: Simd, const HELD: bool>(
 ) {
     if HELD {
         let (x, masks, n) = gather::<S, 3>(simd, work, group);
-        partition_of::<S, 3>(simd, work, group, wf, lean, &x, masks, n);
+        partition_of::<S, 3>(simd, work, group, (wf, lean, CLEAR), &x, masks, n);
     } else {
         let (x, masks, n) = gather::<S, 4>(simd, work, group);
-        partition_of::<S, 4>(simd, work, group, wf, lean, &x, masks, n);
+        partition_of::<S, 4>(simd, work, group, (wf, lean, false), &x, masks, n);
     }
 }
 
 /// [`partition`] of the blocks of `group` in `C` channels, three where
-/// their alpha is held: their pixels `x`, which of them the image has,
-/// `masks`, and how many, `n`.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "a group of blocks, its pixels and how it is coded"
-)]
+/// their alpha is held, at 0 where `clear`: their pixels `x`, which of them
+/// the image has, `masks`, and how many, `n`. Where alpha is held at 0, mode
+/// 7 in place of modes 1 and 3, its subsets read as mode 2's, three
+/// channels of five bits and two of index.
 #[cfg_attr(debug_assertions, inline(never))]
 #[cfg_attr(not(debug_assertions), inline(always))]
 fn partition_of<S: Simd, const C: usize>(
     simd: S,
     work: &mut Work,
     group: &[u8],
-    wf: &[f32; 4],
-    lean: &Lean,
+    (wf, lean, clear): (&[f32; 4], &Lean, bool),
     x: &[[F<S>; 16]; C],
     masks: U<S>,
     n: F<S>,
@@ -1696,10 +1725,12 @@ fn partition_of<S: Simd, const C: usize>(
     } else {
         (wf[0] + wf[1] + wf[2] + wf[3]) / 4.0
     };
-    let kinds = if held {
-        [true, true, false, false]
+    let (curves, kinds) = if clear {
+        (&CURVES.three, [false, true, false, false])
+    } else if held {
+        (&CURVES.two, [true, true, false, false])
     } else {
-        [false, false, true, false]
+        (&CURVES.two, [false, false, true, false])
     };
     let mut cost = [zero; 4];
     for (count, sum, products) in [
@@ -1710,7 +1741,7 @@ fn partition_of<S: Simd, const C: usize>(
         let outline = outline::<S, C>(&s, &w, lean.turns);
         let counted = Count::of(count);
         let parts = costs(
-            &CURVES.two,
+            curves,
             &counted,
             &reading(&outline, &counted, mean),
             mean,
@@ -1722,7 +1753,9 @@ fn partition_of<S: Simd, const C: usize>(
         }
     }
     let partition_bits = partition << 3;
-    if held {
+    if clear {
+        ranked.offer(partition_bits | U::splat(simd, 7), cost[1]);
+    } else if held {
         ranked.offer(partition_bits | U::splat(simd, 1), cost[0]);
         ranked.offer(partition_bits | U::splat(simd, 3), cost[1]);
     } else {
@@ -1730,8 +1763,9 @@ fn partition_of<S: Simd, const C: usize>(
     }
     ranked.store(work, group);
     // Modes 0 and 2, where the effort asks and nothing before them is
-    // estimated low: few blocks, each by the per-block path.
-    if held && lean.three {
+    // estimated low: few blocks, each by the per-block path. Not where
+    // alpha is held at 0, which they would decode to 255.
+    if held && !clear && lean.three {
         for &at in group {
             let at = usize::from(at);
             let kept = work.kept[at];
@@ -1829,7 +1863,11 @@ fn fit<S: Simd, const N: usize>(
     let mut present = [0u32; LANES];
     let mut alpha = [0u32; LANES];
     let mut pins = [Pins::NONE; LANES];
+    // The P-bits where the shape holds them: 1 under an opaque block's
+    // alpha, 0 where every pixel's alpha is 0.
+    let mut held_p = [0u32; LANES];
     for (lane, job) in jobs.iter().enumerate() {
+        held_p[lane] = u32::from(!work.clear[usize::from(job.block)]);
         present[lane] = u32::from(job.present);
         for k in 0..N {
             alpha[lane] |= u32::from(job.channel(k) == 3) << k;
@@ -1841,6 +1879,7 @@ fn fit<S: Simd, const N: usize>(
     }
     let present = U::from_slice(simd, &present);
     let alpha = U::from_slice(simd, &alpha);
+    let held_p = U::from_slice(simd, &held_p);
     let n = present.count_ones().to_float::<F<S>>();
     let unit = weights.iter().all(|&weight| weight == 1);
     let mut wv = [F::splat(simd, 1.0); N];
@@ -1885,7 +1924,7 @@ fn fit<S: Simd, const N: usize>(
     } else {
         targets::<S, N, false>(simd, pixels, (n, &sum), &wv, &axis, top)
     };
-    let rounded = round_ends::<S, N>(simd, &pins, &targets, &wv, alpha, shape, flat);
+    let rounded = round_ends::<S, N>(simd, &pins, &targets, &wv, alpha, (shape, held_p), flat);
     let (mut indices, mut errors) = if full {
         last::<S, N, true>(simd, pixels, &rounded.wide, &wv, top, unit)
     } else {
@@ -2253,7 +2292,9 @@ fn shares<S: Simd, const N: usize>(
     if shape.p != PBits::None {
         // An end's P-bit apiece, or one the subset's.
         let next = u32::from(shape.p == PBits::Endpoint);
-        let held = U::splat(simd, u32::from(shape.held));
+        // A plane of no pixel's held P-bits are those the shape holds,
+        // as every lane's of a held shape are rounded; none otherwise.
+        let held = if shape.held { rounded.p[0] } else { zero };
         let (a, b) = (
             some.select(rounded.p[0], held),
             some.select(rounded.p[1], held),
@@ -2713,18 +2754,18 @@ fn widen<S: Simd>(code: U<S>, precision: u32) -> U<S> {
     (code << (8 - precision)) | (code >> (2 * precision - 8))
 }
 
-/// The codes beside `value` of `precision` bits over the P-bit `p` where
-/// `paired`, a lane a plane: `[under, under widened, over, over widened]`
+/// The codes beside `value` of `precision` bits over each lane's P-bit `p`
+/// where `paired`, a lane a plane: `[under, under widened, over, over widened]`
 /// as the quick fit's table holds them, made by the same rule.
 #[cfg_attr(debug_assertions, inline(never))]
 #[cfg_attr(not(debug_assertions), inline(always))]
-fn beside<S: Simd>(value: U<S>, precision: u8, paired: bool, p: u32) -> [U<S>; 4] {
+fn beside<S: Simd>(value: U<S>, precision: u8, paired: bool, p: U<S>) -> [U<S>; 4] {
     let simd = value.simd;
     let precision = u32::from(precision);
     let step = if paired { 2 } else { 1 };
     let mut code = value >> (8 - precision);
     if paired {
-        code = code - ((code ^ U::splat(simd, p)) & U::splat(simd, 1));
+        code = code - ((code ^ p) & U::splat(simd, 1));
     }
     // Signed whole numbers as patterns of 32 bits: a code under nothing,
     // with its top bit set, is on its way to being replaced.
@@ -2736,8 +2777,8 @@ fn beside<S: Simd>(value: U<S>, precision: u8, paired: bool, p: u32) -> [U<S>; 4
     let none = (code & sign).simd_ne(U::splat(simd, 0));
     let next = code + U::splat(simd, step);
     let fits = next.simd_le(U::splat(simd, most));
-    let over = none.select(U::splat(simd, p), fits.select(next, code));
-    let code = none.select(U::splat(simd, p), code);
+    let over = none.select(p, fits.select(next, code));
+    let code = none.select(p, code);
     let shift = u32::from(paired);
     [
         code >> shift,
@@ -2766,8 +2807,9 @@ fn code<S: Simd>(beside: &[U<S>; 4], target: F<S>, up: M<S>, forced: M<S>) -> (U
 
 /// [`super::round_ends`] a lane a plane: the endpoints nearest `targets` as
 /// `shape` stores them, each end's P-bit the one that leaves its channels
-/// nearest, alpha's ends as `pins` say. `alpha` has a lane's bit `k` set
-/// where its `k`th channel is alpha.
+/// nearest, alpha's ends as `pins` say, and where the shape holds the
+/// P-bits, each lane's `held_p`. `alpha` has a lane's bit `k` set where its
+/// `k`th channel is alpha.
 #[cfg_attr(debug_assertions, inline(never))]
 #[cfg_attr(not(debug_assertions), inline(always))]
 fn round_ends<S: Simd, const N: usize>(
@@ -2776,7 +2818,7 @@ fn round_ends<S: Simd, const N: usize>(
     targets: &[[F<S>; N]; 2],
     w: &[F<S>; N],
     alpha: U<S>,
-    shape: Shape,
+    (shape, held_p): (Shape, U<S>),
     flat: M<S>,
 ) -> Rounded<S, N> {
     let zero = F::splat(simd, 0.0);
@@ -2841,8 +2883,9 @@ fn round_ends<S: Simd, const N: usize>(
         }
     }
     if !paired || shape.held {
-        // One row of values: no P-bits, or both held at 1.
-        let p_row = u32::from(paired);
+        // One row of values: no P-bits, or both held, at each lane's
+        // `held_p`.
+        let p_row = if paired { held_p } else { U::splat(simd, 0) };
         for end in 0..2 {
             for k in 0..N {
                 let near = beside(values[end][k], precision, paired, p_row);
@@ -2852,11 +2895,10 @@ fn round_ends<S: Simd, const N: usize>(
                 wide[end][k] = pick(pin, pinned_wide[end], value);
             }
         }
-        let one = U::splat(simd, u32::from(paired));
         return Rounded {
             stored,
             wide,
-            p: [one; 2],
+            p: [p_row; 2],
         };
     }
     // Two rows, a P-bit each: each end under each, and its distance.
@@ -2871,7 +2913,7 @@ fn round_ends<S: Simd, const N: usize>(
         for end in 0..2 {
             let mut far = zero;
             for k in 0..N {
-                let near = beside(values[end][k], precision, true, bit as u32);
+                let near = beside(values[end][k], precision, true, U::splat(simd, bit as u32));
                 let (code, value, off) = code(&near, targets[end][k], up[end], flat);
                 codes[bit][end][k] = code;
                 widened[bit][end][k] = value;
