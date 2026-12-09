@@ -302,10 +302,10 @@ impl Tuning {
 
     /// What [`Effort::Fast`](super::Effort::Fast) uses: the two choices
     /// predicted best, the second fitted only where it is predicted within
-    /// 1.1 times the first, and the better kept; one partition into two,
+    /// twice the first, and the better kept; one partition into two,
     /// nearest the split of the block's places at their mean
     /// ([`Shortlist::Sign`]); none where mode 6 is predicted
-    /// under an error of 256, and none into three where the best choice
+    /// under an error of 64, and none into three where the best choice
     /// before them is predicted under 1,280, mode 0 left out; the small
     /// planes' eigenvalues in closed form, and no turn of the model's
     /// power method before the one its eigenvalue is read from, which is
@@ -325,6 +325,11 @@ impl Tuning {
     /// The second choice within 1.1 times the first took 15 ns a block more
     /// over the sample at AVX-512, and 21 more held to AVX2, from 82 and 132;
     /// within 1.25 times, 20 and 30 more, and within 1.5 times, 24 and 36.
+    /// Within twice the first, with partitions where mode 6 is predicted at
+    /// 64 or more in place of 256, took 25 ns more at AVX-512 and 41 held to
+    /// AVX2, from 108 and 175: on the forty textures the opaque colour median
+    /// rose from 49.30 to 49.55 dB and luma's from 49.51 to 49.86, and RGB
+    /// PSNR was higher on 39 and lower on none.
     ///
     /// Alpha's ends are pinned, and fitted free as well, the free fit kept
     /// only where it is better by more than 16 units of squared error for
@@ -339,10 +344,10 @@ impl Tuning {
         shortlist: Shortlist::Sign(1),
         checked: 2,
         checked_alpha: 0,
-        margin: 1.1,
+        margin: 2.0,
         model_turns: 0,
         fit_turns: 1,
-        settle: 256.0,
+        settle: 64.0,
         closed: true,
         settle_three: 1280.0,
         pin_margin: 1,
