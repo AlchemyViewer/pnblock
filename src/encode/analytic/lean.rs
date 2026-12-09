@@ -57,7 +57,7 @@ use crate::pixels::Pixels;
 use crate::tables;
 
 use super::model::{Laid, Place, Scatter, scatter, something};
-use super::predict::{self, Families};
+use super::predict;
 use super::quick::{BESIDE, row};
 use super::stats::{Moments, PAIR, SECOND, Stats};
 use super::{bytes_of, opaque, sqrt};
@@ -129,8 +129,9 @@ pub(crate) static FASTER: Lean = Lean {
     price: 16,
 };
 
-/// The model's curves the estimates read, laid out once.
-static FAMILIES: Families = Families::of(&predict::FITTED);
+/// The model's curves the per-block estimates read, laid out once.
+#[cfg(test)]
+static FAMILIES: predict::Families = predict::Families::of(&predict::FITTED);
 
 /// The curves of a subset of modes 0 and 2, laid out.
 static THREE: Laid = Laid::of(
@@ -1737,7 +1738,15 @@ mod tests {
             let across = width.div_ceil(4);
             let count = across * height.div_ceil(4);
             for lean in [&FASTEST, &FASTER] {
-                for weights in [[1; 4], [3, 5, 1, 0], [1, 1, 1, 7], [2, 1, 1, 1]] {
+                // Weights summing past 2^15 among them, whose errors the
+                // lanes take a lane at a time.
+                for weights in [
+                    [1; 4],
+                    [3, 5, 1, 0],
+                    [1, 1, 1, 7],
+                    [2, 1, 1, 1],
+                    [9000, 30000, 1, 20000],
+                ] {
                     let mut first = vec![[0u8; 16]; count];
                     let baseline = Level::baseline();
                     let expected =

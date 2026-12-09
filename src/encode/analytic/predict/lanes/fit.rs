@@ -46,11 +46,11 @@ use core::ops::{Add, Mul, Sub};
 use fearless_simd::prelude::*;
 use fearless_simd::{f64x8, i32x16, mask64x8, u8x16, u64x8};
 
-use crate::block::{Mode, PBits};
+use crate::block::PBits;
 use crate::tables;
 
 use super::super::super::lean::Shape;
-use super::super::super::lean::lanes::{PLANS, Spec};
+use super::super::super::lean::lanes::{PLACES, PLANS, Spec, place_wide, place_words, words_of};
 use super::super::super::quick::{
     Fitted, Keep, LANE_WEIGHT, Plane, SETTING_COUNTS, SETTINGS, WEIGHT_MAGIC,
 };
@@ -1703,158 +1703,6 @@ fn corrected<S: Simd, const N: usize>(
         total += keep.select(take.select(error, least), zero);
     }
     (indices, total.cast_unsigned())
-}
-
-/// What a batch's passes over its blocks read of a choice's plan.
-#[derive(Clone, Copy, Debug)]
-pub(super) struct Layout {
-    /// The block's bits that are no plane's.
-    pub(super) header: u128,
-    /// How many planes.
-    pub(super) count: u8,
-    /// Whether the mode stores no alpha, which then decodes to 255.
-    pub(super) opaque: bool,
-    /// Each plane's kind, its channels as [`Job::channels`] holds them,
-    /// alpha's place among its channels (4 for none), and its subset.
-    pub(super) kinds: [u8; 3],
-    pub(super) channels: [u8; 3],
-    pub(super) alpha: [u8; 3],
-    pub(super) masks: [u16; 3],
-}
-
-/// The layout of the plan of each choice, by its bits and whether its
-/// alpha is held, as [`PLANS`] is laid out: twice the bits, and one more
-/// where held.
-pub(super) static LAYOUTS: [Layout; 1024] = {
-    let none = Layout {
-        header: 0,
-        count: 0,
-        opaque: false,
-        kinds: [0; 3],
-        channels: [0; 3],
-        alpha: [4; 3],
-        masks: [0; 3],
-    };
-    let mut layouts = [none; 1024];
-    let mut at = 0;
-    while at < 1024 {
-        let plan = &PLANS[at >> 1][at & 1];
-        let layout = &mut layouts[at];
-        layout.header = plan.header;
-        layout.count = plan.count;
-        if let Some(mode) = Mode::new((at >> 1 & 7) as u8) {
-            layout.opaque = mode.info().alpha_bits == 0;
-        }
-        let mut index = 0;
-        while index < plan.count as usize && index < 3 {
-            let spec = &plan.specs[index];
-            layout.kinds[index] = spec.kind;
-            layout.masks[index] = spec.mask;
-            let mut k = 0;
-            while k < spec.count as usize && k < 4 {
-                layout.channels[index] |= (spec.channels[k] & 3) << (2 * k);
-                if spec.channels[k] == 3 {
-                    layout.alpha[index] = k as u8;
-                }
-                k += 1;
-            }
-            index += 1;
-        }
-        at += 1;
-    }
-    layouts
-};
-
-/// Where each plane of each choice puts its fields in the block's bits, a
-/// row of sixteen bytes a plane, for a group's rows to be turned into
-/// lanes: each channel's first end, the first end's P-bit, the first
-/// index, the anchor, and the subset's pixels and the anchors' (low byte
-/// first), a byte each. A channel's second end follows its first, as an
-/// end's P-bit follows the other's where each has its own.
-static PLACES: [[[u8; 16]; 3]; 1024] = {
-    let mut places = [[[0; 16]; 3]; 1024];
-    let mut at = 0;
-    while at < 1024 {
-        let plan = &PLANS[at >> 1][at & 1];
-        let mut index = 0;
-        while index < plan.count as usize && index < 3 {
-            let spec = &plan.specs[index];
-            let row = &mut places[at][index];
-            let mut k = 0;
-            while k < spec.count as usize && k < 4 {
-                row[k] = spec.ends[k][0];
-                k += 1;
-            }
-            row[4] = spec.p_at[0];
-            row[5] = spec.index_at;
-            row[6] = spec.anchor;
-            row[8] = spec.mask as u8;
-            row[9] = (spec.mask >> 8) as u8;
-            row[10] = spec.anchors as u8;
-            row[11] = (spec.anchors >> 8) as u8;
-            index += 1;
-        }
-        at += 1;
-    }
-    places
-};
-
-/// The sixteen bytes of `bytes` as whole numbers.
-#[cfg_attr(not(debug_assertions), inline(always))]
-fn words_of<S: Simd>(bytes: u8x16<S>) -> U<S> {
-    let (low, high) = bytes.widen();
-    let (a, b) = low.widen();
-    let (c, d) = high.widen();
-    a.combine(b).combine(c.combine(d))
-}
-
-/// Puts `value` at the bit `at` of a 128-bit number a lane, eight lanes a
-/// vector, its low 64 bits in `low` and its high 64 in `high`: what does
-/// not reach the high half shifted out of it, and the shift of each half
-/// held under 64, which every instruction set takes alike.
-#[cfg_attr(not(debug_assertions), inline(always))]
-fn place<S: Simd>(simd: S, halves: (&mut u64x8<S>, &mut u64x8<S>), value: u64x8<S>, at: u64x8<S>) {
-    let (low, high) = halves;
-    let most = u64x8::splat(simd, 63);
-    let below = at.simd_lt(u64x8::splat(simd, 64));
-    let zero = u64x8::splat(simd, 0);
-    *low |= below.select(simd.shlv_u64x8(value, at & most), zero);
-    let up = simd.shrv_u64x8(value >> 1, (most - at) & most);
-    let over = simd.shlv_u64x8(value, (at - u64x8::splat(simd, 64)) & most);
-    *high |= below.select(up, over);
-}
-
-/// [`place`] for sixteen lanes, each half of `value` and `at`.
-#[cfg_attr(not(debug_assertions), inline(always))]
-fn place_wide<S: Simd>(
-    simd: S,
-    low: &mut [u64x8<S>; 2],
-    high: &mut [u64x8<S>; 2],
-    value: [u64x8<S>; 2],
-    at: [u64x8<S>; 2],
-) {
-    for half in 0..2 {
-        place(
-            simd,
-            (&mut low[half], &mut high[half]),
-            value[half],
-            at[half],
-        );
-    }
-}
-
-/// [`place`] for sixteen lanes of values and places within 32 bits.
-#[cfg_attr(not(debug_assertions), inline(always))]
-fn place_words<S: Simd>(
-    simd: S,
-    low: &mut [u64x8<S>; 2],
-    high: &mut [u64x8<S>; 2],
-    value: U<S>,
-    at: U<S>,
-) {
-    let (value_low, value_high) = value.widen();
-    let (at_low, at_high) = at.widen();
-    place_wide(simd, low, high, [value_low, value_high], [at_low, at_high]);
 }
 
 /// Keeps the shares of their blocks' bits of the planes `jobs`, those at

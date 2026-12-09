@@ -34,11 +34,11 @@ use crate::encode::solid;
 use crate::encode::texels::Texels;
 use crate::pixels::Pixels;
 
+use super::super::super::lean::lanes::LAYOUTS;
 use super::super::super::quick::LANE_WEIGHT;
 use super::super::super::stats::{PAIR, Stats};
 use super::super::super::{DEFAULT, Tuning, encode_with};
 use super::super::Families;
-use super::fit::LAYOUTS;
 use super::{BATCH, Binned, LANES, PLANES, Work, cut, extremes, fit_planes, planes_of};
 
 /// The tuning's curves, laid out once.

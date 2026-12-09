@@ -39,7 +39,7 @@
 //! thread's stack.
 
 use fearless_simd::prelude::*;
-use fearless_simd::{f32x16, i32x16, mask32x16, u8x16, u32x16};
+use fearless_simd::{f32x16, i32x16, mask32x16, u8x16, u8x64, u32x16, u64x8};
 
 #[cfg(debug_assertions)]
 use crate::block::Block;
@@ -52,10 +52,11 @@ use crate::pixels::{Order, Pixels};
 use crate::tables;
 
 use super::super::model::Laid;
-use super::super::predict::THIRD;
+use super::super::predict::Families;
+use super::super::predict::{FITTED, THIRD};
 use super::super::quick::WEIGHT_MAGIC;
 use super::super::stats::{SECOND, Stats};
-use super::{Best, FAMILIES, Lean, ROUND, Shape, choice, floats, threes};
+use super::{Best, Lean, ROUND, Shape, choice, floats, threes};
 
 /// Blocks a vector's lanes hold.
 const LANES: usize = 16;
@@ -631,20 +632,19 @@ fn batch<S: Simd>(
         work.choices[at] = choices as u8;
         let mask = work.mask[at];
         for &bits in &kept.choice[..choices] {
-            let plan = &PLANS[usize::from(bits & 511)][usize::from(block_held)];
-            for (index, spec) in plan.specs[..usize::from(plan.count) % 4].iter().enumerate() {
+            let plan = (bits & 511) << 1 | u16::from(block_held);
+            let layout = &LAYOUTS[usize::from(plan)];
+            for index in 0..usize::from(layout.count) % 4 {
                 work.jobs[jobs & (PLANES - 1)] = Job {
                     block: at as u8,
                     at: index as u8,
-                    plan: (bits & 511) << 1 | u16::from(block_held),
-                    channels: spec.channels[0] & 3
-                        | (spec.channels[1] & 3) << 2
-                        | (spec.channels[2] & 3) << 4
-                        | (spec.channels[3] & 3) << 6,
-                    present: spec.mask & mask,
+                    plan,
+                    channels: layout.channels[index],
+                    present: layout.masks[index] & mask,
                 };
-                work.kinds[jobs & (PLANES - 1)] = spec.kind;
-                kinds[usize::from(spec.kind) % KINDS + 1] += 1;
+                let kind = layout.kinds[index];
+                work.kinds[jobs & (PLANES - 1)] = kind;
+                kinds[usize::from(kind) % KINDS + 1] += 1;
                 jobs += 1;
             }
         }
@@ -690,13 +690,13 @@ fn batch<S: Simd>(
             continue;
         }
         let kept = &work.kept[at];
-        let block_held = usize::from(work.held[at]);
+        let block_held = u16::from(work.held[at]);
         let (mut best, mut best_error, mut best_job) = (0, u64::MAX, job);
         for (slot, &bits) in kept.choice[..usize::from(work.choices[at])]
             .iter()
             .enumerate()
         {
-            let count = usize::from(PLANS[usize::from(bits & 511)][block_held].count);
+            let count = usize::from(LAYOUTS[usize::from((bits & 511) << 1 | block_held)].count);
             let mut error = 0;
             for &plane in &work.errors[job..job + count] {
                 error += plane;
@@ -707,9 +707,9 @@ fn batch<S: Simd>(
             job += count;
         }
         let bits = kept.choice[best];
-        let plan = &PLANS[usize::from(bits & 511)][block_held];
-        let mut packed = plan.header;
-        for plane in best_job..best_job + usize::from(plan.count) {
+        let layout = &LAYOUTS[usize::from((bits & 511) << 1 | block_held)];
+        let mut packed = layout.header;
+        for plane in best_job..best_job + usize::from(layout.count) {
             packed |= u128::from(work.low[plane]) | u128::from(work.high[plane]) << 64;
         }
         let packed = packed.to_le_bytes();
@@ -1214,34 +1214,93 @@ fn reading<S: Simd>(outline: &Outline<S>, count: &Count<S>, mean: f32) -> Readin
     }
 }
 
-/// The error each of the kinds `kinds` of `laid` estimates for a plane of
-/// `count` pixels read at `reading`, its channels' mean weight `mean`:
-/// [`Laid::costs`] a lane a plane, nothing for the kinds not asked for.
+/// Four kinds' curves laid out a kind at a time, for a vector of planes to
+/// read: each kind's cost at every entry and the step from it to the next,
+/// padded to 32 entries, and its line's factor, the numbers [`Laid`] holds.
+struct Columns {
+    at: [[f32; 32]; 4],
+    step: [[f32; 32]; 4],
+    line: [f32; 4],
+}
+
+/// The curves of `laid` laid out a kind at a time.
+const fn columns(laid: &Laid) -> Columns {
+    let mut columns = Columns {
+        at: [[0.0; 32]; 4],
+        step: [[0.0; 32]; 4],
+        line: *laid.lines(),
+    };
+    let mut kind = 0;
+    while kind < 4 {
+        let mut knot = 0;
+        while knot < 32 {
+            let [at, step] = laid.entry(knot, kind);
+            columns.at[kind][knot] = at;
+            columns.step[kind][knot] = step;
+            knot += 1;
+        }
+        kind += 1;
+    }
+    columns
+}
+
+/// The families of curves the estimates read, a kind at a time: those
+/// [`Families`] lays out of the model's curves.
+struct Curves {
+    six: Columns,
+    colour: Columns,
+    paired: Columns,
+    lone: Columns,
+    two: Columns,
+}
+
+/// The model's curves the estimates read, laid out once, a kind at a time.
+static CURVES: Curves = {
+    let families = Families::of(&FITTED);
+    Curves {
+        six: columns(&families.six),
+        colour: columns(&families.colour),
+        paired: columns(&families.paired),
+        lone: columns(&families.lone),
+        two: columns(&families.two),
+    }
+};
+
+/// The entries of `column` the bytes `indices` pick out, a lane each.
+#[cfg_attr(not(debug_assertions), inline(always))]
+pub(crate) fn entries<S: Simd>(simd: S, column: &[f32; 32], indices: u8x64<S>) -> F<S> {
+    let low = F::from_slice(simd, &column[..16]).bitcast::<u8x64<S>>();
+    let high = F::from_slice(simd, &column[16..]).bitcast::<u8x64<S>>();
+    simd.concat_swizzle_dyn_u8x64(low, high, indices).bitcast()
+}
+
+/// Each kind's cost of the planes `reading` read, of `count` pixels and
+/// their channels' mean weight `mean`, for the kinds `kinds` asks for and
+/// nothing for the rest: [`Laid::costs`] a lane a plane, each lane's entry
+/// picked out of `curves` by its bytes, the same operations in the same
+/// order.
 #[cfg_attr(debug_assertions, inline(never))]
 #[cfg_attr(not(debug_assertions), inline(always))]
 fn costs<S: Simd>(
-    laid: &Laid,
+    curves: &Columns,
     count: &Count<S>,
     reading: &Reading<S>,
     mean: f32,
     kinds: [bool; 4],
 ) -> [F<S>; 4] {
     let simd = count.n.simd;
-    let knots: [u32; LANES] = reading.knot.into();
-    let along: [f32; LANES] = reading.along.into();
-    let mut reads = [[0f32; LANES]; 4];
-    for lane in 0..LANES {
-        let read = laid.read(knots[lane], along[lane], kinds);
-        for (reads, read) in reads.iter_mut().zip(read) {
-            reads[lane] = read;
-        }
-    }
-    let lines = laid.lines();
+    // The bytes of each lane's entry: four from four times its place.
+    let first = (reading.knot & U::splat(simd, 31)) << 2;
+    let bytes = first | (first << 8) | (first << 16) | (first << 24);
+    let indices: u8x64<S> = (bytes + U::splat(simd, 0x0302_0100)).bitcast();
     let mut costs = [F::splat(simd, 0.0); 4];
     for kind in 0..4 {
         if kinds[kind] {
-            let per = F::splat(simd, mean) * vector(simd, &reads[kind]);
-            costs[kind] = F::splat(simd, lines[kind]) * reading.line + count.n * per;
+            let at = entries(simd, &curves.at[kind], indices);
+            let step = entries(simd, &curves.step[kind], indices);
+            let read = at + reading.along * step;
+            let per = F::splat(simd, mean) * read;
+            costs[kind] = F::splat(simd, curves.line[kind]) * reading.line + count.n * per;
         }
     }
     costs
@@ -1384,7 +1443,7 @@ fn held_estimate<S: Simd>(
     let six = outline::<S, 3>(s, &weighed(simd, wf, colours), lean.turns);
     let read = reading(&six, &count, mean);
     let six_cost = costs(
-        &FAMILIES.six,
+        &CURVES.six,
         &count,
         &read,
         mean,
@@ -1396,7 +1455,7 @@ fn held_estimate<S: Simd>(
     // held.
     let four = lean.four;
     let kinds = [true, four, four, false];
-    let colour = costs(&FAMILIES.colour, &count, &read, mean, kinds);
+    let colour = costs(&CURVES.colour, &count, &read, mean, kinds);
     ranked.offer(Ranked::one(simd, choice(5, 0, 0, false)), colour[0]);
     if four {
         ranked.offer(Ranked::one(simd, choice(4, 0, 0, false)), colour[1]);
@@ -1409,14 +1468,14 @@ fn held_estimate<S: Simd>(
         let one = outline::<S, 1>(&part(s, [alone]), &weighed(simd, wf, [alone]), lean.turns);
         let mean_two = f32::midpoint(wf[pair[0]], wf[pair[1]]);
         let paired = costs(
-            &FAMILIES.paired,
+            &CURVES.paired,
             &count,
             &reading(&two, &count, mean_two),
             mean_two,
             kinds,
         );
         let lone = costs(
-            &FAMILIES.lone,
+            &CURVES.lone,
             &count,
             &reading(&one, &count, wf[alone]),
             wf[alone],
@@ -1460,7 +1519,7 @@ fn free_estimate<S: Simd>(
     let six = outline::<S, 4>(s, &weighed(simd, wf, every), lean.turns);
     let read = reading(&six, &count, mean);
     let six_cost = costs(
-        &FAMILIES.six,
+        &CURVES.six,
         &count,
         &read,
         mean,
@@ -1480,14 +1539,14 @@ fn free_estimate<S: Simd>(
         let one = outline::<S, 1>(&part(s, [alone]), &weighed(simd, wf, [alone]), lean.turns);
         let mean_three = (wf[colours[0]] + wf[colours[1]] + wf[colours[2]]) / 3.0;
         let colour = costs(
-            &FAMILIES.colour,
+            &CURVES.colour,
             &count,
             &reading(&three, &count, mean_three),
             mean_three,
             kinds,
         );
         let lone = costs(
-            &FAMILIES.lone,
+            &CURVES.lone,
             &count,
             &reading(&one, &count, wf[alone]),
             wf[alone],
@@ -1651,7 +1710,7 @@ fn partition_of<S: Simd, const C: usize>(
         let outline = outline::<S, C>(&s, &w, lean.turns);
         let counted = Count::of(count);
         let parts = costs(
-            &FAMILIES.two,
+            &CURVES.two,
             &counted,
             &reading(&outline, &counted, mean),
             mean,
@@ -1777,7 +1836,7 @@ fn fit<S: Simd, const N: usize>(
         }
         if alpha[lane] != 0 && weights[3] != 0 {
             let at = alpha[lane].trailing_zeros();
-            pins[lane] = Pins::of(&work.x[usize::from(job.block)][3], job.present, at);
+            pins[lane] = Pins::of(simd, &work.x[usize::from(job.block)][3], job.present, at);
         }
     }
     let present = U::from_slice(simd, &present);
@@ -1798,20 +1857,40 @@ fn fit<S: Simd, const N: usize>(
     for (p, keep) in keep.iter_mut().enumerate() {
         *keep = bit(simd, present, p);
     }
+    // Where every lane's plane fits all sixteen pixels, as a whole block's
+    // planes do, selecting the pixels it fits selects every one: those
+    // steps are left out, the same numbers. Not where a select is one
+    // masked move, as with AVX-512, which a second copy of the steps would
+    // cost more than it saves.
+    let mut full = selects_cost(simd);
+    for job in &jobs {
+        full &= job.present == u16::MAX;
+    }
     // The plane's sums, over its subset's pixels.
     let mut kept = x;
-    for p in 0..16 {
-        for x in &mut kept {
-            x[p] = pick(keep[p], x[p], zero);
+    if !full {
+        for p in 0..16 {
+            for x in &mut kept {
+                x[p] = pick(keep[p], x[p], zero);
+            }
         }
     }
     let (sum, products) = sums::<S, N>(&kept);
     let s = scatter::<S, N>(n, &sum, &products);
     let axis = outline::<S, N>(&s, &wv, lean.turns).axis;
     let top = f32::from((1u16 << shape.index_bits) - 1);
-    let (targets, flat) = targets::<S, N>(simd, (&x, &keep), (n, &sum), &wv, &axis, top);
+    let pixels = (&x, &keep);
+    let (targets, flat) = if full {
+        targets::<S, N, true>(simd, pixels, (n, &sum), &wv, &axis, top)
+    } else {
+        targets::<S, N, false>(simd, pixels, (n, &sum), &wv, &axis, top)
+    };
     let rounded = round_ends::<S, N>(simd, &pins, &targets, &wv, alpha, shape, flat);
-    let (mut indices, mut errors) = last::<S, N>(simd, (&x, &keep), &rounded.wide, &wv, top, unit);
+    let (mut indices, mut errors) = if full {
+        last::<S, N, true>(simd, pixels, &rounded.wide, &wv, top, unit)
+    } else {
+        last::<S, N, false>(simd, pixels, &rounded.wide, &wv, top, unit)
+    };
     // Pixels at 0 or 255 moved to a level that keeps them, at a price, and
     // each lane's error changed by what that changes.
     let (mut extremes, mut highs) = ([0u32; LANES], [0u32; LANES]);
@@ -1827,21 +1906,31 @@ fn fit<S: Simd, const N: usize>(
             high: U::from_slice(simd, &highs),
             any,
         };
-        let changes = priced::<S, N>(
-            simd,
-            (&x, &extremes),
-            (&rounded.wide, &wv),
-            alpha,
-            (shape.index_bits, lean.price),
-            &mut indices,
-        );
-        for (k, changes) in changes.iter().flatten().enumerate() {
-            let changes: [i32; LANES] = (*changes).into();
+        // The lanes' 32 bits hold a pixel's error by weights that sum to
+        // at most 2^15; past that, a lane at a time in 64.
+        let changes = if weights.iter().sum::<u32>() <= 1 << 15 {
+            priced::<S, N>(
+                simd,
+                (&x, &extremes),
+                (&rounded.wide, &wv),
+                alpha,
+                (shape.index_bits, lean.price),
+                &mut indices,
+            )
+        } else {
+            priced_alone::<S, N>(
+                simd,
+                (&x, &extremes),
+                (&rounded.wide, &wv),
+                alpha,
+                (shape.index_bits, lean.price),
+                &mut indices,
+            )
+        };
+        for (k, &changes) in changes.iter().flatten().enumerate() {
+            // Whole numbers under 2^24, exact.
             let errors = &mut errors[if unit { 0 } else { k }];
-            for (error, &change) in errors.iter_mut().zip(&changes) {
-                // Whole numbers under 2^24, exact.
-                *error += change as f32;
-            }
+            *errors += changes.to_float::<F<S>>();
         }
     }
     shares::<S, N>(
@@ -1849,20 +1938,33 @@ fn fit<S: Simd, const N: usize>(
         work,
         (group, &jobs, count),
         shape,
-        (weights, unit),
+        (&wv, unit),
         &rounded,
         (&indices, &errors),
     );
+}
+
+/// Whether a select of sixteen lanes costs more than one masked move at
+/// `simd`'s instruction set: everywhere but AVX-512.
+#[cfg_attr(not(debug_assertions), inline(always))]
+fn selects_cost<S: Simd>(simd: S) -> bool {
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    if simd.level().as_avx512().is_some() {
+        return false;
+    }
+    let _ = simd;
+    true
 }
 
 /// The least-squares endpoints of a plane's first indices, a lane a
 /// plane: each pixel placed along `axis`, the `top` levels spread evenly
 /// over the span of the places of the pixels `keep` has, and the line
 /// through the pixels against their levels' weights. Also where a lane's
-/// pixels all take one level, whose ends are the mean.
+/// pixels all take one level, whose ends are the mean. `FULL` where every
+/// lane's plane fits all sixteen pixels, which `keep` then marks.
 #[cfg_attr(debug_assertions, inline(never))]
 #[cfg_attr(not(debug_assertions), inline(always))]
-fn targets<S: Simd, const N: usize>(
+fn targets<S: Simd, const N: usize, const FULL: bool>(
     simd: S,
     (x, keep): (&[[F<S>; 16]; N], &[M<S>; 16]),
     (n, sum): (F<S>, &[F<S>; N]),
@@ -1889,8 +1991,13 @@ fn targets<S: Simd, const N: usize>(
             place += x[k][p] * scale[k];
         }
         at[p] = place;
-        low = low.min(pick(keep[p], place, F::splat(simd, f32::INFINITY)));
-        high = high.max(pick(keep[p], place, F::splat(simd, f32::NEG_INFINITY)));
+        if FULL {
+            low = low.min(place);
+            high = high.max(place);
+        } else {
+            low = low.min(pick(keep[p], place, F::splat(simd, f32::INFINITY)));
+            high = high.max(pick(keep[p], place, F::splat(simd, f32::NEG_INFINITY)));
+        }
     }
     // The first indices spread evenly over the span, as weights.
     let span = high - low;
@@ -1900,7 +2007,12 @@ fn targets<S: Simd, const N: usize>(
     for p in 0..16 {
         let t = ((at[p] - low) * spread).max(zero).min(topv);
         let level = (t + round) - round;
-        let weight = pick(keep[p], (level * sixty_fourths + round) - round, zero);
+        let weight = (level * sixty_fourths + round) - round;
+        let weight = if FULL {
+            weight
+        } else {
+            pick(keep[p], weight, zero)
+        };
         w1 += weight;
         w2 += weight * weight;
         for k in 0..N {
@@ -1926,12 +2038,175 @@ fn targets<S: Simd, const N: usize>(
     (targets, flat)
 }
 
+/// What a batch's passes over its blocks read of a choice's plan.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Layout {
+    /// The block's bits that are no plane's.
+    pub(crate) header: u128,
+    /// How many planes.
+    pub(crate) count: u8,
+    /// Whether the mode stores no alpha, which then decodes to 255.
+    pub(crate) opaque: bool,
+    /// Each plane's kind, its channels as [`Job::channels`] holds them,
+    /// alpha's place among its channels (4 for none), and its subset.
+    pub(crate) kinds: [u8; 3],
+    pub(crate) channels: [u8; 3],
+    pub(crate) alpha: [u8; 3],
+    pub(crate) masks: [u16; 3],
+}
+
+/// The layout of the plan of each choice, by its bits and whether its
+/// alpha is held, as [`PLANS`] is laid out: twice the bits, and one more
+/// where held.
+pub(crate) static LAYOUTS: [Layout; 1024] = {
+    let none = Layout {
+        header: 0,
+        count: 0,
+        opaque: false,
+        kinds: [0; 3],
+        channels: [0; 3],
+        alpha: [4; 3],
+        masks: [0; 3],
+    };
+    let mut layouts = [none; 1024];
+    let mut at = 0;
+    while at < 1024 {
+        let plan = &PLANS[at >> 1][at & 1];
+        let layout = &mut layouts[at];
+        layout.header = plan.header;
+        layout.count = plan.count;
+        if let Some(mode) = Mode::new((at >> 1 & 7) as u8) {
+            layout.opaque = mode.info().alpha_bits == 0;
+        }
+        let mut index = 0;
+        while index < plan.count as usize && index < 3 {
+            let spec = &plan.specs[index];
+            layout.kinds[index] = spec.kind;
+            layout.masks[index] = spec.mask;
+            let mut k = 0;
+            while k < spec.count as usize && k < 4 {
+                layout.channels[index] |= (spec.channels[k] & 3) << (2 * k);
+                if spec.channels[k] == 3 {
+                    layout.alpha[index] = k as u8;
+                }
+                k += 1;
+            }
+            index += 1;
+        }
+        at += 1;
+    }
+    layouts
+};
+
+/// Where each plane of each choice puts its fields in the block's bits, a
+/// row of sixteen bytes a plane, for a group's rows to be turned into
+/// lanes: each channel's first end, the first end's P-bit, the first
+/// index, the anchor, and the subset's pixels and the anchors' (low byte
+/// first), a byte each. A channel's second end follows its first, as an
+/// end's P-bit follows the other's where each has its own.
+pub(crate) static PLACES: [[[u8; 16]; 3]; 1024] = {
+    let mut places = [[[0; 16]; 3]; 1024];
+    let mut at = 0;
+    while at < 1024 {
+        let plan = &PLANS[at >> 1][at & 1];
+        let mut index = 0;
+        while index < plan.count as usize && index < 3 {
+            let spec = &plan.specs[index];
+            let row = &mut places[at][index];
+            let mut k = 0;
+            while k < spec.count as usize && k < 4 {
+                row[k] = spec.ends[k][0];
+                k += 1;
+            }
+            row[4] = spec.p_at[0];
+            row[5] = spec.index_at;
+            row[6] = spec.anchor;
+            row[8] = spec.mask as u8;
+            row[9] = (spec.mask >> 8) as u8;
+            row[10] = spec.anchors as u8;
+            row[11] = (spec.anchors >> 8) as u8;
+            index += 1;
+        }
+        at += 1;
+    }
+    places
+};
+
+/// The sixteen bytes of `bytes` as whole numbers.
+#[cfg_attr(not(debug_assertions), inline(always))]
+pub(crate) fn words_of<S: Simd>(bytes: u8x16<S>) -> U<S> {
+    let (low, high) = bytes.widen();
+    let (a, b) = low.widen();
+    let (c, d) = high.widen();
+    a.combine(b).combine(c.combine(d))
+}
+
+/// Puts `value` at the bit `at` of a 128-bit number a lane, eight lanes a
+/// vector, its low 64 bits in `low` and its high 64 in `high`: what does
+/// not reach the high half shifted out of it, and the shift of each half
+/// held under 64, which every instruction set takes alike.
+#[cfg_attr(not(debug_assertions), inline(always))]
+pub(crate) fn place<S: Simd>(
+    simd: S,
+    halves: (&mut u64x8<S>, &mut u64x8<S>),
+    value: u64x8<S>,
+    at: u64x8<S>,
+) {
+    let (low, high) = halves;
+    let most = u64x8::splat(simd, 63);
+    let below = at.simd_lt(u64x8::splat(simd, 64));
+    let zero = u64x8::splat(simd, 0);
+    *low |= below.select(simd.shlv_u64x8(value, at & most), zero);
+    let up = simd.shrv_u64x8(value >> 1, (most - at) & most);
+    let over = simd.shlv_u64x8(value, (at - u64x8::splat(simd, 64)) & most);
+    *high |= below.select(up, over);
+}
+
+/// [`place`] for sixteen lanes, each half of `value` and `at`.
+#[cfg_attr(not(debug_assertions), inline(always))]
+pub(crate) fn place_wide<S: Simd>(
+    simd: S,
+    low: &mut [u64x8<S>; 2],
+    high: &mut [u64x8<S>; 2],
+    value: [u64x8<S>; 2],
+    at: [u64x8<S>; 2],
+) {
+    for half in 0..2 {
+        place(
+            simd,
+            (&mut low[half], &mut high[half]),
+            value[half],
+            at[half],
+        );
+    }
+}
+
+/// [`place`] for sixteen lanes of values and places within 32 bits.
+#[cfg_attr(not(debug_assertions), inline(always))]
+pub(crate) fn place_words<S: Simd>(
+    simd: S,
+    low: &mut [u64x8<S>; 2],
+    high: &mut [u64x8<S>; 2],
+    value: U<S>,
+    at: U<S>,
+) {
+    let (value_low, value_high) = value.widen();
+    let (at_low, at_high) = at.widen();
+    place_wide(simd, low, high, [value_low, value_high], [at_low, at_high]);
+}
+
 /// Each plane of `group`, its first `count` lanes, left as its share of
 /// its block's bits, with its error: its ends as `rounded`, its last
-/// `indices` and their `errors` by channel. The fields go where
+/// `indices` and their `errors` by channel, each channel's weighed by `w`
+/// (one total where every weight is 1, `unit`). The fields go where
 /// `super::put` puts them: where the anchor's index has its top bit set,
 /// the ends change places and every index turns about, which decodes the
-/// same.
+/// same. A plane of no pixel has no ends, its P-bits held as its shape
+/// holds them, its indices nothing, and no error.
+///
+/// Each field is put in its place a lane a plane, as two halves of 64 bits,
+/// the places turned from [`PLACES`]; each lane's share and error are then
+/// kept at its job.
 #[cfg_attr(debug_assertions, inline(never))]
 #[cfg_attr(not(debug_assertions), inline(always))]
 fn shares<S: Simd, const N: usize>(
@@ -1939,111 +2214,163 @@ fn shares<S: Simd, const N: usize>(
     work: &mut Work,
     (group, jobs, count): (&[u16; LANES], &[Job; LANES], usize),
     shape: Shape,
-    (weights, unit): (&[u32; 4], bool),
+    (w, unit): (&[F<S>; N], bool),
     rounded: &Rounded<S, N>,
-    (indices, errors): (&[U<S>; 16], &[[f32; LANES]; N]),
+    (indices, errors): (&[U<S>; 16], &[F<S>; N]),
 ) {
-    let top = 1u32 << (shape.index_bits - 1);
-    let paired = shape.p != PBits::None;
-    let mut specs = [&SPEC; LANES];
-    let (mut anchor, mut subset, mut anchors) = ([0u32; LANES], [0u32; LANES], [0u32; LANES]);
-    for (lane, job) in jobs.iter().enumerate() {
-        let plan = &PLANS[usize::from(job.plan >> 1) & 511][usize::from(job.plan & 1)];
-        let spec = &plan.specs[usize::from(job.at)];
-        specs[lane] = spec;
-        anchor[lane] = u32::from(spec.anchor);
-        // A plane of no pixel has every index at nothing.
-        subset[lane] = if job.present == 0 {
-            0
-        } else {
-            u32::from(spec.mask)
-        };
-        anchors[lane] = u32::from(spec.anchors);
+    let zero = U::splat(simd, 0);
+    let mut rows = [u8x16::splat(simd, 0); 16];
+    let mut present = [0u32; LANES];
+    for ((row, present), job) in rows.iter_mut().zip(&mut present).zip(jobs) {
+        let places = &PLACES[usize::from(job.plan) & 1023][usize::from(job.at) % 3];
+        *row = u8x16::from_slice(simd, places);
+        *present = u32::from(job.present);
     }
-    let farthest_anchor = anchor;
-    let (anchor, subset, anchors) = (
-        U::from_slice(simd, &anchor),
-        U::from_slice(simd, &subset),
-        U::from_slice(simd, &anchors),
-    );
-    // Each lane's anchor's index: the first pixel's, but for a subset after
-    // the first, which is anchored further on.
-    let farthest = farthest_anchor.into_iter().max().unwrap_or(0) as usize;
+    let places = turn(simd, rows);
+    let some = U::from_slice(simd, &present).simd_ne(zero);
+    let anchor = words_of(places[6]);
+    // A plane of no pixel has every index at nothing.
+    let subset = some.select(words_of(places[8]) | words_of(places[9]) << 8, zero);
+    let anchors = words_of(places[10]) | words_of(places[11]) << 8;
+    let turn = turned(simd, indices, (anchor, subset), shape.index_bits);
+    let set = index_set(simd, indices, (subset, anchors), shape.index_bits, turn);
+    // Each field in its place: each channel's two ends, the first the one
+    // the anchor's index leaves first, none for a plane of no pixel; the
+    // two P-bits likewise; and the indices.
+    let wide_zero = u64x8::splat(simd, 0);
+    let (mut low, mut high) = ([wide_zero; 2], [wide_zero; 2]);
+    for k in 0..N {
+        let (a, b) = (rounded.stored[0][k], rounded.stored[1][k]);
+        let pair = turn.select(b, a) | turn.select(a, b) << u32::from(shape.bits);
+        place_words(
+            simd,
+            &mut low,
+            &mut high,
+            some.select(pair, zero),
+            words_of(places[k]),
+        );
+    }
+    if shape.p != PBits::None {
+        // An end's P-bit apiece, or one the subset's.
+        let next = u32::from(shape.p == PBits::Endpoint);
+        let held = U::splat(simd, u32::from(shape.held));
+        let (a, b) = (
+            some.select(rounded.p[0], held),
+            some.select(rounded.p[1], held),
+        );
+        let pair = turn.select(b, a) | turn.select(a, b) << next;
+        place_words(simd, &mut low, &mut high, pair, words_of(places[4]));
+    }
+    let (index_low, index_high) = words_of(places[5]).widen();
+    place_wide(simd, &mut low, &mut high, set, [index_low, index_high]);
+    let error = by_weight::<S, N>(errors, (w, unit), some);
+    let mut lows = [0u64; LANES];
+    let mut highs = [0u64; LANES];
+    for half in 0..2 {
+        low[half].store_slice(&mut lows[8 * half..8 * half + 8]);
+        high[half].store_slice(&mut highs[8 * half..8 * half + 8]);
+    }
+    for (lane, &at) in group.iter().enumerate().take(count) {
+        let at = usize::from(at);
+        work.low[at] = lows[lane];
+        work.high[at] = highs[lane];
+        work.errors[at] = error[lane];
+    }
+}
+
+/// Where each lane's anchor's index, of the pixel `anchor` (the first
+/// pixel's, but for a subset after the first, which is anchored further
+/// on), has its top bit set: there the plane's ends change places and its
+/// indices turn about. Nowhere for a lane of no pixel in `subset`.
+#[cfg_attr(debug_assertions, inline(never))]
+#[cfg_attr(not(debug_assertions), inline(always))]
+fn turned<S: Simd>(
+    simd: S,
+    indices: &[U<S>; 16],
+    (anchor, subset): (U<S>, U<S>),
+    index_bits: u8,
+) -> M<S> {
+    let zero = U::splat(simd, 0);
+    let top = 1u32 << (index_bits - 1);
+    let farthest = anchor.reduce_max() as usize;
     let mut at_anchor = indices[0];
-    for (p, &index) in indices.iter().enumerate().take(farthest + 1).skip(1) {
-        let here = anchor.simd_eq(U::splat(simd, p as u32));
+    for (pixel, &index) in indices.iter().enumerate().take(farthest + 1).skip(1) {
+        let here = anchor.simd_eq(U::splat(simd, pixel as u32));
         at_anchor = here.select(index, at_anchor);
     }
-    let turn = (at_anchor & U::splat(simd, top)).simd_ne(U::splat(simd, 0))
-        & subset.simd_ne(U::splat(simd, 0));
-    let flip = turn.select(U::splat(simd, 2 * top - 1), U::splat(simd, 0));
-    // The indices gathered in two halves of 32 bits, the first eight
-    // pixels' and the last eight's, each pixel's after those before it,
-    // an anchor's a bit short.
-    let width = U::splat(simd, u32::from(shape.index_bits));
-    let (mut low, mut high) = (U::splat(simd, 0), U::splat(simd, 0));
-    let mut offset = U::splat(simd, 0);
+    (at_anchor & U::splat(simd, top)).simd_ne(zero) & subset.simd_ne(zero)
+}
+
+/// The indices of each lane's subset, `subset`, a bit each, as their block
+/// holds them: each pixel's after those before it, an anchor's a bit short
+/// where `anchors` has it, all turned about where `turn`; as two halves of
+/// 64 bits.
+#[cfg_attr(debug_assertions, inline(never))]
+#[cfg_attr(not(debug_assertions), inline(always))]
+fn index_set<S: Simd>(
+    simd: S,
+    indices: &[U<S>; 16],
+    (subset, anchors): (U<S>, U<S>),
+    index_bits: u8,
+    turn: M<S>,
+) -> [u64x8<S>; 2] {
+    let zero = U::splat(simd, 0);
+    let top = 1u32 << (index_bits - 1);
+    let flip = turn.select(U::splat(simd, 2 * top - 1), zero);
+    // The first eight pixels' and the last eight's.
+    let width = U::splat(simd, u32::from(index_bits));
+    let (mut first_eight, mut last_eight) = (zero, zero);
+    let mut offset = zero;
     let mut middle = offset;
-    for (p, &index) in indices.iter().enumerate() {
-        let has = bit(simd, subset, p);
-        let value = has.select(index ^ flip, U::splat(simd, 0));
-        if p < 8 {
-            low |= simd.shlv_u32x16(value, offset);
+    for (pixel, &index) in indices.iter().enumerate() {
+        let value = bit(simd, subset, pixel).select(index ^ flip, zero);
+        if pixel < 8 {
+            first_eight |= simd.shlv_u32x16(value, offset);
         } else {
-            high |= simd.shlv_u32x16(value, offset - middle);
+            last_eight |= simd.shlv_u32x16(value, offset - middle);
         }
-        offset = offset + width - ((anchors >> p as u32) & U::splat(simd, 1));
-        if p == 7 {
+        offset = offset + width - ((anchors >> pixel as u32) & U::splat(simd, 1));
+        if pixel == 7 {
             middle = offset;
         }
     }
-    let low: [u32; LANES] = low.into();
-    let high: [u32; LANES] = high.into();
-    let middle: [u32; LANES] = middle.into();
-    let turned = turn.to_bitmask();
-    for lane in 0..count {
-        let job = &jobs[lane];
-        let at = usize::from(group[lane]);
-        let spec = specs[lane];
-        let some = job.present != 0;
-        let (first, second) = if turned >> lane & 1 != 0 {
-            (1, 0)
-        } else {
-            (0, 1)
-        };
-        let mut bits = 0u128;
-        if some {
-            for k in 0..N {
-                bits |= u128::from(rounded.stored[first][k][lane]) << spec.ends[k][0];
-                bits |= u128::from(rounded.stored[second][k][lane]) << spec.ends[k][1];
-            }
+    let (first_low, first_high) = first_eight.widen();
+    let (last_low, last_high) = last_eight.widen();
+    let (middle_low, middle_high) = middle.widen();
+    [
+        first_low | simd.shlv_u64x8(last_low, middle_low),
+        first_high | simd.shlv_u64x8(last_high, middle_high),
+    ]
+}
+
+/// Each lane's error, nothing where not `some`: where every weight is 1
+/// (`unit`) its total `errors[0]`, a whole number under 2^23; otherwise its
+/// channels' `errors` by their weights `w`, in 64 bits, which the weights
+/// of a metric can take past 32.
+#[cfg_attr(debug_assertions, inline(never))]
+#[cfg_attr(not(debug_assertions), inline(always))]
+fn by_weight<S: Simd, const N: usize>(
+    errors: &[F<S>; N],
+    (w, unit): (&[F<S>; N], bool),
+    some: M<S>,
+) -> [u64; LANES] {
+    let zero = U::splat(errors[0].simd, 0);
+    let mut error = [0u64; LANES];
+    if unit {
+        let total: [u32; LANES] = some.select(errors[0].to_int::<U<S>>(), zero).into();
+        for (error, &total) in error.iter_mut().zip(&total) {
+            *error = u64::from(total);
         }
-        if paired {
-            let p = if some {
-                [rounded.p[first][lane], rounded.p[second][lane]]
-            } else {
-                [u32::from(shape.held); 2]
-            };
-            bits |= u128::from(p[0]) << spec.p_at[0];
-            bits |= u128::from(p[1]) << spec.p_at[1];
-        }
-        let set = u64::from(low[lane]) | u64::from(high[lane]) << middle[lane];
-        bits |= u128::from(set) << spec.index_at;
-        work.low[at] = bits as u64;
-        work.high[at] = (bits >> 64) as u64;
-        work.errors[at] = if !some {
-            0
-        } else if unit {
-            u64::from(errors[0][lane] as u32)
-        } else {
-            let mut error = 0;
-            for (k, errors) in errors.iter().enumerate() {
-                let channel = job.channel(k);
-                error += u64::from(weights[channel]) * u64::from(errors[lane] as u32);
-            }
-            error
-        };
+        return error;
     }
+    for k in 0..N {
+        let weight: [u32; LANES] = w[k].to_int::<U<S>>().into();
+        let part: [u32; LANES] = some.select(errors[k].to_int::<U<S>>(), zero).into();
+        for ((error, &weight), &part) in error.iter_mut().zip(&weight).zip(&part) {
+            *error += u64::from(weight) * u64::from(part);
+        }
+    }
+    error
 }
 
 /// The pixels at 0 or 255 of sixteen planes, a lane a plane: each lane's
@@ -2179,6 +2506,100 @@ fn priced<S: Simd, const N: usize>(
     Some(changes)
 }
 
+/// [`priced`] a lane at a time, each pixel's error in 64 bits, as
+/// [`super::priced`] makes it: for weights whose sum is past what the
+/// lanes' 32 bits hold.
+#[cfg_attr(debug_assertions, inline(never))]
+#[cfg_attr(not(debug_assertions), inline(always))]
+fn priced_alone<S: Simd, const N: usize>(
+    simd: S,
+    (x, extremes): (&[[F<S>; 16]; N], &Extremes<S>),
+    (ends, w): (&[[F<S>; N]; 2], &[F<S>; N]),
+    alpha: U<S>,
+    (index_bits, price): (u8, u32),
+    indices: &mut [U<S>; 16],
+) -> Option<[I<S>; N]> {
+    let mut values = [[[0u32; LANES]; 16]; N];
+    let mut low = [[0i32; LANES]; N];
+    let mut high = [[0i32; LANES]; N];
+    let mut weight = [[0u32; LANES]; N];
+    for k in 0..N {
+        for (values, &x) in values[k].iter_mut().zip(&x[k]) {
+            *values = x.to_int::<U<S>>().into();
+        }
+        low[k] = ends[0][k].to_int::<I<S>>().into();
+        high[k] = ends[1][k].to_int::<I<S>>().into();
+        weight[k] = w[k].to_int::<U<S>>().into();
+    }
+    let mut levels = [[0u32; LANES]; 16];
+    for (levels, &index) in levels.iter_mut().zip(indices.iter()) {
+        *levels = index.into();
+    }
+    let lanes: [u32; LANES] = extremes.lanes.into();
+    let highs: [u32; LANES] = extremes.high.into();
+    let alphas: [u32; LANES] = alpha.into();
+    let weights = tables::weights(index_bits);
+    let decode =
+        |w: i32, k: usize, lane: usize| ((64 - w) * low[k][lane] + w * high[k][lane] + 32) >> 6;
+    let mut changes = [[0i32; LANES]; N];
+    let mut moved = false;
+    for lane in 0..LANES {
+        let at = (alphas[lane].trailing_zeros() as usize).min(N - 1);
+        let mut rest = lanes[lane] & 0xFFFF;
+        while rest != 0 {
+            let pixel = (rest.trailing_zeros() & 15) as usize;
+            rest &= rest - 1;
+            let value = if highs[lane] >> pixel & 1 != 0 {
+                255
+            } else {
+                0
+            };
+            let index = levels[pixel][lane] as usize;
+            let (mut current, mut kept) = (0u64, false);
+            let mut best: Option<(usize, u64)> = None;
+            for (level, &w) in weights.iter().enumerate() {
+                let (mut cost, mut exact) = (0u64, true);
+                for k in 0..N {
+                    let decoded = decode(i32::from(w), k, lane);
+                    exact &= k != at || decoded == value;
+                    let off = u64::from(decoded.abs_diff(values[k][pixel][lane] as i32));
+                    cost += u64::from(weight[k][lane]) * off * off;
+                }
+                if level == index {
+                    (current, kept) = (cost, exact);
+                }
+                if exact && best.is_none_or(|(_, least)| cost < least) {
+                    best = Some((level, cost));
+                }
+            }
+            if let Some((level, cost)) = best
+                && !kept
+                && cost <= current + u64::from(price)
+            {
+                levels[pixel][lane] = level as u32;
+                moved = true;
+                for (k, changes) in changes.iter_mut().enumerate() {
+                    let x = values[k][pixel][lane] as i32;
+                    let new = decode(i32::from(weights[level]), k, lane) - x;
+                    let old = decode(i32::from(weights[index]), k, lane) - x;
+                    changes[lane] += new * new - old * old;
+                }
+            }
+        }
+    }
+    if !moved {
+        return None;
+    }
+    for (index, levels) in indices.iter_mut().zip(&levels) {
+        *index = U::from_slice(simd, levels);
+    }
+    let mut out = [I::splat(simd, 0); N];
+    for (out, changes) in out.iter_mut().zip(&changes) {
+        *out = I::from_slice(simd, changes);
+    }
+    Some(out)
+}
+
 /// A pixel's squared error at the weight `w`, each channel's by its weight
 /// `wi`, its values `x` and the ends as they widen, the first and the step
 /// to the second; and each channel's squared error alone.
@@ -2244,12 +2665,10 @@ impl Pins {
     /// The pins of a plane over the pixels `present` whose alpha is
     /// `alpha`, alpha its `at`th channel: [`super::pins_of`].
     #[cfg_attr(not(debug_assertions), inline(always))]
-    fn of(alpha: &[u8; 16], present: u16, at: u32) -> Self {
-        let (mut at_high, mut at_low) = (0u16, 0u16);
-        for (pixel, &value) in alpha.iter().enumerate() {
-            at_high |= u16::from(value == 255) << pixel;
-            at_low |= u16::from(value == 0) << pixel;
-        }
+    fn of<S: Simd>(simd: S, alpha: &[u8; 16], present: u16, at: u32) -> Self {
+        let alpha = u8x16::from_slice(simd, alpha);
+        let at_high = alpha.simd_eq(u8x16::splat(simd, 255)).to_bitmask() as u16;
+        let at_low = alpha.simd_eq(u8x16::splat(simd, 0)).to_bitmask() as u16;
         let (at_high, at_low) = (at_high & present, at_low & present);
         let (high, low) = (at_high != 0, at_low != 0);
         if !high && !low {
@@ -2283,9 +2702,9 @@ fn clamp<S: Simd>(x: F<S>) -> F<S> {
 /// Endpoints as rounded, a lane a plane: each end's channels as stored and
 /// as they widen, and each end's P-bit.
 struct Rounded<S: Simd, const N: usize> {
-    stored: [[[u32; LANES]; N]; 2],
+    stored: [[U<S>; N]; 2],
     wide: [[F<S>; N]; 2],
-    p: [[u32; LANES]; 2],
+    p: [U<S>; 2],
 }
 
 /// `code` of `precision` bits as the decoder widens it to eight.
@@ -2412,7 +2831,7 @@ fn round_ends<S: Simd, const N: usize>(
         pick(to_255[0], F::splat(simd, 255.0), zero),
         pick(to_255[1], F::splat(simd, 255.0), zero),
     ];
-    let mut stored = [[[0u32; LANES]; N]; 2];
+    let mut stored = [[U::splat(simd, 0); N]; 2];
     let mut wide = [[zero; N]; 2];
     let up = [M::from_bitmask(simd, 0), M::from_bitmask(simd, 0xFFFF)];
     let mut values = [[U::splat(simd, 0); N]; 2];
@@ -2429,15 +2848,15 @@ fn round_ends<S: Simd, const N: usize>(
                 let near = beside(values[end][k], precision, paired, p_row);
                 let (code, value, _) = code(&near, targets[end][k], up[end], flat);
                 let pin = pinned[end] & is_alpha[k];
-                stored[end][k] = pin.select(pinned_code[end], code).into();
+                stored[end][k] = pin.select(pinned_code[end], code);
                 wide[end][k] = pick(pin, pinned_wide[end], value);
             }
         }
-        let one = u32::from(paired);
+        let one = U::splat(simd, u32::from(paired));
         return Rounded {
             stored,
             wide,
-            p: [[one; LANES]; 2],
+            p: [one; 2],
         };
     }
     // Two rows, a P-bit each: each end under each, and its distance.
@@ -2486,15 +2905,13 @@ fn round_ends<S: Simd, const N: usize>(
             !reachable[0][1] | (reachable[1][1] & distance[1][1].simd_lt(distance[0][1])),
         ]
     };
-    let mut p = [[0u32; LANES]; 2];
+    let mut p = [U::splat(simd, 0); 2];
     for end in 0..2 {
         for k in 0..N {
-            stored[end][k] = ones[end].select(codes[1][end][k], codes[0][end][k]).into();
+            stored[end][k] = ones[end].select(codes[1][end][k], codes[0][end][k]);
             wide[end][k] = pick(ones[end], widened[1][end][k], widened[0][end][k]);
         }
-        p[end] = ones[end]
-            .select(U::splat(simd, 1), U::splat(simd, 0))
-            .into();
+        p[end] = ones[end].select(U::splat(simd, 1), U::splat(simd, 0));
     }
     Rounded { stored, wide, p }
 }
@@ -2502,17 +2919,18 @@ fn round_ends<S: Simd, const N: usize>(
 /// [`super::last`] a lane a plane: each pixel's index on the line between
 /// the endpoints `ends` as they widen, and each lane's squared error over
 /// the pixels `keep` marks: in total where every weight is 1 (`unit`), and
-/// by channel otherwise.
+/// by channel otherwise, whole numbers under 2^24. `FULL` where every
+/// lane's plane fits all sixteen pixels, which `keep` then marks.
 #[cfg_attr(debug_assertions, inline(never))]
 #[cfg_attr(not(debug_assertions), inline(always))]
-fn last<S: Simd, const N: usize>(
+fn last<S: Simd, const N: usize, const FULL: bool>(
     simd: S,
     (x, keep): (&[[F<S>; 16]; N], &[M<S>; 16]),
     ends: &[[F<S>; N]; 2],
     w: &[F<S>; N],
     top: f32,
     unit: bool,
-) -> ([U<S>; 16], [[f32; LANES]; N]) {
+) -> ([U<S>; 16], [F<S>; N]) {
     let zero = F::splat(simd, 0.0);
     let round = F::splat(simd, ROUND);
     let topv = F::splat(simd, top);
@@ -2534,9 +2952,11 @@ fn last<S: Simd, const N: usize>(
     let mut squares = zero;
     let mut errors = [zero; N];
     for p in 0..16 {
+        let mut apart = [zero; N];
         let mut along = zero;
         for k in 0..N {
-            along += (x[k][p] - ends[0][k]) * coefficient[k];
+            apart[k] = x[k][p] - ends[0][k];
+            along += apart[k] * coefficient[k];
         }
         let t = (along * scale).max(zero).min(topv);
         let level = t + round;
@@ -2547,25 +2967,31 @@ fn last<S: Simd, const N: usize>(
         let mut pixel = zero;
         for k in 0..N {
             // The shift by six of the format's interpolation: a whole
-            // number over 64, exact, and its floor.
+            // number over 64, exact, and its floor; and the pixel's
+            // distance from what it decodes to, whole numbers under 2^9,
+            // exact in any order.
             let down = ((weight * step[k] + half) * sixty_fourth).floor();
-            let off = (down + ends[0][k]) - x[k][p];
+            let off = down - apart[k];
             if unit {
                 pixel += off * off;
             } else {
-                errors[k] += pick(keep[p], off * off, zero);
+                errors[k] += if FULL {
+                    off * off
+                } else {
+                    pick(keep[p], off * off, zero)
+                };
             }
         }
         if unit {
-            squares += pick(keep[p], pixel, zero);
+            squares += if FULL {
+                pixel
+            } else {
+                pick(keep[p], pixel, zero)
+            };
         }
     }
     if unit {
         errors[0] = squares;
     }
-    let mut out = [[0f32; LANES]; N];
-    for (out, errors) in out.iter_mut().zip(errors) {
-        *out = errors.into();
-    }
-    (levels, out)
+    (levels, errors)
 }

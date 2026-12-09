@@ -98,7 +98,8 @@ const _: () = assert!(
 
 mod fit;
 pub(super) mod listed;
-use fit::{Job, LAYOUTS};
+use super::super::lean::lanes::{LAYOUTS, entries};
+use fit::Job;
 
 type F<S> = f32x16<S>;
 type U<S> = u32x16<S>;
@@ -1361,14 +1362,6 @@ fn costs<S: Simd>(
         }
     }
     costs
-}
-
-/// The entries of `column` the bytes `indices` pick out, a lane each.
-#[cfg_attr(not(debug_assertions), inline(always))]
-fn entries<S: Simd>(simd: S, column: &[f32; 32], indices: u8x64<S>) -> F<S> {
-    let low = F::from_slice(simd, &column[..16]).bitcast::<u8x64<S>>();
-    let high = F::from_slice(simd, &column[16..]).bitcast::<u8x64<S>>();
-    simd.concat_swizzle_dyn_u8x64(low, high, indices).bitcast()
 }
 
 /// The choice predicted best so far, a lane a block, and its prediction:

@@ -609,25 +609,16 @@ impl Laid {
         costs
     }
 
-    /// Each kind's cost a pixel at the entry `knot`, `along` of the way to
-    /// the next, for the kinds `kinds` asks for and nothing for the rest:
-    /// the reads [`Laid::costs`] makes, the same operations in the same
-    /// order.
-    #[inline(always)]
-    pub(crate) fn read(&self, knot: u32, along: f32, kinds: [bool; 4]) -> [f32; 4] {
-        let row = &self.rows[(knot & 31) as usize];
-        let mut reads = [0f32; 4];
-        for (lane, read) in reads.iter_mut().enumerate() {
-            if kinds[lane] {
-                *read = row.at[lane] + along * row.step[lane];
-            }
-        }
-        reads
-    }
-
     /// Each kind's factor of what no line reaches.
     pub(crate) const fn lines(&self) -> &[f32; 4] {
         &self.line
+    }
+
+    /// The kind `kind`'s cost at the entry `knot`, and the step from it to
+    /// the next.
+    pub(crate) const fn entry(&self, knot: usize, kind: usize) -> [f32; 2] {
+        let row = &self.rows[knot & 31];
+        [row.at[kind & 3], row.step[kind & 3]]
     }
 }
 
