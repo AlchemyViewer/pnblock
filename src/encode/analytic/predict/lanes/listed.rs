@@ -138,23 +138,28 @@ fn batch<S: Simd>(
     let mut held = [0u8; BATCH];
     let mut free = [0u8; BATCH];
     let (mut held_count, mut free_count) = (0, 0);
+    let mut texels = Texels {
+        rgba: [[0; 4]; 16],
+        mask: 0,
+    };
     for (at, bytes) in out.iter_mut().enumerate() {
         let n = start + at;
         let (left, top) = (4 * (n % across), 4 * (n / across));
-        let (rows, solid) = cut(simd, pixels, left, top, &mut work.texels[at]);
+        let (rows, solid) = cut(simd, pixels, left, top, &mut texels);
+        work.mask[at] = texels.mask;
         work.solid[at] = solid;
         work.alone[at] = false;
-        let mask = work.texels[at].mask;
+        let mask = work.mask[at];
         if let Some(color) = solid {
             *bytes = solid::bytes(color);
             report.count(Mode::ALL[5], mask.count_ones(), 0);
             continue;
         }
         if mask != u16::MAX {
-            let fitted = encode_with(stats, &work.texels[at], weights, &DEFAULT, &FAMILIES);
+            let fitted = encode_with(stats, &texels, weights, &DEFAULT, &FAMILIES);
             let packed = fitted.block.bytes();
             debug_assert_eq!(
-                crate::encode::fit::pack(&work.texels[at], &fitted.block, weights),
+                crate::encode::fit::pack(&texels, &fitted.block, weights),
                 (packed, fitted.error),
                 "the fit's account against the decoder's"
             );
@@ -217,7 +222,7 @@ fn batch<S: Simd>(
     #[cfg(debug_assertions)]
     for at in 0..count {
         if work.solid[at].is_none() && !work.alone[at] {
-            stats.set(&work.x[at], work.texels[at].mask, &work.moments[at]);
+            stats.set(&work.x[at], work.mask[at], &work.moments[at]);
             check_list(stats, work, at, weights);
         }
     }
@@ -229,7 +234,8 @@ fn batch<S: Simd>(
     while from < count {
         let mut binned = Binned::NONE;
         let mut to = from;
-        while to < count && binned.jobs + MOST_PLANES <= PLANES {
+        // A group's room left past the planes' places.
+        while to < count && binned.jobs + MOST_PLANES <= PLANES - LANES {
             if work.solid[to].is_none() && !work.alone[to] {
                 let extremes = extremes(simd, work, to);
                 let size = usize::from(work.listed_count[to]);
@@ -296,7 +302,7 @@ fn batch<S: Simd>(
 /// predictions to the bit, in the same order.
 #[cfg(debug_assertions)]
 fn check_list(stats: &Stats, work: &Work, at: usize, weights: &[u32; 4]) {
-    let made = Stats::of(&work.texels[at]);
+    let made = Stats::of(&super::texels_of(work, at));
     assert_eq!(
         (made.x, made.whole, made.mask),
         (stats.x, stats.whole, stats.mask),
@@ -334,7 +340,7 @@ fn check_list(stats: &Stats, work: &Work, at: usize, weights: &[u32; 4]) {
 /// the encode a block at a time, and to the decoder.
 #[cfg(debug_assertions)]
 fn check(work: &Work, at: usize, weights: &[u32; 4], made: ([u8; 16], u64)) {
-    let texels = &work.texels[at];
+    let texels = &super::texels_of(work, at);
     let mut stats = Stats::EMPTY;
     let fitted = encode_with(&mut stats, texels, weights, &DEFAULT, &FAMILIES);
     assert_eq!(

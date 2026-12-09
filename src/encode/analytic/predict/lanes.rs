@@ -69,8 +69,9 @@ use super::{
 const LANES: usize = 16;
 
 /// Blocks a batch holds: enough that the bins of a batch fill most of
-/// their lanes.
-const BATCH: usize = 128;
+/// their lanes, and as many as a block's place in its batch, a byte, can
+/// number. With half as many, Fast's encode took a tenth longer.
+const BATCH: usize = 256;
 
 /// Planes a batch's choices can have: three a block at most for one
 /// choice, and as many blocks of several choices as fill it; a power of
@@ -94,6 +95,13 @@ const _: () = assert!(
         && !Tuning::FAST.floor
         && Tuning::FAST.flat <= 0.0,
     "the better of one choice or two is the block"
+);
+
+// A batch's choices, two a block of three planes at most, leave a group's
+// room in the planes' places.
+const _: () = assert!(
+    2 * 3 * BATCH <= PLANES - LANES,
+    "a batch's planes and a group past them"
 );
 
 mod fit;
@@ -197,8 +205,9 @@ const ROTATED: [u16; 12] = {
 
 /// What an encode keeps from batch to batch.
 pub(crate) struct Work {
-    /// Each block's pixels, as a block at a time cuts them.
-    texels: [Texels; BATCH],
+    /// Each block's pixels that the image has, a bit each; its pixels are
+    /// its planes, `x` ([`texels_of`]).
+    mask: [u16; BATCH],
     /// Each block's channels as planes, the pixels the image lacks at
     /// nothing.
     x: [[[u8; 16]; 4]; BATCH],
@@ -234,26 +243,25 @@ pub(crate) struct Work {
     alone: [bool; BATCH],
     /// The planes of every block's choice, in the order of the blocks.
     jobs: [Job; PLANES],
-    /// The kind of each plane.
+    /// The bin of each plane: its kind, and whether alpha's ends are
+    /// pinned ([`BINS`]).
     kinds: [u8; PLANES],
-    /// The planes by kind, and each plane's place in that order.
+    /// The planes by bin, and each plane's place in that order.
     order: [u16; PLANES + LANES],
     place: [u16; PLANES],
     /// Each plane's share of its block's bits, as fitted, in the planes'
     /// order by kind, the low 64 and the high 64, and its error: sixteen
-    /// kept a group, past a group's end too.
-    low: [u64; PLANES + LANES],
-    high: [u64; PLANES + LANES],
-    errors: [u32; PLANES + LANES],
+    /// kept a group, past a group's end too, which a batch's planes,
+    /// fewer than [`PLANES`] by a group at least, leave room for.
+    low: [u64; PLANES],
+    high: [u64; PLANES],
+    errors: [u32; PLANES],
 }
 
 impl Work {
     pub(crate) const fn new() -> Self {
         Self {
-            texels: [Texels {
-                rgba: [[0; 4]; 16],
-                mask: 0,
-            }; BATCH],
+            mask: [0; BATCH],
             x: [[[0; 16]; 4]; BATCH],
             solid: [None; BATCH],
             whole: [Principal {
@@ -277,9 +285,9 @@ impl Work {
             kinds: [0; PLANES],
             order: [0; PLANES + LANES],
             place: [0; PLANES],
-            low: [0; PLANES + LANES],
-            high: [0; PLANES + LANES],
-            errors: [0; PLANES + LANES],
+            low: [0; PLANES],
+            high: [0; PLANES],
+            errors: [0; PLANES],
         }
     }
 }
@@ -376,11 +384,16 @@ fn batch<S: Simd>(
     let mut held = [0u8; BATCH];
     let mut free = [0u8; BATCH];
     let (mut held_count, mut free_count) = (0, 0);
+    let mut texels = Texels {
+        rgba: [[0; 4]; 16],
+        mask: 0,
+    };
     for at in 0..count {
         let n = place.start + at;
         let (left, top) = (4 * (n % place.across), 4 * (n / place.across));
         work.three[at] = false;
-        let (rows, solid) = cut(simd, pixels, left, top, &mut work.texels[at]);
+        let (rows, solid) = cut(simd, pixels, left, top, &mut texels);
+        work.mask[at] = texels.mask;
         work.solid[at] = solid;
         if solid.is_some() {
             continue;
@@ -391,7 +404,7 @@ fn batch<S: Simd>(
         }
         // Opaque, as the sum of alpha over the pixels the image has says;
         // alpha counts, so it is held.
-        let mask = work.texels[at].mask;
+        let mask = work.mask[at];
         let opaque =
             planes[3].simd_eq(u8x16::splat(simd, 255)).to_bitmask() as u16 | !mask == u16::MAX;
         work.held[at] = opaque;
@@ -460,7 +473,7 @@ fn batch<S: Simd>(
         #[cfg(debug_assertions)]
         check(stats, weights, work, at);
         // A block the image has only some pixels of is fitted alone.
-        let alone = !place.in_lanes || work.texels[at].mask != u16::MAX;
+        let alone = !place.in_lanes || work.mask[at] != u16::MAX;
         work.alone[at] = alone;
         if alone {
             continue;
@@ -481,7 +494,7 @@ fn batch<S: Simd>(
     // fit reads an entry at a time, never the whole.
     let mut axes = Axes::NONE;
     for (at, bytes) in out.iter_mut().enumerate() {
-        let mask = work.texels[at].mask;
+        let mask = work.mask[at];
         if let Some(color) = work.solid[at] {
             *bytes = solid::bytes(color);
             report.count(Mode::ALL[5], mask.count_ones(), 0);
@@ -580,7 +593,7 @@ fn fitted_alone(
         // whole fit's, in any order of its planes.
         let bound = if place == 0 { u64::MAX } else { best.2 };
         let fitted = fit_under(
-            &work.texels[at],
+            &texels_of(work, at),
             stats,
             choice,
             weights,
@@ -646,14 +659,21 @@ fn assembled(
 /// and their choices, and how many there are of each kind.
 struct Binned {
     jobs: usize,
-    kinds: [usize; KINDS + 1],
+    bins: [usize; BINS + 1],
 }
+
+/// The bins planes are put in order by: by kind, and in each kind those
+/// whose alpha's ends are pinned after the rest, so that a group of the
+/// rest is not fitted free as well, nor priced. A kind's planes are fitted
+/// sixteen at a time in that order, the fewest groups, of which one at
+/// most holds planes of both.
+const BINS: usize = 2 * KINDS;
 
 impl Binned {
     /// No plane yet.
     const NONE: Self = Self {
         jobs: 0,
-        kinds: [0; KINDS + 1],
+        bins: [0; BINS + 1],
     };
 
     /// Adds the planes of the choice `bits` of the `at`th block, whose
@@ -666,17 +686,18 @@ impl Binned {
         for index in 0..usize::from(layout.count) % 4 {
             let job = self.jobs & (PLANES - 1);
             let mask = layout.masks[index];
+            let pins = Job::pins_of(layout.alpha[index], mask, high, low);
             work.jobs[job] = Job {
                 block: at as u8,
                 at: index as u8,
                 plan,
                 channels: layout.channels[index],
                 mask,
-                pins: Job::pins_of(layout.alpha[index], mask, high, low),
+                pins,
             };
-            let kind = layout.kinds[index];
-            work.kinds[job] = kind;
-            self.kinds[usize::from(kind) % KINDS + 1] += 1;
+            let bin = usize::from(layout.kinds[index]) % KINDS * 2 + usize::from(pins != 0);
+            work.kinds[job] = bin as u8;
+            self.bins[bin + 1] += 1;
             self.jobs += 1;
         }
     }
@@ -705,21 +726,21 @@ fn fit_planes<S: Simd>(
     weights: &[u32; 4],
     tuning: &Tuning,
 ) {
-    // The planes in order of kind: counted, then placed.
-    let mut kinds = binned.kinds;
-    for kind in 0..KINDS {
-        kinds[kind + 1] += kinds[kind];
+    // The planes in order of their bins: counted, then placed.
+    let mut bins = binned.bins;
+    for bin in 0..BINS {
+        bins[bin + 1] += bins[bin];
     }
-    let starts = kinds;
+    let starts = bins;
     for job in 0..binned.jobs {
-        let kind = usize::from(work.kinds[job]) % KINDS;
-        let place = kinds[kind] & (PLANES - 1);
+        let bin = usize::from(work.kinds[job]) % BINS;
+        let place = bins[bin] & (PLANES - 1);
         work.order[place] = job as u16;
         work.place[job & (PLANES - 1)] = place as u16;
-        kinds[kind] += 1;
+        bins[bin] += 1;
     }
     for (index, kind) in KIND_LIST.iter().enumerate() {
-        let (from, to) = (starts[index], starts[index + 1]);
+        let (from, to) = (starts[2 * index], starts[2 * index + 2]);
         let mut at = from;
         while at < to {
             let count = (to - at).min(LANES);
@@ -743,7 +764,7 @@ fn fit_planes<S: Simd>(
 /// the encode a block at a time, and to the decoder.
 #[cfg(debug_assertions)]
 fn check_block(work: &Work, at: usize, weights: &[u32; 4], made: ([u8; 16], u64)) {
-    let texels = &work.texels[at];
+    let texels = &texels_of(work, at);
     let mut stats = Stats::EMPTY;
     let fitted = encode_with(&mut stats, texels, weights, &FAST, &FAMILIES);
     assert_eq!(
@@ -763,7 +784,7 @@ fn check_block(work: &Work, at: usize, weights: &[u32; 4], made: ([u8; 16], u64)
 /// `bits` is of that partition; the choice.
 #[cfg_attr(not(debug_assertions), inline(always))]
 fn settle(stats: &mut Stats, work: &Work, at: usize, bits: u16) -> Choice {
-    stats.set(&work.x[at], work.texels[at].mask, &work.moments[at]);
+    stats.set(&work.x[at], work.mask[at], &work.moments[at]);
     let choice = choice_of(bits);
     // A choice of the partition into two predicted has its second
     // subset's moments made already.
@@ -820,7 +841,7 @@ fn keep_for_fit(axes: &mut Axes, work: &Work, at: usize, place: (usize, usize), 
 /// those made a block at a time, to the bit.
 #[cfg(debug_assertions)]
 fn check(stats: &Stats, weights: &[u32; 4], work: &Work, at: usize) {
-    let made = Stats::of(&work.texels[at]);
+    let made = Stats::of(&texels_of(work, at));
     assert_eq!(
         (made.x, made.whole, made.mask),
         (stats.x, stats.whole, stats.mask),
@@ -932,6 +953,23 @@ fn cut<S: Simd>(
         *row = u8x16::from_slice(simd, from);
     }
     (rows, texels.solid())
+}
+
+/// The pixels of the `at`th block, which is not of one colour, as a block
+/// at a time cuts them ([`Texels::cut`]): its planes turned back, the
+/// pixels the image lacks at nothing as there.
+#[cfg_attr(not(debug_assertions), inline(always))]
+fn texels_of(work: &Work, at: usize) -> Texels {
+    let mut rgba = [[0u8; 4]; 16];
+    for (pixel, rgba) in rgba.iter_mut().enumerate() {
+        for (value, x) in rgba.iter_mut().zip(&work.x[at]) {
+            *value = x[pixel];
+        }
+    }
+    Texels {
+        rgba,
+        mask: work.mask[at],
+    }
 }
 
 /// The four rows of pixels `rows`, each four pixels of red, green, blue and
@@ -1056,7 +1094,7 @@ fn gather<S: Simd, const C: usize>(
     let mut masks = [0u32; LANES];
     let mut counts = [0f32; LANES];
     for lane in 0..LANES {
-        let mask = work.texels[usize::from(ids[lane])].mask;
+        let mask = work.mask[usize::from(ids[lane])];
         masks[lane] = u32::from(mask);
         counts[lane] = mask.count_ones() as f32;
     }

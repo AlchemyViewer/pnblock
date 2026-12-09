@@ -264,11 +264,7 @@ fn fit<S: Simd, const N: usize, const KIND: usize>(
         alone &= alone - 1;
         let job = &jobs[lane];
         let block = usize::from(job.block);
-        stats.set(
-            &work.x[block],
-            work.texels[block].mask,
-            &work.moments[block],
-        );
+        stats.set(&work.x[block], work.mask[block], &work.moments[block]);
         let fitted = plane_of(stats, job, shape, weights).fit_along(tuning, None);
         let bits = share_of(job.spec(), &fitted, shape);
         work.low[at + lane] = bits as u64;
@@ -740,7 +736,7 @@ fn share_of(spec: &Spec, fitted: &Fitted, shape: Shape) -> u128 {
 /// fit's of it, a plane at a time.
 #[cfg(debug_assertions)]
 fn check(work: &Work, job: &Job, at: usize, shape: Shape, weights: &[u32; 4], tuning: &Tuning) {
-    let stats = Stats::of(&work.texels[usize::from(job.block)]);
+    let stats = Stats::of(&super::texels_of(work, usize::from(job.block)));
     let fitted = plane_of(&stats, job, shape, weights).fit_along(tuning, None);
     let bits = share_of(job.spec(), &fitted, shape);
     assert_eq!(
