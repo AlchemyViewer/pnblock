@@ -65,11 +65,11 @@ pub enum Effort {
     Fastest,
     /// [`Effort::Fastest`] with more estimates: mode 4 with both index
     /// selections on every block, partitions wherever mode 6 is estimated
-    /// over half the error [`Effort::Fastest`] settles for, and modes 0 and
-    /// 2 with one partition each, found by splitting the block twice, where
-    /// nothing before them is estimated low. A block with alpha fits the
-    /// three it estimates best; an opaque block fits its second as well
-    /// where that is estimated near its first.
+    /// over a quarter of the error [`Effort::Fastest`] settles for, and
+    /// modes 0 and 2 with one partition each, found by splitting the block
+    /// twice, where nothing before them is estimated low. A block with
+    /// alpha fits the three it estimates best; an opaque block fits its
+    /// second as well where that is estimated near its first.
     Faster,
     /// The choice a block's statistics predict best, with one partition a
     /// mode, and the next where it is predicted near the first, each fitted
