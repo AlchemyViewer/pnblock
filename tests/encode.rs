@@ -786,6 +786,53 @@ fn every_level_makes_the_same_blocks() {
     }
 }
 
+/// Pixels of three bytes make the blocks and report the same pixels of
+/// four, alpha 255, make: each quick effort, at every level the machine
+/// has, with rows packed so that the image's last row ends inside a
+/// vector's read, and with bytes between the rows.
+#[test]
+fn rgb_pixels_encode_as_opaque_rgba_ones() {
+    for image in mixed_images() {
+        let (w, h) = (image.width as usize, image.height as usize);
+        let opaque: Vec<u8> = image
+            .rgba
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .flat_map(|&[r, g, b, _]| [r, g, b, 255])
+            .collect();
+        let rgba = Pixels::rgba8(&opaque, image.width, image.height, 4 * w);
+        for over in [0, 5] {
+            let stride = 3 * w + over;
+            let mut rgb = vec![0x5Au8; stride * (h - 1) + 3 * w];
+            for (y, pixel) in opaque.as_chunks::<4>().0.chunks(w).enumerate() {
+                for (x, &[r, g, b, _]) in pixel.iter().enumerate() {
+                    rgb[y * stride + 3 * x..][..3].copy_from_slice(&[r, g, b]);
+                }
+            }
+            let pixels = Pixels::rgb8(&rgb, image.width, image.height, stride);
+            for effort in QUICK {
+                let settings = Settings::new(effort);
+                let mut expected = vec![0u8; 16 * image.blocks()];
+                let report = Encoder::new(&settings)
+                    .encode(rgba, &mut expected)
+                    .expect("sizes that agree");
+                for level in Level::available() {
+                    let encoder = Encoder::at(&settings, level).expect("a level the machine has");
+                    let mut blocks = vec![0u8; expected.len()];
+                    let at = encoder
+                        .encode(pixels, &mut blocks)
+                        .expect("sizes that agree");
+                    assert!(
+                        blocks == expected && at == report,
+                        "{effort:?} at {level:?}, {over} bytes between rows"
+                    );
+                }
+            }
+        }
+    }
+}
+
 /// What the quick efforts make of [`mixed_images`], with the uniform
 /// metric, as digests: the same on every machine and at every instruction
 /// set, which the tests' runs on other architectures hold.

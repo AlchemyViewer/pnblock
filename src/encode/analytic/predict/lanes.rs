@@ -782,6 +782,24 @@ fn cut<S: Simd>(
         }
         return (rows, same.then_some(texels.rgba[0]));
     }
+    // A whole block of RGB: its rows spread to RGBA, and then as RGBA's.
+    if pixels.order == Order::Rgb && left + 4 <= width && top + 4 <= height {
+        let rows = crate::encode::texels::rgb_rows(simd, pixels, left, top);
+        let (to, _) = texels.rgba.as_flattened_mut().as_chunks_mut::<16>();
+        for (row, to) in rows.iter().zip(to) {
+            row.store_slice(to);
+        }
+        texels.mask = u16::MAX;
+        debug_assert_eq!(*texels, Texels::cut(pixels, left, top));
+        let first: u32x4<S> = rows[0].bitcast();
+        let first = u32x4::splat(simd, first[0]);
+        let mut same = true;
+        for row in &rows {
+            let words: u32x4<S> = row.bitcast();
+            same &= words.simd_eq(first).to_bitmask() & 15 == 15;
+        }
+        return (rows, same.then_some(texels.rgba[0]));
+    }
     *texels = Texels::cut(pixels, left, top);
     let (from, _) = texels.rgba.as_flattened().as_chunks::<16>();
     for (row, from) in rows.iter_mut().zip(from) {

@@ -1,7 +1,47 @@
 //! One block's pixels as the encoder holds them: [`Texels`], cut from a
 //! caller's image, with the pixels the image lacks marked absent.
 
+use fearless_simd::prelude::*;
+use fearless_simd::u8x16;
+
 use crate::pixels::{Order, Pixels};
+
+/// The four rows of the whole block whose top left pixel is `left` across
+/// and `top` down in `pixels`, an image of three bytes a pixel whose sizes
+/// the caller has checked, each as four pixels of red, green, blue and an
+/// alpha of 255: the bytes [`Texels::cut`] makes of them, in vectors.
+///
+/// A row's twelve bytes are read as sixteen where the image has them, and
+/// each pixel's three are spread over four, the fourth set.
+#[inline(always)]
+pub(crate) fn rgb_rows<S: Simd>(
+    simd: S,
+    pixels: &Pixels<'_>,
+    left: usize,
+    top: usize,
+) -> [u8x16<S>; 4] {
+    const SPREAD: [u8; 16] = [0, 1, 2, 0, 3, 4, 5, 0, 6, 7, 8, 0, 9, 10, 11, 0];
+    const ALPHA: [u8; 16] = [0, 0, 0, 255, 0, 0, 0, 255, 0, 0, 0, 255, 0, 0, 0, 255];
+    debug_assert_eq!(pixels.order, Order::Rgb);
+    let (spread, alpha) = (
+        u8x16::from_slice(simd, &SPREAD),
+        u8x16::from_slice(simd, &ALPHA),
+    );
+    let mut rows = [u8x16::splat(simd, 0); 4];
+    for (y, row) in rows.iter_mut().enumerate() {
+        let from = (top + y) * pixels.stride + 3 * left;
+        let bytes = if let Some(bytes) = pixels.data.get(from..from + 16) {
+            u8x16::from_slice(simd, bytes)
+        } else {
+            // The image's last row ends inside the vector.
+            let mut bytes = [0u8; 16];
+            bytes[..12].copy_from_slice(&pixels.data[from..from + 12]);
+            u8x16::from_slice(simd, &bytes)
+        };
+        *row = simd.swizzle_dyn_u8x16(bytes, spread) | alpha;
+    }
+    rows
+}
 
 /// The sixteen pixels of a block as RGBA, in rows from the top left, and
 /// which of them the image has.

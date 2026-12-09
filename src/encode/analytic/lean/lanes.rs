@@ -803,6 +803,18 @@ fn load<S: Simd>(
         }
         return (u16::MAX, None);
     }
+    // A whole block of RGB: its rows spread to RGBA, and then as RGBA's.
+    if pixels.order == Order::Rgb && left + 4 <= width && top + 4 <= height {
+        let at = top * pixels.stride + 3 * left;
+        let first = [
+            pixels.data[at],
+            pixels.data[at + 1],
+            pixels.data[at + 2],
+            255,
+        ];
+        let rows = crate::encode::texels::rgb_rows(simd, pixels, left, top);
+        return whole_rows(simd, &rows, first, x);
+    }
     let texels = Texels::cut(pixels, left, top);
     if let Some(color) = texels.solid() {
         return (texels.mask, Some(color));
@@ -815,6 +827,44 @@ fn load<S: Simd>(
         plane.store_slice(x);
     }
     (texels.mask, None)
+}
+
+/// A whole block's four rows of RGBA `rows`, whose first pixel is
+/// `first`, as [`load`] takes a whole block of RGBA: its channels as planes
+/// in `x`, and its one colour where it has one.
+#[cfg_attr(not(debug_assertions), inline(always))]
+fn whole_rows<S: Simd>(
+    simd: S,
+    rows: &[u8x16<S>; 4],
+    first: [u8; 4],
+    x: &mut [[u8; 16]; 4],
+) -> (u16, Option<[u8; 4]>) {
+    let every: u8x16<S> = simd.splat_u32x4(u32::from_le_bytes(first)).bitcast();
+    let mut solid = true;
+    for &row in rows {
+        solid &= row.simd_eq(every).all_true();
+    }
+    if solid {
+        return (u16::MAX, Some(first));
+    }
+    let red_blue = [
+        simd.unzip_low_u8x16(rows[0], rows[1]),
+        simd.unzip_low_u8x16(rows[2], rows[3]),
+    ];
+    let green_alpha = [
+        simd.unzip_high_u8x16(rows[0], rows[1]),
+        simd.unzip_high_u8x16(rows[2], rows[3]),
+    ];
+    let planes = [
+        simd.unzip_low_u8x16(red_blue[0], red_blue[1]),
+        simd.unzip_low_u8x16(green_alpha[0], green_alpha[1]),
+        simd.unzip_high_u8x16(red_blue[0], red_blue[1]),
+        simd.unzip_high_u8x16(green_alpha[0], green_alpha[1]),
+    ];
+    for (plane, x) in planes.iter().zip(x.iter_mut()) {
+        plane.store_slice(x);
+    }
+    (u16::MAX, None)
 }
 
 /// The pixels of the `at`th block.
