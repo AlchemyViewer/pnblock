@@ -436,7 +436,7 @@ const fn planes(choice: Choice, held: bool) -> Plan {
 }
 
 /// What an encode keeps from batch to batch.
-struct Work {
+pub(crate) struct Work {
     /// Each block's channels as planes, the pixels the image lacks at
     /// nothing.
     x: [[[u8; 16]; 4]; BATCH],
@@ -467,7 +467,7 @@ struct Work {
 }
 
 impl Work {
-    const fn new() -> Self {
+    pub(crate) const fn new() -> Self {
         Self {
             x: [[[0; 16]; 4]; BATCH],
             mask: [0; BATCH],
@@ -500,6 +500,7 @@ impl Work {
 #[cfg_attr(not(debug_assertions), inline(always))]
 pub(super) fn encode_in<S: Simd>(
     simd: S,
+    work: &mut Work,
     pixels: &Pixels<'_>,
     blocks: &mut [[u8; 16]],
     across: usize,
@@ -507,20 +508,10 @@ pub(super) fn encode_in<S: Simd>(
     lean: &Lean,
 ) -> Report {
     let mut report = Report::default();
-    let mut work = Work::new();
     let mut start = 0;
     for chunk in blocks.chunks_mut(BATCH) {
         let place = Place { start, across };
-        batch(
-            simd,
-            &mut work,
-            pixels,
-            chunk,
-            place,
-            weights,
-            lean,
-            &mut report,
-        );
+        batch(simd, work, pixels, chunk, place, weights, lean, &mut report);
         start += chunk.len();
     }
     report

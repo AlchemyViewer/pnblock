@@ -225,6 +225,43 @@ impl Report {
     }
 }
 
+/// Working memory the vector code of an encode reuses, kept by a caller
+/// that encodes many small images or bands of one
+/// ([`Encoder::encode_with`]).
+///
+/// An encode without one sets up about 100 KB of it on every call, which
+/// takes a few hundred nanoseconds whatever the image's size; one encode
+/// after another with the same scratch sets it up once. It holds nothing
+/// an encode reads before writing, so the blocks are the same with it and
+/// without. It is about 190 KB: hold it on the heap.
+pub struct Scratch {
+    lean: analytic::lean::Work,
+    predict: analytic::predict::Work,
+}
+
+impl Scratch {
+    /// Scratch for any encode.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            lean: analytic::lean::Work::new(),
+            predict: analytic::predict::Work::new(),
+        }
+    }
+}
+
+impl Default for Scratch {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl core::fmt::Debug for Scratch {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Scratch").finish_non_exhaustive()
+    }
+}
+
 /// A BC7 encoder: how it encodes, chosen once and used for any number of
 /// images.
 ///
@@ -310,7 +347,24 @@ impl Encoder {
     /// stride is less than a row of its pixels, or its buffer is too
     /// short; nothing has been written then.
     pub fn encode(&self, pixels: Pixels<'_>, blocks: &mut [u8]) -> Result<Report, Error> {
-        self.run(&pixels, None, blocks, self.tuning)
+        self.run(&pixels, None, blocks, self.tuning, None)
+    }
+
+    /// Encodes the image `pixels` into `blocks` as [`Encoder::encode`]
+    /// does, in `scratch`'s working memory, which the next encode with it
+    /// takes as this one leaves it: for one encode after another of small
+    /// images, or of a band of rows at a time.
+    ///
+    /// # Errors
+    ///
+    /// As [`Encoder::encode`].
+    pub fn encode_with(
+        &self,
+        scratch: &mut Scratch,
+        pixels: Pixels<'_>,
+        blocks: &mut [u8],
+    ) -> Result<Report, Error> {
+        self.run(&pixels, None, blocks, self.tuning, Some(scratch))
     }
 
     /// Encodes the image `pixels` into `blocks` as [`Encoder::encode`]
@@ -335,18 +389,19 @@ impl Encoder {
         choices: &[Choice],
         blocks: &mut [u8],
     ) -> Result<Report, Error> {
-        self.run(&pixels, Some(choices), blocks, self.tuning)
+        self.run(&pixels, Some(choices), blocks, self.tuning, None)
     }
 
     /// Encodes as [`Encoder::encode`] or, given `choices`,
     /// [`Encoder::encode_as`] do, with `tuning` for the analytical
-    /// efforts.
+    /// efforts, in `scratch` where it is given.
     fn run(
         &self,
         pixels: &Pixels<'_>,
         choices: Option<&[Choice]>,
         blocks: &mut [u8],
         tuning: &analytic::Tuning,
+        scratch: Option<&mut Scratch>,
     ) -> Result<Report, Error> {
         let (width, height) = (pixels.width, pixels.height);
         let too_large = Error::TooLarge { width, height };
@@ -409,17 +464,34 @@ impl Encoder {
             && choices.is_none()
         {
             let weights = &self.weights;
-            return Ok(analytic::lean::encode_image(
-                level, pixels, blocks, across, weights, lean,
-            ));
+            return Ok(match scratch {
+                Some(s) => analytic::lean::encode_image_in(
+                    level,
+                    &mut s.lean,
+                    pixels,
+                    blocks,
+                    across,
+                    weights,
+                    lean,
+                ),
+                None => analytic::lean::encode_image(level, pixels, blocks, across, weights, lean),
+            });
         }
         // Fast's predictor and fit, with blocks and planes in vector lanes,
         // likewise.
         if self.settings.effort == Effort::Fast && choices.is_none() {
             let weights = &self.weights;
-            return Ok(analytic::predict::encode_image(
-                level, pixels, blocks, across, weights,
-            ));
+            return Ok(match scratch {
+                Some(s) => analytic::predict::encode_image_in(
+                    level,
+                    &mut s.predict,
+                    pixels,
+                    blocks,
+                    across,
+                    weights,
+                ),
+                None => analytic::predict::encode_image(level, pixels, blocks, across, weights),
+            });
         }
         // Default's fit, with the planes of the choices it checks in vector
         // lanes, likewise, under its own tuning.
@@ -428,9 +500,17 @@ impl Encoder {
             && core::ptr::eq(tuning, &raw const analytic::DEFAULT)
         {
             let weights = &self.weights;
-            return Ok(analytic::predict::encode_listed(
-                level, pixels, blocks, across, weights,
-            ));
+            return Ok(match scratch {
+                Some(s) => analytic::predict::encode_listed_in(
+                    level,
+                    &mut s.predict,
+                    pixels,
+                    blocks,
+                    across,
+                    weights,
+                ),
+                None => analytic::predict::encode_listed(level, pixels, blocks, across, weights),
+            });
         }
         // Each block's statistics are made in the one place, and the
         // tuning's curves laid out once.

@@ -92,6 +92,8 @@ use crate::pixels::Pixels;
 
 mod lanes;
 
+pub(crate) use lanes::Work;
+
 /// Encodes the image `pixels` into `blocks`, `across` a row, as
 /// [`Effort::Fast`](crate::Effort::Fast) encodes a block at a time, with
 /// the predictor's blocks and the fit's planes in the lanes of `level`'s
@@ -103,7 +105,21 @@ pub(crate) fn encode_image(
     across: usize,
     weights: &[u32; 4],
 ) -> Report {
-    fearless_simd::dispatch!(level, simd => lanes::encode_in(simd, pixels, blocks, across, weights))
+    let mut work = Work::new();
+    encode_image_in(level, &mut work, pixels, blocks, across, weights)
+}
+
+/// [`encode_image`] in `work`, which an earlier encode may have left as it
+/// will: each batch of blocks writes what it reads of it.
+pub(crate) fn encode_image_in(
+    level: fearless_simd::Level,
+    work: &mut Work,
+    pixels: &Pixels<'_>,
+    blocks: &mut [[u8; 16]],
+    across: usize,
+    weights: &[u32; 4],
+) -> Report {
+    fearless_simd::dispatch!(level, simd => lanes::encode_in(simd, work, pixels, blocks, across, weights))
 }
 
 /// Encodes the image `pixels` into `blocks`, `across` a row, as
@@ -117,7 +133,20 @@ pub(crate) fn encode_listed(
     across: usize,
     weights: &[u32; 4],
 ) -> Report {
-    fearless_simd::dispatch!(level, simd => lanes::listed::encode_in(simd, pixels, blocks, across, weights))
+    let mut work = Work::new();
+    encode_listed_in(level, &mut work, pixels, blocks, across, weights)
+}
+
+/// [`encode_listed`] in `work`, as [`encode_image_in`].
+pub(crate) fn encode_listed_in(
+    level: fearless_simd::Level,
+    work: &mut Work,
+    pixels: &Pixels<'_>,
+    blocks: &mut [[u8; 16]],
+    across: usize,
+    weights: &[u32; 4],
+) -> Report {
+    fearless_simd::dispatch!(level, simd => lanes::listed::encode_in(simd, work, pixels, blocks, across, weights))
 }
 
 /// The most choices a block is given a prediction for: mode 6, mode 5's

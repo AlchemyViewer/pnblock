@@ -29,7 +29,9 @@
 //!   a block allows as well as scalar code can, at milliseconds a block,
 //!   and is what the others are measured against. [`Encoder::at`] holds
 //!   an encoder to an instruction set, which changes how fast it runs and
-//!   nothing it writes.
+//!   nothing it writes. [`Encoder::encode_with`] keeps the vector code's
+//!   working memory in a [`Scratch`] from one encode to the next, for
+//!   callers that encode small images or a band of rows at a time.
 //! - [`block::Block`] holds a block's fields, with
 //!   [`parse`](block::Block::parse) and [`pack`](block::Block::pack)
 //!   between them and the sixteen bytes.
@@ -116,7 +118,7 @@ pub use decode::{Decoder, Level, decode};
 #[cfg_attr(docsrs, doc(cfg(feature = "unstable-measure")))]
 pub use encode::measure;
 #[doc(inline)]
-pub use encode::{Effort, Encoder, Metric, Report, Settings};
+pub use encode::{Effort, Encoder, Metric, Report, Scratch, Settings};
 #[doc(inline)]
 pub use error::Error;
 #[doc(inline)]

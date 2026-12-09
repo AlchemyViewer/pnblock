@@ -173,7 +173,7 @@ const ROTATED: [u16; 12] = {
 };
 
 /// What an encode keeps from batch to batch.
-struct Work {
+pub(crate) struct Work {
     /// Each block's pixels, as a block at a time cuts them.
     texels: [Texels; BATCH],
     /// Each block's channels as planes, the pixels the image lacks at
@@ -229,7 +229,7 @@ struct Work {
 }
 
 impl Work {
-    const fn new() -> Self {
+    pub(crate) const fn new() -> Self {
         Self {
             texels: [Texels {
                 rgba: [[0; 4]; 16],
@@ -281,6 +281,7 @@ const NOTHING: Moments = Moments {
 #[cfg_attr(not(debug_assertions), inline(always))]
 pub(super) fn encode_in<S: Simd>(
     simd: S,
+    work: &mut Work,
     pixels: &Pixels<'_>,
     blocks: &mut [[u8; 16]],
     across: usize,
@@ -303,7 +304,6 @@ pub(super) fn encode_in<S: Simd>(
         }
         return report;
     }
-    let mut work = Work::new();
     let mut start = 0;
     // The fit's lanes hold its numbers where the weights sum to little.
     let in_lanes = weights.iter().sum::<u32>() <= LANE_WEIGHT;
@@ -315,7 +315,7 @@ pub(super) fn encode_in<S: Simd>(
         };
         batch(
             simd,
-            &mut work,
+            work,
             &mut stats,
             pixels,
             chunk,

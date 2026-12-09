@@ -70,6 +70,7 @@ const _: () = assert!(
 #[cfg_attr(not(debug_assertions), inline(always))]
 pub(in super::super) fn encode_in<S: Simd>(
     simd: S,
+    work: &mut Work,
     pixels: &Pixels<'_>,
     blocks: &mut [[u8; 16]],
     across: usize,
@@ -94,12 +95,11 @@ pub(in super::super) fn encode_in<S: Simd>(
         }
         return report;
     }
-    let mut work = Work::new();
     let mut start = 0;
     for chunk in blocks.chunks_mut(BATCH) {
         batch(
             simd,
-            &mut work,
+            work,
             &mut stats,
             pixels,
             chunk,

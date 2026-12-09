@@ -13,7 +13,7 @@
 use pnblock::block::{Block, Mode};
 use pnblock::{
     Choice, Decoder, Effort, Encoder, Error, Level, Metric, PixelFormat, Pixels, PixelsMut, Report,
-    Settings,
+    Scratch, Settings,
 };
 use proptest::prelude::*;
 
@@ -780,6 +780,45 @@ fn every_level_makes_the_same_blocks() {
                         blocks == expected && at == report,
                         "{effort:?} at {level:?}"
                     );
+                }
+            }
+        }
+    }
+}
+
+/// Bands of four rows encoded one after another in one scratch make the
+/// blocks and reports each band encoded alone makes, whatever the scratch
+/// held before: each quick effort and metric at every level the machine
+/// has, the scratch kept from image to image and setting to setting.
+#[test]
+fn a_scratch_changes_no_block() {
+    let mut scratch = Box::new(Scratch::new());
+    for image in mixed_images() {
+        let (w, h) = (image.width as usize, image.height);
+        let across = 16 * image.across();
+        for effort in QUICK {
+            for metric in [Metric::Uniform, Metric::Weights([3, 5, 1, 2])] {
+                let settings = Settings::new(effort).with_metric(metric);
+                for level in Level::available() {
+                    let encoder = Encoder::at(&settings, level).expect("a level the machine has");
+                    for top in (0..h).step_by(4) {
+                        let rows = 4.min(h - top);
+                        let band = Pixels::rgba8(
+                            &image.rgba[top as usize * 4 * w..],
+                            image.width,
+                            rows,
+                            4 * w,
+                        );
+                        let (mut alone, mut kept) = (vec![0u8; across], vec![1u8; across]);
+                        let report = encoder.encode(band, &mut alone).expect("sizes that agree");
+                        let with = encoder
+                            .encode_with(&mut scratch, band, &mut kept)
+                            .expect("sizes that agree");
+                        assert!(
+                            kept == alone && with == report,
+                            "{effort:?} at {level:?}, the band from row {top}"
+                        );
+                    }
                 }
             }
         }

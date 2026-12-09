@@ -248,5 +248,5 @@ pub fn encode(
     tuning: &Tuning,
 ) -> Result<Report, Error> {
     let encoder = Encoder::new(&Settings::new(Effort::Default).with_metric(metric));
-    encoder.run(&pixels, None, blocks, tuning)
+    encoder.run(&pixels, None, blocks, tuning, None)
 }

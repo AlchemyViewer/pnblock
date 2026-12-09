@@ -64,6 +64,8 @@ use super::{bytes_of, opaque, sqrt};
 
 pub(super) mod lanes;
 
+pub(crate) use lanes::Work;
+
 /// What a lean effort estimates and how.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Lean {
@@ -423,7 +425,22 @@ pub(crate) fn encode_image(
     weights: &[u32; 4],
     lean: &Lean,
 ) -> Report {
-    dispatch!(level, simd => lanes::encode_in(simd, pixels, blocks, across, weights, lean))
+    let mut work = Work::new();
+    encode_image_in(level, &mut work, pixels, blocks, across, weights, lean)
+}
+
+/// [`encode_image`] in `work`, which an earlier encode may have left as it
+/// will: each batch of blocks writes what it reads of it.
+pub(crate) fn encode_image_in(
+    level: Level,
+    work: &mut Work,
+    pixels: &Pixels<'_>,
+    blocks: &mut [[u8; 16]],
+    across: usize,
+    weights: &[u32; 4],
+    lean: &Lean,
+) -> Report {
+    dispatch!(level, simd => lanes::encode_in(simd, work, pixels, blocks, across, weights, lean))
 }
 
 /// [`encode_image`] a block at a time, each by [`block_in`]: what the

@@ -52,7 +52,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
   The `Report` holds the error of the blocks as they decode, the worst
   block and the count of blocks by mode. The same pixels make the same
   bytes on every machine and at every instruction set; `Encoder::at`
-  holds an encoder to one. An opaque block decodes opaque (unless the
+  holds an encoder to one. `Encoder::encode_with` keeps the vector
+  code's working memory in a `Scratch` from one encode to the next, for
+  callers that encode small images or a band of rows at a time. An
+  opaque block decodes opaque (unless the
   metric gives alpha no weight), and a block of one colour decodes to it
   exactly.
 - `block::Block` holds a block's fields, with `parse` and `pack` between
