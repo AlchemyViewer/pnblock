@@ -94,6 +94,11 @@ pub(crate) struct Lean {
     /// one whose error is the less kept, the first of two alike; nothing
     /// past the first is fitted at 0.
     pub(crate) margin: f32,
+    /// What it costs, in squared error, for a pixel whose alpha is 0 or 255
+    /// to decode to anything else: each such pixel is moved to the level
+    /// nearest it of those that keep its alpha, where that costs no more
+    /// than this. 0 for none.
+    pub(crate) price: u32,
 }
 
 /// What [`Effort::Fastest`](crate::Effort::Fastest) uses.
@@ -107,6 +112,7 @@ pub(crate) static FASTEST: Lean = Lean {
     turns: 1,
     checks_alpha: 2,
     margin: 0.0,
+    price: 16,
 };
 
 /// What [`Effort::Faster`](crate::Effort::Faster) uses.
@@ -120,6 +126,7 @@ pub(crate) static FASTER: Lean = Lean {
     turns: 1,
     checks_alpha: 3,
     margin: 1.5,
+    price: 16,
 };
 
 /// The model's curves the estimates read, laid out once.
@@ -1338,14 +1345,91 @@ fn plane<S: Simd, const N: usize>(
     let ends = round_ends::<N>(&targets, channels, wf, shape, pins.at, wanted, divisor == 0);
     planed.stored = ends.0;
     planed.p = ends.2;
-    let (indices, error) = if weights.iter().all(|&weight| weight == 1) {
+    let (mut indices, mut error) = if weights.iter().all(|&weight| weight == 1) {
         last::<S, N, true>(pass, channels, &ends.1, top, keep)
     } else {
         last::<S, N, false>(pass, channels, &ends.1, top, keep)
     };
+    if pass.lean.price != 0 {
+        error = priced::<N>(
+            stats,
+            channels,
+            &ends.1,
+            shape.index_bits,
+            weights,
+            present,
+            pass.lean.price,
+            &mut indices,
+            error,
+        );
+    }
     planed.indices = indices;
     planed.error = error;
     planed
+}
+
+/// Each pixel of `present` whose alpha is 0 or 255 and decodes to
+/// something else under the widened `ends` with `indices`, moved to the
+/// level nearest it of those that keep its alpha, where that costs no more
+/// than `price` in squared error, each channel's by its weight; and
+/// `error`, the plane's, with what that moved. A plane without alpha, or
+/// whose alpha counts nothing, has nothing to keep.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the plane, its ends and indices, and its error"
+)]
+fn priced<const N: usize>(
+    stats: &Stats,
+    channels: [usize; N],
+    ends: &[[i32; N]; 2],
+    index_bits: u8,
+    weights: &[u32; 4],
+    present: u16,
+    price: u32,
+    indices: &mut [u8; 16],
+    error: u64,
+) -> u64 {
+    let Some(at) = channels.iter().position(|&channel| channel & 3 == 3) else {
+        return error;
+    };
+    if weights[3] == 0 {
+        return error;
+    }
+    let levels = tables::weights(index_bits);
+    let mut error = error;
+    for (pixel, index) in indices.iter_mut().enumerate() {
+        let alpha = stats.x[3][pixel];
+        if present >> pixel & 1 == 0 || (alpha != 0 && alpha != 255) {
+            continue;
+        }
+        let (mut current, mut kept) = (0u64, false);
+        let mut best: Option<(u8, u64)> = None;
+        for (level, &w) in levels.iter().enumerate() {
+            let w = i32::from(w);
+            let mut cost = 0;
+            let mut exact = true;
+            for (c, &channel) in channels.iter().enumerate() {
+                let decoded = ((64 - w) * ends[0][c] + w * ends[1][c] + 32) >> 6;
+                exact &= c != at || decoded == i32::from(alpha);
+                let off = u64::from(decoded.abs_diff(i32::from(stats.x[channel & 3][pixel])));
+                cost += u64::from(weights[channel & 3]) * off * off;
+            }
+            if level == usize::from(*index) {
+                (current, kept) = (cost, exact);
+            }
+            if exact && best.is_none_or(|(_, least)| cost < least) {
+                best = Some((level as u8, cost));
+            }
+        }
+        if let Some((level, cost)) = best
+            && !kept
+            && cost <= current + u64::from(price)
+        {
+            *index = level;
+            error = error - current + cost;
+        }
+    }
+    error
 }
 
 /// 1.5 times 2^23: a float of that size has a unit for its last bit, so a
@@ -1579,8 +1663,9 @@ mod tests {
     }
 
     /// A made-up image of `width` by `height` pixels: ramps, noise, hard
-    /// edges, flat runs and alpha of every kind, a kind a row of blocks.
-    fn image(width: usize, height: usize, seed: u64) -> Vec<u8> {
+    /// edges, flat runs and alpha of every kind, a kind a row of blocks;
+    /// where `soft`, alpha's soft edges among them.
+    fn image(width: usize, height: usize, seed: u64, soft: bool) -> Vec<u8> {
         let mut state = seed;
         let mut rgba = vec![0u8; 4 * width * height];
         for y in 0..height {
@@ -1604,9 +1689,18 @@ mod tests {
                         _ => ramp ^ (noise[channel] & 7),
                     };
                 }
-                match (y / 4 + x / 4) % 4 {
+                match (y / 4 + x / 4) % if soft { 5 } else { 4 } {
                     0 => rgba[at + 3] = 255,
                     1 => rgba[at + 3] = if noise[5].is_multiple_of(4) { 0 } else { 255 },
+                    // A soft edge: 0 and 255, and alpha just off them.
+                    2 if soft => {
+                        rgba[at + 3] = match noise[5] % 4 {
+                            0 => 0,
+                            1 => 255,
+                            2 => noise[7] % 6,
+                            _ => 255 - noise[7] % 6,
+                        };
+                    }
                     _ => {}
                 }
             }
@@ -1630,9 +1724,15 @@ mod tests {
     }
 
     fn every_level_alike() {
-        // One batch with blocks past the image's edges, and several.
-        for (width, height, seed) in [(37, 29, 7), (130, 45, 8)] {
-            let rgba = image(width, height, seed);
+        // One batch with blocks past the image's edges, several, and
+        // alpha's soft edges.
+        for (width, height, seed, soft) in [
+            (37, 29, 7, false),
+            (130, 45, 8, false),
+            (37, 29, 7, true),
+            (130, 45, 8, true),
+        ] {
+            let rgba = image(width, height, seed, soft);
             let pixels = Pixels::rgba8(&rgba, width as u32, height as u32, 4 * width);
             let across = width.div_ceil(4);
             let count = across * height.div_ceil(4);

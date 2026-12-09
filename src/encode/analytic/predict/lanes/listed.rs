@@ -392,9 +392,15 @@ mod tests {
     }
 
     fn every_level_alike() {
-        // One batch with blocks past the image's edges, and several.
-        for (width, height, seed) in [(37, 29, 7), (130, 45, 8)] {
-            let rgba = image(width, height, seed);
+        // One batch with blocks past the image's edges, several, and
+        // alpha's soft edges.
+        for (width, height, seed, soft) in [
+            (37, 29, 7, false),
+            (130, 45, 8, false),
+            (37, 29, 7, true),
+            (130, 45, 8, true),
+        ] {
+            let rgba = image(width, height, seed, soft);
             let pixels = Pixels::rgba8(&rgba, width as u32, height as u32, 4 * width);
             let across = width.div_ceil(4);
             let count = across * height.div_ceil(4);

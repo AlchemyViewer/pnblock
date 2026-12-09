@@ -2236,12 +2236,23 @@ impl Plane<'_> {
                 }
                 // Where pinning costs more than the margin's factor on the
                 // error the plane is fitted to with alpha free, it is not
-                // pinned.
+                // pinned; or, at a price on extremes lost, where it costs
+                // more than the free fit and the price of what it loses.
                 let free = Tuning {
                     extremes: Extremes::Free,
                     ..*tuning
                 };
                 let unpinned = self.fit_along(&free, axis);
+                if tuning.extreme_price != 0 {
+                    let price = u64::from(tuning.extreme_price);
+                    let pinned_cost = pinned.error + price * self.lost(&pinned, keep.at);
+                    let free_cost = unpinned.error + price * self.lost(&unpinned, keep.at);
+                    return if pinned_cost > free_cost {
+                        unpinned
+                    } else {
+                        pinned
+                    };
+                }
                 return if pinned.error > u64::from(tuning.pin_margin) * unpinned.error {
                     unpinned
                 } else {
@@ -2368,7 +2379,12 @@ impl Plane<'_> {
                 ends
             }
         };
-        let (indices, error) = self.corrected_shaped::<N>(&ends, values);
+        let (mut indices, mut error) = self.corrected_shaped::<N>(&ends, values);
+        if tuning.extreme_price != 0
+            && self.priced(&ends, values, &mut indices, tuning.extreme_price)
+        {
+            error = self.measure(&ends, &indices, mask);
+        }
         debug_assert_eq!(error, self.measure(&ends, &indices, mask));
         Fitted {
             stored: ends.stored,
@@ -2376,6 +2392,96 @@ impl Plane<'_> {
             indices,
             error,
         }
+    }
+
+    /// Each pixel of the plane's subset that the image has, whose alpha is
+    /// 0 or 255 and decodes to something else under `ends` with `indices`,
+    /// moved to the level nearest it of those that keep its alpha, where
+    /// that costs no more than `price` in squared error, each channel's by
+    /// its weight. Gives whether any was moved. A plane without alpha, or
+    /// whose alpha counts nothing, has nothing to keep.
+    fn priced(
+        &self,
+        ends: &Ends,
+        values: &[[u8; 16]; 4],
+        indices: &mut [u8; 16],
+        price: u32,
+    ) -> bool {
+        let Some(at) = self.channels().iter().position(|&channel| channel == 3) else {
+            return false;
+        };
+        if self.weight[3] == 0 {
+            return false;
+        }
+        let weights = tables::weights(self.index_bits);
+        let mask = self.mask & self.stats.mask;
+        let mut moved = false;
+        for (pixel, index) in indices.iter_mut().enumerate() {
+            let alpha = values[3][pixel];
+            if mask >> pixel & 1 == 0 || (alpha != 0 && alpha != 255) {
+                continue;
+            }
+            let (mut current, mut kept) = (0u64, false);
+            let mut best: Option<(u8, u64)> = None;
+            for (level, &w) in weights.iter().enumerate() {
+                let w = u32::from(w);
+                let mut error = 0;
+                let mut exact = true;
+                for (channel, &source) in self.channels().iter().enumerate() {
+                    let (low, high) = (
+                        u32::from(ends.wide[0][channel]),
+                        u32::from(ends.wide[1][channel]),
+                    );
+                    let decoded = (((64 - w) * low + w * high + 32) >> 6) as u8;
+                    exact &= channel != at || decoded == alpha;
+                    let difference = u64::from(decoded.abs_diff(values[source][pixel]));
+                    error += u64::from(self.weight[source]) * difference * difference;
+                }
+                if level == usize::from(*index) {
+                    (current, kept) = (error, exact);
+                }
+                if exact && best.is_none_or(|(_, least)| error < least) {
+                    best = Some((level as u8, error));
+                }
+            }
+            if let Some((level, error)) = best
+                && !kept
+                && error <= current + u64::from(price)
+            {
+                *index = level;
+                moved = true;
+            }
+        }
+        moved
+    }
+
+    /// How many pixels of the plane's subset that the image has, whose alpha
+    /// is 0 or 255, decode to something else under `fitted`, alpha being
+    /// the plane's channel `at`.
+    fn lost(&self, fitted: &Fitted, at: usize) -> u64 {
+        let weights = tables::weights(self.index_bits);
+        let at = at & 3;
+        let wide = |end: usize| -> u32 {
+            let stored = i32::from(fitted.stored[end][at]);
+            let value = if self.p == PBits::None {
+                widen(stored, self.bits)
+            } else {
+                widen(stored << 1 | i32::from(fitted.p[end]), self.bits + 1)
+            };
+            value as u32
+        };
+        let (low, high) = (wide(0), wide(1));
+        let mask = self.mask & self.stats.mask;
+        let mut lost = 0;
+        for (pixel, &alpha) in self.stats.x[3].iter().enumerate() {
+            if mask >> pixel & 1 == 0 || (alpha != 0 && alpha != 255) {
+                continue;
+            }
+            let w = u32::from(weights[usize::from(fitted.indices[pixel])]);
+            let decoded = (((64 - w) * low + w * high + 32) >> 6) as u8;
+            lost += u64::from(decoded != alpha);
+        }
+        lost
     }
 
     /// [`Plane::fit`] under any tuning, a plane of any shape: see the

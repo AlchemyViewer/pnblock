@@ -166,6 +166,14 @@ pub struct Tuning {
     /// its error pinned may be and still be kept: past that, the plane is
     /// fitted free. 0 pins always; [`Extremes::Exact`] pins always.
     pub pin_margin: u32,
+    /// What it costs, in squared error, for a pixel whose alpha is 0 or 255
+    /// to decode to anything else. Where it is not 0, a plane whose alpha
+    /// is pinned and fitted free as well ([`Tuning::pin_margin`] not 0)
+    /// keeps the fit whose error and cost together are the less, the
+    /// pinned of two alike, in place of the margin's test; and in either
+    /// fit each such pixel is moved to the level nearest it of those that
+    /// keep its alpha, where that costs no more than this.
+    pub extreme_price: u32,
 }
 
 /// What the fit does for pixels whose alpha is exactly 0 or 255, in a
@@ -250,11 +258,16 @@ impl Tuning {
     /// but cost textures that score high, where nearly every block is
     /// under such an error, up to 1.4 dB, and over 60 dB up to 13.
     ///
-    /// Alpha's ends are pinned to the 0 and 255 a subset holds only where
-    /// that costs no error ([`Tuning::pin_margin`] of 1). On a cut-out of
-    /// near-exact colour pinning cost 6 dB of colour PSNR; over the forty
-    /// textures this loses about two and a half times as many exact 0s and
-    /// 255s, for 3.6% more time.
+    /// Alpha's ends are pinned to the 0 and 255 a subset holds and fitted
+    /// free as well, and the free fit kept only where it is better by more
+    /// than one unit of squared error for each pixel at 0 or 255 it loses
+    /// ([`Tuning::extreme_price`] of 1); a pixel at 0 or 255 is moved to a
+    /// level that keeps it where that costs no more. On a cut-out of
+    /// near-exact colour pinning always cost 6 dB of colour PSNR, and
+    /// keeping whichever fit was the less lost two and a half times as many
+    /// exact 0s and 255s over the forty textures; at a price of 1, 61,269
+    /// 0s against 103,778, with alpha PSNR 0.1 dB higher at the median and
+    /// colour PSNR level.
     pub const DEFAULT: Self = Self {
         model: predict::FITTED,
         modes: 0b1111_1111,
@@ -284,6 +297,7 @@ impl Tuning {
         margin: 0.0,
         alpha_weight: 1,
         pin_margin: 1,
+        extreme_price: 1,
     };
 
     /// What [`Effort::Fast`](super::Effort::Fast) uses: the two choices
@@ -311,6 +325,14 @@ impl Tuning {
     /// The second choice within 1.1 times the first took 15 ns a block more
     /// over the sample at AVX-512, and 21 more held to AVX2, from 82 and 132;
     /// within 1.25 times, 20 and 30 more, and within 1.5 times, 24 and 36.
+    ///
+    /// Alpha's ends are pinned, and fitted free as well, the free fit kept
+    /// only where it is better by more than 16 units of squared error for
+    /// each pixel at 0 or 255 it loses ([`Tuning::extreme_price`]); a pixel
+    /// at 0 or 255 is moved to a level that keeps it where that costs no
+    /// more. Over the forty textures that keeps more exact 0s than pinning
+    /// always (30,077 lost against 35,241), with alpha PSNR 0.8 dB higher
+    /// at the median, and codes a near-exact cut-out 2.7 dB nearer.
     pub const FAST: Self = Self {
         model: predict::FITTED,
         modes: 0b1111_1110,
@@ -323,7 +345,8 @@ impl Tuning {
         settle: 256.0,
         closed: true,
         settle_three: 1280.0,
-        pin_margin: 0,
+        pin_margin: 1,
+        extreme_price: 16,
         ..Self::DEFAULT
     };
 

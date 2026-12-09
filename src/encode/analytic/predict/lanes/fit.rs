@@ -31,7 +31,15 @@
 //! half tried, as [`Plane::fit_along`] fits it, in lanes too. Where alpha's
 //! ends are pinned and a tuning's margin asks, a plane is fitted pinned and
 //! free and the free fit kept where the pinned one's error is over it by
-//! more than the margin.
+//! more than the margin; or, at a price on alpha's extremes
+//! ([`Tuning::extreme_price`]), where the pinned one's error and the price
+//! of the pixels at 0 or 255 it loses are over the free one's.
+//!
+//! At a price, after the last indices, each pixel at 0 or 255 whose alpha
+//! decodes otherwise is moved to the first level of least error of those
+//! that keep it, where that costs no more than the price: each pixel's
+//! level checked in every lane at once, and only for the pixels some lane
+//! loses, only the levels that keep it, a run from an end.
 
 use core::ops::{Add, Mul, Sub};
 
@@ -131,7 +139,8 @@ pub(super) const fn settings_of(shape: &Shape) -> usize {
 /// Whether the lanes fit `tuning` as [`Plane::fit_along`] does: one first
 /// assignment over the pixels' own span, solved once, its indices corrected
 /// and nothing refitted; alpha's ends pinned, with a margin of at most 15,
-/// so that a margin's product with an error stays within 32 bits.
+/// so that a margin's product with an error stays within 32 bits, as does
+/// an error and the price of sixteen pixels.
 const fn fits(tuning: &Tuning) -> bool {
     tuning.insets[0][0] == 0.0
         && tuning.insets[0][1] == 0.0
@@ -142,6 +151,7 @@ const fn fits(tuning: &Tuning) -> bool {
         && !tuning.packed
         && matches!(tuning.extremes, Extremes::Ends)
         && tuning.pin_margin <= 15
+        && tuning.extreme_price <= 1 << 20
 }
 
 const _: () = assert!(
@@ -210,13 +220,29 @@ fn fit<S: Simd, const N: usize, const KIND: usize>(
     let planes = load::<S, N>(simd, work, &jobs, weights);
     let first = first::<S, N>(simd, &planes, shape.index_bits, tuning);
     let pins = pins_of::<S, N>(simd, &jobs, &first.targets, shape);
-    let mut fitted = solve::<S, N, KIND>(simd, &planes, &first, pins.as_ref(), shape, unit);
+    // The pixels at 0 or 255 of the planes alpha's ends are pinned in,
+    // where they have a price; a plane with any has pins.
+    let price = tuning.extreme_price;
+    let extremes = match &pins {
+        Some(pins) if price != 0 => Some(extremes_of::<S, N>(simd, &planes, pins, shape, price)),
+        _ => None,
+    };
+    let extremes = extremes.as_ref();
+    let mut fitted = solve::<S, N, KIND>(
+        simd,
+        &planes,
+        &first,
+        pins.as_ref(),
+        (shape, unit),
+        extremes,
+    );
     // Pinned, and free where the pinned fit's error is over the free one's
-    // by more than the margin.
+    // by more than the margin, or at a price, its error and the price of
+    // what it loses over the free one's.
     let margin = tuning.pin_margin;
     if margin != 0 && pins.is_some() {
-        let free = solve::<S, N, KIND>(simd, &planes, &first, None, shape, unit);
-        fitted.keep_free(&free, margin);
+        let free = solve::<S, N, KIND>(simd, &planes, &first, None, (shape, unit), extremes);
+        fitted.keep_free(&free, margin, extremes);
     }
     let lanes = (1u32 << count) - 1;
     let flat = u32::from(first.flat) & lanes;
@@ -226,7 +252,7 @@ fn fit<S: Simd, const N: usize, const KIND: usize>(
         alone = u32::from(one.unreached) & flat;
         if margin != 0 && pins.is_some() {
             let free = one_value::<S, N, KIND>(simd, &planes, &first, None, shape);
-            one.fitted.keep_free(&free.fitted, margin);
+            one.fitted.keep_free(&free.fitted, margin, extremes);
         }
         fitted.take(&one.fitted, flat as u16);
     }
@@ -294,30 +320,252 @@ impl<S: Simd, const N: usize> Fits<S, N> {
 
     /// Takes the free fit `free` of each lane whose error is over `margin`
     /// times the free one's: both whole numbers under 2^28, and the
-    /// margin at most 15.
+    /// margin at most 15. At a price on `extremes`, in place of that, of
+    /// each lane whose error and the price of the pixels at 0 or 255 it
+    /// loses are over the free one's: under 2^28 and 2^24.
     #[cfg_attr(not(debug_assertions), inline(always))]
-    fn keep_free(&mut self, free: &Self, margin: u32) {
-        let over = self
-            .errors
-            .simd_gt(free.errors * U::splat(free.errors.simd, margin));
+    fn keep_free(&mut self, free: &Self, margin: u32, extremes: Option<&Priced<S, N>>) {
+        let simd = free.errors.simd;
+        let over = match extremes {
+            Some(extremes) => {
+                let price = U::splat(simd, extremes.price);
+                let pinned = self.errors + price * extremes.lost(self);
+                pinned.simd_gt(free.errors + price * extremes.lost(free))
+            }
+            None => self.errors.simd_gt(free.errors * U::splat(simd, margin)),
+        };
         self.take_where(free, over);
     }
 }
 
+/// The pixels at 0 or 255 of sixteen planes that a price is put on, a lane
+/// a plane ([`Tuning::extreme_price`]): which channel of each plane is
+/// alpha, each pixel's alpha, and the lanes where the pixel is in the
+/// plane's subset and its alpha is 0 or 255, nowhere for a plane without
+/// alpha; how the planes are stored, and the price.
+struct Priced<S: Simd, const N: usize> {
+    alpha: [M<S>; N],
+    value: [I<S>; 16],
+    at: [M<S>; 16],
+    any: u16,
+    shape: Shape,
+    price: u32,
+}
+
+/// The extremes of the planes `planes`, whose alpha `pins` says, stored as
+/// `shape`, at a price of `price`.
+#[cfg_attr(debug_assertions, inline(never))]
+#[cfg_attr(not(debug_assertions), inline(always))]
+fn extremes_of<S: Simd, const N: usize>(
+    simd: S,
+    planes: &Planes<S, N>,
+    pins: &Pins<S, N>,
+    shape: Shape,
+    price: u32,
+) -> Priced<S, N> {
+    let zero = I::splat(simd, 0);
+    let mut has = M::from_bitmask(simd, 0);
+    for &alpha in &pins.alpha {
+        has |= alpha;
+    }
+    let mut value = [zero; 16];
+    let mut at = [has; 16];
+    let mut any = 0;
+    for pixel in 0..16 {
+        let mut alpha = zero;
+        for (k, &lanes) in pins.alpha.iter().enumerate() {
+            alpha = lanes.select(planes.x[k][pixel].to_int::<I<S>>(), alpha);
+        }
+        value[pixel] = alpha;
+        let extreme = alpha.simd_eq(zero) | alpha.simd_eq(I::splat(simd, 255));
+        at[pixel] = has & planes.keep[pixel] & extreme;
+        any |= u16::from(at[pixel].to_bitmask() != 0) << pixel;
+    }
+    Priced {
+        alpha: pins.alpha,
+        value,
+        at,
+        any,
+        shape,
+        price,
+    }
+}
+
+impl<S: Simd, const N: usize> Priced<S, N> {
+    /// How many of the pixels at 0 or 255 decode to something else in each
+    /// lane of `fitted`: alpha's ends as stored widened, over their P-bits
+    /// where the planes have them, as the decoder widens them.
+    #[cfg_attr(debug_assertions, inline(never))]
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    fn lost(&self, fitted: &Fits<S, N>) -> U<S> {
+        let simd = fitted.errors.simd;
+        let shape = self.shape;
+        let mut wide = [U::splat(simd, 0); 2];
+        for (end, wide) in wide.iter_mut().enumerate() {
+            let mut stored = U::splat(simd, 0);
+            for (k, &alpha) in self.alpha.iter().enumerate() {
+                stored = alpha.select(fitted.stored[end][k], stored);
+            }
+            *wide = if shape.p == PBits::None {
+                widen(stored, u32::from(shape.bits))
+            } else {
+                widen(stored << 1 | fitted.p[end], u32::from(shape.bits) + 1)
+            };
+        }
+        let mut lost = U::splat(simd, 0);
+        let mut rest = self.any;
+        while rest != 0 {
+            let pixel = (rest.trailing_zeros() & 15) as usize;
+            rest &= rest - 1;
+            let w = level_weight(fitted.indices[pixel].cast_signed(), shape.index_bits);
+            let decoded = decode(wide[0].cast_signed(), wide[1].cast_signed(), w);
+            let other = self.at[pixel] & decoded.simd_ne(self.value[pixel]);
+            lost += other.select(U::splat(simd, 1), U::splat(simd, 0));
+        }
+        lost
+    }
+}
+
+/// The format's weight of each lane's level `level` of `index_bits` bits:
+/// [`tables::weights`], by the rounding the corrected indices take it by.
+#[cfg_attr(not(debug_assertions), inline(always))]
+fn level_weight<S: Simd>(level: I<S>, index_bits: u8) -> I<S> {
+    let simd = level.simd;
+    let top = I::splat(simd, (1 << index_bits) - 1);
+    let magic = I::splat(simd, WEIGHT_MAGIC[usize::from(index_bits - 2) % 3]);
+    (((level << 7) + top) * magic) >> 16
+}
+
+/// The value decoded at the weight `w` between the ends `low` and `high`
+/// as they widen: the format's interpolation.
+#[cfg_attr(not(debug_assertions), inline(always))]
+fn decode<S: Simd>(low: I<S>, high: I<S>, w: I<S>) -> I<S> {
+    let simd = low.simd;
+    ((I::splat(simd, 64) - w) * low + w * high + I::splat(simd, 32)) >> 6
+}
+
+/// Each pixel at 0 or 255 of `extremes` whose alpha decodes otherwise with
+/// `ends` and `indices`, moved to the first level of least error of those
+/// that keep its alpha, where that error is at most its own and the price,
+/// each channel's by its weight; and `errors` changed by what each move
+/// changes: [`Plane`]'s own step, a lane a plane. A pixel's levels are
+/// tried only where some lane's alpha decodes otherwise, and only those
+/// that keep some such lane's alpha.
+#[cfg_attr(debug_assertions, inline(never))]
+#[cfg_attr(not(debug_assertions), inline(always))]
+fn priced<S: Simd, const N: usize>(
+    simd: S,
+    planes: &Planes<S, N>,
+    ends: &Ends<S, N>,
+    extremes: &Priced<S, N>,
+    indices: &mut [U<S>; 16],
+    errors: &mut U<S>,
+) {
+    let index_bits = extremes.shape.index_bits;
+    let zero = I::splat(simd, 0);
+    let (mut low, mut high) = ([zero; N], [zero; N]);
+    let (mut alpha_low, mut alpha_high) = (zero, zero);
+    for k in 0..N {
+        low[k] = ends.wide[0][k].cast_signed();
+        high[k] = ends.wide[1][k].cast_signed();
+        alpha_low = extremes.alpha[k].select(low[k], alpha_low);
+        alpha_high = extremes.alpha[k].select(high[k], alpha_high);
+    }
+    let price = I::splat(simd, extremes.price as i32);
+    let mut rest = extremes.any;
+    while rest != 0 {
+        let pixel = (rest.trailing_zeros() & 15) as usize;
+        rest &= rest - 1;
+        // The lanes whose pixel's alpha decodes otherwise at its level.
+        let level = indices[pixel].cast_signed();
+        let w = level_weight(level, index_bits);
+        let value = extremes.value[pixel];
+        let lost = extremes.at[pixel] & decode(alpha_low, alpha_high, w).simd_ne(value);
+        if lost.to_bitmask() == 0 {
+            continue;
+        }
+        let mut x = [zero; N];
+        for (x, planes) in x.iter_mut().zip(&planes.x) {
+            *x = planes[pixel].to_int::<I<S>>();
+        }
+        let current = error_at(planes, (&low, &high), &x, w);
+        // Of the levels that keep alpha, the first of the least error. What
+        // alpha decodes to moves one way from either end, so the levels that
+        // keep it are a run from an end that does: up from the first, and
+        // down from the second where the first does not; each run walked
+        // while some lane's keeps it, of two alike the lower kept.
+        let levels = tables::weights(index_bits);
+        let most = I::splat(simd, i32::MAX);
+        let up = lost & alpha_low.simd_eq(value);
+        let down = lost & alpha_high.simd_eq(value) & !up;
+        let (mut least, mut kept) = (most, zero);
+        for (run, mut live) in [up, down].into_iter().enumerate() {
+            for step in 0..levels.len() {
+                let other = if run == 0 {
+                    step
+                } else {
+                    levels.len() - 1 - step
+                };
+                let w = I::splat(simd, i32::from(levels[other]));
+                live &= decode(alpha_low, alpha_high, w).simd_eq(value);
+                if live.to_bitmask() == 0 {
+                    break;
+                }
+                let error = error_at(planes, (&low, &high), &x, w);
+                let under = if run == 0 {
+                    error.simd_lt(least)
+                } else {
+                    error.simd_le(least)
+                };
+                let take = live & under;
+                least = take.select(error, least);
+                kept = take.select(I::splat(simd, other as i32), kept);
+            }
+        }
+        let moved = lost & least.simd_lt(most) & least.simd_le(current + price);
+        indices[pixel] = moved.select(kept.cast_unsigned(), indices[pixel]);
+        *errors = moved.select(
+            (*errors + least.cast_unsigned()) - current.cast_unsigned(),
+            *errors,
+        );
+    }
+}
+
+/// A pixel's squared error at the weight `w`, each channel's by its
+/// weight, its values `x` and the planes' ends `ends` as they widen.
+#[cfg_attr(not(debug_assertions), inline(always))]
+fn error_at<S: Simd, const N: usize>(
+    planes: &Planes<S, N>,
+    (low, high): (&[I<S>; N], &[I<S>; N]),
+    x: &[I<S>; N],
+    w: I<S>,
+) -> I<S> {
+    let mut error = I::splat(w.simd, 0);
+    for k in 0..N {
+        let off = decode(low[k], high[k], w) - x[k];
+        error += planes.wi[k] * (off * off);
+    }
+    error
+}
+
 /// The endpoints of the planes `planes`, whose first assignment is `first`,
-/// rounded with alpha's ends as `pins` say, and their last indices and
-/// error: [`round`] and [`corrected`].
+/// rounded with alpha's ends as `pins` say, stored as `shape`, and their
+/// last indices and error, `unit` where every weight is 1: [`round`] and
+/// [`corrected`], and at a price on `extremes`, [`priced`].
 #[cfg_attr(not(debug_assertions), inline(always))]
 fn solve<S: Simd, const N: usize, const KIND: usize>(
     simd: S,
     planes: &Planes<S, N>,
     first: &First<S, N>,
     pins: Option<&Pins<S, N>>,
-    shape: Shape,
-    unit: bool,
+    (shape, unit): (Shape, bool),
+    extremes: Option<&Priced<S, N>>,
 ) -> Fits<S, N> {
     let ends = round::<S, N, KIND>(simd, first, &planes.w, pins, shape);
-    let (indices, errors) = corrected::<S, N>(simd, planes, &ends, shape.index_bits, unit);
+    let (mut indices, mut errors) = corrected::<S, N>(simd, planes, &ends, shape.index_bits, unit);
+    if let Some(extremes) = extremes {
+        priced::<S, N>(simd, planes, &ends, extremes, &mut indices, &mut errors);
+    }
     Fits {
         stored: ends.stored,
         p: ends.p,

@@ -895,8 +895,8 @@ fn every_machine_makes_the_same_blocks() {
         [
             0x9d00_9ed8_d6a8_671e,
             0xed69_c4a6_46d3_097e,
-            0x2864_c803_5bb3_3340,
-            0x9155_3a08_1890_2de5
+            0xc66a_4e94_cbe3_6c0c,
+            0x75b2_9838_8c8a_cf24
         ]
     );
 }

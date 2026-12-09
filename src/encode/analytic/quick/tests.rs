@@ -662,8 +662,10 @@ fn the_fit_in_fixed_counts_is_the_general_fit() {
         if round % 3 == 0 {
             tuning.extremes = [Extremes::Free, Extremes::Ends, Extremes::Exact][(round / 3) % 3];
         }
-        // The general way pins where the plane keeps anything.
+        // The general way pins where the plane keeps anything, and puts no
+        // price on extremes.
         tuning.pin_margin = 0;
+        tuning.extreme_price = 0;
         if round % 13 == 0 {
             tuning.insets[0] = [0.0625, -0.0625];
         }

@@ -1937,8 +1937,8 @@ mod tests {
 
     /// A made-up image of `width` by `height` pixels: ramps, noise, hard
     /// edges, flat runs, small steps and alpha of every kind, a kind a row
-    /// of blocks.
-    pub(super) fn image(width: usize, height: usize, seed: u64) -> Vec<u8> {
+    /// of blocks; where `soft`, alpha's soft edges among them.
+    pub(super) fn image(width: usize, height: usize, seed: u64, soft: bool) -> Vec<u8> {
         let mut state = seed;
         let mut rgba = vec![0u8; 4 * width * height];
         for y in 0..height {
@@ -1969,9 +1969,18 @@ mod tests {
                         }
                     };
                 }
-                match (y / 4 + x / 4) % 4 {
+                match (y / 4 + x / 4) % if soft { 5 } else { 4 } {
                     0 => rgba[at + 3] = 255,
                     1 => rgba[at + 3] = if noise[5].is_multiple_of(4) { 0 } else { 255 },
+                    // A soft edge: 0 and 255, and alpha just off them.
+                    2 if soft => {
+                        rgba[at + 3] = match noise[5] % 4 {
+                            0 => 0,
+                            1 => 255,
+                            2 => noise[7] % 6,
+                            _ => 255 - noise[7] % 6,
+                        };
+                    }
                     _ => {}
                 }
             }
@@ -2016,9 +2025,15 @@ mod tests {
     }
 
     fn every_level_alike() {
-        // One batch with blocks past the image's edges, and several.
-        for (width, height, seed) in [(37, 29, 7), (130, 45, 8)] {
-            let rgba = image(width, height, seed);
+        // One batch with blocks past the image's edges, several, and
+        // alpha's soft edges.
+        for (width, height, seed, soft) in [
+            (37, 29, 7, false),
+            (130, 45, 8, false),
+            (37, 29, 7, true),
+            (130, 45, 8, true),
+        ] {
+            let rgba = image(width, height, seed, soft);
             let pixels = Pixels::rgba8(&rgba, width as u32, height as u32, 4 * width);
             let across = width.div_ceil(4);
             let count = across * height.div_ceil(4);
