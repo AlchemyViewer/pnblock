@@ -13,7 +13,7 @@ material textures this crate is measured on.
 
 | Effort | ns a block, AVX2 | ns a block, AVX-512 | A 1024 px texture, AVX2 | RGB PSNR, median | SSIMULACRA 2, median |
 |---|---|---|---|---|---|
-| [`Fastest`](crate::Effort::Fastest) | 75 | 52 | 4.9 ms | 50.0 dB | 91.2 |
+| [`Fastest`](crate::Effort::Fastest) | 82 | 53 | 5.3 ms | 50.3 dB | 91.3 |
 | [`Faster`](crate::Effort::Faster) | 123 | 84 | 8.1 ms | 50.8 dB | 92.1 |
 | [`Fast`](crate::Effort::Fast) | 156 | 100 | 10.2 ms | 51.3 dB | 92.2 |
 | [`Default`](crate::Effort::Default) | 499 | 274 | 32.7 ms | 52.1 dB | 92.8 |
@@ -23,9 +23,9 @@ is the same on those with alpha and on the reference set.
 
 - **`Fastest` for textures as they stream in.** It keeps the encode
   beside the decode: pnj2k's decode to BC7, with every mip level, takes
-  1.34 times as long as its decode to RGBA8 of the same texture.
+  1.31 times as long as its decode to RGBA8 of the same texture.
 - **`Faster` when there is time to spare,** as on a thread that encodes
-  again the textures in view: 1.6 times `Fastest`'s time for 0.8 dB.
+  again the textures in view: 1.5 times `Fastest`'s time for 0.5 dB.
 - **`Fast` for blocks written once and loaded many times,** as in a disk
   cache.
 - **`Default` for a build step,** where an asset is encoded once for
@@ -50,6 +50,15 @@ does where more than 1% of a texture's blocks are over 16.
 the pixels with alpha 0, 255 and between
 ([`Report::alpha`](crate::Report::alpha)): a texture with none between is
 a cutout, and one with none at 0 or between is opaque.
+
+A viewer that keeps such textures as RGBA8, at four times their BC7's
+memory, can have fewer of them: `Fastest` escalating to `Default`
+([`Settings::with_escalation`](crate::Settings::with_escalation))
+encodes again with `Default` only the blocks over the threshold, and
+keeps each new block whose error is less. It takes 110 ns a block held to
+AVX2 and 77 at AVX-512, against `Default`'s 499 and 274. Over the 44 and
+the reference set, it left 11 textures with more than 1% of their blocks
+over 16, against 15 at `Fastest` alone and 12 at `Default`.
 
 ## Wavelet mips or box mips
 
