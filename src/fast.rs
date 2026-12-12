@@ -1,6 +1,6 @@
 //! The fast decoder: a block's sixteen pixels in vector code, through
-//! [`fearless_simd`], with no branch on what the block holds but one at
-//! SSE4.2.
+//! [`fearless_simd`], with no branch on what the block holds but one where
+//! vectors are 128 bits.
 //!
 //! Every mode goes down one path. What differs between modes (where a
 //! field lies, how wide it is, how many subsets) is in tables this module
@@ -47,13 +47,15 @@
 //! what is already there, and the processor has the next block's chain of
 //! loads to work on meanwhile.
 //!
-//! At SSE4.2 a block of one subset (modes 4 to 6, most of the blocks of
-//! most textures) takes a shorter way to its pairs of endpoints: its eight
-//! endpoints in one vector, and each channel's pair spread to every pixel
-//! by one shuffle, where the one path works on 32 lanes, room for three
-//! subsets' 24, in four vectors and gathers each pixel's by its subset.
-//! With vectors of 256 bits and more the shorter way saves too few
-//! instructions to pay for the branch.
+//! Where vectors are 128 bits (SSE4.2, NEON and WebAssembly's SIMD), a
+//! block of one subset (modes 4 to 6, most of the blocks of most textures)
+//! takes a shorter way to its pairs of endpoints: its eight endpoints in
+//! one vector, and each channel's pair spread to every pixel by one
+//! shuffle, where the one path works on 32 lanes, room for three subsets'
+//! 24, in four vectors and gathers each pixel's by its subset. With vectors
+//! of 256 bits and more the shorter way saves too few instructions to pay
+//! for the branch. Of the 128-bit levels, only SSE4.2's gain has been
+//! timed.
 //!
 //! Two levels run the reference decoder instead, being slower at this
 //! than it is: the scalar fallback, which a target without SIMD has, and
@@ -653,10 +655,11 @@ fn texels<S: Simd>(
     rows(simd, red_green, blue_alpha, &order[parsed.rotation])
 }
 
-/// Whether blocks of one subset take [`texels_one`]: at SSE4.2, whose
-/// vectors of 128 bits make each step of [`texels`] with the endpoints of
-/// three subsets four instructions. With wider vectors the branch costs
-/// more than it saves.
+/// Whether blocks of one subset take [`texels_one`]: where vectors are 128
+/// bits, which make each step of [`texels`] with the endpoints of three
+/// subsets four instructions. That is SSE4.2 on x86, and every level that
+/// runs this code elsewhere: NEON and WebAssembly's SIMD. With wider
+/// vectors the branch costs more than it saves.
 #[inline(always)]
 fn narrow<S: Simd>(simd: S) -> bool {
     #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
@@ -664,7 +667,7 @@ fn narrow<S: Simd>(simd: S) -> bool {
     #[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
     {
         let _ = simd;
-        false
+        true
     }
 }
 
