@@ -86,6 +86,7 @@
 //! own tools, outside semantic versioning.
 //!
 //! The crate has no `unsafe` code, starts no threads and allocates nothing.
+#![doc = include_str!("guide.md")]
 #![no_std]
 #![forbid(unsafe_code)]
 #![cfg_attr(docsrs, feature(doc_cfg))]

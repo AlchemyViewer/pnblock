@@ -1,0 +1,96 @@
+
+# For viewers and games
+
+A program that streams textures and keeps them as BC7 has three choices
+to make: the effort to encode with as textures load, how to make their
+mip levels, and what to do with textures whose alpha is tested rather
+than blended. The figures here are from one thread of a Zen 5 desktop,
+on 44 textures from a virtual world's asset cache (58 megapixels, 18 of
+them with alpha), and from the reference set of colour, normal and
+material textures this crate is measured on.
+
+## Which effort
+
+| Effort | ns a block, AVX2 | ns a block, AVX-512 | A 1024 px texture, AVX2 | RGB PSNR, median | SSIMULACRA 2, median |
+|---|---|---|---|---|---|
+| [`Fastest`](crate::Effort::Fastest) | 75 | 52 | 4.9 ms | 50.0 dB | 91.2 |
+| [`Faster`](crate::Effort::Faster) | 123 | 84 | 8.1 ms | 50.8 dB | 92.1 |
+| [`Fast`](crate::Effort::Fast) | 156 | 100 | 10.2 ms | 51.3 dB | 92.2 |
+| [`Default`](crate::Effort::Default) | 499 | 274 | 32.7 ms | 52.1 dB | 92.8 |
+
+The scores are the medians over the 26 textures without alpha; the order
+is the same on those with alpha and on the reference set.
+
+- **`Fastest` for textures as they stream in.** It keeps the encode
+  beside the decode: pnj2k's decode to BC7, with every mip level, takes
+  1.34 times as long as its decode to RGBA8 of the same texture.
+- **`Faster` when there is time to spare,** as on a thread that encodes
+  again the textures in view: 1.6 times `Fastest`'s time for 0.8 dB.
+- **`Fast` for blocks written once and loaded many times,** as in a disk
+  cache.
+- **`Default` for a build step,** where an asset is encoded once for
+  everyone. [`Reference`](crate::Effort::Reference) takes milliseconds a
+  block and is for measuring the others.
+
+Every effort writes the same bytes on every instruction set and
+platform, so blocks cached on one machine are the blocks another would
+make. A program that encodes a band of rows at a time keeps the encoder's
+working memory in a [`Scratch`](crate::Scratch) between calls
+([`Encoder::encode_with`](crate::Encoder::encode_with)): a call of one
+block then takes tens of nanoseconds rather than hundreds.
+
+Two counts tell a program what it has after an encode, at about 10 ns a
+block, and change no block.
+[`Settings::with_threshold`](crate::Settings::with_threshold) counts the
+blocks where a pixel decodes further from the image than the threshold
+in a channel the metric weighs ([`Report::over`](crate::Report::over)), so
+that a viewer can keep a texture whose BC7 would show as RGBA8: one viewer
+does where more than 1% of a texture's blocks are over 16.
+[`Settings::with_alpha_counts`](crate::Settings::with_alpha_counts) counts
+the pixels with alpha 0, 255 and between
+([`Report::alpha`](crate::Report::alpha)): a texture with none between is
+a cutout, and one with none at 0 or between is opaque.
+
+## Wavelet mips or box mips
+
+A JPEG 2000 codestream holds its image at each resolution its transform
+makes, usually down to a 32nd of the whole. pnj2k's decode to BC7 takes
+the mip levels it has from those resolutions as the decode makes them
+(`MipFilter::Wavelet`, its default), for 0.5 to 3.7% of the decode: they
+are the codec's own low-pass filter, sharper than a mean, with a little
+ringing at hard edges, and the decode does no more work for them. Below
+the codestream's lowest resolution, and every level with `MipFilter::Box`,
+a level is the rounded mean of each two by two pixels of the level above.
+
+Box mips are softer, look alike whatever made the first level, and are
+what pnj2k's `bc7::encode_image` makes from pixels, so a texture made from
+a codestream and the same texture made from pixels share their mips. They
+cost a mean of every pixel of the first level: on 40 other textures from
+such a cache, of 512 and 1024 pixels a side, a decode to BC7 with every
+mip takes 1.02 to 1.11 times as long with box mips, and 1.3 to 1.4 times
+on two that decode in a few milliseconds or less. Wavelet mips cost less and keep more detail; choose box mips where a
+texture must look the same however it arrived.
+
+## Alpha-tested textures
+
+A mean thins a cutout. Level by level, the share of pixels that pass an
+alpha test changes, so foliage, fences and hair fade or thicken in the
+distance. On the 16 of those 40 textures with alpha, the levels of 16
+pixels a side and more were up to 26 points from level 0's share passing
+a test at 64, 128 or 192, with either filter.
+
+pnj2k's `Mips::coverage(cutoff)` scales each level's alpha below the
+first so that the share passing a test at `cutoff` is level 0's, as near
+as a scale of its alpha can bring it: on those levels, within 2.8 points.
+The smallest levels are as near as their few pixels allow. It costs 0.98
+to 1.07 times a decode to BC7 without it (1.14 on a texture that decodes
+in under a millisecond), and holds the levels below the first whole until
+level 0 is done, a third more of level 0's RGBA8. Give it the cutoff the
+renderer tests against, 128 for a test at one half, and leave it off for
+alpha that is blended.
+
+BC7 keeps alpha 0 and 255 exact in nearly every pixel. On the first
+cache's 18 textures with alpha, `Fastest` and `Faster` moved 0.03% of all pixels off
+an exact 255 and under 0.01% off an exact 0; `Fast` and `Default` moved
+0.07 to 0.10% off 255 and 0.06 to 0.08% off 0. A threshold count tells
+where a block's alpha moved further than a renderer can bear.
