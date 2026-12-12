@@ -1,5 +1,6 @@
 //! The fast decoder: a block's sixteen pixels in vector code, through
-//! [`fearless_simd`], with no branch on what the block holds.
+//! [`fearless_simd`], with no branch on what the block holds but one where
+//! vectors are 128 bits.
 //!
 //! Every mode goes down one path. What differs between modes (where a
 //! field lies, how wide it is, how many subsets) is in tables this module
@@ -40,6 +41,22 @@
 //! A reserved block, whose first byte is 0, takes a row of zeros for its
 //! mode and so decodes to zeros.
 //!
+//! The scalar part of the work (the rows a block reads, and its indices
+//! as two numbers of 64 bits) waits on one load after another, and is done
+//! a block ahead of the vector part: a block's vector part then starts on
+//! what is already there, and the processor has the next block's chain of
+//! loads to work on meanwhile.
+//!
+//! Where vectors are 128 bits (SSE4.2, NEON and WebAssembly's SIMD), a
+//! block of one subset (modes 4 to 6, most of the blocks of most textures)
+//! takes a shorter way to its pairs of endpoints: its eight endpoints in
+//! one vector, and each channel's pair spread to every pixel by one
+//! shuffle, where the one path works on 32 lanes, room for three subsets'
+//! 24, in four vectors and gathers each pixel's by its subset. With vectors
+//! of 256 bits and more the shorter way saves too few instructions to pay
+//! for the branch. Of the 128-bit levels, only SSE4.2's gain has been
+//! timed.
+//!
 //! Two levels run the reference decoder instead, being slower at this
 //! than it is: the scalar fallback, which a target without SIMD has, and
 //! x86 below SSE4.2. The shuffle of bytes the code is built on came with
@@ -49,7 +66,7 @@
 mod tests;
 
 use fearless_simd::prelude::*;
-use fearless_simd::{Level, dispatch, u8x16, u8x32, u8x64, u16x16, u16x32, u64x8};
+use fearless_simd::{Level, dispatch, u8x16, u8x32, u8x64, u16x8, u16x16, u16x32, u64x8};
 
 use crate::pixels::PixelFormat;
 use crate::reference;
@@ -75,39 +92,6 @@ struct ModeRow {
     /// `256 + 2^(8 - p)` for each lane's precision `p`, or 256 at eight
     /// bits.
     widen: [u16; 32],
-    /// The bits from the one pixel 0's primary index lacks up.
-    anchor: u64,
-    /// The same for the secondary indices.
-    anchor2: u64,
-    /// All ones where the primary indices begin in the block's low half.
-    low_keep: u64,
-    /// All ones where the mode has secondary indices.
-    two_sets: u64,
-    /// The first bit of the partition or the rotation: the bit after the
-    /// mode's.
-    header: u8,
-    partition_mask: u8,
-    rotation_mask: u8,
-    /// The index selector's bit, and 1 where the mode has one.
-    selector: u8,
-    selector_mask: u8,
-    /// The first of the mode's partitions among [`GATHER`]'s rows.
-    shape: u8,
-    /// How the primary indices come out of the block's two halves: the
-    /// low half shifted right by `low_right` and kept where `low_keep` is
-    /// set, joined with the high half shifted left by `high_left` and then
-    /// right by `high_right`. One of the two shifts of the high half is 0.
-    low_right: u8,
-    high_left: u8,
-    high_right: u8,
-    /// The secondary indices are the high half shifted right by this.
-    second_right: u8,
-    /// The row of [`HIGH`] for the primary indices' width.
-    high: u8,
-    /// The row of [`PLANES`] for the widths of the indices that take the
-    /// colours and the alpha, with the index selector clear; the next row
-    /// is for it set.
-    planes: u8,
 }
 
 const fn mode_row(number: usize) -> ModeRow {
@@ -119,22 +103,6 @@ const fn mode_row(number: usize) -> ModeRow {
         p_mask: [0; 32],
         p_lift: [0; 32],
         widen: [0; 32],
-        anchor: 0,
-        anchor2: 0,
-        low_keep: 0,
-        two_sets: 0,
-        header: 0,
-        partition_mask: 0,
-        rotation_mask: 0,
-        selector: 0,
-        selector_mask: 0,
-        shape: 0,
-        low_right: 0,
-        high_left: 0,
-        high_right: 0,
-        second_right: 0,
-        high: 0,
-        planes: 0,
     };
     if number >= 8 {
         // The reserved first byte, and the rows no first byte reaches.
@@ -178,47 +146,6 @@ const fn mode_row(number: usize) -> ModeRow {
         }
         channel += 1;
     }
-    let two_sets = m.index_bits2 != 0;
-    let bits2 = if two_sets {
-        m.index_bits2
-    } else {
-        m.index_bits
-    };
-    row.anchor = !0 << (m.index_bits - 1);
-    row.anchor2 = !0 << (bits2 - 1);
-    row.two_sets = if two_sets { !0 } else { 0 };
-    row.header = number as u8 + 1;
-    row.partition_mask = (1 << m.partition_bits) - 1;
-    row.rotation_mask = (1 << m.rotation_bits) - 1;
-    row.selector = at.index_selection;
-    row.selector_mask = m.index_selection_bits;
-    row.shape = match m.subsets {
-        1 => 0,
-        2 => 1,
-        _ => 65,
-    };
-    if at.indices < 64 {
-        row.low_right = at.indices;
-        row.low_keep = !0;
-        row.high_left = 64 - at.indices;
-    } else {
-        row.high_right = at.indices - 64;
-    }
-    if two_sets {
-        assert!(
-            at.indices2 >= 64,
-            "the secondary indices are in the high half"
-        );
-        row.second_right = at.indices2 - 64;
-    }
-    row.high = m.index_bits - 2;
-    row.planes = match (m.index_bits, bits2) {
-        (2, 2) => 0,
-        (3, 3) => 1,
-        (4, 4) => 2,
-        // Mode 4, whose selector makes it (3, 2).
-        _ => 3,
-    };
     row
 }
 
@@ -234,17 +161,212 @@ static MODE_ROWS: [ModeRow; 16] = {
     rows
 };
 
-/// The mode of each first byte: the zeros under its lowest one, and 8 for
-/// the reserved 0. A table, because counting trailing zeros waits on its
-/// destination register on some processors.
-static MODE_OF: [u8; 256] = {
-    let mut of = [8; 256];
+/// What decoding the endpoints of a block of one subset takes: a
+/// [`ModeRow`]'s first subset, a lane an endpoint, two to a channel.
+#[repr(C, align(16))]
+struct OneRow {
+    field_from: [u8; 16],
+    field_mask: [u16; 8],
+    field_lift: [u16; 8],
+    p_from: [u8; 16],
+    p_mask: [u16; 8],
+    p_lift: [u16; 8],
+    widen: [u16; 8],
+}
+
+const fn one_row(number: usize) -> OneRow {
+    let all = mode_row(number);
+    let mut row = OneRow {
+        field_from: [0; 16],
+        field_mask: [0; 8],
+        field_lift: [0; 8],
+        p_from: [0; 16],
+        p_mask: [0; 8],
+        p_lift: [0; 8],
+        widen: [0; 8],
+    };
+    let mut lane = 0;
+    while lane < 8 {
+        // Channel `lane / 2`'s end `lane % 2`.
+        let from = 8 * (lane / 2) + lane % 2;
+        row.field_from[2 * lane] = all.field_from[2 * from];
+        row.field_from[2 * lane + 1] = all.field_from[2 * from + 1];
+        row.field_mask[lane] = all.field_mask[from];
+        row.field_lift[lane] = all.field_lift[from];
+        row.p_from[2 * lane] = all.p_from[2 * from];
+        row.p_from[2 * lane + 1] = all.p_from[2 * from + 1];
+        row.p_mask[lane] = all.p_mask[from];
+        row.p_lift[lane] = all.p_lift[from];
+        row.widen[lane] = all.widen[from];
+        lane += 1;
+    }
+    row
+}
+
+/// A [`OneRow`] for each row of [`MODE_ROWS`]. Only those of the modes
+/// with one subset, and the reserved one's, are read.
+static ONE_ROWS: [OneRow; 16] = {
+    let mut rows = [const { one_row(8) }; 16];
+    let mut number = 0;
+    while number < 8 {
+        rows[number] = one_row(number);
+        number += 1;
+    }
+    rows
+};
+
+/// For a block of one subset, where each pixel's two endpoints are among
+/// the eight lanes of [`OneRow`]'s: the high bytes of a channel's two, the
+/// same for every pixel. Red's and green's, then blue's and alpha's.
+static PAIRS: [[u8; 64]; 2] = {
+    let mut all = [[0; 64]; 2];
+    let mut half = 0;
+    while half < 2 {
+        let mut byte = 0;
+        while byte < 64 {
+            let channel = 2 * half + byte / 32;
+            all[half][byte] = (4 * channel + 2 * (byte % 2) + 1) as u8;
+            byte += 1;
+        }
+        half += 1;
+    }
+    all
+};
+
+/// What the scalar part of decoding a block takes, for one first byte.
+/// The first byte holds the mode and, in the two modes that have them, the
+/// rotation and the index selector, so one load gives all of this, where
+/// finding the mode and then reading its row would be two in a row.
+#[repr(C, align(16))]
+struct Head {
+    /// The block's row of [`MODE_ROWS`]: its mode, or 8 for the reserved
+    /// first byte.
+    mode: u8,
+    /// The first bit of the partition: the bit after the mode's.
+    partition_at: u8,
+    partition_mask: u8,
+    /// The first of the mode's partitions among [`GATHER`]'s rows.
+    shape: u8,
+    /// The rotation's row of [`ORDER`]'s rows for a format.
+    rotation: u8,
+    /// The row of [`PLANES`] for the widths of the indices that take the
+    /// colours and the alpha.
+    planes: u8,
+    /// The row of [`HIGH`] for the primary indices' width.
+    high: u8,
+    /// How the primary indices come out of the block's two halves: the
+    /// low half shifted right by `low_right` and kept where `low_keep` is
+    /// 1, joined with the high half shifted left by `high_left` and then
+    /// right by `high_right`. One of the two shifts of the high half is 0.
+    low_right: u8,
+    high_left: u8,
+    high_right: u8,
+    /// The secondary indices are the high half shifted right by this.
+    second_right: u8,
+    /// The bit pixel 0's primary index lacks: the indices' width less
+    /// one.
+    anchor: u8,
+    /// The same for the secondary indices.
+    anchor2: u8,
+    /// 1 where the primary indices begin in the block's low half.
+    low_keep: u8,
+    /// 1 where the mode has secondary indices.
+    two_sets: u8,
+    /// 1 where the index selector is set.
+    selector: u8,
+}
+
+const fn head(first: usize) -> Head {
+    let mut head = Head {
+        mode: 8,
+        partition_at: 0,
+        partition_mask: 0,
+        shape: 0,
+        rotation: 0,
+        planes: 0,
+        high: 0,
+        low_right: 0,
+        high_left: 0,
+        high_right: 0,
+        second_right: 0,
+        anchor: 0,
+        anchor2: 0,
+        low_keep: 0,
+        two_sets: 0,
+        selector: 0,
+    };
+    if first == 0 {
+        // The reserved first byte: its row's endpoints are zeros, and so
+        // its pixels whatever the indices.
+        return head;
+    }
+    let number = first.trailing_zeros() as usize;
+    let (m, at) = (&MODES[number], &LAYOUTS[number]);
+    head.mode = number as u8;
+    head.partition_at = at.partition;
+    head.partition_mask = (1 << m.partition_bits) - 1;
+    head.shape = match m.subsets {
+        1 => 0,
+        2 => 1,
+        _ => 65,
+    };
+    // Both fields are within the first byte where a mode has them; where
+    // it has none the mask is 0.
+    head.rotation = ((first >> at.rotation) & ((1 << m.rotation_bits) - 1)) as u8;
+    let selector = (first >> at.index_selection) & m.index_selection_bits as usize;
+    assert!(
+        m.rotation_bits == 0 || at.rotation + m.rotation_bits <= 8,
+        "the rotation is in the first byte"
+    );
+    assert!(
+        m.index_selection_bits == 0 || at.index_selection < 8,
+        "the index selector is in the first byte"
+    );
+    head.selector = selector as u8;
+    let two_sets = m.index_bits2 != 0;
+    let bits2 = if two_sets {
+        m.index_bits2
+    } else {
+        m.index_bits
+    };
+    head.anchor = m.index_bits - 1;
+    head.anchor2 = bits2 - 1;
+    head.two_sets = two_sets as u8;
+    if at.indices < 64 {
+        head.low_right = at.indices;
+        head.low_keep = 1;
+        head.high_left = 64 - at.indices;
+    } else {
+        head.high_right = at.indices - 64;
+    }
+    if two_sets {
+        assert!(
+            at.indices2 >= 64,
+            "the secondary indices are in the high half"
+        );
+        head.second_right = at.indices2 - 64;
+    }
+    head.high = m.index_bits - 2;
+    head.planes = match (m.index_bits, bits2) {
+        (2, 2) => 0,
+        (3, 3) => 1,
+        (4, 4) => 2,
+        // Mode 4's (2, 3), and the next row's (3, 2) with its selector
+        // set.
+        _ => 3 + selector as u8,
+    };
+    head
+}
+
+/// A [`Head`] for each first byte.
+static HEADS: [Head; 256] = {
+    let mut all = [const { head(0) }; 256];
     let mut first = 1;
     while first < 256 {
-        of[first] = first.trailing_zeros() as u8;
+        all[first] = head(first);
         first += 1;
     }
-    of
+    all
 };
 
 /// For each partition, where each pixel's two endpoints are among a
@@ -419,22 +541,81 @@ fn order(format: PixelFormat) -> &'static [[u8; 16]; 4] {
     &ORDER[usize::from(format == PixelFormat::Bgra8)]
 }
 
-/// The sixteen pixels of the block `bytes`, a row of four to a vector,
-/// their bytes ordered by `order`'s row for the block's rotation.
+/// The scalar part of a block's decode: which rows of the tables it reads,
+/// and its two sets of indices.
+#[derive(Clone, Copy)]
+struct Parsed {
+    /// The row of [`MODE_ROWS`].
+    mode: usize,
+    /// The row of [`GATHER`].
+    shape: usize,
+    /// The row of [`PLANES`].
+    planes: usize,
+    /// The row of [`ORDER`]'s rows for a format.
+    rotation: usize,
+    /// The indices that take the colours, each within 64 bits with the
+    /// bit each anchor lacks put back as a zero.
+    color: u64,
+    /// The same for the alpha.
+    alpha: u64,
+}
+
+/// The scalar part of decoding the block `bytes`. It waits on loads one
+/// after another (the block, its first byte's [`Head`], then the rows of
+/// [`HIGH`] for its partition), so [`decode`] does it a block ahead of the
+/// vector part, which then finds it done.
 #[inline(always)]
-fn texels<S: Simd>(simd: S, bytes: &[u8; 16], order: &[[u8; 16]; 4]) -> [u8x16<S>; 4] {
+fn parse(bytes: &[u8; 16]) -> Parsed {
     // The block as two halves, and never as one number of 128 bits: the
-    // compiler then makes the vector below of that number's parts, through
-    // the stack, where the load waits on the stores.
+    // compiler would then make the vector [`texels`] loads of the same
+    // bytes from that number's parts, through the stack, where the load
+    // waits on the stores.
     let ([low, high], []) = bytes.as_chunks::<8>() else {
         unreachable!("sixteen bytes are two eights");
     };
     let (low, high) = (u64::from_le_bytes(*low), u64::from_le_bytes(*high));
-    let row = &MODE_ROWS[usize::from(MODE_OF[(low & 0xFF) as usize]) & 15];
-    let header = (low >> (row.header & 63)) as usize;
-    let shape = (usize::from(row.shape) + (header & usize::from(row.partition_mask))) & 255;
-    let rotation = header & usize::from(row.rotation_mask) & 3;
-    let selector = (low >> (row.selector & 63)) & u64::from(row.selector_mask);
+    let head = &HEADS[(low & 0xFF) as usize];
+    let partition = (low >> (head.partition_at & 63)) as usize & usize::from(head.partition_mask);
+    let shape = (usize::from(head.shape) + partition) & 255;
+
+    // The two sets of indices, each within 64 bits, with the bit each
+    // anchor lacks put back as a zero.
+    let tops = &HIGH[usize::from(head.high) & 3][shape];
+    let first = ((low >> (head.low_right & 63)) & u64::from(head.low_keep).wrapping_neg())
+        | ((high << (head.high_left & 63)) >> (head.high_right & 63));
+    let first = first.wrapping_add(first & (!0 << (head.anchor & 63)));
+    let first = first.wrapping_add(first & tops[0]);
+    let first = first.wrapping_add(first & tops[1]);
+    let second = high >> (head.second_right & 63);
+    let second = second.wrapping_add(second & (!0 << (head.anchor2 & 63)));
+    // Where there is one set it takes the alpha too, and where the index
+    // selector is set the two change places.
+    let second = first ^ ((first ^ second) & u64::from(head.two_sets).wrapping_neg());
+    let swap = (first ^ second) & u64::from(head.selector).wrapping_neg();
+    Parsed {
+        mode: usize::from(head.mode) & 15,
+        shape,
+        planes: usize::from(head.planes) & 7,
+        rotation: usize::from(head.rotation) & 3,
+        color: first ^ swap,
+        alpha: second ^ swap,
+    }
+}
+
+/// The sixteen pixels of the block `bytes`, whose scalar part is `parsed`,
+/// a row of four to a vector, their bytes ordered by `order`'s row for the
+/// block's rotation.
+#[inline(always)]
+fn texels<S: Simd>(
+    simd: S,
+    bytes: &[u8; 16],
+    parsed: Parsed,
+    order: &[[u8; 16]; 4],
+) -> [u8x16<S>; 4] {
+    if narrow(simd) && parsed.shape == 0 {
+        return texels_one(simd, bytes, parsed, order);
+    }
+    let row = &MODE_ROWS[parsed.mode];
 
     // The endpoints, widened: a block a channel, a 16-bit lane an
     // endpoint, the value in the lane's high byte.
@@ -452,41 +633,11 @@ fn texels<S: Simd>(simd: S, bytes: &[u8; 16], order: &[[u8; 16]; 4]) -> [u8x16<S
     let ends = ((field | p) >> 8) * u16x32::load_array_ref(simd, &row.widen);
     let ends: u8x64<S> = ends.bitcast();
 
-    // The two sets of indices, each within 64 bits, with the bit each
-    // anchor lacks put back as a zero.
-    let tops = &HIGH[usize::from(row.high) & 3][shape];
-    let first = ((low >> (row.low_right & 63)) & row.low_keep)
-        | ((high << (row.high_left & 63)) >> (row.high_right & 63));
-    let first = first.wrapping_add(first & row.anchor);
-    let first = first.wrapping_add(first & tops[0]);
-    let first = first.wrapping_add(first & tops[1]);
-    let second = high >> (row.second_right & 63);
-    let second = second.wrapping_add(second & row.anchor2);
-    // Where there is one set it takes the alpha too, and where the index
-    // selector is set the two change places.
-    let second = first ^ ((first ^ second) & row.two_sets);
-    let swap = (first ^ second) & selector.wrapping_neg();
-    let (color, alpha) = (first ^ swap, second ^ swap);
-
-    // Each index to a pair of weights, (64 - w, w): a block for the
-    // colours' pixels 0 to 7, one for 8 to 15, then the alpha's two.
-    let k = &PLANES[(usize::from(row.planes) + selector as usize) & 7];
-    let indices: u8x64<S> = u64x8::splat(simd, color)
-        .zip_low(u64x8::splat(simd, alpha))
-        .bitcast();
-    let index: u16x32<S> = indices
-        .swizzle_dyn_within_blocks(u8x64::load_array_ref(simd, &k.from))
-        .bitcast();
-    let index =
-        (index * u16x32::load_array_ref(simd, &k.lift)) & u16x32::load_array_ref(simd, &k.mask);
-    let index = (index | (index >> 8)) ^ u16x32::load_array_ref(simd, &k.flip);
-    let weights = u8x64::load_array_ref(simd, &k.weights)
-        .swizzle_dyn_within_blocks(index.bitcast::<u8x64<S>>());
-    let (color, alpha) = weights.split();
+    let (color, alpha) = weights(simd, parsed);
 
     // Each pixel's pair of endpoints, a channel at a time, against its
     // pair of weights.
-    let gather = u8x32::load_array_ref(simd, &GATHER[shape].0);
+    let gather = u8x32::load_array_ref(simd, &GATHER[parsed.shape].0);
     let gather = gather.combine(gather);
     let (red_green, blue_alpha) = ends.split();
     let (red, green) = red_green.split();
@@ -501,16 +652,102 @@ fn texels<S: Simd>(simd: S, bytes: &[u8; 16], order: &[[u8; 16]; 4]) -> [u8x16<S
         .swizzle_dyn_within_blocks(gather);
     let red_green = mix(red_green, color.combine(color));
     let blue_alpha = mix(blue_alpha, color.combine(alpha));
+    rows(simd, red_green, blue_alpha, &order[parsed.rotation])
+}
 
-    // Sixteen 16-bit lanes a channel, a lane a pixel, to four bytes a
-    // pixel, in the order asked for.
+/// Whether blocks of one subset take [`texels_one`]: where vectors are 128
+/// bits, which make each step of [`texels`] with the endpoints of three
+/// subsets four instructions. That is SSE4.2 on x86, and every level that
+/// runs this code elsewhere: NEON and WebAssembly's SIMD. With wider
+/// vectors the branch costs more than it saves.
+#[inline(always)]
+fn narrow<S: Simd>(simd: S) -> bool {
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    return simd.level().as_avx2().is_none();
+    #[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
+    {
+        let _ = simd;
+        true
+    }
+}
+
+/// [`texels`] for a block of one subset: its eight endpoints in a vector
+/// of 128 bits, and each channel's pair spread to every pixel.
+///
+/// Inlined only when optimised: unoptimised, every value of both ways
+/// would have its own place in one frame, which would then outgrow a main
+/// thread's stack.
+#[cfg_attr(not(debug_assertions), inline(always))]
+fn texels_one<S: Simd>(
+    simd: S,
+    bytes: &[u8; 16],
+    parsed: Parsed,
+    order: &[[u8; 16]; 4],
+) -> [u8x16<S>; 4] {
+    let row = &ONE_ROWS[parsed.mode];
+    let block = u8x16::load_array_ref(simd, bytes);
+    let field: u16x8<S> = block
+        .swizzle_dyn_within_blocks(u8x16::load_array_ref(simd, &row.field_from))
+        .bitcast();
+    let field = (field & u16x8::load_array_ref(simd, &row.field_mask))
+        * u16x8::load_array_ref(simd, &row.field_lift);
+    let p: u16x8<S> = block
+        .swizzle_dyn_within_blocks(u8x16::load_array_ref(simd, &row.p_from))
+        .bitcast();
+    let p =
+        (p & u16x8::load_array_ref(simd, &row.p_mask)) * u16x8::load_array_ref(simd, &row.p_lift);
+    let ends = ((field | p) >> 8) * u16x8::load_array_ref(simd, &row.widen);
+    let ends = u8x64::block_splat(ends.bitcast::<u8x16<S>>());
+
+    let (color, alpha) = weights(simd, parsed);
+
+    let [red_green, blue_alpha] = PAIRS.map(
+        #[inline(always)]
+        |pairs| ends.swizzle_dyn_within_blocks(u8x64::load_array_ref(simd, &pairs)),
+    );
+    let red_green = mix(red_green, color.combine(color));
+    let blue_alpha = mix(blue_alpha, color.combine(alpha));
+    rows(simd, red_green, blue_alpha, &order[parsed.rotation])
+}
+
+/// Each index of a block to a pair of weights, (64 - w, w), a byte each:
+/// the colours' for pixels 0 to 15, then the alpha's.
+#[inline(always)]
+fn weights<S: Simd>(simd: S, parsed: Parsed) -> (u8x32<S>, u8x32<S>) {
+    // A block for the colours' pixels 0 to 7, one for 8 to 15, then the
+    // alpha's two.
+    let k = &PLANES[parsed.planes];
+    let indices: u8x64<S> = u64x8::splat(simd, parsed.color)
+        .zip_low(u64x8::splat(simd, parsed.alpha))
+        .bitcast();
+    let index: u16x32<S> = indices
+        .swizzle_dyn_within_blocks(u8x64::load_array_ref(simd, &k.from))
+        .bitcast();
+    let index =
+        (index * u16x32::load_array_ref(simd, &k.lift)) & u16x32::load_array_ref(simd, &k.mask);
+    let index = (index | (index >> 8)) ^ u16x32::load_array_ref(simd, &k.flip);
+    let weights = u8x64::load_array_ref(simd, &k.weights)
+        .swizzle_dyn_within_blocks(index.bitcast::<u8x64<S>>());
+    weights.split()
+}
+
+/// The rows of a block from its red and green and its blue and alpha,
+/// sixteen 16-bit lanes a channel and a lane a pixel, four bytes a pixel
+/// in the order `order` gives.
+#[inline(always)]
+fn rows<S: Simd>(
+    simd: S,
+    red_green: u16x32<S>,
+    blue_alpha: u16x32<S>,
+    order: &[u8; 16],
+) -> [u8x16<S>; 4] {
     let (red, green): (u16x16<S>, u16x16<S>) = red_green.split();
     let (blue, opacity) = blue_alpha.split();
     // Each half of these is eight pixels, and each half of a half's
     // lanes, zipped, a row of four: no lane leaves its 128 bits.
     let (red_green0, red_green1) = (red | (green << 8)).split();
     let (blue_alpha0, blue_alpha1) = (blue | (opacity << 8)).split();
-    let order = u8x16::load_array_ref(simd, &order[rotation]);
+    let order = u8x16::load_array_ref(simd, order);
     [
         red_green0.zip_low(blue_alpha0),
         red_green0.zip_high(blue_alpha0),
@@ -658,10 +895,21 @@ fn decode<S: Simd>(
         let (out1, _) = line1[..16 * whole].as_chunks_mut::<16>();
         let (out2, _) = line2[..16 * whole].as_chunks_mut::<16>();
         let (out3, _) = line3[..16 * whole].as_chunks_mut::<16>();
-        for ((((bytes, out0), out1), out2), out3) in
-            blocks.iter().zip(out0).zip(out1).zip(out2).zip(out3)
+        // Each block's scalar part is done a block ahead: the next block's
+        // goes before this one's vector part, which then waits on none of
+        // its own loads. The last block of a band parses itself again.
+        let mut next = parse(&blocks[0]);
+        for (n, ((((bytes, out0), out1), out2), out3)) in blocks
+            .iter()
+            .zip(out0)
+            .zip(out1)
+            .zip(out2)
+            .zip(out3)
+            .enumerate()
         {
-            let [row0, row1, row2, row3] = texels(simd, bytes, order);
+            let parsed = next;
+            next = parse(blocks.get(n + 1).unwrap_or(bytes));
+            let [row0, row1, row2, row3] = texels(simd, bytes, parsed, order);
             row0.store_array(out0);
             row1.store_array(out1);
             row2.store_array(out2);
@@ -699,7 +947,7 @@ fn cut<S: Simd>(
     pixels: usize,
     lines: usize,
 ) {
-    let rows = texels(simd, bytes, order);
+    let rows = texels(simd, bytes, parse(bytes), order);
     for (line, row) in rows.iter().enumerate().take(lines) {
         let from = line * stride + at;
         out[from..from + 4 * pixels].copy_from_slice(&row.as_array()[..4 * pixels]);
