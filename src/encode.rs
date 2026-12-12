@@ -297,6 +297,18 @@ impl Report {
 /// after another with the same scratch sets it up once. It holds nothing
 /// an encode reads before writing, so the blocks are the same with it and
 /// without. It is about 190 KB: hold it on the heap.
+///
+/// Box one from a constant, which writes it in place:
+/// `Box::new(Scratch::new())` makes it on the stack before moving it, and
+/// an optimised build may hold two copies there, over 300 KB.
+///
+/// ```
+/// use pnblock::Scratch;
+///
+/// const NEW: Scratch = Scratch::new();
+/// let scratch = Box::new(NEW);
+/// # drop(scratch);
+/// ```
 pub struct Scratch {
     lean: analytic::lean::Work,
     predict: analytic::predict::Work,

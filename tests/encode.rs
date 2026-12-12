@@ -792,7 +792,8 @@ fn every_level_makes_the_same_blocks() {
 /// has, the scratch kept from image to image and setting to setting.
 #[test]
 fn a_scratch_changes_no_block() {
-    let mut scratch = Box::new(Scratch::new());
+    const NEW: Scratch = Scratch::new();
+    let mut scratch = Box::new(NEW);
     for image in mixed_images() {
         let (w, h) = (image.width as usize, image.height);
         let across = 16 * image.across();
