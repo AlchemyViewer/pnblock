@@ -175,6 +175,10 @@ impl Settings {
     /// from its decode by more than `threshold` in a channel the metric
     /// weighs. A block's pixels past the image's edge are not looked at.
     /// It changes no block.
+    ///
+    /// Every channel the metric weighs counts, alpha too: under the uniform
+    /// metric an image of RGB, taken as alpha 255, counts an alpha that
+    /// decodes to anything else.
     #[must_use]
     pub const fn with_threshold(mut self, threshold: u8) -> Self {
         self.threshold = Some(threshold);
