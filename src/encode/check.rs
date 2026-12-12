@@ -21,7 +21,7 @@ use crate::pixels::{Order, PixelFormat, Pixels};
 
 /// The blocks decoded at a time: a run of a block row, as an image four
 /// pixels high.
-const RUN: usize = 32;
+pub(crate) const RUN: usize = 32;
 
 /// The alpha bytes of a row of four RGBA pixels, a bit a byte.
 const ALPHA_LANES: u64 = 0x8888;
@@ -89,10 +89,11 @@ pub(super) fn check(
 /// is decoded and held to the pixels with `level`'s instruction set.
 /// Where `errors` is given, each of the run's blocks has its squared error
 /// as it decodes written there, each channel's counted by `weights`, over
-/// the pixels the image has: what a [`Report`] counts of the block.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "an escalation re-encodes the blocks this marks")
+/// the pixels the image has: what a [`Report`] counts of the block. The
+/// run is decoded into `decoded`, which the caller keeps from run to run.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "a run's pixels and blocks, how its error counts, and where it decodes"
 )]
 pub(crate) fn over(
     level: Level,
@@ -102,9 +103,9 @@ pub(crate) fn over(
     weights: &[u32; 4],
     threshold: u8,
     errors: Option<&mut [u64; RUN]>,
+    decoded: &mut [u8; RUN * 64],
 ) -> u32 {
-    let mut decoded = [0u8; RUN * 64];
-    fearless_simd::dispatch!(level, simd => run_in(simd, level, pixels, run, (column, row), weights, Some(threshold), None, errors, &mut decoded))
+    fearless_simd::dispatch!(level, simd => run_in(simd, level, pixels, run, (column, row), weights, Some(threshold), None, errors, decoded))
 }
 
 /// Counts into `alpha`, where given, the pixels of `run` by alpha, and
@@ -359,6 +360,7 @@ mod tests {
                 }
                 for level in levels {
                     let (mut sum, mut worst) = (0u64, 0u64);
+                    let mut decoded = [0u8; RUN * 64];
                     for (row, line) in blocks.chunks(across).enumerate() {
                         for (r, run) in line.chunks(RUN).enumerate() {
                             let mut errors = [u64::MAX; RUN];
@@ -370,6 +372,7 @@ mod tests {
                                 &weights,
                                 threshold,
                                 Some(&mut errors),
+                                &mut decoded,
                             );
                             assert_eq!(
                                 mask,
@@ -380,7 +383,8 @@ mod tests {
                                     (r * RUN, row),
                                     &weights,
                                     threshold,
-                                    None
+                                    None,
+                                    &mut decoded,
                                 )
                             );
                             for &e in &errors[..run.len()] {
