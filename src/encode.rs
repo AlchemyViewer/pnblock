@@ -47,10 +47,11 @@ pub enum Effort {
     /// One choice a block, estimated from a few closed forms of the
     /// block's statistics and fitted once.
     ///
-    /// An opaque block is estimated as mode 6, as mode 5 with each
-    /// rotation, and, where mode 6 is not estimated low, as modes 1 and 3
-    /// with one partition, the one nearest the split of the pixels by the
-    /// side of the block's mean each lies on along its axis. A block with
+    /// An opaque block is estimated as mode 6, as modes 5 and 4 with each
+    /// rotation, mode 4 with both index selections, and, where mode 6 is
+    /// not estimated low, as modes 1 and 3 with one partition, the one
+    /// nearest the split of the pixels by the side of the block's mean
+    /// each lies on along its axis. A block with
     /// alpha is estimated as mode 6, as modes 5 and 4 with alpha alone, and
     /// as mode 7 with such a partition; the two it estimates best are both
     /// fitted, and the one whose error is the less kept.
@@ -64,11 +65,10 @@ pub enum Effort {
     /// encoder is held to ([`Encoder::at`]), and makes the same bytes at
     /// every one.
     Fastest,
-    /// [`Effort::Fastest`] with more estimates: mode 4 with both index
-    /// selections on every block, partitions wherever mode 6 is estimated
-    /// over a quarter of the error [`Effort::Fastest`] settles for, and
-    /// modes 0 and 2 with one partition each, found by splitting the block
-    /// twice, where nothing before them is estimated low. A block with
+    /// [`Effort::Fastest`] with more estimates: partitions wherever mode 6
+    /// is estimated over a quarter of the error [`Effort::Fastest`] settles
+    /// for, and modes 0 and 2 with one partition each, found by splitting
+    /// the block twice, where nothing before them is estimated low. A block with
     /// alpha fits the three it estimates best; an opaque block fits its
     /// second as well where that is estimated near its first.
     Faster,
