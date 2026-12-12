@@ -872,6 +872,109 @@ fn rgb_pixels_encode_as_opaque_rgba_ones() {
     }
 }
 
+/// The blocks of `image` that decode further than `threshold` from its
+/// pixels in a channel of non-zero weight, and its pixels' alpha by
+/// class, counted from a decode of `blocks`.
+fn counted(image: &Image, blocks: &[u8], weights: [u16; 4], threshold: u8) -> (u64, [u64; 3]) {
+    let decoded = decode(blocks, image.width, image.height);
+    let (mut over, mut alpha) = (0, [0u64; 3]);
+    for n in 0..image.blocks() {
+        let mut off = false;
+        for (_, at) in image.block(n) {
+            let (src, got) = (&image.rgba[at..at + 4], &decoded[at..at + 4]);
+            off |= (0..4).any(|c| weights[c] != 0 && src[c].abs_diff(got[c]) > threshold);
+            alpha[match src[3] {
+                0 => 0,
+                255 => 1,
+                _ => 2,
+            }] += 1;
+        }
+        over += u64::from(off);
+    }
+    (over, alpha)
+}
+
+/// The checks count what a decode of the blocks shows, and change no
+/// block: each quick effort and the reference, under a metric that
+/// leaves alpha out too, on images wider than a run of decoded blocks.
+#[test]
+fn checks_count_what_the_blocks_decode_to_and_change_nothing() {
+    let mut images = mixed_images().to_vec();
+    images.push(Image::made(150, 9, 2, 5, 9));
+    for image in &images {
+        for effort in QUICK {
+            for weights in [[1u16; 4], [3, 5, 1, 0]] {
+                let settings = Settings::new(effort).with_metric(Metric::Weights(weights));
+                let mut plain = vec![0u8; 16 * image.blocks()];
+                let report = Encoder::new(&settings)
+                    .encode(image.pixels(), &mut plain)
+                    .expect("sizes that agree");
+                assert_eq!((report.over(), report.alpha()), (0, [0; 3]));
+                for threshold in [0, 8, 16] {
+                    let checked = settings.with_threshold(threshold).with_alpha_counts();
+                    let mut blocks = vec![0u8; plain.len()];
+                    let with = Encoder::new(&checked)
+                        .encode(image.pixels(), &mut blocks)
+                        .expect("sizes that agree");
+                    assert!(blocks == plain, "{effort:?}: the same blocks");
+                    assert_eq!(
+                        (with.error(), with.worst(), with.blocks()),
+                        (report.error(), report.worst(), report.blocks())
+                    );
+                    let (over, alpha) = counted(image, &blocks, weights, threshold);
+                    assert_eq!(
+                        (with.over(), with.alpha()),
+                        (over, alpha),
+                        "{effort:?}, weights {weights:?}, over {threshold}"
+                    );
+                    for level in Level::available() {
+                        let encoder =
+                            Encoder::at(&checked, level).expect("a level the machine has");
+                        let at = encoder
+                            .encode(image.pixels(), &mut blocks)
+                            .expect("sizes that agree");
+                        assert_eq!(at, with, "{effort:?} at {level:?}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Pixels of three bytes count every pixel at alpha 255, and reports of
+/// bands add their counts up.
+#[test]
+fn rgb_pixels_are_all_opaque_and_bands_add_their_counts() {
+    let image = Image::made(37, 29, 0, 0, 1);
+    let rgb: Vec<u8> = image
+        .rgba
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .flat_map(|&[r, g, b, _]| [r, g, b])
+        .collect();
+    let settings = Settings::new(Effort::Fast)
+        .with_threshold(16)
+        .with_alpha_counts();
+    let encoder = Encoder::new(&settings);
+    let mut blocks = vec![0u8; 16 * image.blocks()];
+    let whole = encoder
+        .encode(Pixels::rgb8(&rgb, 37, 29, 3 * 37), &mut blocks)
+        .expect("sizes that agree");
+    assert_eq!(whole.alpha(), [0, 37 * 29, 0]);
+    let mut merged = Report::default();
+    for top in (0..29u32).step_by(8) {
+        let rows = 8.min(29 - top);
+        let band = Pixels::rgb8(&rgb[top as usize * 3 * 37..], 37, rows, 3 * 37);
+        let mut part = vec![0u8; 16 * 10 * rows.div_ceil(4) as usize];
+        merged.merge(&encoder.encode(band, &mut part).expect("sizes that agree"));
+    }
+    assert_eq!(
+        (merged.over(), merged.alpha()),
+        (whole.over(), whole.alpha())
+    );
+}
+
 /// What the quick efforts make of [`mixed_images`], with the uniform
 /// metric, as digests: the same on every machine and at every instruction
 /// set, which the tests' runs on other architectures hold.

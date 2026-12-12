@@ -20,6 +20,7 @@
 //! thousands of times too slow for anything else.
 
 mod analytic;
+mod check;
 mod exhaustive;
 mod fit;
 #[cfg(feature = "unstable-measure")]
@@ -140,15 +141,24 @@ pub struct Settings {
     pub effort: Effort,
     /// What an encode counts as error.
     pub metric: Metric,
+    /// Where set, an encode counts the blocks that decode further than
+    /// this from the pixels ([`Report::over`]).
+    pub threshold: Option<u8>,
+    /// Whether an encode counts the pixels' alpha by class
+    /// ([`Report::alpha`]).
+    pub alpha_counts: bool,
 }
 
 impl Settings {
-    /// The settings of `effort`, with [`Metric::Uniform`].
+    /// The settings of `effort`, with [`Metric::Uniform`], and nothing
+    /// counted beside the error.
     #[must_use]
     pub const fn new(effort: Effort) -> Self {
         Self {
             effort,
             metric: Metric::Uniform,
+            threshold: None,
+            alpha_counts: false,
         }
     }
 
@@ -156,6 +166,26 @@ impl Settings {
     #[must_use]
     pub const fn with_metric(mut self, metric: Metric) -> Self {
         self.metric = metric;
+        self
+    }
+
+    /// These settings with the blocks over `threshold` counted: after each
+    /// encode its blocks are decoded and held to the pixels, and
+    /// [`Report::over`] counts those where a pixel the image has differs
+    /// from its decode by more than `threshold` in a channel the metric
+    /// weighs. A block's pixels past the image's edge are not looked at.
+    /// It changes no block.
+    #[must_use]
+    pub const fn with_threshold(mut self, threshold: u8) -> Self {
+        self.threshold = Some(threshold);
+        self
+    }
+
+    /// These settings with the pixels' alpha counted by class
+    /// ([`Report::alpha`]). It changes no block.
+    #[must_use]
+    pub const fn with_alpha_counts(mut self) -> Self {
+        self.alpha_counts = true;
         self
     }
 }
@@ -174,6 +204,10 @@ pub struct Report {
     worst: u64,
     pixels: u64,
     modes: [u64; 8],
+    /// The blocks over the settings' threshold.
+    over: u64,
+    /// The pixels with alpha 0, 255 and between.
+    alpha: [u64; 3],
 }
 
 impl Report {
@@ -202,6 +236,23 @@ impl Report {
         self.modes.iter().sum()
     }
 
+    /// The blocks that decode further than the settings' threshold from
+    /// the pixels ([`Settings::with_threshold`]); 0 where no threshold was
+    /// set.
+    #[must_use]
+    pub const fn over(&self) -> u64 {
+        self.over
+    }
+
+    /// The pixels the image has with alpha 0, with alpha 255 and with
+    /// alpha between, in that order ([`Settings::with_alpha_counts`]); an
+    /// image of three bytes a pixel has every one at 255. Zeros where the
+    /// settings do not ask for them.
+    #[must_use]
+    pub const fn alpha(&self) -> [u64; 3] {
+        self.alpha
+    }
+
     /// The blocks coded in `mode`.
     #[must_use]
     pub const fn blocks_of(&self, mode: Mode) -> u64 {
@@ -215,6 +266,10 @@ impl Report {
         self.worst = self.worst.max(other.worst);
         self.pixels += other.pixels;
         for (count, other) in self.modes.iter_mut().zip(other.modes) {
+            *count += other;
+        }
+        self.over += other.over;
+        for (count, other) in self.alpha.iter_mut().zip(other.alpha) {
             *count += other;
         }
     }
@@ -398,8 +453,40 @@ impl Encoder {
 
     /// Encodes as [`Encoder::encode`] or, given `choices`,
     /// [`Encoder::encode_as`] do, with `tuning` for the analytical
-    /// efforts, in `scratch` where it is given.
+    /// efforts, in `scratch` where it is given, and counts what the
+    /// settings ask beside the error ([`check`]).
     fn run(
+        &self,
+        pixels: &Pixels<'_>,
+        choices: Option<&[Choice]>,
+        blocks: &mut [u8],
+        tuning: &analytic::Tuning,
+        scratch: Option<&mut Scratch>,
+    ) -> Result<Report, Error> {
+        let mut report = self.encode_blocks(pixels, choices, blocks, tuning, scratch)?;
+        let checks = check::Checks {
+            threshold: self.settings.threshold,
+            alpha: self.settings.alpha_counts,
+        };
+        if checks.threshold.is_some() || checks.alpha {
+            let level = self.level.unwrap_or_else(crate::decode::best);
+            let across = (pixels.width as usize).div_ceil(4);
+            let (blocks, _) = blocks.as_chunks::<16>();
+            check::check(
+                level,
+                pixels,
+                blocks,
+                across,
+                &self.weights,
+                checks,
+                &mut report,
+            );
+        }
+        Ok(report)
+    }
+
+    /// Encodes as [`run`](Self::run) does, but for the checks.
+    fn encode_blocks(
         &self,
         pixels: &Pixels<'_>,
         choices: Option<&[Choice]>,
