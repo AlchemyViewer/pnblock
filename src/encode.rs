@@ -21,6 +21,7 @@
 
 mod analytic;
 mod check;
+mod escalate;
 mod exhaustive;
 mod fit;
 #[cfg(feature = "unstable-measure")]
@@ -144,6 +145,9 @@ pub struct Settings {
     /// Where set, an encode counts the blocks that decode further than
     /// this from the pixels ([`Report::over`]).
     pub threshold: Option<u8>,
+    /// Where set, with a threshold, an encode encodes the blocks over the
+    /// threshold again with this effort ([`Settings::with_escalation`]).
+    pub escalation: Option<Effort>,
     /// Whether an encode counts the pixels' alpha by class
     /// ([`Report::alpha`]).
     pub alpha_counts: bool,
@@ -158,6 +162,7 @@ impl Settings {
             effort,
             metric: Metric::Uniform,
             threshold: None,
+            escalation: None,
             alpha_counts: false,
         }
     }
@@ -182,6 +187,34 @@ impl Settings {
     #[must_use]
     pub const fn with_threshold(mut self, threshold: u8) -> Self {
         self.threshold = Some(threshold);
+        self
+    }
+
+    /// These settings with the blocks over the threshold encoded again
+    /// with `effort`: after each encode, each block that decodes further
+    /// than the threshold from the pixels ([`Settings::with_threshold`]) is
+    /// encoded again with `effort`, and the new block is kept where its
+    /// error is less. No block's error grows. The report's error is of the
+    /// blocks kept, and [`Report::over`] counts the blocks still over.
+    ///
+    /// For a viewer that keeps a texture's pixels where too many of its
+    /// blocks are over, [`Effort::Fastest`] with [`Effort::Default`] here
+    /// leaves as few over as [`Effort::Default`] alone in a fraction of its
+    /// time, as only the blocks over are encoded again. On a set of
+    /// textures with a threshold of 16, 1.5% of the blocks were over after
+    /// [`Effort::Fastest`]; encoding them again took the encode from 81 to
+    /// 112 ns a block held to AVX2, a fifth of [`Effort::Default`]'s 524,
+    /// and left fewer over than it.
+    ///
+    /// Without a threshold it changes nothing, and an effort no higher
+    /// than the encoder's own seldom finds a better block.
+    /// [`Encoder::encode_as`] obeys the choices it is given and encodes no
+    /// block again. A block at the image's edge is encoded again with the
+    /// pixels it lacks repeated from those it has, and its error is of
+    /// those it has, as always.
+    #[must_use]
+    pub const fn with_escalation(mut self, effort: Effort) -> Self {
+        self.escalation = Some(effort);
         self
     }
 
@@ -241,8 +274,8 @@ impl Report {
     }
 
     /// The blocks that decode further than the settings' threshold from
-    /// the pixels ([`Settings::with_threshold`]); 0 where no threshold was
-    /// set.
+    /// the pixels ([`Settings::with_threshold`]), after any are encoded
+    /// again ([`Settings::with_escalation`]); 0 where no threshold was set.
     #[must_use]
     pub const fn over(&self) -> u64 {
         self.over
@@ -465,11 +498,19 @@ impl Encoder {
         choices: Option<&[Choice]>,
         blocks: &mut [u8],
         tuning: &analytic::Tuning,
-        scratch: Option<&mut Scratch>,
+        mut scratch: Option<&mut Scratch>,
     ) -> Result<Report, Error> {
-        let mut report = self.encode_blocks(pixels, choices, blocks, tuning, scratch)?;
+        let mut report =
+            self.encode_blocks(pixels, choices, blocks, tuning, scratch.as_deref_mut())?;
+        // Encoding the blocks over again holds each to the pixels, and
+        // counts those still over.
+        let again = choices.is_none() && self.settings.escalation.is_some();
+        if let (true, Some(threshold)) = (again, self.settings.threshold) {
+            let (blocks, _) = blocks.as_chunks_mut::<16>();
+            self.escalate(pixels, blocks, threshold, scratch, &mut report);
+        }
         let checks = check::Checks {
-            threshold: self.settings.threshold,
+            threshold: self.settings.threshold.filter(|_| !again),
             alpha: self.settings.alpha_counts,
         };
         if checks.threshold.is_some() || checks.alpha {

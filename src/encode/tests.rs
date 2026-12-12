@@ -53,11 +53,13 @@ fn encodes_in_every_mode_fit_a_main_threads_stack() {
 
 /// An encode with each effort that takes its blocks in batches through
 /// vector code, the lean efforts, [`Effort::Fast`] and [`Effort::Default`],
-/// fits half the stack of a Windows program's main thread unoptimised at
-/// every level of vector code, and the whole of it at the scalar fallback:
-/// its batch of blocks, and the frames of its vector code, where every
-/// value a function names is kept and a vector of sixteen lanes is many
-/// narrower ones, or at the fallback sixteen of everything.
+/// and one that encodes every block again with [`Effort::Default`], fits
+/// half the stack of a Windows program's main thread unoptimised at every
+/// level of vector code, and the whole of it at the scalar fallback: its
+/// batch of blocks, the blocks gathered to encode again, and the frames of
+/// its vector code, where every value a function names is kept and a
+/// vector of sixteen lanes is many narrower ones, or at the fallback
+/// sixteen of everything.
 #[test]
 fn lean_encodes_fit_a_main_threads_stack() {
     // Noise, and noise with alpha, which nothing settles early: more
@@ -86,15 +88,19 @@ fn lean_encodes_fit_a_main_threads_stack() {
                 .spawn_scoped(scope, move || {
                     let pixels = Pixels::rgba8(rgba, width as u32, height as u32, 4 * width);
                     let mut blocks = vec![0u8; 16 * width.div_ceil(4) * height.div_ceil(4)];
-                    for effort in [
-                        Effort::Fastest,
-                        Effort::Faster,
-                        Effort::Fast,
-                        Effort::Default,
+                    let again = Settings::new(Effort::Fastest)
+                        .with_threshold(0)
+                        .with_escalation(Effort::Default);
+                    for settings in [
+                        Settings::new(Effort::Fastest),
+                        Settings::new(Effort::Faster),
+                        Settings::new(Effort::Fast),
+                        Settings::new(Effort::Default),
+                        again,
                     ] {
                         let encoder = Encoder {
                             level: Some(level),
-                            ..Encoder::new(&Settings::new(effort))
+                            ..Encoder::new(&settings)
                         };
                         encoder
                             .encode(pixels, &mut blocks)

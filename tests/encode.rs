@@ -975,6 +975,112 @@ fn rgb_pixels_are_all_opaque_and_bands_add_their_counts() {
     );
 }
 
+/// Whether each block of `image` decodes, as `decoded`, further than
+/// `threshold` from its pixels in a channel of non-zero weight.
+fn over_each(image: &Image, decoded: &[u8], weights: [u16; 4], threshold: u8) -> Vec<bool> {
+    (0..image.blocks())
+        .map(|n| {
+            image.block(n).iter().any(|&(_, at)| {
+                (0..4).any(|c| {
+                    weights[c] != 0 && image.rgba[at + c].abs_diff(decoded[at + c]) > threshold
+                })
+            })
+        })
+        .collect()
+}
+
+/// Encoding the blocks over the threshold again changes only those, keeps
+/// no new block whose error is not less, and leaves a report of the blocks
+/// kept that holds as any encode's does, with those still over counted:
+/// lean and quick efforts encoded again with higher ones, under a metric
+/// that leaves alpha out too, on images cut at their edges and with more
+/// blocks over than are encoded again at a time, the same at every level
+/// the machine has and in a scratch. Without a threshold, or told its
+/// choices, an encode encodes nothing again.
+#[test]
+fn blocks_over_the_threshold_are_encoded_again_and_kept_where_better() {
+    let mut images = mixed_images().to_vec();
+    images.push(Image::made(1030, 4, 0, 0, 7));
+    let mut scratch = Box::new(Scratch::new());
+    let mut kept = 0;
+    for image in &images {
+        for (effort, up) in [
+            (Effort::Fastest, Effort::Default),
+            (Effort::Faster, Effort::Default),
+            (Effort::Fastest, Effort::Fast),
+            (Effort::Fast, Effort::Default),
+        ] {
+            for weights in [[1u16; 4], [3, 5, 1, 0]] {
+                let wide = weights.map(u64::from);
+                let settings = Settings::new(effort).with_metric(Metric::Weights(weights));
+                let mut plain = vec![0u8; 16 * image.blocks()];
+                Encoder::new(&settings)
+                    .encode(image.pixels(), &mut plain)
+                    .expect("sizes that agree");
+                let mut blocks = vec![0u8; plain.len()];
+                let report = Encoder::new(&settings.with_escalation(up))
+                    .encode(image.pixels(), &mut blocks)
+                    .expect("sizes that agree");
+                assert!(blocks == plain && report.over() == 0, "no threshold");
+                let decoded = decode(&plain, image.width, image.height);
+                let before = errors(image, &decoded, wide);
+                for threshold in [0, 16] {
+                    let over = over_each(image, &decoded, weights, threshold);
+                    let escalated = settings.with_threshold(threshold).with_escalation(up);
+                    let report = Encoder::new(&escalated)
+                        .encode(image.pixels(), &mut blocks)
+                        .expect("sizes that agree");
+                    check(image, &blocks, &report, wide);
+                    let decoded = decode(&blocks, image.width, image.height);
+                    let after = errors(image, &decoded, wide);
+                    let (a, b) = (plain.as_chunks::<16>().0, blocks.as_chunks::<16>().0);
+                    for n in 0..image.blocks() {
+                        if a[n] == b[n] {
+                            assert_eq!(after[n], before[n]);
+                        } else {
+                            assert!(
+                                over[n] && after[n] < before[n],
+                                "{effort:?} to {up:?}, block {n}"
+                            );
+                            kept += 1;
+                        }
+                    }
+                    let still = over_each(image, &decoded, weights, threshold);
+                    assert_eq!(
+                        report.over(),
+                        still.iter().filter(|&&o| o).count() as u64,
+                        "{effort:?} to {up:?}, over {threshold}"
+                    );
+                    for level in Level::available() {
+                        let encoder =
+                            Encoder::at(&escalated, level).expect("a level the machine has");
+                        let mut at = vec![0u8; plain.len()];
+                        let again = encoder
+                            .encode(image.pixels(), &mut at)
+                            .expect("sizes that agree");
+                        assert!(at == blocks && again == report, "{effort:?} at {level:?}");
+                    }
+                    let mut within = vec![0u8; plain.len()];
+                    let again = Encoder::new(&escalated)
+                        .encode_with(&mut scratch, image.pixels(), &mut within)
+                        .expect("sizes that agree");
+                    assert!(within == blocks && again == report, "in a scratch");
+                    let told = choices(&plain);
+                    let (mut obeyed, mut alone) = (vec![0u8; plain.len()], vec![0u8; plain.len()]);
+                    Encoder::new(&escalated)
+                        .encode_as(image.pixels(), &told, &mut obeyed)
+                        .expect("sizes that agree");
+                    Encoder::new(&settings)
+                        .encode_as(image.pixels(), &told, &mut alone)
+                        .expect("sizes that agree");
+                    assert!(obeyed == alone, "choices obeyed");
+                }
+            }
+        }
+    }
+    assert!(kept > 0, "some blocks are better encoded again");
+}
+
 /// What the quick efforts make of [`mixed_images`], with the uniform
 /// metric, as digests: the same on every machine and at every instruction
 /// set, which the tests' runs on other architectures hold.
