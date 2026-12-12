@@ -105,7 +105,7 @@ pub(crate) struct Lean {
 /// What [`Effort::Fastest`](crate::Effort::Fastest) uses.
 pub(crate) static FASTEST: Lean = Lean {
     three: false,
-    four: false,
+    four: true,
     four_alpha: true,
     rotations: false,
     settle: 256.0,
