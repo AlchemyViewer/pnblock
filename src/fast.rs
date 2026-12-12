@@ -1,5 +1,6 @@
 //! The fast decoder: a block's sixteen pixels in vector code, through
-//! [`fearless_simd`], with no branch on what the block holds.
+//! [`fearless_simd`], with no branch on what the block holds but one at
+//! SSE4.2.
 //!
 //! Every mode goes down one path. What differs between modes (where a
 //! field lies, how wide it is, how many subsets) is in tables this module
@@ -46,6 +47,14 @@
 //! what is already there, and the processor has the next block's chain of
 //! loads to work on meanwhile.
 //!
+//! At SSE4.2 a block of one subset (modes 4 to 6, most of the blocks of
+//! most textures) takes a shorter way to its pairs of endpoints: its eight
+//! endpoints in one vector, and each channel's pair spread to every pixel
+//! by one shuffle, where the one path works on 32 lanes, room for three
+//! subsets' 24, in four vectors and gathers each pixel's by its subset.
+//! With vectors of 256 bits and more the shorter way saves too few
+//! instructions to pay for the branch.
+//!
 //! Two levels run the reference decoder instead, being slower at this
 //! than it is: the scalar fallback, which a target without SIMD has, and
 //! x86 below SSE4.2. The shuffle of bytes the code is built on came with
@@ -55,7 +64,7 @@
 mod tests;
 
 use fearless_simd::prelude::*;
-use fearless_simd::{Level, dispatch, u8x16, u8x32, u8x64, u16x16, u16x32, u64x8};
+use fearless_simd::{Level, dispatch, u8x16, u8x32, u8x64, u16x8, u16x16, u16x32, u64x8};
 
 use crate::pixels::PixelFormat;
 use crate::reference;
@@ -148,6 +157,78 @@ static MODE_ROWS: [ModeRow; 16] = {
         number += 1;
     }
     rows
+};
+
+/// What decoding the endpoints of a block of one subset takes: a
+/// [`ModeRow`]'s first subset, a lane an endpoint, two to a channel.
+#[repr(C, align(16))]
+struct OneRow {
+    field_from: [u8; 16],
+    field_mask: [u16; 8],
+    field_lift: [u16; 8],
+    p_from: [u8; 16],
+    p_mask: [u16; 8],
+    p_lift: [u16; 8],
+    widen: [u16; 8],
+}
+
+const fn one_row(number: usize) -> OneRow {
+    let all = mode_row(number);
+    let mut row = OneRow {
+        field_from: [0; 16],
+        field_mask: [0; 8],
+        field_lift: [0; 8],
+        p_from: [0; 16],
+        p_mask: [0; 8],
+        p_lift: [0; 8],
+        widen: [0; 8],
+    };
+    let mut lane = 0;
+    while lane < 8 {
+        // Channel `lane / 2`'s end `lane % 2`.
+        let from = 8 * (lane / 2) + lane % 2;
+        row.field_from[2 * lane] = all.field_from[2 * from];
+        row.field_from[2 * lane + 1] = all.field_from[2 * from + 1];
+        row.field_mask[lane] = all.field_mask[from];
+        row.field_lift[lane] = all.field_lift[from];
+        row.p_from[2 * lane] = all.p_from[2 * from];
+        row.p_from[2 * lane + 1] = all.p_from[2 * from + 1];
+        row.p_mask[lane] = all.p_mask[from];
+        row.p_lift[lane] = all.p_lift[from];
+        row.widen[lane] = all.widen[from];
+        lane += 1;
+    }
+    row
+}
+
+/// A [`OneRow`] for each row of [`MODE_ROWS`]. Only those of the modes
+/// with one subset, and the reserved one's, are read.
+static ONE_ROWS: [OneRow; 16] = {
+    let mut rows = [const { one_row(8) }; 16];
+    let mut number = 0;
+    while number < 8 {
+        rows[number] = one_row(number);
+        number += 1;
+    }
+    rows
+};
+
+/// For a block of one subset, where each pixel's two endpoints are among
+/// the eight lanes of [`OneRow`]'s: the high bytes of a channel's two, the
+/// same for every pixel. Red's and green's, then blue's and alpha's.
+static PAIRS: [[u8; 64]; 2] = {
+    let mut all = [[0; 64]; 2];
+    let mut half = 0;
+    while half < 2 {
+        let mut byte = 0;
+        while byte < 64 {
+            let channel = 2 * half + byte / 32;
+            all[half][byte] = (4 * channel + 2 * (byte % 2) + 1) as u8;
+            byte += 1;
+        }
+        half += 1;
+    }
+    all
 };
 
 /// What the scalar part of decoding a block takes, for one first byte.
@@ -529,6 +610,9 @@ fn texels<S: Simd>(
     parsed: Parsed,
     order: &[[u8; 16]; 4],
 ) -> [u8x16<S>; 4] {
+    if narrow(simd) && parsed.shape == 0 {
+        return texels_one(simd, bytes, parsed, order);
+    }
     let row = &MODE_ROWS[parsed.mode];
 
     // The endpoints, widened: a block a channel, a 16-bit lane an
@@ -547,21 +631,7 @@ fn texels<S: Simd>(
     let ends = ((field | p) >> 8) * u16x32::load_array_ref(simd, &row.widen);
     let ends: u8x64<S> = ends.bitcast();
 
-    // Each index to a pair of weights, (64 - w, w): a block for the
-    // colours' pixels 0 to 7, one for 8 to 15, then the alpha's two.
-    let k = &PLANES[parsed.planes];
-    let indices: u8x64<S> = u64x8::splat(simd, parsed.color)
-        .zip_low(u64x8::splat(simd, parsed.alpha))
-        .bitcast();
-    let index: u16x32<S> = indices
-        .swizzle_dyn_within_blocks(u8x64::load_array_ref(simd, &k.from))
-        .bitcast();
-    let index =
-        (index * u16x32::load_array_ref(simd, &k.lift)) & u16x32::load_array_ref(simd, &k.mask);
-    let index = (index | (index >> 8)) ^ u16x32::load_array_ref(simd, &k.flip);
-    let weights = u8x64::load_array_ref(simd, &k.weights)
-        .swizzle_dyn_within_blocks(index.bitcast::<u8x64<S>>());
-    let (color, alpha) = weights.split();
+    let (color, alpha) = weights(simd, parsed);
 
     // Each pixel's pair of endpoints, a channel at a time, against its
     // pair of weights.
@@ -580,16 +650,101 @@ fn texels<S: Simd>(
         .swizzle_dyn_within_blocks(gather);
     let red_green = mix(red_green, color.combine(color));
     let blue_alpha = mix(blue_alpha, color.combine(alpha));
+    rows(simd, red_green, blue_alpha, &order[parsed.rotation])
+}
 
-    // Sixteen 16-bit lanes a channel, a lane a pixel, to four bytes a
-    // pixel, in the order asked for.
+/// Whether blocks of one subset take [`texels_one`]: at SSE4.2, whose
+/// vectors of 128 bits make each step of [`texels`] with the endpoints of
+/// three subsets four instructions. With wider vectors the branch costs
+/// more than it saves.
+#[inline(always)]
+fn narrow<S: Simd>(simd: S) -> bool {
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    return simd.level().as_avx2().is_none();
+    #[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
+    {
+        let _ = simd;
+        false
+    }
+}
+
+/// [`texels`] for a block of one subset: its eight endpoints in a vector
+/// of 128 bits, and each channel's pair spread to every pixel.
+///
+/// Inlined only when optimised: unoptimised, every value of both ways
+/// would have its own place in one frame, which would then outgrow a main
+/// thread's stack.
+#[cfg_attr(not(debug_assertions), inline(always))]
+fn texels_one<S: Simd>(
+    simd: S,
+    bytes: &[u8; 16],
+    parsed: Parsed,
+    order: &[[u8; 16]; 4],
+) -> [u8x16<S>; 4] {
+    let row = &ONE_ROWS[parsed.mode];
+    let block = u8x16::load_array_ref(simd, bytes);
+    let field: u16x8<S> = block
+        .swizzle_dyn_within_blocks(u8x16::load_array_ref(simd, &row.field_from))
+        .bitcast();
+    let field = (field & u16x8::load_array_ref(simd, &row.field_mask))
+        * u16x8::load_array_ref(simd, &row.field_lift);
+    let p: u16x8<S> = block
+        .swizzle_dyn_within_blocks(u8x16::load_array_ref(simd, &row.p_from))
+        .bitcast();
+    let p =
+        (p & u16x8::load_array_ref(simd, &row.p_mask)) * u16x8::load_array_ref(simd, &row.p_lift);
+    let ends = ((field | p) >> 8) * u16x8::load_array_ref(simd, &row.widen);
+    let ends = u8x64::block_splat(ends.bitcast::<u8x16<S>>());
+
+    let (color, alpha) = weights(simd, parsed);
+
+    let [red_green, blue_alpha] = PAIRS.map(
+        #[inline(always)]
+        |pairs| ends.swizzle_dyn_within_blocks(u8x64::load_array_ref(simd, &pairs)),
+    );
+    let red_green = mix(red_green, color.combine(color));
+    let blue_alpha = mix(blue_alpha, color.combine(alpha));
+    rows(simd, red_green, blue_alpha, &order[parsed.rotation])
+}
+
+/// Each index of a block to a pair of weights, (64 - w, w), a byte each:
+/// the colours' for pixels 0 to 15, then the alpha's.
+#[inline(always)]
+fn weights<S: Simd>(simd: S, parsed: Parsed) -> (u8x32<S>, u8x32<S>) {
+    // A block for the colours' pixels 0 to 7, one for 8 to 15, then the
+    // alpha's two.
+    let k = &PLANES[parsed.planes];
+    let indices: u8x64<S> = u64x8::splat(simd, parsed.color)
+        .zip_low(u64x8::splat(simd, parsed.alpha))
+        .bitcast();
+    let index: u16x32<S> = indices
+        .swizzle_dyn_within_blocks(u8x64::load_array_ref(simd, &k.from))
+        .bitcast();
+    let index =
+        (index * u16x32::load_array_ref(simd, &k.lift)) & u16x32::load_array_ref(simd, &k.mask);
+    let index = (index | (index >> 8)) ^ u16x32::load_array_ref(simd, &k.flip);
+    let weights = u8x64::load_array_ref(simd, &k.weights)
+        .swizzle_dyn_within_blocks(index.bitcast::<u8x64<S>>());
+    weights.split()
+}
+
+/// The rows of a block from its red and green and its blue and alpha,
+/// sixteen 16-bit lanes a channel and a lane a pixel, four bytes a pixel
+/// in the order `order` gives.
+#[inline(always)]
+fn rows<S: Simd>(
+    simd: S,
+    red_green: u16x32<S>,
+    blue_alpha: u16x32<S>,
+    order: &[u8; 16],
+) -> [u8x16<S>; 4] {
     let (red, green): (u16x16<S>, u16x16<S>) = red_green.split();
     let (blue, opacity) = blue_alpha.split();
     // Each half of these is eight pixels, and each half of a half's
     // lanes, zipped, a row of four: no lane leaves its 128 bits.
     let (red_green0, red_green1) = (red | (green << 8)).split();
     let (blue_alpha0, blue_alpha1) = (blue | (opacity << 8)).split();
-    let order = u8x16::load_array_ref(simd, &order[parsed.rotation]);
+    let order = u8x16::load_array_ref(simd, order);
     [
         red_green0.zip_low(blue_alpha0),
         red_green0.zip_high(blue_alpha0),
