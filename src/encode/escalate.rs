@@ -37,7 +37,7 @@ struct Escalation<'a> {
     pixels: &'a Pixels<'a>,
     across: usize,
     weights: [u32; 4],
-    threshold: u8,
+    limit: check::Limit,
     /// Where a run decodes.
     decoded: [u8; RUN * 64],
     /// The errors of a run's blocks.
@@ -58,16 +58,16 @@ struct Escalation<'a> {
 
 impl Encoder {
     /// Encodes again with the settings' escalation the blocks of `blocks`,
-    /// the image `pixels` as this encoder encoded them, that decode further
-    /// than `threshold` from the pixels, keeps each new block whose error
-    /// is less, in `scratch` where it is given, and makes `report` say of
-    /// the blocks kept what it said of those encoded: their error, the
-    /// worst, their modes, and those over the threshold.
+    /// the image `pixels` as this encoder encoded them, that are over
+    /// `limit`, keeps each new block whose error is less, in `scratch`
+    /// where it is given, and makes `report` say of the blocks kept what it
+    /// said of those encoded: their error, the worst, their modes, and
+    /// those over the threshold.
     pub(super) fn escalate(
         &self,
         pixels: &Pixels<'_>,
         blocks: &mut [[u8; 16]],
-        threshold: u8,
+        limit: check::Limit,
         mut scratch: Option<&mut Scratch>,
         report: &mut Report,
     ) {
@@ -86,7 +86,7 @@ impl Encoder {
             pixels,
             across,
             weights: self.weights,
-            threshold,
+            limit,
             decoded: [0; RUN * 64],
             errors: [0; RUN],
             gathered: [(0, 0); GATHERED],
@@ -107,7 +107,7 @@ impl Encoder {
                     &blocks[first..first + len],
                     (column, row),
                     &e.weights,
-                    threshold,
+                    limit,
                     Some(&mut e.errors),
                     &mut e.decoded,
                 );
@@ -181,7 +181,7 @@ impl Escalation<'_> {
                 core::slice::from_ref(&block),
                 (n % self.across, n / self.across),
                 &self.weights,
-                self.threshold,
+                self.limit,
                 Some(&mut self.errors),
                 &mut self.decoded,
             );

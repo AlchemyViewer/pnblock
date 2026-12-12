@@ -8,7 +8,9 @@
 //! a buffer on the stack, and a whole block of RGBA or RGB is held to its
 //! decode four rows of sixteen bytes at a time; a block at the image's
 //! edge, or of BGRA, a pixel at a time. [`over`] gives a run's blocks over
-//! the threshold, which the count adds up.
+//! the threshold, which the count adds up. Where the settings say so, the
+//! colour of a pixel whose alpha is 0 puts no block over; the error is of
+//! every channel all the same.
 //!
 //! [`Settings`]: super::Settings
 
@@ -30,12 +32,21 @@ const ALPHA_LANES: u64 = 0x8888;
 /// sixteen pixels' 255 squared, weighed by it, stay under 2^32.
 const LANE_WEIGHT: u32 = 4096;
 
+/// What puts a block over: a pixel the image has that decodes further than
+/// `threshold` from it in a channel of non-zero weight, a channel of
+/// colour only where the pixel's alpha is not 0 or `clear_colour_ignored`
+/// is not set.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Limit {
+    pub(crate) threshold: u8,
+    pub(crate) clear_colour_ignored: bool,
+}
+
 /// What a check counts.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Checks {
-    /// Count the blocks with a pixel off by more than this in a channel
-    /// of non-zero weight.
-    pub(super) threshold: Option<u8>,
+    /// Count the blocks over this.
+    pub(super) limit: Option<Limit>,
     /// Count the pixels' alpha by class.
     pub(super) alpha: bool,
 }
@@ -64,7 +75,7 @@ pub(super) fn check(
                     run,
                     (r * RUN, row),
                     weights,
-                    checks.threshold,
+                    checks.limit,
                     alpha.as_mut(),
                     None,
                     &mut decoded,
@@ -80,17 +91,19 @@ pub(super) fn check(
     });
 }
 
-/// The blocks of `run` over `threshold`, a bit each from the lowest: those
-/// with a pixel the image `pixels` has that decodes further than
-/// `threshold` from it in a channel `weights` counts.
+/// The blocks of `run` over `limit`, a bit each from the lowest: those
+/// with a pixel the image `pixels` has that decodes further than its
+/// threshold from it in a channel `weights` counts, its colour left out
+/// where its alpha is 0 and `limit` says so.
 ///
 /// `run` is up to [`RUN`] blocks of block row `row`, the first block
 /// `column` blocks from the row's start, as an encode wrote them. The run
 /// is decoded and held to the pixels with `level`'s instruction set.
 /// Where `errors` is given, each of the run's blocks has its squared error
 /// as it decodes written there, each channel's counted by `weights`, over
-/// the pixels the image has: what a [`Report`] counts of the block. The
-/// run is decoded into `decoded`, which the caller keeps from run to run.
+/// the pixels the image has, every channel of every pixel counted: what a
+/// [`Report`] counts of the block. The run is decoded into `decoded`, which
+/// the caller keeps from run to run.
 #[expect(
     clippy::too_many_arguments,
     reason = "a run's pixels and blocks, how its error counts, and where it decodes"
@@ -101,15 +114,15 @@ pub(crate) fn over(
     run: &[[u8; 16]],
     (column, row): (usize, usize),
     weights: &[u32; 4],
-    threshold: u8,
+    limit: Limit,
     errors: Option<&mut [u64; RUN]>,
     decoded: &mut [u8; RUN * 64],
 ) -> u32 {
-    fearless_simd::dispatch!(level, simd => run_in(simd, level, pixels, run, (column, row), weights, Some(threshold), None, errors, decoded))
+    fearless_simd::dispatch!(level, simd => run_in(simd, level, pixels, run, (column, row), weights, Some(limit), None, errors, decoded))
 }
 
 /// Counts into `alpha`, where given, the pixels of `run` by alpha, and
-/// gives the blocks of `run` over `threshold`, where given, with their
+/// gives the blocks of `run` over `limit`, where given, with their
 /// errors where `errors` is given, as [`over`] does, decoding them into
 /// `decoded`.
 #[expect(
@@ -124,23 +137,24 @@ fn run_in<S: Simd>(
     run: &[[u8; 16]],
     (column, row): (usize, usize),
     weights: &[u32; 4],
-    threshold: Option<u8>,
+    limit: Option<Limit>,
     mut alpha: Option<&mut [u64; 3]>,
     mut errors: Option<&mut [u64; RUN]>,
     decoded: &mut [u8; RUN * 64],
 ) -> u32 {
     debug_assert!(run.len() <= RUN);
-    debug_assert!(errors.is_none() || threshold.is_some());
+    debug_assert!(errors.is_none() || limit.is_some());
     let (width, height) = (pixels.width as usize, pixels.height as usize);
     // The bytes of the channels the metric weighs, a bit a byte.
     let weighed = (0..16)
         .filter(|&b| weights[b % 4] != 0)
         .fold(0u64, |m, b| m | 1 << b);
     let wide = 4 * run.len();
-    if threshold.is_some() {
+    if limit.is_some() {
         crate::fast::image(level, run, wide, 4, decoded, 4 * wide, PixelFormat::Rgba8);
     }
-    let limit = threshold.map(|t| u8x16::splat(simd, t));
+    let clear_colour_ignored = limit.is_some_and(|l| l.clear_colour_ignored);
+    let zero = u8x16::splat(simd, 0);
     // The weights a pixel's four channels take, where a block's sums fit
     // 32-bit lanes.
     let lanes =
@@ -169,7 +183,7 @@ fn run_in<S: Simd>(
                 decoded,
                 (4 * wide, 16 * k),
                 weights,
-                threshold,
+                limit,
                 alpha.as_deref_mut(),
             );
             over |= u32::from(off) << k;
@@ -179,7 +193,7 @@ fn run_in<S: Simd>(
             continue;
         };
         if let Some(alpha) = alpha.as_deref_mut() {
-            let (zero, full) = (u8x16::splat(simd, 0), u8x16::splat(simd, 255));
+            let full = u8x16::splat(simd, 255);
             for row in rows {
                 let clear = (row.simd_eq(zero).to_bitmask() & ALPHA_LANES).count_ones();
                 let opaque = (row.simd_eq(full).to_bitmask() & ALPHA_LANES).count_ones();
@@ -188,7 +202,7 @@ fn run_in<S: Simd>(
                 alpha[2] += u64::from(4 - clear - opaque);
             }
         }
-        if let Some(limit) = limit {
+        if let Some(limit) = limit.map(|l| u8x16::splat(simd, l.threshold)) {
             let mut off = 0;
             let mut sum = u32x4::splat(simd, 0);
             let mut error = 0u64;
@@ -197,7 +211,14 @@ fn run_in<S: Simd>(
                 let got = u8x16::from_slice(simd, &decoded[at..at + 16]);
                 let diff =
                     simd.saturating_sub_u8x16(*row, got) | simd.saturating_sub_u8x16(got, *row);
-                off |= diff.simd_gt(limit).to_bitmask();
+                let mut beyond = diff.simd_gt(limit).to_bitmask();
+                if clear_colour_ignored {
+                    // Each clear pixel's alpha bit, moved down to its
+                    // red's and spread over its red, green and blue.
+                    let clear = row.simd_eq(zero).to_bitmask() & ALPHA_LANES;
+                    beyond &= !((clear >> 3) * 7);
+                }
+                off |= beyond;
                 if errors.is_none() {
                     continue;
                 }
@@ -228,17 +249,16 @@ fn run_in<S: Simd>(
 
 /// Counts into `alpha`, where given, the pixels the image has of the
 /// block whose top left pixel is at `(left, top)` in `pixels`, a pixel at
-/// a time, and gives whether one decodes further than `threshold`, where
-/// given, from it in a channel `weights` counts, and the block's squared
-/// error under `weights` where `threshold` is given: its decode at byte
-/// `at` of `decoded`'s rows, `stride` bytes apart.
+/// a time, and gives whether the block is over `limit`, where given, and
+/// its squared error under `weights` where `limit` is given: its decode at
+/// byte `at` of `decoded`'s rows, `stride` bytes apart.
 fn alone(
     pixels: &Pixels<'_>,
     (left, top): (usize, usize),
     decoded: &[u8],
     (stride, at): (usize, usize),
     weights: &[u32; 4],
-    threshold: Option<u8>,
+    limit: Option<Limit>,
     alpha: Option<&mut [u64; 3]>,
 ) -> (bool, u64) {
     let texels = Texels::cut(pixels, left, top);
@@ -251,16 +271,21 @@ fn alone(
             }
         }
     }
-    let Some(threshold) = threshold else {
+    let Some(limit) = limit else {
         return (false, 0);
     };
     let (mut off, mut error) = (false, 0u64);
     for p in (0..16).filter(|&p| texels.has(p)) {
         let from = (p / 4) * stride + at + 4 * (p % 4);
         let got = &decoded[from..from + 4];
+        let seen = if limit.clear_colour_ignored && texels.rgba[p][3] == 0 {
+            3..4
+        } else {
+            0..4
+        };
         for c in 0..4 {
             let d = texels.rgba[p][c].abs_diff(got[c]);
-            off |= weights[c] != 0 && d > threshold;
+            off |= weights[c] != 0 && d > limit.threshold && seen.contains(&c);
             error += u64::from(weights[c]) * u64::from(d) * u64::from(d);
         }
     }
@@ -274,15 +299,17 @@ mod tests {
 
     use fearless_simd::Level;
 
-    use super::{RUN, over};
+    use super::{Limit, RUN, over};
     use crate::encode::{Effort, Encoder, Metric, Settings};
     use crate::pixels::{PixelFormat, Pixels, PixelsMut};
 
     /// Each run's mask marks the blocks with a pixel off by more than the
-    /// threshold in a weighed channel, and no other, and its errors are
-    /// those the encode's report sums, at every level the machine has: on
-    /// an image of RGBA and its RGB, wider than a run and cut at both
-    /// edges, with weights the lanes sum and weights too large for them.
+    /// threshold in a weighed channel, the colour of clear pixels left out
+    /// where asked, and no other, and its errors are those the encode's
+    /// report sums, of every channel either way, at every level the machine
+    /// has: on an image of RGBA with some pixels clear and its RGB, wider
+    /// than a run and cut at both edges, with weights the lanes sum and
+    /// weights too large for them.
     #[test]
     fn a_runs_mask_marks_the_blocks_over_and_no_other() {
         let (width, height) = (150u32, 9u32);
@@ -291,7 +318,9 @@ mod tests {
             .map(|i| {
                 seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
                 let ramp = (i / 4 % width * 3 + i / 4 / width * 11) as u8;
-                if seed >> 29 == 0 {
+                if i % 4 == 3 && (i / 4).is_multiple_of(5) {
+                    0
+                } else if seed >> 29 == 0 {
                     (seed >> 21) as u8
                 } else {
                     ramp
@@ -308,6 +337,7 @@ mod tests {
         let count = across * height.div_ceil(4) as usize;
         let best = Level::try_detect().unwrap_or(Level::baseline());
         let levels = [best, Level::baseline(), Level::fallback()];
+        let mut clear_left_out = false;
         for (pixels, weights) in [
             (
                 Pixels::rgba8(&rgba, width, height, 4 * width as usize),
@@ -340,8 +370,14 @@ mod tests {
             )
             .expect("sizes that agree");
             let (blocks, _) = blocks.as_chunks::<16>();
-            for threshold in [0u8, 6, 20] {
+            for (threshold, clear) in [(0u8, false), (6, false), (20, false), (0, true), (6, true)]
+            {
+                let limit = Limit {
+                    threshold,
+                    clear_colour_ignored: clear,
+                };
                 let mut want = vec![false; count];
+                let mut colour_alone = vec![false; count];
                 for (n, off) in want.iter_mut().enumerate() {
                     let (bx, by) = (4 * (n % across), 4 * (n / across));
                     for y in by..(by + 4).min(height as usize) {
@@ -353,8 +389,11 @@ mod tests {
                                 rgba[4 * at..4 * at + 4].try_into().unwrap()
                             };
                             let got = &decoded[4 * at..4 * at + 4];
-                            *off |= (0..4)
-                                .any(|c| weights[c] != 0 && src[c].abs_diff(got[c]) > threshold);
+                            let beyond =
+                                |c: usize| weights[c] != 0 && src[c].abs_diff(got[c]) > threshold;
+                            let hidden = clear && src[3] == 0;
+                            *off |= (0..4).any(|c| beyond(c) && !(hidden && c < 3));
+                            colour_alone[n] |= hidden && (0..3).any(beyond);
                         }
                     }
                 }
@@ -370,7 +409,7 @@ mod tests {
                                 run,
                                 (r * RUN, row),
                                 &weights,
-                                threshold,
+                                limit,
                                 Some(&mut errors),
                                 &mut decoded,
                             );
@@ -382,7 +421,7 @@ mod tests {
                                     run,
                                     (r * RUN, row),
                                     &weights,
-                                    threshold,
+                                    limit,
                                     None,
                                     &mut decoded,
                                 )
@@ -396,7 +435,7 @@ mod tests {
                                 assert_eq!(
                                     mask >> k & 1 == 1,
                                     want[n],
-                                    "block {n}, over {threshold}, {level:?}"
+                                    "block {n}, over {threshold}, clear {clear}, {level:?}"
                                 );
                             }
                             assert_eq!(
@@ -413,7 +452,12 @@ mod tests {
                     );
                 }
                 assert!(want.iter().any(|&o| o) || threshold == 20);
+                clear_left_out |= want.iter().zip(&colour_alone).any(|(&o, &c)| c && !o);
             }
         }
+        assert!(
+            clear_left_out,
+            "some block over only in a clear pixel's colour"
+        );
     }
 }

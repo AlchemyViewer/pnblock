@@ -94,3 +94,18 @@ cache's 18 textures with alpha, `Fastest` and `Faster` moved 0.03% of all pixels
 an exact 255 and under 0.01% off an exact 0; `Fast` and `Default` moved
 0.07 to 0.10% off 255 and 0.06 to 0.08% off 0. A threshold count tells
 where a block's alpha moved further than a renderer can bear.
+
+A texture's clear pixels often hold colour that nothing shows, whatever
+the tool that made it left there. The threshold counts that colour as it
+counts any other, so such a texture can count most of its blocks over and
+be kept as RGBA8 for nothing: one of the 44 had 13,471 of its 16,384
+blocks over 16 at `Fastest`, and 4 without its clear pixels' colour.
+[`Settings::with_clear_colour_ignored`](crate::Settings::with_clear_colour_ignored)
+holds a pixel whose alpha is 0 to the threshold in alpha alone, in
+[`Report::over`](crate::Report::over) and for an escalation. It suits a
+viewer that premultiplies alpha, or does not filter across clear pixels,
+where their colour never shows; one that filters straight alpha shows it
+at the edges of what it draws, and should leave it counted. Over the 44
+and the reference set, it took the textures with more than 1% of their
+blocks over 16 from 15 to 14 at `Fastest`, and from 11 to 10 escalating
+to `Default`.

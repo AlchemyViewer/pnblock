@@ -977,13 +977,23 @@ fn rgb_pixels_are_all_opaque_and_bands_add_their_counts() {
 }
 
 /// Whether each block of `image` decodes, as `decoded`, further than
-/// `threshold` from its pixels in a channel of non-zero weight.
-fn over_each(image: &Image, decoded: &[u8], weights: [u16; 4], threshold: u8) -> Vec<bool> {
+/// `threshold` from its pixels in a channel of non-zero weight, the colour
+/// of pixels whose alpha is 0 left out where `clear` is set.
+fn over_each(
+    image: &Image,
+    decoded: &[u8],
+    weights: [u16; 4],
+    threshold: u8,
+    clear: bool,
+) -> Vec<bool> {
     (0..image.blocks())
         .map(|n| {
             image.block(n).iter().any(|&(_, at)| {
+                let hidden = clear && image.rgba[at + 3] == 0;
                 (0..4).any(|c| {
-                    weights[c] != 0 && image.rgba[at + c].abs_diff(decoded[at + c]) > threshold
+                    weights[c] != 0
+                        && image.rgba[at + c].abs_diff(decoded[at + c]) > threshold
+                        && !(hidden && c < 3)
                 })
             })
         })
@@ -994,15 +1004,18 @@ fn over_each(image: &Image, decoded: &[u8], weights: [u16; 4], threshold: u8) ->
 /// no new block whose error is not less, and leaves a report of the blocks
 /// kept that holds as any encode's does, with those still over counted:
 /// lean and quick efforts encoded again with higher ones, under a metric
-/// that leaves alpha out too, on images cut at their edges and with more
-/// blocks over than are encoded again at a time, the same at every level
-/// the machine has and in a scratch. Without a threshold, or told its
-/// choices, an encode encodes nothing again.
+/// that leaves alpha out too, with the colour of clear pixels counted and
+/// not, on images cut at their edges and with more blocks over than are
+/// encoded again at a time, the same at every level the machine has and in
+/// a scratch. Without a threshold, or told its choices, an encode encodes
+/// nothing again, and leaving out clear pixels' colour changes no block
+/// but those it encodes again.
 #[test]
 fn blocks_over_the_threshold_are_encoded_again_and_kept_where_better() {
+    const NEW: Scratch = Scratch::new();
+    let mut scratch = Box::new(NEW);
     let mut images = mixed_images().to_vec();
     images.push(Image::made(1030, 4, 0, 0, 7));
-    let mut scratch = Box::new(Scratch::new());
     let mut kept = 0;
     for image in &images {
         for (effort, up) in [
@@ -1025,9 +1038,26 @@ fn blocks_over_the_threshold_are_encoded_again_and_kept_where_better() {
                 assert!(blocks == plain && report.over() == 0, "no threshold");
                 let decoded = decode(&plain, image.width, image.height);
                 let before = errors(image, &decoded, wide);
-                for threshold in [0, 16] {
-                    let over = over_each(image, &decoded, weights, threshold);
-                    let escalated = settings.with_threshold(threshold).with_escalation(up);
+                for (threshold, clear) in [(0, false), (16, false), (16, true)] {
+                    let over = over_each(image, &decoded, weights, threshold, clear);
+                    let counted = if clear {
+                        settings
+                            .with_threshold(threshold)
+                            .with_clear_colour_ignored()
+                    } else {
+                        settings.with_threshold(threshold)
+                    };
+                    let mut alone = vec![0u8; plain.len()];
+                    let report = Encoder::new(&counted)
+                        .encode(image.pixels(), &mut alone)
+                        .expect("sizes that agree");
+                    assert!(alone == plain, "counting changes no block");
+                    assert_eq!(
+                        report.over(),
+                        over.iter().filter(|&&o| o).count() as u64,
+                        "{effort:?}, over {threshold}, clear {clear}"
+                    );
+                    let escalated = counted.with_escalation(up);
                     let report = Encoder::new(&escalated)
                         .encode(image.pixels(), &mut blocks)
                         .expect("sizes that agree");
@@ -1046,7 +1076,7 @@ fn blocks_over_the_threshold_are_encoded_again_and_kept_where_better() {
                             kept += 1;
                         }
                     }
-                    let still = over_each(image, &decoded, weights, threshold);
+                    let still = over_each(image, &decoded, weights, threshold, clear);
                     assert_eq!(
                         report.over(),
                         still.iter().filter(|&&o| o).count() as u64,

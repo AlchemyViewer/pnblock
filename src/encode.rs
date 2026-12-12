@@ -148,6 +148,9 @@ pub struct Settings {
     /// Where set, with a threshold, an encode encodes the blocks over the
     /// threshold again with this effort ([`Settings::with_escalation`]).
     pub escalation: Option<Effort>,
+    /// Whether the threshold leaves out the colour of pixels whose alpha
+    /// is 0 ([`Settings::with_clear_colour_ignored`]).
+    pub clear_colour_ignored: bool,
     /// Whether an encode counts the pixels' alpha by class
     /// ([`Report::alpha`]).
     pub alpha_counts: bool,
@@ -163,6 +166,7 @@ impl Settings {
             metric: Metric::Uniform,
             threshold: None,
             escalation: None,
+            clear_colour_ignored: false,
             alpha_counts: false,
         }
     }
@@ -215,6 +219,26 @@ impl Settings {
     #[must_use]
     pub const fn with_escalation(mut self, effort: Effort) -> Self {
         self.escalation = Some(effort);
+        self
+    }
+
+    /// These settings with the threshold ([`Settings::with_threshold`])
+    /// holding a pixel whose alpha is 0 in alpha alone: its red, green and
+    /// blue may decode to anything without putting its block over, in
+    /// [`Report::over`] and for an escalation
+    /// ([`Settings::with_escalation`]). The error the report sums still
+    /// counts every channel, and no block changes but those an escalation
+    /// encodes again.
+    ///
+    /// It suits a viewer that premultiplies alpha, or that does not filter
+    /// across pixels whose alpha is 0, where their colour never shows; one
+    /// that filters straight alpha shows that colour at the edges of what
+    /// it draws. On a texture whose clear pixels hold colour unrelated to
+    /// their neighbours', most blocks can be over without it. An image of
+    /// RGB has no such pixel.
+    #[must_use]
+    pub const fn with_clear_colour_ignored(mut self) -> Self {
+        self.clear_colour_ignored = true;
         self
     }
 
@@ -274,7 +298,9 @@ impl Report {
     }
 
     /// The blocks that decode further than the settings' threshold from
-    /// the pixels ([`Settings::with_threshold`]), after any are encoded
+    /// the pixels ([`Settings::with_threshold`]), the colour of clear
+    /// pixels left out where the settings say so
+    /// ([`Settings::with_clear_colour_ignored`]), after any are encoded
     /// again ([`Settings::with_escalation`]); 0 where no threshold was set.
     #[must_use]
     pub const fn over(&self) -> u64 {
@@ -517,15 +543,19 @@ impl Encoder {
         // Encoding the blocks over again holds each to the pixels, and
         // counts those still over.
         let again = choices.is_none() && self.settings.escalation.is_some();
-        if let (true, Some(threshold)) = (again, self.settings.threshold) {
+        let limit = self.settings.threshold.map(|threshold| check::Limit {
+            threshold,
+            clear_colour_ignored: self.settings.clear_colour_ignored,
+        });
+        if let (true, Some(limit)) = (again, limit) {
             let (blocks, _) = blocks.as_chunks_mut::<16>();
-            self.escalate(pixels, blocks, threshold, scratch, &mut report);
+            self.escalate(pixels, blocks, limit, scratch, &mut report);
         }
         let checks = check::Checks {
-            threshold: self.settings.threshold.filter(|_| !again),
+            limit: limit.filter(|_| !again),
             alpha: self.settings.alpha_counts,
         };
-        if checks.threshold.is_some() || checks.alpha {
+        if checks.limit.is_some() || checks.alpha {
             let level = self.level.unwrap_or_else(crate::decode::best);
             let across = (pixels.width as usize).div_ceil(4);
             let (blocks, _) = blocks.as_chunks::<16>();
