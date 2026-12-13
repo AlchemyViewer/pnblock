@@ -52,8 +52,10 @@ const WEIGHTS: [u8; 16] = [0, 4, 9, 13, 17, 21, 26, 30, 34, 38, 43, 47, 51, 55, 
 /// The most squared error, in the channel's units, of a block of one
 /// channel coded as one that the quickest effort settles where it is not
 /// exact: its own block would better a few units at the cost of a whole
-/// estimate and fit. Over it, and at the other efforts, an effort keeps its
-/// own block where that is better and of another mode.
+/// estimate and fit. Not a block with a value of 0, which no level between
+/// odd ends is: its own block may code it exactly. Over it, and at the
+/// other efforts, an effort keeps its own block where that is better and of
+/// another mode.
 const NEAR: u32 = 16;
 
 /// [`WEIGHTS`] in sixteen bits, twice: two pairs' worth.
@@ -170,7 +172,8 @@ impl Grey {
 pub(crate) struct Coded {
     pub(crate) bytes: [u8; 16],
     pub(crate) error: u64,
-    /// Whether the rule settles the block: its error within [`NEAR`].
+    /// Whether the rule settles the block: its error within [`NEAR`], and
+    /// none of its values 0.
     pub(crate) near: bool,
     ends: [[u8; 4]; 2],
     indices: [u8; 16],
@@ -308,7 +311,7 @@ fn search<S: Simd>(simd: S, grey: &Grey, weights: &[u32; 4], refine: bool) -> Co
     Coded {
         bytes,
         error: colours * u64::from(best.error),
-        near: best.error <= NEAR,
+        near: best.error <= NEAR && least != 0,
         ends,
         indices,
     }
@@ -606,7 +609,8 @@ mod tests {
     /// A block of one channel is coded to the same bytes at every SIMD
     /// level; it decodes with its channel's colours equal where they were,
     /// its other colours as they were, and alpha 255; and its error is
-    /// the decoder's. A grey block of two values is coded exactly in mode 3.
+    /// the decoder's, and it is not settled near with a value of 0. A grey
+    /// block of two values is coded exactly in mode 3.
     #[test]
     fn a_block_of_one_channel_is_coded_alike_at_every_level_as_it_decodes() {
         let best = Level::try_detect().unwrap_or(Level::baseline());
@@ -631,6 +635,8 @@ mod tests {
             let decoded = crate::reference::texels(&coded.bytes);
             assert_eq!(texels.error(&decoded, &weights), coded.error);
             assert_eq!(Ok(coded.bytes), coded.block().pack());
+            let zero = texels.present().any(|texel| texel[..3].contains(&0));
+            assert!(!(zero && coded.near), "{texels:?}");
             for (c, d) in [(0, 1), (0, 2), (1, 2)] {
                 let tied = texels.present().all(|texel| texel[c] == texel[d]);
                 for (pixel, out) in decoded.iter().enumerate() {

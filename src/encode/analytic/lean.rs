@@ -104,7 +104,8 @@ pub(crate) struct Lean {
     /// pairs of ends ([`grey`](crate::encode::grey)).
     pub(crate) refine: bool,
     /// Whether a block of one channel coded as one within a few units of
-    /// error is settled so, without its own block's estimate and fit.
+    /// error, none of its values 0, is settled so, without its own block's
+    /// estimate and fit.
     pub(crate) near: bool,
 }
 
