@@ -106,8 +106,17 @@ fn the_form_is_positive_definite_whatever_the_weights() {
             - m(0, 1) * (m(1, 0) * m(2, 2) - m(1, 2) * m(2, 0))
             + m(0, 2) * (m(1, 0) * m(2, 1) - m(1, 1) * m(2, 0));
         assert!(first > 0 && second > 0 && third > 0, "{form:?}");
-        assert_eq!(form[3][3], 512 * 512);
+        assert_eq!(form[3][3], i64::from(ALPHA));
     }
+}
+
+#[test]
+fn the_tuned_measure_is_the_form_of_the_tuned_weights() {
+    assert_eq!(
+        Measure::PERCEPTUAL,
+        Measure::perceptual(CHROMA[0], CHROMA[1])
+    );
+    assert_eq!(ALPHA, 512 * 512 / 3);
 }
 
 #[test]
@@ -156,8 +165,8 @@ fn an_encodes_error_is_its_decodes_by_the_definition() {
     let pixels = cut_out(width, height);
     let image = Pixels::rgba8(&pixels, width, height, 4 * width as usize);
     for measure in [
-        Measure::perceptual(0.3, 0.3),
-        Measure::perceptual(0.3, 0.3).visible(),
+        Measure::PERCEPTUAL,
+        Measure::PERCEPTUAL.visible(),
         Measure::UNIFORM.visible(),
     ] {
         let mut blocks = blocks_of(width, height);

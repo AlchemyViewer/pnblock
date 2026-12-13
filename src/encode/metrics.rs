@@ -2,9 +2,9 @@
 //!
 //! They are behind the `unstable-measure` feature and outside semantic
 //! versioning: they may change or go in any release. Only the reference
-//! effort fits by them so far, here. Two are built: a form across the colours that weighs luma above chroma
-//! ([`Measure::perceptual`]), and colour counted by how much of it can show
-//! ([`Measure::visible`]).
+//! effort fits by them so far, here. Two are built: a form across the
+//! colours that weighs luma above chroma ([`Measure::PERCEPTUAL`]), and
+//! colour counted by how much of it can show ([`Measure::visible`]).
 //!
 //! # Luma above chroma
 //!
@@ -21,19 +21,29 @@
 //! counts
 //!
 //! ```text
-//! dY^2 + c_b dPb^2 + c_r dPr^2 + dA^2
+//! dY^2 + c_b dPb^2 + c_r dPr^2 + dA^2 / 3
 //! ```
 //!
-//! with chroma weighted down by `c_b` and `c_r`, under 1. In whole numbers
-//! it is `|T d|^2 + 512^2 dA^2` for three rows `T`: luma's coefficients in
-//! 512ths, rounded so that they sum to 512 ([`LUMA`], each within 0.15% of
-//! the standard's), and the two differences `512 B - Y` and `512 R - Y` of
-//! those, each times `sqrt(c) / 1.8556` or `sqrt(c) / 1.5748` and rounded
-//! with their sum held at 0, so that a grey error has no chroma. A grey
-//! error of one code value is `512^2` in luma, and alpha's weight is the
-//! same, so an error in alpha counts as a grey error of its size. `T` has
-//! full rank, so the form is positive definite whatever the weights, and
-//! its matrix over the colours is `T^T T`.
+//! with chroma weighted down by `c_b` and `c_r`, under 1. Alpha counts a
+//! third of a grey error of its size, as under the uniform metric, where a
+//! grey error is one in each of three channels and alpha's is one in one.
+//!
+//! In whole numbers it is `|T d|^2 + a dA^2` for three rows `T`: luma's
+//! coefficients in 512ths, rounded so that they sum to 512 ([`LUMA`], each
+//! within 0.15% of the standard's), and the two differences `512 B - Y`
+//! and `512 R - Y` of those, each times `sqrt(c) / 1.8556` or
+//! `sqrt(c) / 1.5748` and rounded with their sum held at 0, so that a grey
+//! error has no chroma. A grey error of one code value is `512^2` in luma,
+//! and alpha's weight `a` is a third of that ([`ALPHA`]). `T` has full rank,
+//! so the form is positive definite whatever the weights, and its matrix
+//! over the colours is `T^T T`.
+//!
+//! The weights are tuned on SSIMULACRA 2 ([`CHROMA`]): with the reference
+//! effort, on 256-pixel crops of 41 colour textures, blue 0.5 and red 0.25
+//! gave SSIMULACRA 2 0.70 more than the uniform metric in the mean, 31
+//! crops more and 8 less, and luma PSNR 3.9 dB more for 1.0 dB less of RGB
+//! PSNR. Weights over 1 lost to the uniform metric there; more on red than
+//! on blue lost at every weight tried.
 //!
 //! # Colour by what shows
 //!
@@ -64,6 +74,14 @@ pub const LUMA: [i32; 3] = [109, 366, 37];
 
 /// Rec. 709's divisors of the blue and the red colour difference.
 const DIVISORS: [f64; 2] = [1.8556, 1.5748];
+
+/// The weights on the blue and the red colour difference, luma's being 1,
+/// as tuned on SSIMULACRA 2: see the module's account.
+pub const CHROMA: [f64; 2] = [0.5, 0.25];
+
+/// Alpha's weight in luma above chroma: a third of a grey error of one code
+/// value, `512^2 / 3`, rounded.
+pub const ALPHA: u32 = 87_381;
 
 /// How colour error is counted.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -98,6 +116,16 @@ impl Measure {
         visible: false,
     };
 
+    /// Luma above chroma, with the weights [`CHROMA`] tuned on SSIMULACRA 2:
+    /// [`Measure::perceptual`] of them.
+    pub const PERCEPTUAL: Self = Self {
+        colour: Colour::Rows {
+            rows: [LUMA, [-42, -139, 181], [128, -116, -12]],
+            alpha: ALPHA,
+        },
+        visible: false,
+    };
+
     /// Luma above chroma, with the weights `blue` and `red` on Rec. 709's
     /// two colour differences as the standard scales them, luma's being 1:
     /// see the module's account.
@@ -106,7 +134,7 @@ impl Measure {
         Self {
             colour: Colour::Rows {
                 rows: perceptual_rows(blue, red),
-                alpha: 512 * 512,
+                alpha: ALPHA,
             },
             visible: false,
         }
