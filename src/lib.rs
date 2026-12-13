@@ -122,7 +122,7 @@ pub use encode::measure;
 #[cfg_attr(docsrs, doc(cfg(feature = "unstable-measure")))]
 pub use encode::metrics;
 #[doc(inline)]
-pub use encode::{Effort, Encoder, Metric, Report, Scratch, Settings};
+pub use encode::{Effort, Encoder, Metric, Rdo, Report, Scratch, Settings};
 #[doc(inline)]
 pub use error::Error;
 #[doc(inline)]

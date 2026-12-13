@@ -57,8 +57,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
   bytes on every machine and at every instruction set; `Encoder::at`
   holds an encoder to one. `Encoder::encode_with` keeps the vector
   code's working memory in a `Scratch` from one encode to the next, for
-  callers that encode small images or a band of rows at a time. An
-  opaque block decodes opaque (unless the
+  callers that encode small images or a band of rows at a time.
+  `Settings::with_rdo` chooses each block again for its size after a
+  general compressor, for blocks kept in a compressed cache: 4 to 15%
+  smaller after Zstandard, each effort trading only as much error as its
+  scores allowed. An opaque block decodes opaque (unless the
   metric gives alpha no weight), and a block of one colour decodes to it
   exactly.
 - `block::Block` holds a block's fields, with `parse` and `pack` between

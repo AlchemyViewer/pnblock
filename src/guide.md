@@ -27,7 +27,7 @@ is the same on those with alpha and on the reference set.
 - **`Faster` when there is time to spare,** as on a thread that encodes
   again the textures in view: 1.5 times `Fastest`'s time for 0.5 dB.
 - **`Fast` for blocks written once and loaded many times,** as in a disk
-  cache.
+  cache ([below](#a-disk-cache), on making them smaller there).
 - **`Default` for a build step,** where an asset is encoded once for
   everyone. [`Reference`](crate::Effort::Reference) takes milliseconds a
   block and is for measuring the others.
@@ -59,6 +59,74 @@ keeps each new block whose error is less. It takes 110 ns a block held to
 AVX2 and 77 at AVX-512, against `Default`'s 499 and 274. Over the 44 and
 the reference set, it left 11 textures with more than 1% of their blocks
 over 16, against 15 at `Fastest` alone and 12 at `Default`.
+
+## A disk cache
+
+Blocks kept on disk are usually packed by a general compressor, which
+finds bytes that repeat. [`Settings::with_rdo`](crate::Settings::with_rdo)
+chooses each block again, after the encode, for its size after such a
+compressor as well as its error: where a block can take more of the
+bytes of the block before it or the block above for little error, it
+does. Blocks that go straight to the GPU gain nothing by it.
+
+| Effort | The 44 | Reference set | Reference set, decoded from JPEG 2000 |
+|---|---|---|---|
+| `Fastest` | 0.902 | 0.960 | 0.910 |
+| `Faster`, `Fast`, `Default` | 0.851 to 0.859 | 0.919 to 0.924 | 0.858 to 0.868 |
+
+Each figure is a set's blocks packed at Zstandard's level 3, each texture
+as one frame of its first level, over the same without the pass. Each
+effort trades as much error as left its scores where they stood beside
+the encoders it is measured against, `Fastest` less than the others; at
+its trade, `Fastest` lost none of its own scores and gained in most.
+What the encode made is guarded: no block's error grows past the most
+of twice its own, the image's mean block error and about 60 dB over the
+block, so two textures the encode had made nearly lossless, at 71 to
+78 dB, came down to 60 to 64 dB and no further. Each effort's trade was
+set under the uniform metric.
+
+It takes about 1.3 to 2.2 µs a block on one core, some 20 times
+`Fastest`'s encode: run it where the cache is written, not on a frame.
+With a threshold ([`Settings::with_threshold`](crate::Settings::with_threshold))
+it moves no block over that the encode left within, and none further
+over, so the count a viewer decides by holds.
+
+A few textures pack larger instead: the pass models a compressor that
+sees the block before and the block above, and a texture whose blocks
+repeat ones further back can lose those repeats. Two to six of the 86
+did, the worst by 17%; the totals moved by 0.1% at most. A cache that
+must never grow encodes such a texture both ways and keeps the smaller,
+for one more encode without the pass and one more pack:
+
+```
+use pnblock::{Effort, Encoder, Pixels, Rdo, Settings};
+
+/// The blocks of `pixels`, `width` by `height`, that pack smaller under
+/// `pack`, a cache's own compressor: with the pass or without it.
+fn smaller(
+    pixels: Pixels<'_>,
+    (width, height): (u32, u32),
+    pack: impl Fn(&[u8]) -> Vec<u8>,
+) -> Vec<u8> {
+    let count = width.div_ceil(4) as usize * height.div_ceil(4) as usize;
+    let settings = Settings::new(Effort::Fast);
+    let mut plain = vec![0u8; 16 * count];
+    let mut fewer = vec![0u8; 16 * count];
+    Encoder::new(&settings).encode(pixels, &mut plain).unwrap();
+    let report = Encoder::new(&settings.with_rdo(Rdo::Capped))
+        .encode(pixels, &mut fewer)
+        .unwrap();
+    if report.rewritten() == 0 {
+        return pack(&plain);
+    }
+    let (plain, fewer) = (pack(&plain), pack(&fewer));
+    if fewer.len() < plain.len() { fewer } else { plain }
+}
+# let rgba = [0u8; 8 * 8 * 4];
+# smaller(Pixels::rgba8(&rgba, 8, 8, 32), (8, 8), |bytes| bytes.to_vec());
+```
+
+Most caches can skip that and take the blocks with the pass.
 
 ## Box mips or wavelet mips
 

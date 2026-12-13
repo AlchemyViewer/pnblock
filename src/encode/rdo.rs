@@ -47,6 +47,16 @@
 //! are all opaque. The lambda, the smoothing and the guard's floor are in
 //! the uniform metric's units, and are read in the weights' units as the
 //! efforts read their thresholds.
+//!
+//! An encode runs it for [`Settings::with_rdo`](super::Settings::with_rdo);
+//! its settings and counts are exported for the cache's measuring tool.
+#![cfg_attr(
+    not(feature = "unstable-measure"),
+    expect(
+        unreachable_pub,
+        reason = "the settings and counts are exported only with the `unstable-measure` feature"
+    )
+)]
 
 use fearless_simd::prelude::*;
 use fearless_simd::{Level, mask16x16, mask32x16, u8x16, u16x16, u32x8, u32x16};
@@ -144,10 +154,18 @@ pub struct Tally {
     pub error_before: u64,
     /// The same of the blocks written.
     pub error_after: u64,
+    /// The squared error of the block written that has most, likewise.
+    pub worst_after: u64,
+    /// The blocks written other than they were given.
+    pub rewritten: u64,
 }
 
 impl Tally {
     /// Adds `other`'s counts to these.
+    #[cfg_attr(
+        not(feature = "unstable-measure"),
+        expect(dead_code, reason = "for the measuring tool's bands")
+    )]
     pub fn merge(&mut self, other: &Self) {
         self.blocks += other.blocks;
         for (kind, more) in self.kinds.iter_mut().zip(&other.kinds) {
@@ -155,6 +173,8 @@ impl Tally {
         }
         self.error_before += other.error_before;
         self.error_after += other.error_after;
+        self.worst_after = self.worst_after.max(other.worst_after);
+        self.rewritten += other.rewritten;
     }
 }
 
@@ -216,6 +236,7 @@ pub(crate) fn rewrite(
             tally.kinds[KEPT] += 1;
             tally.error_before += error;
             tally.error_after += error;
+            tally.worst_after = tally.worst_after.max(error);
         }
         tally
     } else {
@@ -236,6 +257,7 @@ pub(crate) fn rewrite(
     let factor = u64::from(weigh.factor);
     tally.error_before = tally.error_before.saturating_mul(factor);
     tally.error_after = tally.error_after.saturating_mul(factor);
+    tally.worst_after = tally.worst_after.saturating_mul(factor);
     tally
 }
 
@@ -279,13 +301,16 @@ fn rewrite_in<S: Simd>(
                 .map(|k| u128::from_le_bytes(blocks[k])),
             carry,
         };
-        let chosen = choose(simd, &texels, &weights, (rdo, guard), blocks[n], &window);
+        let given = blocks[n];
+        let chosen = choose(simd, &texels, &weights, (rdo, guard), given, &window);
         blocks[n] = chosen.bits.to_le_bytes();
         carry = chosen.trail;
         tally.blocks += 1;
         tally.kinds[chosen.kind] += 1;
         tally.error_before += chosen.before;
         tally.error_after += chosen.error;
+        tally.worst_after = tally.worst_after.max(chosen.error);
+        tally.rewritten += u64::from(blocks[n] != given);
     }
     tally
 }
