@@ -59,7 +59,7 @@ use super::super::lean::lanes::{KIND_LIST, KINDS};
 use super::super::model::{KNOTS, Principal};
 use super::super::quick::LANE_WEIGHT;
 use super::super::stats::{Moments, PAIR, SECOND, Stats};
-use super::super::{FAST, IN_ORDER, Tuning, encode_with, fit_under};
+use super::super::{FAST, IN_ORDER, TWO_COLOURS, Tuning, encode_with, fit_under};
 use super::{
     Axes, Best, Candidate, Families, List, M1, M3, M4_COLOR_2, M4_COLOR_3, M4_LONE_2, M4_LONE_3,
     M4_PAIR_2, M4_PAIR_3, M5_COLOR, M5_LONE, M5_PAIR, M6, M6_HELD, M7, Model, threes,
@@ -97,10 +97,11 @@ const _: () = assert!(
     "the better of one choice or two is the block"
 );
 
-// A batch's choices, two a block of three planes at most, leave a group's
-// room in the planes' places.
+// A batch's choices leave a group's room in the planes' places: two a
+// block of three planes at most, or for a block with alpha, whose choices
+// have two at most, three ([`Tuning::two_colours`]).
 const _: () = assert!(
-    2 * 3 * BATCH <= PLANES - LANES,
+    2 * 3 * BATCH <= PLANES - LANES && Tuning::FAST.checked as usize <= 2,
     "a batch's planes and a group past them"
 );
 
@@ -213,6 +214,9 @@ pub(crate) struct Work {
     x: [[[u8; 16]; 4]; BATCH],
     /// Each block's one colour, where it has one.
     solid: [Option<[u8; 4]>; BATCH],
+    /// Whether each block has alpha and pixels of at most two colours
+    /// ([`Tuning::two_colours`]).
+    two: [bool; BATCH],
     /// Each block's outline in mode 6's channels.
     whole: [Principal; BATCH],
     /// Whether each block is offered partitions into three.
@@ -264,6 +268,7 @@ impl Work {
             mask: [0; BATCH],
             x: [[[0; 16]; 4]; BATCH],
             solid: [None; BATCH],
+            two: [false; BATCH],
             whole: [Principal {
                 trace: 0.0,
                 l1: 0.0,
@@ -408,6 +413,7 @@ fn batch<S: Simd>(
         let opaque =
             planes[3].simd_eq(u8x16::splat(simd, 255)).to_bitmask() as u16 | !mask == u16::MAX;
         work.held[at] = opaque;
+        work.two[at] = FAST.two_colours && !opaque && two_colours(simd, &work.x[at], &planes, mask);
         if opaque {
             held[held_count] = at as u8;
             held_count += 1;
@@ -472,6 +478,13 @@ fn batch<S: Simd>(
         work.listed_count[at] = fitted_of(work, at);
         #[cfg(debug_assertions)]
         check(stats, weights, work, at);
+        // A block with alpha of two colours fitted as one more choice, as
+        // the encode a block at a time fits it.
+        let fitted = usize::from(work.listed_count[at]);
+        if work.two[at] && !work.listed[at][..fitted].contains(&TWO_COLOURS.bits()) {
+            work.listed[at][fitted % Tuning::MOST_CHECKED] = TWO_COLOURS.bits();
+            work.listed_count[at] += 1;
+        }
         // A block the image has only some pixels of is fitted alone.
         let alone = !place.in_lanes || work.mask[at] != u16::MAX;
         work.alone[at] = alone;
@@ -953,6 +966,26 @@ fn cut<S: Simd>(
         *row = u8x16::from_slice(simd, from);
     }
     (rows, texels.solid())
+}
+
+/// Whether the pixels of a block that the image has, `mask`, take at most
+/// two colours, their alpha apart: those like the first, and those like the
+/// first of the rest. The block's planes are `planes`, stored as `x`.
+#[cfg_attr(not(debug_assertions), inline(always))]
+fn two_colours<S: Simd>(simd: S, x: &[[u8; 16]; 4], planes: &[u8x16<S>; 4], mask: u16) -> bool {
+    let rest = mask & !like(simd, x, planes, mask.trailing_zeros() as usize % 16);
+    rest == 0 || rest & !like(simd, x, planes, rest.trailing_zeros() as usize % 16) == 0
+}
+
+/// The pixels of a block whose planes are `planes`, stored as `x`, of the
+/// colour of its pixel `pixel`, alpha apart, a bit each.
+#[cfg_attr(not(debug_assertions), inline(always))]
+fn like<S: Simd>(simd: S, x: &[[u8; 16]; 4], planes: &[u8x16<S>; 4], pixel: usize) -> u16 {
+    let mut like = u16::MAX;
+    for (plane, x) in planes[..3].iter().zip(x) {
+        like &= plane.simd_eq(u8x16::splat(simd, x[pixel])).to_bitmask() as u16;
+    }
+    like
 }
 
 /// The pixels of the `at`th block, which is not of one colour, as a block

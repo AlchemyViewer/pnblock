@@ -174,7 +174,25 @@ pub struct Tuning {
     /// fit each such pixel is moved to the level nearest it of those that
     /// keep its alpha, where that costs no more than this.
     pub extreme_price: u32,
+    /// Whether a block with alpha whose pixels take at most two colours,
+    /// alpha apart, is fitted as [`TWO_COLOURS`] as well as the choices
+    /// fitted for it, where they do not include it.
+    pub two_colours: bool,
 }
+
+/// What a block with alpha of at most two colours is fitted as beside its
+/// choices ([`Tuning::two_colours`]): mode 4 with no rotation and the index
+/// selector clear, which often holds such a block's colours exactly, as the
+/// model, reading only spreads, does not foresee.
+pub(crate) const TWO_COLOURS: Choice = {
+    let Some(mode) = Mode::new(4) else {
+        unreachable!()
+    };
+    let Some(choice) = Choice::new(mode, 0, 0, false) else {
+        unreachable!()
+    };
+    choice
+};
 
 /// What the fit does for pixels whose alpha is exactly 0 or 255, in a
 /// block with alpha where alpha has some weight: an opaque block's alpha
@@ -298,6 +316,7 @@ impl Tuning {
         alpha_weight: 1,
         pin_margin: 1,
         extreme_price: 1,
+        two_colours: false,
     };
 
     /// What [`Effort::Fast`](super::Effort::Fast) uses: the two choices
@@ -338,6 +357,14 @@ impl Tuning {
     /// more. Over the forty textures that keeps more exact 0s than pinning
     /// always (30,077 lost against 35,241), with alpha PSNR 0.8 dB higher
     /// at the median, and codes a near-exact cut-out 2.7 dB nearer.
+    ///
+    /// A block with alpha whose pixels take two colours at most is fitted
+    /// in mode 4 as well ([`Tuning::two_colours`]), which the model, reading
+    /// only spreads, rarely lists. On a texture of flat colours under soft
+    /// alpha that took colour PSNR from 72.0 to 93.7 dB and alpha's from
+    /// 61.0 to 63.8, and on another colour from 82.0 dB to exact; on the
+    /// forty textures it changed 5, none for the worse. Such blocks are 2%
+    /// of the sample's, and the encode took about 2% longer.
     pub const FAST: Self = Self {
         model: predict::FITTED,
         modes: 0b1111_1110,
@@ -352,6 +379,7 @@ impl Tuning {
         settle_three: 1280.0,
         pin_margin: 1,
         extreme_price: 16,
+        two_colours: true,
         ..Self::DEFAULT
     };
 
@@ -881,6 +909,21 @@ fn opaque(stats: &Stats) -> bool {
     stats.whole.sum[3] == 255 * stats.whole.n
 }
 
+/// Whether `texels`, whose statistics are `stats`, are fitted as
+/// [`TWO_COLOURS`] after the choices `listed` ([`Tuning::two_colours`]): a
+/// block with alpha of at most two colours whose list lacks it.
+pub(crate) fn also_two_colours(
+    texels: &Texels,
+    stats: &Stats,
+    tuning: &Tuning,
+    mut listed: impl Iterator<Item = Choice>,
+) -> bool {
+    tuning.two_colours
+        && !opaque(stats)
+        && texels.two_colours()
+        && listed.all(|choice| choice != TWO_COLOURS)
+}
+
 /// Whether some pixel the image has in the block has an alpha of 0 or
 /// 255.
 fn extreme(stats: &Stats) -> bool {
@@ -1053,27 +1096,32 @@ fn encode_filled(
         return plain(texels, stats, weights, fitted.error).unwrap_or(fitted);
     }
     let size = tuning.checked_for(opaque(stats));
-    // A list of one, or as many as are fitted, filled only where it is.
+    // A list of one, or as many as are fitted and one more, filled only
+    // where it is.
     let mut one = [Candidate::NONE];
     let mut many;
-    let out: &mut [Candidate] = if size == 1 {
+    let out: &mut [Candidate] = if size == 1 && !tuning.two_colours {
         &mut one
     } else {
-        many = [Candidate::NONE; Tuning::MOST_CHECKED];
-        &mut many[..size]
+        many = [Candidate::NONE; Tuning::MOST_CHECKED + 1];
+        &mut many[..=size]
     };
     // The axes the predictor finds on the way, for the fit not to find
     // them again.
     let mut axes = Axes::NONE;
-    let count = predict::rank_with(
+    let mut count = predict::rank_with(
         stats,
         opaque(stats),
         weights,
         tuning,
         families,
-        out,
+        &mut out[..size],
         &mut axes,
     );
+    if also_two_colours(texels, stats, tuning, out[..count].iter().map(|c| c.choice)) {
+        out[count].choice = TWO_COLOURS;
+        count += 1;
+    }
     if count == 1 && !floor {
         // One choice and no floor: its fit is the block, made where it is
         // returned.

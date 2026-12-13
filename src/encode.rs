@@ -76,7 +76,8 @@ pub enum Effort {
     /// The choice a block's statistics predict best, with one partition a
     /// mode, and the next where it is predicted near the first, each fitted
     /// in closed form, and the one whose block decodes nearest the pixels
-    /// kept; no other tried.
+    /// kept. A block with alpha whose pixels take two colours at most is
+    /// fitted in mode 4 as well, which often holds such a block exactly.
     ///
     /// The prediction and the fit run as vector code, sixteen blocks or
     /// sixteen planes of them at a time, at the machine's best instruction

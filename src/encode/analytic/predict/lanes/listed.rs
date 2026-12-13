@@ -59,7 +59,8 @@ const _: () = assert!(
         && Tuning::DEFAULT.margin <= 0.0
         && Tuning::DEFAULT.narrow[0] <= 0.0
         && Tuning::DEFAULT.narrow[1] <= 0.0
-        && Tuning::DEFAULT.narrow[2] <= 0.0,
+        && Tuning::DEFAULT.narrow[2] <= 0.0
+        && !Tuning::DEFAULT.two_colours,
     "the best of the choices listed is the block"
 );
 
