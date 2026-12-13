@@ -32,6 +32,8 @@ pub mod measure;
 #[cfg_attr(docsrs, doc(cfg(feature = "unstable-measure")))]
 pub mod metrics;
 mod plane;
+#[cfg(feature = "unstable-measure")]
+mod rdo;
 mod solid;
 #[cfg(test)]
 mod tests;

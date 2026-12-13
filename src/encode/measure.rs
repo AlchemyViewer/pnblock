@@ -2,13 +2,16 @@
 //! behind the `unstable-measure` feature and outside semantic versioning:
 //! they may change or go in any release.
 //!
-//! The regret tool (`examples/regret.rs`) is what they are for. It needs
+//! The regret tool (`examples/regret.rs`) is what most are for. It needs
 //! what an encode does not give: the whole list of choices the predictor
 //! made for a block with the error it expected of each and what the
 //! expectation was made of, the quick fit of any one choice, and both,
 //! and whole encodes, under constants other than the encoder's own. The
 //! hooks on one block take sixteen pixels as RGBA in rows from the top
 //! left.
+//!
+//! [`rdo`] is a prototype of rate-distortion optimisation for a cache of
+//! blocks kept after a compressor, for the cache's measuring tool.
 
 use crate::choice::Choice;
 use crate::encode::analytic::predict::{Candidate, MOST};
@@ -22,6 +25,10 @@ use crate::pixels::Pixels;
 pub use crate::encode::analytic::model::{Curve, KNOTS};
 pub use crate::encode::analytic::predict::{Form, Shortlist};
 pub use crate::encode::analytic::{Extremes, Tuning};
+pub use crate::encode::rdo::{
+    ABOVE, CANDIDATE_KINDS, KEPT, LEFT, OWN_ABOVE, OWN_LEFT, REFIT_ABOVE, REFIT_LEFT, Rdo, Tally,
+    WHOLE_ABOVE, WHOLE_LEFT,
+};
 
 /// Mode 6 for an opaque block: three colours, seven bits, alpha held.
 pub const M6_HELD: usize = predict::M6_HELD;
@@ -257,4 +264,70 @@ fn weights_of(metric: Metric, texels: &Texels) -> [u32; 4] {
     crate::encode::weigh::Weigh::of(metric, Effort::Default)
         .at(texels.opaque())
         .weights
+}
+
+/// Rewrites `blocks`, an encode of `pixels`, for a compressor that runs
+/// after the encoder.
+///
+/// Each block, in rows from the top, is chosen among candidates made from
+/// it and from the blocks before and above it, for the least error under
+/// `metric` plus `rdo`'s lambda times a model of its size after the
+/// compressor.
+///
+/// # Errors
+///
+/// As [`Encoder::encode`], where `blocks` or `pixels` are not of the
+/// image's sizes.
+pub fn rdo(
+    pixels: Pixels<'_>,
+    blocks: &mut [u8],
+    metric: Metric,
+    rdo: &Rdo,
+) -> Result<Tally, Error> {
+    let (width, height) = (pixels.width, pixels.height);
+    let too_large = Error::TooLarge { width, height };
+    let (w, h) = (
+        usize::try_from(width).map_err(|_| too_large)?,
+        usize::try_from(height).map_err(|_| too_large)?,
+    );
+    let count = w.div_ceil(4).checked_mul(h.div_ceil(4)).ok_or(too_large)?;
+    let expected = count.checked_mul(16).ok_or(too_large)?;
+    if blocks.len() != expected {
+        return Err(Error::Blocks {
+            width,
+            height,
+            expected,
+            found: blocks.len(),
+        });
+    }
+    if count == 0 {
+        return Ok(Tally::default());
+    }
+    let row = w.checked_mul(pixels.order.bytes()).ok_or(too_large)?;
+    if pixels.stride < row {
+        return Err(Error::Stride {
+            width,
+            stride: pixels.stride,
+        });
+    }
+    let expected = pixels
+        .stride
+        .checked_mul(h - 1)
+        .and_then(|above| above.checked_add(row))
+        .ok_or(too_large)?;
+    if pixels.data.len() < expected {
+        return Err(Error::Pixels {
+            expected,
+            found: pixels.data.len(),
+        });
+    }
+    let (blocks, _) = blocks.as_chunks_mut::<16>();
+    Ok(crate::encode::rdo::rewrite(
+        &pixels,
+        blocks,
+        &crate::encode::weigh::Weigh::of(metric, Effort::Default)
+            .counted()
+            .weights,
+        rdo,
+    ))
 }
