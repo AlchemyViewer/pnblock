@@ -23,9 +23,11 @@
 //!    which side of their mean they lie on along its axis is found, and
 //!    predicted in modes 1 and 3, or 7, sixteen at a time again.
 //! 4. **The choices.** An opaque block that nothing so far predicts low is
-//!    offered a partition into three by the predictor's own way, a block
-//!    at a time, which few blocks take. A choice after the first is fitted
-//!    where it is predicted within [`Tuning::margin`] of the first.
+//!    offered partitions into three, found by splitting the block twice,
+//!    sixteen whole blocks at a time as Default's are, and a block the
+//!    image has only some pixels of a block at a time. A choice after the
+//!    first is fitted where it is predicted within [`Tuning::margin`] of
+//!    the first.
 //! 5. **The fit.** Each choice is cut into its planes, and the planes are
 //!    binned by how they are stored and fitted sixteen at a time, a plane a
 //!    lane, by the quick fit's steps ([`fit`]). A block is the first of its
@@ -58,12 +60,13 @@ use crate::pixels::{Order, Pixels};
 use super::super::lean::lanes::{KIND_LIST, KINDS};
 use super::super::model::{KNOTS, Principal};
 use super::super::quick::LANE_WEIGHT;
-use super::super::stats::{Moments, PAIR, SECOND, Stats};
-use super::super::{FAST, IN_ORDER, Tuning, encode_with, fit_under};
+use super::super::stats::{Moments, PAIR, SECOND, Stats, tied};
+use super::super::{FAST, IN_ORDER, TWO_COLOURS, Tuning, encode_with, fit_under, grey_kept};
 use super::{
     Axes, Best, Candidate, Families, List, M1, M3, M4_COLOR_2, M4_COLOR_3, M4_LONE_2, M4_LONE_3,
     M4_PAIR_2, M4_PAIR_3, M5_COLOR, M5_LONE, M5_PAIR, M6, M6_HELD, M7, Model, threes,
 };
+use crate::encode::grey::{self, Grey};
 
 /// Blocks a vector's lanes hold.
 const LANES: usize = 16;
@@ -97,10 +100,11 @@ const _: () = assert!(
     "the better of one choice or two is the block"
 );
 
-// A batch's choices, two a block of three planes at most, leave a group's
-// room in the planes' places.
+// A batch's choices leave a group's room in the planes' places: two a
+// block of three planes at most, or for a block with alpha, whose choices
+// have two at most, three ([`Tuning::two_colours`]).
 const _: () = assert!(
-    2 * 3 * BATCH <= PLANES - LANES,
+    2 * 3 * BATCH <= PLANES - LANES && Tuning::FAST.checked as usize <= 2,
     "a batch's planes and a group past them"
 );
 
@@ -211,8 +215,20 @@ pub(crate) struct Work {
     /// Each block's channels as planes, the pixels the image lacks at
     /// nothing.
     x: [[[u8; 16]; 4]; BATCH],
-    /// Each block's one colour, where it has one.
-    solid: [Option<[u8; 4]>; BATCH],
+    /// Whether a rule settled each block before any prediction, its bytes
+    /// written and counted: a block of one colour, and a grey one its
+    /// three colours coded exactly as one.
+    ruled: [bool; BATCH],
+    /// Each grey block's error coded as one channel where that is not
+    /// exact, those bytes written, and infinity where it is not grey: kept
+    /// unless its own block is better and of another mode ([`grey_kept`]).
+    grey: [u64; BATCH],
+    /// Whether each block has alpha and pixels of at most two colours
+    /// ([`Tuning::two_colours`]).
+    two: [bool; BATCH],
+    /// Each block's colours equal to another on every pixel
+    /// ([`Moments::tied`]).
+    tied: [u8; BATCH],
     /// Each block's outline in mode 6's channels.
     whole: [Principal; BATCH],
     /// Whether each block is offered partitions into three.
@@ -263,7 +279,10 @@ impl Work {
         Self {
             mask: [0; BATCH],
             x: [[[0; 16]; 4]; BATCH],
-            solid: [None; BATCH],
+            ruled: [false; BATCH],
+            grey: [u64::MAX; BATCH],
+            two: [false; BATCH],
+            tied: [0; BATCH],
             whole: [Principal {
                 trace: 0.0,
                 l1: 0.0,
@@ -388,26 +407,47 @@ fn batch<S: Simd>(
         rgba: [[0; 4]; 16],
         mask: 0,
     };
-    for at in 0..count {
+    for (at, bytes) in out.iter_mut().enumerate() {
         let n = place.start + at;
         let (left, top) = (4 * (n % place.across), 4 * (n / place.across));
         work.three[at] = false;
         let (rows, solid) = cut(simd, pixels, left, top, &mut texels);
         work.mask[at] = texels.mask;
-        work.solid[at] = solid;
-        if solid.is_some() {
+        let mask = work.mask[at];
+        work.ruled[at] = solid.is_some();
+        work.grey[at] = u64::MAX;
+        if let Some(color) = solid {
+            *bytes = solid::bytes(color);
+            report.count(Mode::ALL[5], mask.count_ones(), 0);
             continue;
         }
         let planes = planes_of(simd, &rows);
         for (plane, x) in planes.iter().zip(work.x[at].iter_mut()) {
             plane.store_slice(x);
         }
+        if let Some(grey) = Grey::of_planes(simd, &planes, mask) {
+            let coded = grey::code(simd, &grey, weights);
+            *bytes = coded.bytes;
+            if coded.error == 0 {
+                report.count(Mode::ALL[6], mask.count_ones(), 0);
+                work.ruled[at] = true;
+                continue;
+            }
+            if let Some(block) = grey::two(&grey) {
+                *bytes = block.bytes();
+                report.count(Mode::ALL[3], mask.count_ones(), 0);
+                work.ruled[at] = true;
+                continue;
+            }
+            work.grey[at] = coded.error;
+        }
         // Opaque, as the sum of alpha over the pixels the image has says;
         // alpha counts, so it is held.
-        let mask = work.mask[at];
         let opaque =
             planes[3].simd_eq(u8x16::splat(simd, 255)).to_bitmask() as u16 | !mask == u16::MAX;
         work.held[at] = opaque;
+        work.two[at] = FAST.two_colours && !opaque && two_colours(simd, &work.x[at], &planes, mask);
+        work.tied[at] = tied_of(&planes, mask);
         if opaque {
             held[held_count] = at as u8;
             held_count += 1;
@@ -458,20 +498,53 @@ fn batch<S: Simd>(
         weight: wf,
         unit: *weights == [1; 4],
     };
+    // Partitions into three, sixteen whole blocks at a time; of a block the
+    // image has only some pixels of, a block at a time.
+    let mut threes = [0u8; BATCH];
+    let mut threes_count = 0;
+    for at in 0..count {
+        if !work.ruled[at] && work.three[at] && work.mask[at] == u16::MAX {
+            threes[threes_count] = at as u8;
+            threes_count += 1;
+        }
+    }
+    for group in threes[..threes_count].chunks(LANES) {
+        let (x, _, _) = gather::<S, 3>(simd, work, group);
+        let mut ranked = Ranked::load(simd, work, group);
+        let every = M::from_bitmask(simd, 0xFFFF);
+        let partitions = (&wf, &x);
+        listed::rank::threes(
+            simd,
+            work,
+            group,
+            partitions,
+            (FAST.model_turns, every),
+            &mut ranked,
+        );
+        ranked.store(work, group);
+    }
     let mut binned = Binned::NONE;
     for at in 0..count {
-        if work.solid[at].is_some() {
+        if work.ruled[at] {
             continue;
         }
-        if work.three[at] || cfg!(debug_assertions) {
+        let partial = work.mask[at] != u16::MAX;
+        if (work.three[at] && partial) || cfg!(debug_assertions) {
             settle(stats, work, at, work.listed[at][0]);
-            if work.three[at] {
+            if work.three[at] && partial {
                 threes_of(stats, &model, work, at);
             }
         }
         work.listed_count[at] = fitted_of(work, at);
         #[cfg(debug_assertions)]
         check(stats, weights, work, at);
+        // A block with alpha of two colours fitted as one more choice, as
+        // the encode a block at a time fits it.
+        let fitted = usize::from(work.listed_count[at]);
+        if work.two[at] && !work.listed[at][..fitted].contains(&TWO_COLOURS.bits()) {
+            work.listed[at][fitted % Tuning::MOST_CHECKED] = TWO_COLOURS.bits();
+            work.listed_count[at] += 1;
+        }
         // A block the image has only some pixels of is fitted alone.
         let alone = !place.in_lanes || work.mask[at] != u16::MAX;
         work.alone[at] = alone;
@@ -495,9 +568,7 @@ fn batch<S: Simd>(
     let mut axes = Axes::NONE;
     for (at, bytes) in out.iter_mut().enumerate() {
         let mask = work.mask[at];
-        if let Some(color) = work.solid[at] {
-            *bytes = solid::bytes(color);
-            report.count(Mode::ALL[5], mask.count_ones(), 0);
+        if work.ruled[at] {
             continue;
         }
         let (bits, packed, error) = if work.alone[at] {
@@ -507,9 +578,16 @@ fn batch<S: Simd>(
             job += planes;
             (bits, packed, error)
         };
+        // A grey block's bytes as one channel are written already.
+        let grey = work.grey[at];
+        let (bits, error) = if grey_kept((bits & 7) as u8, error, grey) {
+            (6, grey)
+        } else {
+            *bytes = packed;
+            (bits, error)
+        };
         #[cfg(debug_assertions)]
-        check_block(work, at, weights, (packed, error));
-        *bytes = packed;
+        check_block(work, at, weights, (*bytes, error));
         report.count(Mode::ALL[usize::from(bits & 7)], mask.count_ones(), error);
     }
 }
@@ -656,8 +734,10 @@ fn assembled(
 }
 
 /// The planes of a batch's choices, a job each in the order of the blocks
-/// and their choices, and how many there are of each kind.
+/// and their choices, and how many there are of each kind: the jobs from
+/// `start` to `jobs`, after those of an earlier set.
 struct Binned {
+    start: usize,
     jobs: usize,
     bins: [usize; BINS + 1],
 }
@@ -672,18 +752,47 @@ const BINS: usize = 2 * KINDS;
 impl Binned {
     /// No plane yet.
     const NONE: Self = Self {
+        start: 0,
         jobs: 0,
         bins: [0; BINS + 1],
     };
+
+    /// No plane yet, after those of `before`.
+    const fn after(before: &Self) -> Self {
+        Self {
+            start: before.jobs,
+            jobs: before.jobs,
+            bins: [0; BINS + 1],
+        }
+    }
 
     /// Adds the planes of the choice `bits` of the `at`th block, whose
     /// pixels at an alpha of 255 and of 0 are `extremes`, to `work`'s jobs.
     #[cfg_attr(not(debug_assertions), inline(always))]
     fn add(&mut self, work: &mut Work, at: usize, bits: u16, extremes: (u16, u16)) {
+        self.add_planes(work, at, bits, extremes, u8::MAX);
+    }
+
+    /// Adds the planes of the choice `bits` of the `at`th block, whose
+    /// pixels at an alpha of 255 and of 0 are `extremes`, to `work`'s jobs:
+    /// those whose places among the choice's planes are in `which`, a bit
+    /// each.
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    fn add_planes(
+        &mut self,
+        work: &mut Work,
+        at: usize,
+        bits: u16,
+        extremes: (u16, u16),
+        which: u8,
+    ) {
         let plan = (bits & 511) << 1 | u16::from(work.held[at]);
         let layout = &LAYOUTS[usize::from(plan)];
         let (high, low) = extremes;
         for index in 0..usize::from(layout.count) % 4 {
+            if which >> index & 1 == 0 {
+                continue;
+            }
             let job = self.jobs & (PLANES - 1);
             let mask = layout.masks[index];
             let pins = Job::pins_of(layout.alpha[index], mask, high, low);
@@ -726,13 +835,17 @@ fn fit_planes<S: Simd>(
     weights: &[u32; 4],
     tuning: &Tuning,
 ) {
-    // The planes in order of their bins: counted, then placed.
+    // The planes in order of their bins: counted, then placed, after the
+    // places of any earlier set's.
     let mut bins = binned.bins;
     for bin in 0..BINS {
         bins[bin + 1] += bins[bin];
     }
+    for bin in &mut bins {
+        *bin += binned.start;
+    }
     let starts = bins;
-    for job in 0..binned.jobs {
+    for job in binned.start..binned.jobs {
         let bin = usize::from(work.kinds[job]) % BINS;
         let place = bins[bin] & (PLANES - 1);
         work.order[place] = job as u16;
@@ -953,6 +1066,26 @@ fn cut<S: Simd>(
         *row = u8x16::from_slice(simd, from);
     }
     (rows, texels.solid())
+}
+
+/// Whether the pixels of a block that the image has, `mask`, take at most
+/// two colours, their alpha apart: those like the first, and those like the
+/// first of the rest. The block's planes are `planes`, stored as `x`.
+#[cfg_attr(not(debug_assertions), inline(always))]
+fn two_colours<S: Simd>(simd: S, x: &[[u8; 16]; 4], planes: &[u8x16<S>; 4], mask: u16) -> bool {
+    let rest = mask & !like(simd, x, planes, mask.trailing_zeros() as usize % 16);
+    rest == 0 || rest & !like(simd, x, planes, rest.trailing_zeros() as usize % 16) == 0
+}
+
+/// The pixels of a block whose planes are `planes`, stored as `x`, of the
+/// colour of its pixel `pixel`, alpha apart, a bit each.
+#[cfg_attr(not(debug_assertions), inline(always))]
+fn like<S: Simd>(simd: S, x: &[[u8; 16]; 4], planes: &[u8x16<S>; 4], pixel: usize) -> u16 {
+    let mut like = u16::MAX;
+    for (plane, x) in planes[..3].iter().zip(x) {
+        like &= plane.simd_eq(u8x16::splat(simd, x[pixel])).to_bitmask() as u16;
+    }
+    like
 }
 
 /// The pixels of the `at`th block, which is not of one colour, as a block
@@ -1369,11 +1502,51 @@ fn read<S: Simd>(outline: &Outline<S>, n: F<S>, mean: f32) -> Reading<S> {
     }
 }
 
+/// Each lane's entry at its place `knot`, under 32, of each of three
+/// columns: picked out by one shuffle of each column's bytes where AVX-512
+/// has it, and read a lane at a time elsewhere, where the shuffle takes many
+/// instructions. The same numbers either way.
+#[cfg_attr(not(debug_assertions), inline(always))]
+fn entries_at<S: Simd>(
+    simd: S,
+    columns: (&[f32; 32], &[f32; 32], &[f32; 32]),
+    knot: U<S>,
+) -> (F<S>, F<S>, F<S>) {
+    let (first_column, second_column, third_column) = columns;
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    if simd.level().as_avx512().is_some() {
+        // The bytes of each lane's entry: four from four times its place.
+        let first = (knot & U::splat(simd, 31)) << 2;
+        let bytes = first | (first << 8) | (first << 16) | (first << 24);
+        let indices: u8x64<S> = (bytes + U::splat(simd, 0x0302_0100)).bitcast();
+        return (
+            entries(simd, first_column, indices),
+            entries(simd, second_column, indices),
+            entries(simd, third_column, indices),
+        );
+    }
+    let knots: [u32; LANES] = knot.into();
+    let (mut first, mut second, mut third) = ([0f32; LANES], [0f32; LANES], [0f32; LANES]);
+    for (lane, &knot) in knots.iter().enumerate() {
+        let knot = (knot & 31) as usize;
+        first[lane] = first_column[knot];
+        second[lane] = second_column[knot];
+        third[lane] = third_column[knot];
+    }
+    (
+        F::from_slice(simd, &first),
+        F::from_slice(simd, &second),
+        F::from_slice(simd, &third),
+    )
+}
+
 /// The error each of the kinds `kinds` of `curves` predicts for a plane of
 /// `n` pixels read at `reading`, its channels' mean weight `mean`:
 /// [`Laid::costs`](super::super::model::Laid::costs) a lane a plane,
 /// nothing for the kinds not asked for. Each lane's entry of a kind's
-/// curve is picked out of the kind's 32 by its place among them.
+/// curve is picked out of the kind's 32 by its place among them: by a
+/// shuffle where AVX-512 has it, a lane at a time elsewhere
+/// ([`entries_at`]).
 #[cfg_attr(debug_assertions, inline(never))]
 #[cfg_attr(not(debug_assertions), inline(always))]
 fn costs<S: Simd>(
@@ -1384,22 +1557,55 @@ fn costs<S: Simd>(
     kinds: [bool; 4],
 ) -> [F<S>; 4] {
     let simd = n.simd;
-    // The bytes of each lane's entry: four from four times its place.
-    let first = reading.knot << 2;
-    let bytes = first | (first << 8) | (first << 16) | (first << 24);
-    let indices: u8x64<S> = (bytes + U::splat(simd, 0x0302_0100)).bitcast();
     let mut costs = [F::splat(simd, 0.0); 4];
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    if simd.level().as_avx512().is_some() {
+        // The bytes of each lane's entry: four from four times its place.
+        let first = reading.knot << 2;
+        let bytes = first | (first << 8) | (first << 16) | (first << 24);
+        let indices: u8x64<S> = (bytes + U::splat(simd, 0x0302_0100)).bitcast();
+        for kind in 0..4 {
+            if kinds[kind] {
+                let at = entries(simd, &curves.at[kind], indices);
+                let step = entries(simd, &curves.step[kind], indices);
+                let read = at + reading.along * step;
+                // A product by 1 is the number itself, to the bit.
+                let per = F::splat(simd, mean) * read;
+                costs[kind] = F::splat(simd, curves.line[kind]) * reading.line + n * per;
+            }
+        }
+        return costs;
+    }
+    // Elsewhere each lane's entries read a lane at a time: the same numbers.
+    let knots: [u32; LANES] = reading.knot.into();
     for kind in 0..4 {
         if kinds[kind] {
-            let at = entries(simd, &curves.at[kind], indices);
-            let step = entries(simd, &curves.step[kind], indices);
-            let read = at + reading.along * step;
-            // A product by 1 is the number itself, to the bit.
+            let (mut at, mut step) = ([0f32; LANES], [0f32; LANES]);
+            for (lane, &knot) in knots.iter().enumerate() {
+                let knot = (knot & 31) as usize;
+                at[lane] = curves.at[kind][knot];
+                step[lane] = curves.step[kind][knot];
+            }
+            let read = F::from_slice(simd, &at) + reading.along * F::from_slice(simd, &step);
             let per = F::splat(simd, mean) * read;
             costs[kind] = F::splat(simd, curves.line[kind]) * reading.line + n * per;
         }
     }
     costs
+}
+
+/// A list of choices in lanes, a lane a block, that takes a choice offered
+/// after every one offered before it, as the predictor's list does.
+trait Offered<S: Simd> {
+    /// Offers `choice`, predicted at `cost`, in every lane.
+    fn offer(&mut self, choice: U<S>, cost: F<S>);
+}
+
+impl<S: Simd> Offered<S> for Ranked<S> {
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    fn offer(&mut self, choice: U<S>, cost: F<S>) {
+        Ranked::offer(self, choice, cost);
+    }
 }
 
 /// The choice predicted best so far, a lane a block, and its prediction:
@@ -1586,6 +1792,50 @@ fn keep_moments<S: Simd, const C: usize>(
     }
 }
 
+/// The colours of the block whose planes are `planes` equal to another on
+/// every pixel of `mask` ([`Moments::tied`]).
+#[cfg_attr(not(debug_assertions), inline(always))]
+pub(super) fn tied_of<S: Simd>(planes: &[u8x16<S>; 4], mask: u16) -> u8 {
+    // No closure over vectors: it would be built without the caller's
+    // instruction set.
+    let lacking = !mask;
+    let red_green = planes[0].simd_eq(planes[1]).to_bitmask() as u16 | lacking == u16::MAX;
+    let red_blue = planes[0].simd_eq(planes[2]).to_bitmask() as u16 | lacking == u16::MAX;
+    let green_blue = planes[1].simd_eq(planes[2]).to_bitmask() as u16 | lacking == u16::MAX;
+    tied(red_green, red_blue, green_blue)
+}
+
+/// `predicted`, four rotations of modes 5 and 4 a family, at infinity, and
+/// so never taken, where the rotation would part colours that the block of
+/// that lane of `group` has tied ([`Moments::tied`]).
+#[cfg_attr(not(debug_assertions), inline(always))]
+pub(super) fn untie<S: Simd, const N: usize>(
+    simd: S,
+    work: &Work,
+    group: &[u8],
+    predicted: &mut [F<S>; N],
+) {
+    let mut tied = [0u32; LANES];
+    let mut any = 0;
+    for (tied, &at) in tied.iter_mut().zip(group) {
+        *tied = u32::from(work.tied[usize::from(at)]);
+        any |= *tied;
+    }
+    if any == 0 {
+        return;
+    }
+    let tied = U::from_slice(simd, &tied);
+    let infinity = F::splat(simd, f32::INFINITY);
+    for rotation in 1..4 {
+        let bit = U::splat(simd, 1 << (rotation - 1));
+        let parts = (tied & bit).simd_eq(bit);
+        for family in 0..3 {
+            let at = 4 * family + rotation;
+            predicted[at] = pick(parts, infinity, predicted[at]);
+        }
+    }
+}
+
 /// Each lane of `x`, a whole number under 2^24, as one.
 #[cfg_attr(not(debug_assertions), inline(always))]
 fn whole_numbers<S: Simd>(x: F<S>) -> [u32; LANES] {
@@ -1644,6 +1894,7 @@ fn held_whole<S: Simd>(
             predicted[4 * family + rotation] = colours[family] + lone[family];
         }
     }
+    untie(simd, work, group, &mut predicted);
     let six_bits = U::splat(simd, u32::from(super::choice(6, 0, 0, false).bits()));
     let mut ranked = Ranked::first(simd, six_bits, six_cost);
     ranked.offer_rotated(simd, &predicted, least(simd, &predicted));
@@ -1707,6 +1958,7 @@ fn free_whole<S: Simd>(
             predicted[4 * family + rotation] = colour[family] + lone[family];
         }
     }
+    untie(simd, work, group, &mut predicted);
     let six_bits = U::splat(simd, u32::from(super::choice(6, 0, 0, false).bits()));
     let mut ranked = Ranked::first(simd, six_bits, six_cost);
     let (choice, cost) = least(simd, &predicted);

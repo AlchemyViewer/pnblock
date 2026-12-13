@@ -24,6 +24,7 @@ mod check;
 mod escalate;
 mod exhaustive;
 mod fit;
+mod grey;
 #[cfg(feature = "unstable-measure")]
 #[cfg_attr(docsrs, doc(cfg(feature = "unstable-measure")))]
 pub mod measure;
@@ -76,7 +77,8 @@ pub enum Effort {
     /// The choice a block's statistics predict best, with one partition a
     /// mode, and the next where it is predicted near the first, each fitted
     /// in closed form, and the one whose block decodes nearest the pixels
-    /// kept; no other tried.
+    /// kept. A block with alpha whose pixels take two colours at most is
+    /// fitted in mode 4 as well, which often holds such a block exactly.
     ///
     /// The prediction and the fit run as vector code, sixteen blocks or
     /// sixteen planes of them at a time, at the machine's best instruction
@@ -742,6 +744,22 @@ impl Encoder {
                 block: solid::block(color),
                 error: 0,
             };
+        }
+        // Likewise a block of one channel's mode 6 is the rule's, coded as
+        // one channel, and so is a grey block of two values' mode 3 by the
+        // first partition.
+        if self.settings.effort != Effort::Reference
+            && let Some(grey) = grey::Grey::of(texels)
+        {
+            if choice.mode() == Mode::ALL[6] {
+                return grey::fitted(&grey, &self.weights).0;
+            }
+            if choice.mode() == Mode::ALL[3]
+                && choice.partition() == 0
+                && let Some(block) = grey::two(&grey)
+            {
+                return Fitted { block, error: 0 };
+            }
         }
         let lean = match self.settings.effort {
             Effort::Fastest => Some(&analytic::lean::FASTEST),

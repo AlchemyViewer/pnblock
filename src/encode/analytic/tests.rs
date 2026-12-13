@@ -779,6 +779,54 @@ fn two_colours_along_a_partition_are_fitted_as_two_subsets_of_one_value() {
     }
 }
 
+/// Under Fast's tuning a block with alpha whose pixels take two colours at
+/// most, alpha apart, is fitted in mode 4 as well as its list
+/// ([`Tuning::two_colours`]): never worse than its list alone, and better on
+/// some; an opaque block, or one of three colours, is the block its list
+/// makes.
+#[test]
+fn a_block_with_alpha_of_two_colours_is_fitted_in_mode_4_as_well() {
+    let alone = Tuning {
+        two_colours: false,
+        ..Tuning::FAST
+    };
+    let mut random = Random(17);
+    let mut better = 0;
+    for case in 0..3000u32 {
+        let colours: [[u8; 3]; 3] =
+            core::array::from_fn(|_| core::array::from_fn(|_| random.next() as u8));
+        let count = case % 3 + 1;
+        let levels = [0, 255, random.next() as u8, random.next() as u8];
+        let rgba: [[u8; 4]; 16] = core::array::from_fn(|_| {
+            let [r, g, b] = colours[(random.next() % count) as usize];
+            let a = if case % 7 == 0 {
+                255
+            } else {
+                levels[(random.next() % 4) as usize]
+            };
+            [r, g, b, a]
+        });
+        let texels = Texels {
+            rgba,
+            mask: if case % 5 == 0 { 0x0777 } else { u16::MAX },
+        };
+        for weights in [[1; 4], [3, 5, 1, 2]] {
+            let with = encode(&texels, &weights, &Tuning::FAST);
+            let without = encode(&texels, &weights, &alone);
+            if texels.two_colours() && !texels.opaque() {
+                assert!(with.error <= without.error, "case {case}, {weights:?}");
+                better += usize::from(with.error < without.error);
+            } else {
+                assert!(
+                    with.block == without.block && with.error == without.error,
+                    "case {case}, {weights:?}"
+                );
+            }
+        }
+    }
+    assert!(better > 0, "mode 4 better on none");
+}
+
 /// Half the stack of a Windows program's main thread.
 /// Each switch measured against another encoder's ideas, alone on each
 /// effort and all together.

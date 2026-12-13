@@ -375,6 +375,64 @@ proptest! {
     }
 }
 
+/// The pairs of colours that are equal on every pixel of `rgba`: red and
+/// green, red and blue, green and blue, a bit each.
+fn ties(rgba: &[u8]) -> u8 {
+    let mut ties = 0b111;
+    for pixel in rgba.as_chunks::<4>().0 {
+        ties &= u8::from(pixel[0] == pixel[1])
+            | u8::from(pixel[0] == pixel[2]) << 1
+            | u8::from(pixel[1] == pixel[2]) << 2;
+    }
+    ties
+}
+
+/// Made-up images whose colours are tied on every pixel, as `tie` says:
+/// grey, or red and green alike, or red and blue, or green and blue.
+fn tied(image: &Image, tie: u8) -> Image {
+    let mut tied = image.clone();
+    for pixel in tied.rgba.as_chunks_mut::<4>().0 {
+        match tie {
+            0 => [pixel[1], pixel[2]] = [pixel[0]; 2],
+            1 => pixel[1] = pixel[0],
+            2 => pixel[2] = pixel[0],
+            _ => pixel[2] = pixel[1],
+        }
+    }
+    tied
+}
+
+proptest! {
+    #![proptest_config(cases(96, 768))]
+
+    /// Colours equal on every pixel of a block decode equal: a grey block
+    /// stays grey, and two colours alike stay alike, whatever the rest of
+    /// the block holds, at every quick effort.
+    #[test]
+    fn colours_equal_on_every_pixel_decode_equal(
+        image in images(13),
+        tie in 0..4u8,
+        effort in 0..QUICK.len(),
+    ) {
+        let image = tied(&image, tie);
+        let encoder = Encoder::new(&Settings::new(QUICK[effort]));
+        let mut blocks = vec![0u8; 16 * image.blocks()];
+        encoder
+            .encode(image.pixels(), &mut blocks)
+            .expect("sizes that agree");
+        let decoded = decode(&blocks, image.width, image.height);
+        for n in 0..image.blocks() {
+            let pixels = image.block(n);
+            let bytes = |rgba: &[u8]| -> Vec<u8> {
+                pixels.iter().flat_map(|&(_, at)| rgba[at..at + 4].to_vec()).collect()
+            };
+            let source = ties(&bytes(&image.rgba));
+            let kept = ties(&bytes(&decoded));
+            prop_assert_eq!(kept & source, source, "block {}", n);
+        }
+    }
+}
+
 /// Every choice, obeyed for one block, and the reference effort as the
 /// best of those the block's alpha allows.
 fn every_choice_is_obeyed(image: &Image) {

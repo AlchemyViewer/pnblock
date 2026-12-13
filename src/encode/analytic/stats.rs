@@ -72,6 +72,34 @@ impl Moments {
     pub(crate) const fn scatter(&self, c: usize, d: usize) -> i32 {
         (self.n * self.products[PAIR[c][d]]) as i32 - (self.sum[c] * self.sum[d]) as i32
     }
+
+    /// The colours each equal to another colour on every pixel counted, a
+    /// bit each, red's the lowest ([`tied`]).
+    pub(crate) fn tied(&self) -> u8 {
+        let p = &self.products;
+        // The sum of the squares of two channels' differences, which is 0
+        // only where they are equal on every pixel.
+        let equal = |c: usize, d: usize| p[PAIR[c][c]] + p[PAIR[d][d]] == 2 * p[PAIR[c][d]];
+        tied(equal(0, 1), equal(0, 2), equal(1, 2))
+    }
+}
+
+/// The colours each equal to another on every pixel of a block, a bit
+/// each, red's the lowest, of whether red and green are equal, red and
+/// blue, and green and blue. A rotation that puts one of them alone
+/// ([`parts`]) gives it indices of its own, and so parts it from the
+/// colour it equals; a block whose colours are equal keeps them equal.
+pub(crate) const fn tied(red_green: bool, red_blue: bool, green_blue: bool) -> u8 {
+    (red_green | red_blue) as u8
+        | ((red_green | green_blue) as u8) << 1
+        | ((red_blue | green_blue) as u8) << 2
+}
+
+/// Whether `rotation` of modes 5 and 4 would part a colour from one it
+/// equals on every pixel of a block whose colours `tied` are so
+/// ([`tied`]): whether the channel it puts alone is one of them.
+pub(crate) const fn parts(tied: u8, rotation: usize) -> bool {
+    rotation != 0 && tied >> (rotation - 1) & 1 != 0
 }
 
 /// A block's pixels as planes, and the moments of all of them: what an

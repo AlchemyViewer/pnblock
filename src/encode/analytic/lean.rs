@@ -100,6 +100,10 @@ pub(crate) struct Lean {
     /// nearest it of those that keep its alpha, where that costs no more
     /// than this. 0 for none.
     pub(crate) price: u32,
+    /// Whether a block of one channel coded as one within a few units of
+    /// error, none of its values 0, is settled so, without its own block's
+    /// estimate and fit.
+    pub(crate) near: bool,
 }
 
 /// What [`Effort::Fastest`](crate::Effort::Fastest) uses.
@@ -114,6 +118,7 @@ pub(crate) static FASTEST: Lean = Lean {
     checks_alpha: 2,
     margin: 0.0,
     price: 16,
+    near: true,
 };
 
 /// What [`Effort::Faster`](crate::Effort::Faster) uses.
@@ -128,6 +133,7 @@ pub(crate) static FASTER: Lean = Lean {
     checks_alpha: 3,
     margin: 1.5,
     price: 16,
+    near: false,
 };
 
 /// The model's curves the per-block estimates read, laid out once.
@@ -512,6 +518,43 @@ fn block_in<S: Simd>(
             error: 0,
         };
     }
+    // A block of one channel coded exactly as one is settled, and so is a
+    // grey one of two values.
+    let one = crate::encode::grey::Grey::of(texels);
+    let grey = one.map(|grey| crate::encode::grey::fitted(&grey, weights));
+    if let Some((grey, _)) = grey
+        && grey.error == 0
+    {
+        return grey;
+    }
+    if let Some(block) = one.as_ref().and_then(crate::encode::grey::two) {
+        return Fitted { block, error: 0 };
+    }
+    if let Some((grey, true)) = grey
+        && lean.near
+    {
+        return grey;
+    }
+    let own = block_own(simd, stats, texels, weights, lean, grey.is_none());
+    match grey {
+        Some((grey, _)) if super::grey_kept(own.block.mode.number(), own.error, grey.error) => grey,
+        _ => own,
+    }
+}
+
+/// [`block_in`] for a block no rule settles: the choice estimated best
+/// fitted once, and mode 6 too on an opaque block with colours tied where
+/// `six_too` says, as it does for a block not of one channel.
+#[cfg(test)]
+#[cfg_attr(not(debug_assertions), inline(always))]
+fn block_own<S: Simd>(
+    simd: S,
+    stats: &mut Stats,
+    texels: &Texels,
+    weights: &[u32; 4],
+    lean: &Lean,
+    six_too: bool,
+) -> Fitted {
     stats.fill(texels);
     let stats = &*stats;
     let xf = [
@@ -524,6 +567,7 @@ fn block_in<S: Simd>(
     let held = opaque(stats) && weights[3] != 0;
     let clear = !held && clear(stats) && weights[3] != 0;
     let mut known = Known::NONE;
+    let six = choice(6, 0, 0, false);
     let (choice, more) = if held {
         let best = decide_held(simd, stats, &xf, &wf, lean, false, &mut known);
         let (second, cost) = best.next[0];
@@ -535,6 +579,19 @@ fn block_in<S: Simd>(
     } else {
         decide_alpha(simd, stats, &xf, &wf, lean, &mut known)
     };
+    // Mode 6 as well on an opaque block with colours tied, estimated best in
+    // modes 5 or 4, where there is room.
+    let mut more = more;
+    if six_too
+        && held
+        && matches!(choice.mode().number(), 4 | 5)
+        && stats.whole.tied() != 0
+        && choice != six
+        && !more.contains(&Some(six))
+        && let Some(room) = more.iter_mut().find(|more| more.is_none())
+    {
+        *room = Some(six);
+    }
     let mut fitted = fit_in(simd, stats, &xf, choice, weights, lean, &known);
     // On a block with alpha, where asked, the next best too, and the one
     // whose error is the least kept, the first of those as good.
@@ -583,6 +640,7 @@ fn decide_held<S: Simd>(
     let whole = &stats.whole;
     let count = Count::of(whole.n);
     let entries = scatter(whole);
+    let tied = whole.tied();
     let colours = [0, 1, 2];
     let mean = (wf[0] + wf[1] + wf[2]) / 3.0;
     let six = outline_in::<3>(&entries, colours, wf, lean.turns);
@@ -611,6 +669,9 @@ fn decide_held<S: Simd>(
         let lone = FAMILIES
             .lone
             .costs::<false>(count.n, reading(&one, count, wf[alone]));
+        if super::stats::parts(tied, usize::from(rotation)) {
+            continue;
+        }
         best.offer(choice(5, 0, rotation, false), paired[0] + lone[0]);
         if four {
             best.offer(choice(4, 0, rotation, false), paired[1] + lone[1]);
@@ -668,6 +729,7 @@ fn decide_alpha<S: Simd>(
     let whole = &stats.whole;
     let count = Count::of(whole.n);
     let entries = scatter(whole);
+    let tied = whole.tied();
     let every = [0, 1, 2, 3];
     let mean = (wf[0] + wf[1] + wf[2] + wf[3]) / 4.0;
     let six = outline_in::<4>(&entries, every, wf, lean.turns);
@@ -696,6 +758,9 @@ fn decide_alpha<S: Simd>(
         let lone = FAMILIES
             .lone
             .costs::<false>(count.n, reading(&one, count, wf[alone]));
+        if super::stats::parts(tied, rotation) {
+            continue;
+        }
         let rotation = rotation as u8;
         best.offer(choice(5, 0, rotation, false), colours[0] + lone[0]);
         if lean.four_alpha {

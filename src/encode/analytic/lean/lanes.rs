@@ -51,12 +51,14 @@ use crate::encode::texels::Texels;
 use crate::pixels::{Order, Pixels};
 use crate::tables;
 
+use super::super::grey_kept;
 use super::super::model::Laid;
 use super::super::predict::Families;
 use super::super::predict::{FITTED, M0, M2, THIRD};
 use super::super::quick::WEIGHT_MAGIC;
-use super::super::stats::{SECOND, Stats};
+use super::super::stats::{SECOND, Stats, tied};
 use super::{Best, Lean, ROUND, Shape, choice, floats, threes};
+use crate::encode::grey::{self, Grey};
 
 /// Blocks a vector's lanes hold.
 const LANES: usize = 16;
@@ -449,12 +451,22 @@ pub(crate) struct Work {
     x: [[[u8; 16]; 4]; BATCH],
     /// Each block's pixels that the image has.
     mask: [u16; BATCH],
-    /// Each block's one colour, where it has one.
-    solid: [Option<[u8; 4]>; BATCH],
+    /// Whether a rule settled each block before any estimate, its bytes
+    /// written and counted: a block of one colour, and one of one channel
+    /// coded exactly as one.
+    ruled: [bool; BATCH],
+    /// Each block of one channel's error coded as one where that is not
+    /// exact, those bytes written, and infinity where it is not of one
+    /// channel: kept unless its own block is better and of another mode
+    /// ([`grey_kept`]).
+    grey: [u64; BATCH],
     /// Whether each block's alpha is held, and whether at 0 (every pixel's
     /// alpha 0) in place of 255 (opaque).
     held: [bool; BATCH],
     clear: [bool; BATCH],
+    /// Each block's colours equal to another on every pixel
+    /// ([`Moments::tied`](super::super::stats::Moments::tied)).
+    tied: [u8; BATCH],
     /// Each block's estimates.
     kept: [Kept; BATCH],
     /// Each block's axis in mode 6's channels.
@@ -480,9 +492,11 @@ impl Work {
         Self {
             x: [[[0; 16]; 4]; BATCH],
             mask: [0; BATCH],
-            solid: [None; BATCH],
+            ruled: [false; BATCH],
+            grey: [u64::MAX; BATCH],
             held: [false; BATCH],
             clear: [false; BATCH],
+            tied: [0; BATCH],
             kept: [Kept {
                 choice: [0; 3],
                 cost: [0.0; 3],
@@ -557,15 +571,43 @@ fn batch<S: Simd>(
     let mut free = [0u8; BATCH];
     let mut clear = [0u8; BATCH];
     let (mut held_count, mut clear_count, mut free_count) = (0, 0, 0);
-    for at in 0..count {
+    for (at, bytes) in out.iter_mut().enumerate() {
         let n = place.start + at;
         let (left, top) = (4 * (n % place.across), 4 * (n / place.across));
         let (mask, solid) = load(simd, pixels, left, top, &mut work.x[at]);
         work.mask[at] = mask;
-        work.solid[at] = solid;
-        if solid.is_some() {
+        work.ruled[at] = true;
+        work.grey[at] = u64::MAX;
+        if let Some(color) = solid {
+            *bytes = solid::bytes(color);
+            report.count(Mode::ALL[5], mask.count_ones(), 0);
             continue;
         }
+        let planes = [
+            u8x16::from_slice(simd, &work.x[at][0]),
+            u8x16::from_slice(simd, &work.x[at][1]),
+            u8x16::from_slice(simd, &work.x[at][2]),
+            u8x16::from_slice(simd, &work.x[at][3]),
+        ];
+        if let Some(grey) = Grey::of_planes(simd, &planes, mask) {
+            let coded = grey::code(simd, &grey, weights);
+            *bytes = coded.bytes;
+            if coded.error == 0 {
+                report.count(Mode::ALL[6], mask.count_ones(), 0);
+                continue;
+            }
+            if let Some(block) = grey::two(&grey) {
+                *bytes = block.bytes();
+                report.count(Mode::ALL[3], mask.count_ones(), 0);
+                continue;
+            }
+            if coded.near && lean.near {
+                report.count(Mode::ALL[6], mask.count_ones(), coded.error);
+                continue;
+            }
+            work.grey[at] = coded.error;
+        }
+        work.ruled[at] = false;
         // Opaque, or every pixel's alpha 0, as the sum of alpha over the
         // pixels the image has says; where alpha counts, it is held.
         let alpha = u8x16::from_slice(simd, &work.x[at][3]);
@@ -575,6 +617,13 @@ fn batch<S: Simd>(
         let is_clear = !is_held && nothing && weights[3] != 0;
         work.held[at] = is_held || is_clear;
         work.clear[at] = is_clear;
+        // No closure over vectors: it would be built without the caller's
+        // instruction set.
+        let lacking = !mask;
+        let red_green = planes[0].simd_eq(planes[1]).to_bitmask() as u16 | lacking == u16::MAX;
+        let red_blue = planes[0].simd_eq(planes[2]).to_bitmask() as u16 | lacking == u16::MAX;
+        let green_blue = planes[1].simd_eq(planes[2]).to_bitmask() as u16 | lacking == u16::MAX;
+        work.tied[at] = tied(red_green, red_blue, green_blue);
         if is_held {
             held[held_count] = at as u8;
             held_count += 1;
@@ -637,7 +686,7 @@ fn batch<S: Simd>(
     let mut jobs = 0;
     let mut kinds = [0usize; KINDS + 1];
     for at in 0..count {
-        if work.solid[at].is_some() {
+        if work.ruled[at] {
             continue;
         }
         let kept = &work.kept[at];
@@ -654,6 +703,24 @@ fn batch<S: Simd>(
             // The second as well where it is estimated near the first.
             choices = 2;
         }
+        // Mode 6 as well on an opaque block with colours tied, not of one
+        // channel, estimated best in modes 5 or 4, where there is room: the
+        // rotations that would have put one of them alone are not offered
+        // ([`tied`]).
+        let six = choice(6, 0, 0, false).bits();
+        let rotated = matches!(work.kept[at].choice[0] & 7, 4 | 5);
+        if work.tied[at] != 0
+            && rotated
+            && block_held
+            && !work.clear[at]
+            && work.grey[at] == u64::MAX
+            && choices < 3
+            && !work.kept[at].choice[..choices].contains(&six)
+        {
+            work.kept[at].choice[choices] = six;
+            choices += 1;
+        }
+        let kept = &work.kept[at];
         work.choices[at] = choices as u8;
         let mask = work.mask[at];
         for &bits in &kept.choice[..choices] {
@@ -709,9 +776,7 @@ fn batch<S: Simd>(
     let mut job = 0;
     for (at, bytes) in out.iter_mut().enumerate() {
         let mask = work.mask[at];
-        if let Some(color) = work.solid[at] {
-            *bytes = solid::bytes(color);
-            report.count(Mode::ALL[5], mask.count_ones(), 0);
+        if work.ruled[at] {
             continue;
         }
         let kept = &work.kept[at];
@@ -746,12 +811,15 @@ fn batch<S: Simd>(
         let packed = packed.to_le_bytes();
         #[cfg(debug_assertions)]
         check(work, at, &packed, best_error, weights);
-        *bytes = packed;
-        report.count(
-            Mode::ALL[usize::from(bits & 7)],
-            mask.count_ones(),
-            best_error,
-        );
+        // A block of one channel's bytes as one are written already.
+        let grey = work.grey[at];
+        let (mode, error) = if grey_kept((bits & 7) as u8, best_error, grey) {
+            (6, grey)
+        } else {
+            *bytes = packed;
+            (usize::from(bits & 7), best_error)
+        };
+        report.count(Mode::ALL[mode], mask.count_ones(), error);
     }
 }
 
@@ -1483,6 +1551,8 @@ fn held_estimate<S: Simd>(
     )[0];
     let mut ranked = Ranked::of(six_cost);
     let settled = six_cost.simd_lt(F::splat(simd, lean.settle));
+    let parts = parting(simd, work, group);
+    let infinity = F::splat(simd, f32::INFINITY);
     // Rotation 0's colours are mode 6's, and its lone channel the alpha
     // held. Mode 4 as on a block with alpha where alpha is held at 0.
     let four = if clear { lean.four_alpha } else { lean.four };
@@ -1513,19 +1583,17 @@ fn held_estimate<S: Simd>(
             wf[alone],
             kinds,
         );
-        ranked.offer(
-            Ranked::one(simd, choice(5, 0, rotation, false)),
-            paired[0] + lone[0],
-        );
+        // Infinity where the rotation would part tied colours; no closure
+        // over vectors, which would be built without the caller's
+        // instruction set.
+        let parts = parts[usize::from(rotation)];
+        let five = pick(parts, infinity, paired[0] + lone[0]);
+        ranked.offer(Ranked::one(simd, choice(5, 0, rotation, false)), five);
         if four {
-            ranked.offer(
-                Ranked::one(simd, choice(4, 0, rotation, false)),
-                paired[1] + lone[1],
-            );
-            ranked.offer(
-                Ranked::one(simd, choice(4, 0, rotation, true)),
-                paired[2] + lone[2],
-            );
+            let two = pick(parts, infinity, paired[1] + lone[1]);
+            let three = pick(parts, infinity, paired[2] + lone[2]);
+            ranked.offer(Ranked::one(simd, choice(4, 0, rotation, false)), two);
+            ranked.offer(Ranked::one(simd, choice(4, 0, rotation, true)), three);
         }
     }
     keep_estimates(work, group, &ranked, &six.axis);
@@ -1562,6 +1630,8 @@ fn free_estimate<S: Simd>(
     let rotations = if lean.rotations { 4 } else { 1 };
     let four = lean.four_alpha;
     let kinds = [true, four, four, false];
+    let parts = parting(simd, work, group);
+    let infinity = F::splat(simd, f32::INFINITY);
     for rotation in 0..rotations {
         let alone = (rotation + 3) % 4;
         let mut source = [0usize, 1, 2, 3];
@@ -1584,24 +1654,41 @@ fn free_estimate<S: Simd>(
             wf[alone],
             kinds,
         );
+        // Infinity where the rotation would part tied colours; no closure
+        // over vectors, which would be built without the caller's
+        // instruction set.
+        let parts = parts[rotation];
         let rotation = rotation as u8;
-        ranked.offer(
-            Ranked::one(simd, choice(5, 0, rotation, false)),
-            colour[0] + lone[0],
-        );
+        let five = pick(parts, infinity, colour[0] + lone[0]);
+        ranked.offer(Ranked::one(simd, choice(5, 0, rotation, false)), five);
         if four {
-            ranked.offer(
-                Ranked::one(simd, choice(4, 0, rotation, false)),
-                colour[1] + lone[1],
-            );
-            ranked.offer(
-                Ranked::one(simd, choice(4, 0, rotation, true)),
-                colour[2] + lone[2],
-            );
+            let two = pick(parts, infinity, colour[1] + lone[1]);
+            let three = pick(parts, infinity, colour[2] + lone[2]);
+            ranked.offer(Ranked::one(simd, choice(4, 0, rotation, false)), two);
+            ranked.offer(Ranked::one(simd, choice(4, 0, rotation, true)), three);
         }
     }
     keep_estimates(work, group, &ranked, &six.axis);
     settled.to_bitmask()
+}
+
+/// For each rotation of modes 5 and 4, whether it would part colours that
+/// the block of each lane of `group` has tied: never rotation 0. An offer
+/// at infinity where it would is never taken.
+#[cfg_attr(not(debug_assertions), inline(always))]
+fn parting<S: Simd>(simd: S, work: &Work, group: &[u8]) -> [M<S>; 4] {
+    let mut tied = [0u32; LANES];
+    for (tied, &at) in tied.iter_mut().zip(group) {
+        *tied = u32::from(work.tied[usize::from(at)]);
+    }
+    let tied = U::from_slice(simd, &tied);
+    let no = M::from_bitmask(simd, 0);
+    let mut parts = [no; 4];
+    for (rotation, parts) in parts.iter_mut().enumerate().skip(1) {
+        let bit = U::splat(simd, 1 << (rotation - 1));
+        *parts = (tied & bit).simd_eq(bit);
+    }
+    parts
 }
 
 /// Keeps the estimates `ranked` of the blocks of `group`, and mode 6's
