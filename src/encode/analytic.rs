@@ -325,7 +325,7 @@ impl Tuning {
     /// nearest the split of the block's places at their mean
     /// ([`Shortlist::Sign`]); none where mode 6 is predicted
     /// under an error of 64, and none into three where the best choice
-    /// before them is predicted under 1,280, mode 0 left out; the small
+    /// before them is predicted under 1,280; the small
     /// planes' eigenvalues in closed form, and no turn of the model's
     /// power method before the one its eigenvalue is read from, which is
     /// the fit's one turn.
@@ -365,9 +365,13 @@ impl Tuning {
     /// 61.0 to 63.8, and on another colour from 82.0 dB to exact; on the
     /// forty textures it changed 5, none for the worse. Such blocks are 2%
     /// of the sample's, and the encode took about 2% longer.
+    ///
+    /// Partitions into three are offered in mode 0 as well as mode 2. On the
+    /// forty textures RGB PSNR rose on 12 and fell on none; on a texture of
+    /// fine detail it rose 0.18 dB, on a photograph's darkest 0.09; the
+    /// encode took 1 to 2% longer.
     pub const FAST: Self = Self {
         model: predict::FITTED,
-        modes: 0b1111_1110,
         shortlist: Shortlist::Sign(1),
         checked: 2,
         checked_alpha: 0,
