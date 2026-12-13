@@ -38,8 +38,9 @@
 //! A candidate is never taken where it decodes a pixel whose alpha is 0 or
 //! 255, which the block decoded exactly, to anything else, nor where a
 //! channel decodes further from the pixels than [`Rdo::cap`] allows, nor
-//! where a channel's error passes the budget [`Rdo::slack`] gives it. That
-//! last is checked by decoding the candidate, only where it would be taken.
+//! where a channel's error passes the budget [`Rdo::slack`] gives it, nor
+//! where the block's error passes what [`Rdo::guard`] allows. The slack is
+//! checked by decoding the candidate, only where it would be taken.
 
 use fearless_simd::prelude::*;
 use fearless_simd::{Level, mask16x16, mask32x16, u8x16, u16x16, u32x8, u32x16};
@@ -72,6 +73,27 @@ pub struct Rdo {
     /// the block given by more than this share of it: a channel given with
     /// no error keeps none. A channel of weight 0 is free.
     pub slack: Option<f64>,
+    /// Where set, how far a block's error may grow.
+    pub guard: Option<Guard>,
+}
+
+/// How far [`Rdo::guard`] lets a block's error grow: to the most of its
+/// error in the block given and [`Guard::growth`] times that more,
+/// [`Guard::floor`], and [`Guard::mean`] times the mean error of the blocks
+/// given.
+///
+/// An image's error then grows at most `1 + growth + mean` times, and by
+/// the floor a block more, so an image the encode made nearly lossless
+/// keeps most of its margin.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Guard {
+    /// The share of the error of the block given that its may grow by.
+    pub growth: f64,
+    /// The error, each channel's by its weight, that any block may reach.
+    pub floor: u64,
+    /// The share of the mean error of the blocks given that any block may
+    /// reach.
+    pub mean: f64,
 }
 
 impl Rdo {
@@ -87,6 +109,7 @@ impl Rdo {
             min_match: 4,
             cap: None,
             slack: None,
+            guard: None,
         }
     }
 }
@@ -190,6 +213,23 @@ fn rewrite_in<S: Simd>(
     rdo: &Rdo,
 ) -> Tally {
     let across = (pixels.width as usize).div_ceil(4);
+    // The guard's growth, and the error it allows any block here.
+    let guard = rdo.guard.map(|guard| {
+        let mut floor = guard.floor;
+        if guard.mean > 0.0 {
+            let mut sum = 0u64;
+            for (n, block) in blocks.iter().enumerate() {
+                let texels = Texels::cut(pixels, 4 * (n % across), 4 * (n / across));
+                let errors = held(simd, block, &texels).errors;
+                sum += (0..4)
+                    .map(|c| u64::from(weights[c]) * errors[c])
+                    .sum::<u64>();
+            }
+            let mean = sum as f64 / blocks.len().max(1) as f64;
+            floor = floor.max((mean * guard.mean) as u64);
+        }
+        (guard.growth, floor)
+    });
     let mut tally = Tally::default();
     let mut carry = None;
     for n in 0..blocks.len() {
@@ -201,7 +241,7 @@ fn rewrite_in<S: Simd>(
                 .map(|k| u128::from_le_bytes(blocks[k])),
             carry,
         };
-        let chosen = choose(simd, &texels, weights, rdo, blocks[n], &window);
+        let chosen = choose(simd, &texels, weights, (rdo, guard), blocks[n], &window);
         blocks[n] = chosen.bits.to_le_bytes();
         carry = chosen.trail;
         tally.blocks += 1;
@@ -852,13 +892,14 @@ fn held<S: Simd>(simd: S, given: &[u8; 16], texels: &Texels) -> Held {
 }
 
 /// The block for `texels` among those made from `given` and its
-/// neighbours in `window`.
+/// neighbours in `window`, under `rdo` and its guard's growth and floor
+/// here.
 #[cfg_attr(not(debug_assertions), inline(always))]
 fn choose<S: Simd>(
     simd: S,
     texels: &Texels,
     weights: &[u32; 4],
-    rdo: &Rdo,
+    (rdo, guard): (&Rdo, Option<(f64, u64)>),
     given: [u8; 16],
     window: &Window,
 ) -> Chosen {
@@ -896,6 +937,9 @@ fn choose<S: Simd>(
         })
     });
     let budget = limits.map_or(u64::MAX, |limits| limits.iter().sum());
+    let budget = guard.map_or(budget, |(growth, floor)| {
+        budget.min((before + (before as f64 * growth) as u64).max(floor))
+    });
     let mut chosen = given_as(before, budget);
 
     let search = Search {
@@ -1591,6 +1635,47 @@ mod tests {
     }
 
     #[test]
+    fn no_block_passes_its_guard() {
+        let (width, height) = (38, 29);
+        let data = image(width, height);
+        let pixels = Pixels::rgba8(&data, width as u32, height as u32, 4 * width);
+        let across = width.div_ceil(4);
+        let weights = [2, 1, 1, 3];
+        for guard in [
+            Guard {
+                growth: 0.5,
+                floor: 40,
+                mean: 0.0,
+            },
+            Guard {
+                growth: 1.0,
+                floor: 0,
+                mean: 0.25,
+            },
+        ] {
+            let mut blocks = encoded(&pixels, Effort::Fast);
+            let given = blocks.clone();
+            let rdo = Rdo {
+                guard: Some(guard),
+                ..Rdo::new(1e6)
+            };
+            let tally = rewrite(crate::decode::best(), &pixels, &mut blocks, &weights, &rdo);
+            assert!(tally.kinds[KEPT] < tally.blocks, "some blocks change");
+            let error = |n: usize, block: &[u8; 16]| {
+                let texels = Texels::cut(&pixels, 4 * (n % across), 4 * (n / across));
+                texels.error(&crate::reference::texels(block), &weights)
+            };
+            let mean = tally.error_before as f64 / given.len() as f64;
+            let floor = guard.floor.max((mean * guard.mean) as u64);
+            for (n, (old, new)) in given.iter().zip(&blocks).enumerate() {
+                let before = error(n, old);
+                let most = (before + (before as f64 * guard.growth) as u64).max(floor);
+                assert!(error(n, new) <= most, "block {n}");
+            }
+        }
+    }
+
+    #[test]
     fn every_level_writes_the_same_blocks() {
         let (width, height) = (45, 22);
         let data = image(width, height);
@@ -1603,6 +1688,14 @@ mod tests {
                     cap: Some(12),
                     slack: Some(0.5),
                     ..Rdo::new(50.0)
+                },
+                Rdo {
+                    guard: Some(Guard {
+                        growth: 1.0,
+                        floor: 4,
+                        mean: 1.0,
+                    }),
+                    ..Rdo::new(8.0)
                 },
             ] {
                 let mut first: Option<std::vec::Vec<[u8; 16]>> = None;
