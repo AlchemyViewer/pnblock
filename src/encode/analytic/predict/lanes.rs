@@ -669,8 +669,10 @@ fn assembled(
 }
 
 /// The planes of a batch's choices, a job each in the order of the blocks
-/// and their choices, and how many there are of each kind.
+/// and their choices, and how many there are of each kind: the jobs from
+/// `start` to `jobs`, after those of an earlier set.
 struct Binned {
+    start: usize,
     jobs: usize,
     bins: [usize; BINS + 1],
 }
@@ -685,18 +687,47 @@ const BINS: usize = 2 * KINDS;
 impl Binned {
     /// No plane yet.
     const NONE: Self = Self {
+        start: 0,
         jobs: 0,
         bins: [0; BINS + 1],
     };
+
+    /// No plane yet, after those of `before`.
+    const fn after(before: &Self) -> Self {
+        Self {
+            start: before.jobs,
+            jobs: before.jobs,
+            bins: [0; BINS + 1],
+        }
+    }
 
     /// Adds the planes of the choice `bits` of the `at`th block, whose
     /// pixels at an alpha of 255 and of 0 are `extremes`, to `work`'s jobs.
     #[cfg_attr(not(debug_assertions), inline(always))]
     fn add(&mut self, work: &mut Work, at: usize, bits: u16, extremes: (u16, u16)) {
+        self.add_planes(work, at, bits, extremes, u8::MAX);
+    }
+
+    /// Adds the planes of the choice `bits` of the `at`th block, whose
+    /// pixels at an alpha of 255 and of 0 are `extremes`, to `work`'s jobs:
+    /// those whose places among the choice's planes are in `which`, a bit
+    /// each.
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    fn add_planes(
+        &mut self,
+        work: &mut Work,
+        at: usize,
+        bits: u16,
+        extremes: (u16, u16),
+        which: u8,
+    ) {
         let plan = (bits & 511) << 1 | u16::from(work.held[at]);
         let layout = &LAYOUTS[usize::from(plan)];
         let (high, low) = extremes;
         for index in 0..usize::from(layout.count) % 4 {
+            if which >> index & 1 == 0 {
+                continue;
+            }
             let job = self.jobs & (PLANES - 1);
             let mask = layout.masks[index];
             let pins = Job::pins_of(layout.alpha[index], mask, high, low);
@@ -739,13 +770,17 @@ fn fit_planes<S: Simd>(
     weights: &[u32; 4],
     tuning: &Tuning,
 ) {
-    // The planes in order of their bins: counted, then placed.
+    // The planes in order of their bins: counted, then placed, after the
+    // places of any earlier set's.
     let mut bins = binned.bins;
     for bin in 0..BINS {
         bins[bin + 1] += bins[bin];
     }
+    for bin in &mut bins {
+        *bin += binned.start;
+    }
     let starts = bins;
-    for job in 0..binned.jobs {
+    for job in binned.start..binned.jobs {
         let bin = usize::from(work.kinds[job]) % BINS;
         let place = bins[bin] & (PLANES - 1);
         work.order[place] = job as u16;

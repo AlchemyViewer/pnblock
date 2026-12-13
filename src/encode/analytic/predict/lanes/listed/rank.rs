@@ -276,6 +276,10 @@ const fn under(kinds: &[usize]) -> Under {
     under
 }
 
+/// How many partitions of least bound each block has predicted first: as
+/// quick as five or six, and quicker than two or three.
+const FIRST: usize = 4;
+
 /// The curves the bound reads for modes 1 and 3, and for mode 7.
 static UNDER_TWO: Under = under(&[M1, M3]);
 static UNDER_SEVEN: Under = under(&[M7]);
@@ -553,15 +557,15 @@ fn partitions_of<S: Simd, const C: usize>(
     let under = if C == 3 { &UNDER_TWO } else { &UNDER_SEVEN };
     let mut list = Ordered::of(Listed::load(simd, work, group));
     // Every partition's least, kept a block at a time, and each block's
-    // four partitions of least bound, of two alike the lower numbered.
+    // first few partitions of least bound, of two alike the lower numbered.
     let mut leasts = [[0f32; LANES]; 64];
-    let mut least = [F::splat(simd, f32::INFINITY); KEPT];
-    let mut least_at = [U::splat(simd, 0); KEPT];
+    let mut least = [F::splat(simd, f32::INFINITY); FIRST];
+    let mut least_at = [U::splat(simd, 0); FIRST];
     for (partition, leasts) in leasts.iter_mut().enumerate() {
         let bound = least_of::<S, C>(simd, &block, partition, under);
         *leasts = bound.into();
         let number = U::splat(simd, partition as u32);
-        for at in (1..KEPT).rev() {
+        for at in (1..FIRST).rev() {
             let before = bound.simd_lt(least[at - 1]);
             let here = bound.simd_lt(least[at]);
             least[at] = pick(before, least[at - 1], pick(here, bound, least[at]));
@@ -571,7 +575,7 @@ fn partitions_of<S: Simd, const C: usize>(
         least[0] = pick(here, bound, least[0]);
         least_at[0] = here.select(number, least_at[0]);
     }
-    // Each block's four least first, where they may be taken, a lane each.
+    // Each block's least first, where they may be taken, a lane each.
     let mut done = [0u64; LANES];
     for (&least, &numbers) in least.iter().zip(&least_at) {
         let live = !least.simd_gt(list.list.cost[KEPT - 1]);

@@ -15,7 +15,12 @@
 //! so far, and kept only where its error is under the best's; each plane
 //! is fitted alone, so a choice fitted whole is the same block whichever
 //! way, and its error is under the best's exactly where the one fitted
-//! under the bound is.
+//! under the bound is. Here the planes are fitted in two sets: every plane
+//! of each block's first choice and the plane of most pixels of each of
+//! its others, then the rest of those whose first plane leaves them under
+//! the first choice's error. A choice whose first plane does not would
+//! never be kept, and its other planes are not fitted: a fifth of those of
+//! the choices after the first, over the sample.
 //!
 //! The planes are fitted as many blocks at a time as their places hold. A
 //! block of one colour is coded by rule. Under a metric that gives some
@@ -34,7 +39,7 @@ use crate::encode::solid;
 use crate::encode::texels::Texels;
 use crate::pixels::Pixels;
 
-use super::super::super::lean::lanes::LAYOUTS;
+use super::super::super::lean::lanes::{LAYOUTS, Layout};
 use super::super::super::quick::LANE_WEIGHT;
 use super::super::super::stats::{PAIR, Stats};
 use super::super::super::{DEFAULT, Tuning, encode_with};
@@ -229,62 +234,120 @@ fn batch<S: Simd>(
     }
 
     // The planes of the blocks' choices, fitted as many blocks at a time as
-    // their places hold; then each block, of its choices the first of the
-    // least error, its planes' shares and its own bits.
+    // their places hold: first every plane of each block's first choice and
+    // the plane of most pixels of each of its others, then the rest of those
+    // others that are still under the first's error, which the rest could
+    // only add to; then each block, of its choices the first of the least
+    // error, its planes' shares and its own bits.
     let mut from = 0;
     while from < count {
         let mut binned = Binned::NONE;
+        let mut planes = 0;
         let mut to = from;
         // A group's room left past the planes' places.
-        while to < count && binned.jobs + MOST_PLANES <= PLANES - LANES {
+        while to < count && planes + MOST_PLANES <= PLANES - LANES {
             if work.solid[to].is_none() && !work.alone[to] {
                 let extremes = extremes(simd, work, to);
                 let size = usize::from(work.listed_count[to]);
                 for place in 0..size {
                     let bits = work.listed[to][place];
-                    binned.add(work, to, bits, extremes);
+                    let layout = layout_of(work, to, bits);
+                    planes += usize::from(layout.count);
+                    let which = if place == 0 {
+                        u8::MAX
+                    } else {
+                        1 << first_plane(layout)
+                    };
+                    binned.add_planes(work, to, bits, extremes, which);
                 }
             }
             to += 1;
         }
         fit_planes(simd, work, stats, &binned, weights, &DEFAULT);
+        let mut rest = Binned::after(&binned);
         let mut job = 0;
+        for at in from..to {
+            if work.solid[at].is_some() || work.alone[at] {
+                continue;
+            }
+            let extremes = extremes(simd, work, at);
+            let size = usize::from(work.listed_count[at]);
+            let mut first_error = 0;
+            for place in 0..size {
+                let bits = work.listed[at][place];
+                let layout = layout_of(work, at, bits);
+                let fitted = if place == 0 {
+                    usize::from(layout.count)
+                } else {
+                    1
+                };
+                let mut error = below_alpha(work, at, layout, weights);
+                for &place in &work.place[job..job + fitted] {
+                    error += u64::from(work.errors[usize::from(place)]);
+                }
+                job += fitted;
+                if place == 0 {
+                    first_error = error;
+                } else if layout.count > 1 && error < first_error {
+                    let which = !(1 << first_plane(layout));
+                    rest.add_planes(work, at, bits, extremes, which);
+                }
+            }
+        }
+        fit_planes(simd, work, stats, &rest, weights, &DEFAULT);
+        // Each block from both sets' planes, as they were added.
+        let (mut job, mut later) = (0, binned.jobs);
         for (at, bytes) in out.iter_mut().enumerate().take(to).skip(from) {
             if work.solid[at].is_some() || work.alone[at] {
                 continue;
             }
-            let held = u16::from(work.held[at]);
-            let (mut best, mut best_error, mut best_job) = (0, u64::MAX, job);
+            let (mut best, mut best_error, mut best_places) = (0, u64::MAX, [0u16; 3]);
+            let mut first_error = 0;
             let size = usize::from(work.listed_count[at]);
             for (index, &bits) in work.listed[at][..size].iter().enumerate() {
-                let layout = &LAYOUTS[usize::from((bits & 511) << 1 | held)];
-                let mut error = 0;
-                if layout.opaque {
-                    // A mode that stores no alpha decodes it to 255: the
-                    // sum of each pixel's `(255 - a)^2` from the count, the
-                    // sum and the sum of squares of the block's alpha.
-                    let whole = &work.moments[at];
-                    let squares = u64::from(whole.products[PAIR[3][3]]);
-                    let below =
-                        65_025 * u64::from(whole.n) + squares - 510 * u64::from(whole.sum[3]);
-                    error = u64::from(weights[3]) * below;
-                }
-                let planes = usize::from(layout.count);
-                for &place in &work.place[job..job + planes] {
-                    error += u64::from(work.errors[usize::from(place)]);
+                let layout = layout_of(work, at, bits);
+                let count = usize::from(layout.count) % 4;
+                // The choice's planes' places, in the order of its planes,
+                // and its error.
+                let mut places = [0u16; 3];
+                let mut error = below_alpha(work, at, layout, weights);
+                if index == 0 {
+                    for (plane, places) in places[..count].iter_mut().enumerate() {
+                        *places = work.place[job + plane];
+                        error += u64::from(work.errors[usize::from(*places)]);
+                    }
+                    job += count;
+                    first_error = error;
+                } else {
+                    let first = first_plane(layout);
+                    places[first] = work.place[job];
+                    error += u64::from(work.errors[usize::from(places[first])]);
+                    job += 1;
+                    if count > 1 {
+                        // Never under the first's error: never kept, and its
+                        // other planes not fitted.
+                        if error >= first_error {
+                            continue;
+                        }
+                        for (plane, places) in places[..count].iter_mut().enumerate() {
+                            if plane != first {
+                                *places = work.place[later];
+                                error += u64::from(work.errors[usize::from(*places)]);
+                                later += 1;
+                            }
+                        }
+                    }
                 }
                 // A choice kept only where it is better than the best so
                 // far.
                 if index == 0 || error < best_error {
-                    (best, best_error, best_job) = (index, error, job);
+                    (best, best_error, best_places) = (index, error, places);
                 }
-                job += planes;
             }
             let bits = work.listed[at][best];
-            let layout = &LAYOUTS[usize::from((bits & 511) << 1 | held)];
+            let layout = layout_of(work, at, bits);
             let mut packed = layout.header;
-            let planes = usize::from(layout.count);
-            for &place in &work.place[best_job..best_job + planes] {
+            for &place in &best_places[..usize::from(layout.count)] {
                 let place = usize::from(place);
                 packed |= u128::from(work.low[place]) | u128::from(work.high[place]) << 64;
             }
@@ -294,8 +357,47 @@ fn batch<S: Simd>(
             *bytes = packed;
             report.count(Mode::ALL[usize::from(bits & 7)], 16, best_error);
         }
+        debug_assert_eq!(
+            (job, later),
+            (binned.jobs, rest.jobs),
+            "every plane fitted once"
+        );
         from = to;
     }
+}
+
+/// The layout of the choice `bits` of the `at`th block.
+#[cfg_attr(not(debug_assertions), inline(always))]
+fn layout_of(work: &Work, at: usize, bits: u16) -> &'static Layout {
+    &LAYOUTS[usize::from((bits & 511) << 1 | u16::from(work.held[at]))]
+}
+
+/// The plane of a choice laid out as `layout` fitted first: the one of most
+/// pixels, of two alike the first.
+#[cfg_attr(not(debug_assertions), inline(always))]
+fn first_plane(layout: &Layout) -> usize {
+    let mut first = 0;
+    for plane in 1..usize::from(layout.count) % 4 {
+        if layout.masks[plane].count_ones() > layout.masks[first].count_ones() {
+            first = plane;
+        }
+    }
+    first
+}
+
+/// The error of the `at`th block's alpha, under `weights`, where the mode of
+/// `layout` stores none and it decodes to 255: the sum of each pixel's
+/// `(255 - a)^2` from the count, the sum and the sum of squares of the
+/// block's alpha; nothing otherwise.
+#[cfg_attr(not(debug_assertions), inline(always))]
+fn below_alpha(work: &Work, at: usize, layout: &Layout, weights: &[u32; 4]) -> u64 {
+    if !layout.opaque {
+        return 0;
+    }
+    let whole = &work.moments[at];
+    let squares = u64::from(whole.products[PAIR[3][3]]);
+    let below = 65_025 * u64::from(whole.n) + squares - 510 * u64::from(whole.sum[3]);
+    u64::from(weights[3]) * below
 }
 
 /// Holds the list made of the `at`th block, whose statistics are `stats`,
