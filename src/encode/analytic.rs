@@ -373,6 +373,14 @@ impl Tuning {
     /// forty textures RGB PSNR rose on 12 and fell on none; on a texture of
     /// fine detail it rose 0.18 dB, on a photograph's darkest 0.09; the
     /// encode took 1 to 2% longer.
+    ///
+    /// Every partition into three is predicted, not one a mode found by
+    /// splitting the block twice: where three subsets would code a block
+    /// best, the partition splitting found was another on nearly every
+    /// block. On 66 colour textures under the perceptual metric RGB PSNR
+    /// rose on 23 and fell on none, by up to 1.48 dB; luma rose on 19 and
+    /// fell on four, one by 0.73; on 20 normal and occlusion maps RGB rose
+    /// on 18 and fell on none.
     pub const FAST: Self = Self {
         model: predict::FITTED,
         shortlist: Shortlist::Sign(1),
@@ -384,6 +392,7 @@ impl Tuning {
         settle: 64.0,
         closed: true,
         settle_three: 1280.0,
+        split: false,
         pin_margin: 1,
         extreme_price: 16,
         two_colours: true,

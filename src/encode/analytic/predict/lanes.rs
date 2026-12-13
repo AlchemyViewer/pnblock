@@ -23,8 +23,8 @@
 //!    which side of their mean they lie on along its axis is found, and
 //!    predicted in modes 1 and 3, or 7, sixteen at a time again.
 //! 4. **The choices.** An opaque block that nothing so far predicts low is
-//!    offered partitions into three, found by splitting the block twice,
-//!    sixteen whole blocks at a time as Default's are, and a block the
+//!    offered every partition into three, sixteen whole blocks at a time
+//!    and a partition each, all sixteen blocks at once, and a block the
 //!    image has only some pixels of a block at a time. A choice after the
 //!    first is fitted where it is predicted within [`Tuning::margin`] of
 //!    the first.
@@ -519,14 +519,12 @@ fn batch<S: Simd>(
         let mut ranked = Ranked::load(simd, work, group);
         let every = M::from_bitmask(simd, 0xFFFF);
         let partitions = (&held_wf, &x);
-        listed::rank::threes(
-            simd,
-            work,
-            group,
-            partitions,
-            (FAST.model_turns, every),
-            &mut ranked,
-        );
+        let asked = (FAST.model_turns, every);
+        if FAST.split {
+            listed::rank::threes(simd, work, group, partitions, asked, &mut ranked);
+        } else {
+            listed::rank::threes_every(simd, partitions, asked, &mut ranked);
+        }
         ranked.store(work, group);
     }
     let mut binned = Binned::NONE;
