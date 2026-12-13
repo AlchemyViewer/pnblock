@@ -26,8 +26,8 @@ pub use crate::encode::analytic::model::{Curve, KNOTS};
 pub use crate::encode::analytic::predict::{Form, Shortlist};
 pub use crate::encode::analytic::{Extremes, Tuning};
 pub use crate::encode::rdo::{
-    ABOVE, CANDIDATE_KINDS, Guard, KEPT, LEFT, OWN_ABOVE, OWN_LEFT, REFIT_ABOVE, REFIT_LEFT, Rdo,
-    Tally, WHOLE_ABOVE, WHOLE_LEFT,
+    ABOVE, CANDIDATE_KINDS, Guard, KEPT, LEFT, MeanOf, OWN_ABOVE, OWN_LEFT, REFIT_ABOVE,
+    REFIT_LEFT, Rdo, Tally, WHOLE_ABOVE, WHOLE_LEFT,
 };
 
 /// Mode 6 for an opaque block: three colours, seven bits, alpha held.

@@ -100,6 +100,30 @@ pub struct Rdo {
     pub slack: Option<f64>,
     /// Where set, how far a block's error may grow.
     pub guard: Option<Guard>,
+    /// Whether each row of blocks starts afresh: its first block has no
+    /// block before it and no run to go on from, so a row depends on the
+    /// row above alone, as where rows are encoded a band at a time.
+    pub afresh: bool,
+    /// The blocks whose mean error [`Guard::mean`] is of.
+    pub mean_of: MeanOf,
+}
+
+/// The blocks given whose mean error [`Guard::mean`] reads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(
+    not(any(feature = "unstable-measure", test)),
+    expect(
+        dead_code,
+        reason = "the measuring tool and the tests choose the others"
+    )
+)]
+pub enum MeanOf {
+    /// Every block of the image.
+    Image,
+    /// The blocks of the block's own row.
+    Row,
+    /// The blocks of the rows from the top to the block's own.
+    Rows,
 }
 
 /// How far [`Rdo::guard`] lets a block's error grow: to the most of its
@@ -137,6 +161,8 @@ impl Rdo {
             clear_colour_ignored: false,
             slack: None,
             guard: None,
+            afresh: false,
+            mean_of: MeanOf::Image,
         }
     }
 }
@@ -271,31 +297,56 @@ fn rewrite_in<S: Simd>(
     rdo: &Rdo,
 ) -> Tally {
     let across = (pixels.width as usize).div_ceil(4);
-    // The guard's growth, and the error it allows any block here.
-    let guard = rdo.guard.map(|guard| {
-        let mut floor = guard.floor;
-        if guard.mean > 0.0 {
-            let mut sum = 0u64;
-            for (n, block) in blocks.iter().enumerate() {
+    // The error of the blocks given from `n` to `end`, each by its weights.
+    let given = |blocks: &[[u8; 16]], (n, end): (usize, usize)| -> u64 {
+        (n..end)
+            .map(|n| {
                 let texels = Texels::cut(pixels, 4 * (n % across), 4 * (n / across));
                 let weights = weigh.at(texels.opaque()).weights;
-                let errors = held(simd, block, &texels, ALL).errors;
-                sum += (0..4)
+                let errors = held(simd, &blocks[n], &texels, ALL).errors;
+                (0..4)
                     .map(|c| u64::from(weights[c]) * errors[c])
-                    .sum::<u64>();
-            }
-            let mean = sum as f64 / blocks.len().max(1) as f64;
-            floor = floor.max((mean * guard.mean) as u64);
-        }
-        (guard.growth, floor)
-    });
+                    .sum::<u64>()
+            })
+            .sum()
+    };
+    let meant = rdo.guard.is_some_and(|guard| guard.mean > 0.0);
+    let image = (meant && rdo.mean_of == MeanOf::Image).then(|| given(blocks, (0, blocks.len())));
+    // The error and the blocks of the rows so far, for a running mean.
+    let mut so_far = (0u64, 0usize);
+    let mut guard = None;
     let mut tally = Tally::default();
     let mut carry = None;
     for n in 0..blocks.len() {
+        // The guard's growth, and the error it allows any block of this
+        // row, from the blocks given before the row is rewritten.
+        if n % across == 0 {
+            let end = (n + across).min(blocks.len());
+            let (sum, count) = match (meant, rdo.mean_of, image) {
+                (false, ..) => (0, 1),
+                (true, MeanOf::Image, Some(sum)) => (sum, blocks.len()),
+                (true, MeanOf::Rows, _) => {
+                    so_far = (so_far.0 + given(blocks, (n, end)), so_far.1 + end - n);
+                    so_far
+                }
+                (true, ..) => (given(blocks, (n, end)), end - n),
+            };
+            guard = rdo.guard.map(|guard| {
+                let mean = sum as f64 / count.max(1) as f64;
+                (guard.growth, guard.floor.max((mean * guard.mean) as u64))
+            });
+            if rdo.afresh {
+                carry = None;
+            }
+        }
         let texels = Texels::cut(pixels, 4 * (n % across), 4 * (n / across));
         let weights = weigh.at(texels.opaque()).weights;
+        let first = rdo.afresh && n % across == 0;
         let window = Window {
-            left: n.checked_sub(1).map(|k| u128::from_le_bytes(blocks[k])),
+            left: n
+                .checked_sub(1)
+                .filter(|_| !first)
+                .map(|k| u128::from_le_bytes(blocks[k])),
             above: n
                 .checked_sub(across)
                 .map(|k| u128::from_le_bytes(blocks[k])),
@@ -1772,7 +1823,7 @@ mod tests {
         let pixels = Pixels::rgba8(&data, width as u32, height as u32, 4 * width);
         let across = width.div_ceil(4);
         let weights = [2, 1, 1, 3];
-        for guard in [
+        let guards = [
             Guard {
                 growth: 0.5,
                 floor: 40,
@@ -1783,11 +1834,18 @@ mod tests {
                 floor: 0,
                 mean: 0.25,
             },
+        ];
+        for (guard, mean_of) in [
+            (guards[0], MeanOf::Image),
+            (guards[1], MeanOf::Image),
+            (guards[1], MeanOf::Row),
+            (guards[1], MeanOf::Rows),
         ] {
             let mut blocks = encoded(&pixels, Effort::Fast);
             let given = blocks.clone();
             let rdo = Rdo {
                 guard: Some(guard),
+                mean_of,
                 ..Rdo::new(1e6)
             };
             let tally = rewrite(
@@ -1802,12 +1860,27 @@ mod tests {
                 let texels = Texels::cut(&pixels, 4 * (n % across), 4 * (n / across));
                 texels.error(&crate::reference::texels(block), &weights)
             };
-            let mean = tally.error_before as f64 / given.len() as f64;
-            let floor = guard.floor.max((mean * guard.mean) as u64);
+            // The mean each row reads, of the blocks given.
+            let rows = given.len() / across;
+            let row = |y: usize| -> u64 {
+                (across * y..across * (y + 1))
+                    .map(|n| error(n, &given[n]))
+                    .sum()
+            };
+            let means: std::vec::Vec<f64> = (0..rows)
+                .map(|y| match mean_of {
+                    MeanOf::Image => tally.error_before as f64 / given.len() as f64,
+                    MeanOf::Row => row(y) as f64 / across as f64,
+                    MeanOf::Rows => {
+                        (0..=y).map(row).sum::<u64>() as f64 / (across * (y + 1)) as f64
+                    }
+                })
+                .collect();
             for (n, (old, new)) in given.iter().zip(&blocks).enumerate() {
+                let floor = guard.floor.max((means[n / across] * guard.mean) as u64);
                 let before = error(n, old);
                 let most = (before + (before as f64 * guard.growth) as u64).max(floor);
-                assert!(error(n, new) <= most, "block {n}");
+                assert!(error(n, new) <= most, "{mean_of:?} block {n}");
             }
         }
     }
@@ -1950,6 +2023,16 @@ mod tests {
                     }),
                     ..Rdo::new(8.0)
                 },
+                Rdo {
+                    guard: Some(Guard {
+                        growth: 1.0,
+                        floor: 4,
+                        mean: 1.0,
+                    }),
+                    afresh: true,
+                    mean_of: MeanOf::Rows,
+                    ..Rdo::new(8.0)
+                },
             ] {
                 let mut first: Option<std::vec::Vec<[u8; 16]>> = None;
                 for level in crate::decode::every_level() {
@@ -2000,6 +2083,29 @@ mod tests {
                     .join()
                     .expect("the rewrite fits the stack");
             });
+        }
+    }
+
+    #[test]
+    fn a_row_afresh_takes_nothing_from_the_row_before() {
+        // An image a block wide: every block is the first of its row, so
+        // afresh none is made from the block before it, and without that
+        // some are, as the block before is the block above.
+        let (width, height) = (4, 64);
+        let data = image(width, height);
+        let pixels = Pixels::rgba8(&data, width as u32, height as u32, 4 * width);
+        let left = [LEFT, OWN_LEFT, REFIT_LEFT, WHOLE_LEFT];
+        for afresh in [false, true] {
+            let mut blocks = encoded(&pixels, Effort::Fast);
+            let rdo = Rdo {
+                afresh,
+                ..Rdo::new(1e6)
+            };
+            let level = crate::decode::best();
+            let tally = rewrite(level, &pixels, &mut blocks, &Weigh::weights([1; 4]), &rdo);
+            let from_left: u64 = left.iter().map(|&kind| tally.kinds[kind]).sum();
+            assert_eq!(from_left == 0, afresh, "{tally:?}");
+            assert!(tally.kinds[KEPT] < tally.blocks);
         }
     }
 
