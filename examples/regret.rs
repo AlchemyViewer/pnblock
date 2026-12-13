@@ -94,8 +94,10 @@
 //! timed beside it and taken again where that ran slow: pin it to a free
 //! core; `--skip-reference` leaves the slowest fit out. `CLUSTER` is any
 //! of `--kept K,...` (cuts fitted), `--polish P,...` (the searches of the
-//! stored values after a fit: `none`, `rounding`, `walk`, `channelsN` or
-//! `reference`; a column for each count kept and each search), `--ranked
+//! stored values after a fit: `none`, `roundingN` or `rounding-bitsN` (N
+//! rounds at most, 4 unless told), `walk`, `channelsN` or `reference`; a
+//! column for each count kept and each search; with `--quick-polish` the
+//! quick fit with each search too), `--ranked
 //! M` or `--ranked M,M,M,M` (cuts ranked again by their rounded endpoints,
 //! 0 for none, or by size of subset: up to 4 pixels, 5 to 8, 9 to 12, 13 to
 //! 16), `--settings S` (settings of the P-bits measured, those best by the
@@ -2353,6 +2355,9 @@ struct PlaneArgs {
     bits: u8,
     /// Whether `planes-time` leaves the reference fit out.
     skip_reference: bool,
+    /// Whether planes with two-bit indices are also fitted the quick way
+    /// with each search after it.
+    quick_polish: bool,
     /// The instruction set whose lanes scan the cuts: none for one at a
     /// time.
     level: Option<Level>,
@@ -2376,6 +2381,7 @@ fn plane_args(rest: &[String]) -> PlaneArgs {
         polish: vec![Polish::None],
         bits: 2,
         skip_reference: false,
+        quick_polish: false,
         level: None,
         per_mode: 2,
         count: 20_000,
@@ -2421,20 +2427,34 @@ fn plane_args(rest: &[String]) -> PlaneArgs {
                     .split(',')
                     .map(|polish| match polish {
                         "none" => Polish::None,
-                        "rounding" => Polish::Rounding,
                         "walk" => Polish::Walk,
                         "reference" => Polish::Reference,
-                        _ => Polish::Channels(
-                            polish
-                                .strip_prefix("channels")
-                                .and_then(|count| count.parse().ok())
-                                .expect("none, rounding, walk, channelsN or reference"),
-                        ),
+                        _ => {
+                            let count = |prefix: &str| {
+                                polish.strip_prefix(prefix).map(|count| {
+                                    if count.is_empty() {
+                                        4
+                                    } else {
+                                        count.parse().expect("a count")
+                                    }
+                                })
+                            };
+                            if let Some(rounds) = count("rounding-bits") {
+                                Polish::RoundingAndBits(rounds)
+                            } else if let Some(rounds) = count("rounding") {
+                                Polish::Rounding(rounds)
+                            } else {
+                                Polish::Channels(count("channels").expect(
+                                    "none, roundingN, rounding-bitsN, walk, channelsN or reference",
+                                ))
+                            }
+                        }
                     })
                     .collect();
             }
             "--bits" => args.bits = value("2 or 3").parse().expect("2 or 3"),
             "--skip-reference" => args.skip_reference = true,
+            "--quick-polish" => args.quick_polish = true,
             "--per-mode" => args.per_mode = value("a count").parse().expect("a count"),
             "--count" => args.count = value("a count").parse().expect("a count"),
             "--rounds" => args.rounds = value("a count").parse().expect("a count"),
@@ -2598,7 +2618,8 @@ type Fitter<'a> = (String, Box<dyn Fn(&SubsetPlane) -> u64 + Sync + 'a>);
 fn polish_name(polish: Polish) -> String {
     match polish {
         Polish::None => String::new(),
-        Polish::Rounding => " +rounding".to_string(),
+        Polish::Rounding(rounds) => format!(" +rounding {rounds}"),
+        Polish::RoundingAndBits(rounds) => format!(" +rounding {rounds}, P-bits"),
         Polish::Walk => " +walk".to_string(),
         Polish::Channels(count) => format!(" +walk {count} ch"),
         Polish::Reference => " +reference walk".to_string(),
@@ -2633,7 +2654,8 @@ fn fitters(told: &PlaneArgs) -> Vec<Fitter<'static>> {
                 ));
             }
         }
-    } else {
+    }
+    if told.bits != 2 || told.quick_polish {
         for &polish in &told.polish {
             if polish == Polish::None {
                 continue;

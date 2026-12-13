@@ -26,8 +26,12 @@ pub enum Polish {
     /// In each channel in turn, of the stored values under and over each
     /// least-squares endpoint of the fit's indices, the pair with the least
     /// error, each pixel at its nearest index; again for the indices that
-    /// gives, while the error falls.
-    Rounding,
+    /// gives, while the error falls, as many rounds as given at most.
+    Rounding(u8),
+    /// The rounding, and in each round, under each other setting of the
+    /// P-bits, the least-squares endpoints quantised again and the stored
+    /// values moved to it, each kept where its error is less.
+    RoundingAndBits(u8),
     /// In each channel in turn, a step of one stored value at either end or
     /// at both, while the error falls; again while any channel's does.
     Walk,
@@ -42,7 +46,8 @@ impl Polish {
     fn told(self) -> polish::Polish {
         match self {
             Self::None => polish::Polish::None,
-            Self::Rounding => polish::Polish::Rounding,
+            Self::Rounding(rounds) => polish::Polish::Rounding(rounds),
+            Self::RoundingAndBits(rounds) => polish::Polish::RoundingAndBits(rounds),
             Self::Walk => polish::Polish::Walk,
             Self::Channels(count) => polish::Polish::Channels(count),
             Self::Reference => polish::Polish::Reference,

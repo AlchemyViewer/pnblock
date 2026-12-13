@@ -214,7 +214,8 @@ fn decoded(plane: &Plane, ends: &Ends, indices: &[u8]) -> u64 {
 fn polishes() -> impl Strategy<Value = Polish> {
     prop_oneof![
         Just(Polish::None),
-        Just(Polish::Rounding),
+        (1..=4u8).prop_map(Polish::Rounding),
+        (1..=4u8).prop_map(Polish::RoundingAndBits),
         Just(Polish::Walk),
         (1..=3u8).prop_map(Polish::Channels),
         Just(Polish::Reference),
@@ -579,6 +580,15 @@ fn every_level_alike() {
             polish: Polish::Walk,
             ..ONE
         },
+        How {
+            runs: true,
+            polish: Polish::Rounding(2),
+            ..ONE
+        },
+        How {
+            polish: Polish::RoundingAndBits(3),
+            ..ONE
+        },
     ];
     for plane in every_kind_of_plane() {
         let mut sorted = plane;
@@ -587,6 +597,17 @@ fn every_level_alike() {
             let mut at = plane;
             assert_eq!(lanes::order_at(level, &mut at, 2), order, "{level:?}");
             assert_eq!(at.x, sorted.x, "{level:?}");
+        }
+        for level in crate::level::every_level() {
+            for ends in [sorted.first(&[0; 15]).ends, sorted.fit().ends] {
+                let expected = sorted.assign_two(&ends);
+                let found = lanes::assign_at(level, &sorted, &ends);
+                assert_eq!(
+                    (found.indices, found.error),
+                    (expected.indices, expected.error),
+                    "{level:?}"
+                );
+            }
         }
         for runs in [false, true] {
             let (stops, count) = sorted.stops(runs);
@@ -685,14 +706,14 @@ proptest! {
         let mut first = [0; 15];
         first[..3].copy_from_slice(&cut);
         let expected = plane.first(&first);
-        let found = plane.fit_cut(&plane.prefix(), cut, 0);
+        let found = plane.fit_cut(&plane.prefix(), cut, 0, Plane::assign_two);
         prop_assert_eq!(
             (found.ends, found.indices, found.error),
             (expected.ends, expected.indices, expected.error)
         );
         // Under fewer settings of the P-bits, never better.
         for settings in 1..=4 {
-            prop_assert!(plane.fit_cut(&plane.prefix(), cut, settings).error >= found.error);
+            prop_assert!(plane.fit_cut(&plane.prefix(), cut, settings, Plane::assign_two).error >= found.error);
         }
     }
 }

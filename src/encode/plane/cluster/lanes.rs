@@ -45,8 +45,9 @@
 use fearless_simd::prelude::*;
 use fearless_simd::{f32x16, f64x8, i32x16};
 
-use super::{Best, CUTS, How, MOST_KEPT, ROOM, Scored};
-use crate::encode::plane::{Fit, NEAR, Plane};
+use super::{Best, CUTS, How, MOST_KEPT, Polish, ROOM, Scored};
+use crate::encode::plane::{Ends, Fit, NEAR, Plane};
+use crate::tables;
 
 type F<S> = f32x16<S>;
 type I<S> = i32x16<S>;
@@ -69,6 +70,10 @@ pub(super) fn cluster<S: Simd>(simd: S, plane: &Plane, how: &How) -> Fit {
                 |sorted, stops, runs, best| scan(simd, sorted, stops, runs, best),
                 #[inline(always)]
                 |sorted, scored, kept, cuts| rerank(simd, sorted, scored, kept, cuts),
+                #[inline(always)]
+                |sorted, ends| assign(simd, sorted, ends),
+                #[inline(always)]
+                |sorted, fit, how| polish(simd, sorted, fit, how),
             )
         },
     )
@@ -118,11 +123,300 @@ pub(super) fn rerank_at(
     ))
 }
 
+/// [`Plane::assign_two`] in the lanes of `level`'s instruction set.
+#[cfg(test)]
+pub(super) fn assign_at(level: fearless_simd::Level, plane: &Plane, ends: &Ends) -> Fit {
+    fearless_simd::dispatch!(level, simd => simd.vectorize(
+        #[inline(always)]
+        || assign(simd, plane, ends),
+    ))
+}
+
+/// Each channel of the pixels, a lane a pixel, 0 past the last.
+#[inline(always)]
+fn columns<S: Simd>(simd: S, plane: &Plane) -> [I<S>; 4] {
+    let mut columns = [I::splat(simd, 0); 4];
+    for (channel, column) in columns.iter_mut().enumerate().take(plane.channels) {
+        *column = I::from_fn(simd, |pixel| {
+            if pixel < plane.n {
+                i32::from(plane.x[pixel][channel])
+            } else {
+                0
+            }
+        });
+    }
+    columns
+}
+
+/// [`Plane::along`], the pixels a lane each: the same sums, and the same
+/// operations in the same order for each pixel's place.
+#[inline(always)]
+fn along<S: Simd>(simd: S, plane: &Plane, turns: u8) -> [f32; 16] {
+    let n = plane.n as i32;
+    let zero = I::splat(simd, 0);
+    let present = I::from_fn(simd, |lane| lane as i32).simd_lt(I::splat(simd, n));
+    let mut centred = columns(simd, plane);
+    for centred in centred.iter_mut().take(plane.channels) {
+        let sum = centred.reduce_sum();
+        *centred = present.select(*centred * I::splat(simd, n) - I::splat(simd, sum), zero);
+    }
+    let mut scatter = [[0f32; 4]; 4];
+    for c in 0..plane.channels {
+        for d in c..plane.channels {
+            let entry = (centred[c] * centred[d]).reduce_sum() as f32;
+            scatter[c][d] = entry;
+            scatter[d][c] = entry;
+        }
+    }
+    let scale = plane.axis(&scatter, turns);
+    let mut along = F::splat(simd, 0.0);
+    for (channel, &centred) in centred.iter().enumerate().take(plane.channels) {
+        along += F::splat(simd, scale[channel]) * centred.to_float::<F<S>>();
+    }
+    let mut places = [0f32; 16];
+    along.store_slice(&mut places);
+    places
+}
+
+/// [`Plane::assign_two`], the pixels a lane each. Each level's error is a
+/// sum of whole numbers, kept in 32-bit integers where the weights are
+/// small enough that no sum passes 2^31, and in 64-bit floating point,
+/// which holds every one exactly, where they are not.
+#[inline(always)]
+fn assign<S: Simd>(simd: S, plane: &Plane, ends: &Ends) -> Fit {
+    let mut palette = [[0i32; 4]; 4];
+    for channel in 0..plane.channels {
+        let low = plane.widened(ends.stored[0][channel], ends.p[0]);
+        let high = plane.widened(ends.stored[1][channel], ends.p[1]);
+        for (entry, &w) in palette.iter_mut().zip(tables::weights(2)) {
+            let w = i64::from(w);
+            entry[channel] = (((64 - w) * low + w * high + 32) >> 6) as i32;
+        }
+    }
+    let columns = columns(simd, plane);
+    let weights: u64 = plane.weight[..plane.channels]
+        .iter()
+        .map(|&w| u64::from(w))
+        .sum();
+    let mut least = [0u64; 16];
+    let mut index = [0i32; 16];
+    if weights * 255 * 255 < 1 << 31 {
+        let mut errors = [I::splat(simd, 0); 4];
+        for (error, entry) in errors.iter_mut().zip(&palette) {
+            for (channel, &column) in columns.iter().enumerate().take(plane.channels) {
+                let difference = I::splat(simd, entry[channel]) - column;
+                *error += I::splat(simd, plane.weight[channel] as i32) * (difference * difference);
+            }
+        }
+        let mut best = errors[0];
+        let mut level = I::splat(simd, 0);
+        for (at, &error) in errors.iter().enumerate().skip(1) {
+            let lower = error.simd_lt(best);
+            best = lower.select(error, best);
+            level = lower.select(I::splat(simd, at as i32), level);
+        }
+        let mut errors = [0i32; 16];
+        best.store_slice(&mut errors);
+        for (least, &error) in least.iter_mut().zip(&errors) {
+            *least = error as u64;
+        }
+        level.store_slice(&mut index);
+    } else {
+        let zero = D::splat(simd, 0.0);
+        let mut errors = [[zero; 2]; 4];
+        for (error, entry) in errors.iter_mut().zip(&palette) {
+            for (channel, &column) in columns.iter().enumerate().take(plane.channels) {
+                let difference = I::splat(simd, entry[channel]) - column;
+                let squared = halves(difference * difference);
+                let weight = D::splat(simd, f64::from(plane.weight[channel]));
+                for h in 0..2 {
+                    error[h] += weight * squared[h];
+                }
+            }
+        }
+        let mut best = errors[0];
+        let mut level = [D::splat(simd, 0.0); 2];
+        for (at, error) in errors.iter().enumerate().skip(1) {
+            for h in 0..2 {
+                let lower = error[h].simd_lt(best[h]);
+                best[h] = lower.select(error[h], best[h]);
+                level[h] = lower.select(D::splat(simd, at as f64), level[h]);
+            }
+        }
+        let mut errors = [0f64; 16];
+        best[0].store_slice(&mut errors[..8]);
+        best[1].store_slice(&mut errors[8..]);
+        for (least, &error) in least.iter_mut().zip(&errors) {
+            *least = error as u64;
+        }
+        level[0]
+            .narrow(level[1])
+            .to_int::<I<S>>()
+            .store_slice(&mut index);
+    }
+    let mut fit = Fit {
+        ends: *ends,
+        indices: [0; 16],
+        error: 0,
+    };
+    for ((index, &level), &least) in fit.indices.iter_mut().zip(&index).zip(&least).take(plane.n) {
+        *index = level as u8;
+        fit.error += least;
+    }
+    fit
+}
+
+/// [`Plane::polish`], with the rounding searches in lanes, the pixels a
+/// lane each, where the weights are small enough that no error a plane can
+/// have passes 2^31: the same search, whose every error is exact.
+#[inline(always)]
+fn polish<S: Simd>(simd: S, plane: &Plane, fit: Fit, polish: Polish) -> Fit {
+    let weights: u64 = plane.weight[..plane.channels]
+        .iter()
+        .map(|&weight| u64::from(weight))
+        .sum();
+    let small = weights * 255 * 255 * 16 < 1 << 31;
+    match polish {
+        Polish::Rounding(rounds) if small => rounding(simd, plane, fit, rounds, false),
+        Polish::RoundingAndBits(rounds) if small => rounding(simd, plane, fit, rounds, true),
+        _ => plane.polish(fit, polish),
+    }
+}
+
+/// `channel`'s part of each pixel's error at each level, by its weight,
+/// with its stored values `low` and `high` over the P-bits `p`; `column`
+/// is the channel's pixels.
+#[inline(always)]
+fn part_of<S: Simd>(
+    simd: S,
+    plane: &Plane,
+    column: I<S>,
+    channel: usize,
+    stored: [u8; 2],
+    p: [u8; 2],
+) -> [I<S>; 4] {
+    let e0 = plane.widened(stored[0], p[0]);
+    let e1 = plane.widened(stored[1], p[1]);
+    let weight = I::splat(simd, plane.weight[channel] as i32);
+    let mut part = [I::splat(simd, 0); 4];
+    for (part, &w) in part.iter_mut().zip(tables::weights(2)) {
+        let w = i64::from(w);
+        let difference = I::splat(simd, (((64 - w) * e0 + w * e1 + 32) >> 6) as i32) - column;
+        *part = weight * (difference * difference);
+    }
+    part
+}
+
+/// Every channel's part of each pixel's error at each level with the
+/// endpoints `ends`.
+#[inline(always)]
+fn parts_of<S: Simd>(simd: S, plane: &Plane, columns: &[I<S>; 4], ends: &Ends) -> [[I<S>; 4]; 4] {
+    let mut parts = [[I::splat(simd, 0); 4]; 4];
+    for (channel, part) in parts.iter_mut().enumerate().take(plane.channels) {
+        let stored = [ends.stored[0][channel], ends.stored[1][channel]];
+        *part = part_of(simd, plane, columns[channel], channel, stored, ends.p);
+    }
+    parts
+}
+
+/// The rounding search of [`Polish::Rounding`], or with `bits` of
+/// [`Polish::RoundingAndBits`], the pixels a lane each: each trial's error
+/// a sum of whole numbers under 2^31, so the same trials win.
+#[inline(always)]
+fn rounding<S: Simd>(simd: S, plane: &Plane, fit: Fit, rounds: u8, bits: bool) -> Fit {
+    let zero = I::splat(simd, 0);
+    let present = I::from_fn(simd, |lane| lane as i32).simd_lt(I::splat(simd, plane.n as i32));
+    let columns = columns(simd, plane);
+    let most = plane.most();
+    let mut best = fit;
+    let mut parts = parts_of(simd, plane, &columns, &best.ends);
+    for _ in 0..rounds {
+        if best.error == 0 {
+            break;
+        }
+        let sums = plane.sums(&best.indices);
+        let targets = plane.targets(&sums);
+        let mut ends = best.ends;
+        let mut error = best.error;
+        for channel in 0..plane.channels {
+            if plane.weight[channel] == 0 {
+                continue;
+            }
+            let mut others = [zero; 4];
+            for (_, part) in parts
+                .iter()
+                .enumerate()
+                .take(plane.channels)
+                .filter(|&(other, _)| other != channel)
+            {
+                for (other, &part) in others.iter_mut().zip(part) {
+                    *other += part;
+                }
+            }
+            let low = plane.under_target(targets[0][channel], ends.p[0]);
+            let high = plane.under_target(targets[1][channel], ends.p[1]);
+            let now = [ends.stored[0][channel], ends.stored[1][channel]];
+            let mut chosen = now;
+            for low in [low, low + u8::from(low < most)] {
+                for high in [high, high + u8::from(high < most)] {
+                    if [low, high] == now {
+                        continue;
+                    }
+                    let part = part_of(simd, plane, columns[channel], channel, [low, high], ends.p);
+                    let mut least = others[0] + part[0];
+                    for (&other, &part) in others.iter().zip(&part).skip(1) {
+                        least = least.min(other + part);
+                    }
+                    let total = present.select(least, zero).reduce_sum() as u64;
+                    if total < error {
+                        error = total;
+                        chosen = [low, high];
+                    }
+                }
+            }
+            if chosen != now {
+                [ends.stored[0][channel], ends.stored[1][channel]] = chosen;
+                parts[channel] = part_of(simd, plane, columns[channel], channel, chosen, ends.p);
+            }
+        }
+        let mut next = if error < best.error {
+            assign(simd, plane, &ends)
+        } else {
+            best
+        };
+        debug_assert_eq!(next.error, error, "the parts against the fit");
+        if bits {
+            for &p in plane.settings() {
+                if p == ends.p {
+                    continue;
+                }
+                for moved in [
+                    plane.quantise(&sums, &targets, p),
+                    plane.turn(&ends, p, &sums),
+                ] {
+                    let other = assign(simd, plane, &moved);
+                    if other.error < next.error {
+                        next = other;
+                    }
+                }
+            }
+        }
+        if next.error >= best.error {
+            break;
+        }
+        if next.ends != ends {
+            parts = parts_of(simd, plane, &columns, &next.ends);
+        }
+        best = next;
+    }
+    best
+}
+
 /// [`Plane::order`]: the same order, each pixel's place in it counted in
 /// lanes.
 #[inline(always)]
 fn order<S: Simd>(simd: S, plane: &mut Plane, turns: u8) -> [u8; 16] {
-    let along = plane.along(turns);
+    let along = along(simd, plane, turns);
     let places = F::from_slice(simd, &along);
     let lane = I::from_fn(simd, |lane| lane as i32);
     let (one, none) = (I::splat(simd, 1), I::splat(simd, 0));
@@ -218,9 +512,6 @@ fn select<S: Simd>(
         let score = F::from_slice(simd, &scores[start..start + 16]);
         let over = score.simd_ge(bar) & at.simd_lt(last);
         let more = over.to_bitmask().count_ones() as usize;
-        if more == 0 {
-            continue;
-        }
         if passed + more > CANDIDATES {
             return false;
         }
@@ -235,12 +526,21 @@ fn select<S: Simd>(
     for start in (0..passed).step_by(16) {
         let score = F::from_slice(simd, &passed_scores[start..start + 16]);
         let place = lane + I::splat(simd, start as i32);
+        let end = (start + 16).min(passed);
         let mut rank = none;
-        for (other, &other_score) in passed_scores[..passed].iter().enumerate() {
+        // Those that stand before these sixteen come before any they score
+        // as high as; those after, only any they score higher than.
+        for &other in &passed_scores[..start] {
+            rank += F::splat(simd, other).simd_ge(score).select(one, none);
+        }
+        for (other, &other_score) in passed_scores[start..end].iter().enumerate() {
             let other_score = F::splat(simd, other_score);
-            let stands_first = I::splat(simd, other as i32).simd_lt(place);
+            let stands_first = I::splat(simd, (start + other) as i32).simd_lt(place);
             let before = other_score.simd_gt(score) | (other_score.simd_eq(score) & stands_first);
             rank += before.select(one, none);
+        }
+        for &other in &passed_scores[end..passed] {
+            rank += F::splat(simd, other).simd_gt(score).select(one, none);
         }
         let mut ranks = [0i32; 16];
         rank.store_slice(&mut ranks);

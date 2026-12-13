@@ -61,11 +61,22 @@
 //! two alike, the cut ranked first. Where asked, the endpoints are then
 //! solved again for the indices they were given, while the error falls.
 //!
+//! Where asked, the cuts are only those between runs of pixels alike in
+//! every channel ([`How::runs`]): a cut that gives two pixels of one value
+//! two indices is never the best unrounded, and dropping such cuts leaves
+//! room among the best few for others. And the stored values of the best
+//! fit may then be searched ([`Polish`]): most simply, in each channel, of
+//! the stored values under and over each least-squares endpoint of the
+//! fit's indices, the pair whose exact error is least, the other channels
+//! held.
+//!
 //! On planes of 40 textures of a viewer's cache (the predictor's best two
 //! choices of each mode with such planes, 937,891 planes), the error over
-//! the reference fit's, summed, was 0.07 dB keeping one cut of sixteen
-//! ranked again, 0.05 dB keeping two; by score alone, 1.26 dB keeping one
-//! and 0.08 dB keeping four. The quick fit's was 0.72 dB.
+//! the reference fit's, summed, was 0.075 dB keeping one cut of sixteen
+//! ranked again, 0.087 of eight, 0.158 of four; by score alone, 1.26 dB
+//! keeping one and 0.08 dB keeping four. With the cuts between runs only,
+//! 0.068; with that and the rounding search after, 0.023, and 0.021 with
+//! two rounds of it. The quick fit's was 0.72 dB.
 //!
 //! A plane whose pixels are all one value has no axis, and is solved
 //! outright as the reference fit solves it.
@@ -74,12 +85,13 @@
 //!
 //! The cuts are scanned one at a time ([`Plane::cluster`]) or sixteen to a
 //! vector ([`Plane::cluster_at`]), which fit alike. On 20,000 of those
-//! planes, one core, the fit took 3.4 microseconds a plane scanning one cut
-//! at a time, and 1.8 and 1.7 in AVX2's and AVX-512's lanes: about ten
-//! times the quick fit's 0.17 and a thirteenth of the reference fit's 22.
-//! Of the 1.7, ranking sixteen cuts again was 0.6. Setting the P-bits by
-//! the form before the indices were assigned, once, in place of assigning
-//! them under each setting, took 3% off and cost 0.013 dB.
+//! planes, one core, the fit took 0.88 microseconds a plane in AVX-512's
+//! lanes and 1.00 in AVX2's, 0.78 and 0.89 with the cuts between runs only,
+//! and 0.93 and 1.06 with two rounds of the rounding search after: about
+//! six times the quick fit's 0.16 and a twentieth of the reference fit's
+//! 22. Setting the P-bits by the form before the indices are assigned,
+//! once, in place of assigning them under each setting, takes 1 to 3% off
+//! and costs 0.013 dB.
 //!
 //! # Numbers
 //!
@@ -313,6 +325,20 @@ impl Plane {
                 scatter[d][c] = entry as f32;
             }
         }
+        let scale = self.axis(&scatter, turns);
+        let mut along = [0f32; 16];
+        for (along, x) in along.iter_mut().zip(&centred[..self.n]) {
+            for c in 0..channels {
+                *along += scale[c] * x[c] as f32;
+            }
+        }
+        along
+    }
+
+    /// The axis of the scatter matrix `scatter` as [`Plane::along`] finds
+    /// it, each channel's part times the channel's weight.
+    fn axis(&self, scatter: &[[f32; 4]; 4], turns: u8) -> [f32; 4] {
+        let channels = self.channels;
         let weight = self.weight.map(|weight| weight as f32);
         let mut first = 0;
         for c in 1..channels {
@@ -335,14 +361,7 @@ impl Plane {
                 total
             });
         }
-        let scale: [f32; 4] = core::array::from_fn(|c| weight[c] * axis[c]);
-        let mut along = [0f32; 16];
-        for (along, x) in along.iter_mut().zip(&centred[..self.n]) {
-            for c in 0..channels {
-                *along += scale[c] * x[c] as f32;
-            }
-        }
-        along
+        core::array::from_fn(|c| weight[c] * axis[c])
     }
 
     /// Puts the pixels in the order `order` gives, where each comes from.
@@ -600,8 +619,15 @@ impl Plane {
     /// quantised under each setting of the P-bits, or under the `settings`
     /// whose endpoints leave the least error with those indices where that
     /// is not 0, and each pixel at the index that then decodes nearest it.
-    /// [`Plane::first`] where `settings` is 0.
-    fn fit_cut(&self, prefix: &[[i64; 4]; 17], cut: [u8; 3], settings: u8) -> Fit {
+    /// [`Plane::first`] where `settings` is 0, with each pixel's index set
+    /// by `assign`, which is [`Plane::assign_two`] or does as it does.
+    fn fit_cut(
+        &self,
+        prefix: &[[i64; 4]; 17],
+        cut: [u8; 3],
+        settings: u8,
+        assign: impl Fn(&Self, &Ends) -> Fit,
+    ) -> Fit {
         let sums = self.sums_of(prefix, cut);
         let targets = self.targets(&sums);
         let all = self.settings();
@@ -631,7 +657,7 @@ impl Plane {
             if measured >> at & 1 == 0 {
                 continue;
             }
-            let fit = self.assign_two(ends);
+            let fit = assign(self, ends);
             if best.is_none_or(|best| fit.error < best.error) {
                 best = Some(fit);
             }
@@ -642,7 +668,14 @@ impl Plane {
     /// Fits a plane with two-bit indices by its cuts, as `how` says: see
     /// the module's account. The cuts are scanned one at a time.
     pub(crate) fn cluster(&self, how: &How) -> Fit {
-        self.cluster_with(how, Self::order, Self::scan, Self::rerank)
+        self.cluster_with(
+            how,
+            Self::order,
+            Self::scan,
+            Self::rerank,
+            Self::assign_two,
+            Self::polish,
+        )
     }
 
     /// [`Plane::cluster`] in the lanes of `level`'s instruction set: the
@@ -652,8 +685,9 @@ impl Plane {
     }
 
     /// [`Plane::cluster`], with the pixels sorted by `order`, the cuts of
-    /// the sorted pixels scored and offered to the best kept by `scan`, and
-    /// those ranked again by `rerank`.
+    /// the sorted pixels scored and offered to the best kept by `scan`,
+    /// those ranked again by `rerank`, each pixel's index set by `assign`,
+    /// and the best fit's stored values searched by `polish`.
     #[inline(always)]
     fn cluster_with(
         &self,
@@ -661,6 +695,8 @@ impl Plane {
         order: impl FnOnce(&mut Self, u8) -> [u8; 16],
         scan: impl FnOnce(&Self, &[u8; 17], usize, &mut Best),
         rerank: impl FnOnce(&Self, &[Scored], usize, &mut [[u8; 3]; MOST_KEPT]) -> usize,
+        assign: impl Fn(&Self, &Ends) -> Fit + Copy,
+        polish: impl FnOnce(&Self, Fit, Polish) -> Fit,
     ) -> Fit {
         debug_assert_eq!(self.index_bits, 2, "a plane with two-bit indices");
         if let Some(flat) = self.flat() {
@@ -684,7 +720,7 @@ impl Plane {
         let prefix = sorted.prefix();
         let mut fit: Option<Fit> = None;
         for &cut in &cuts[..count] {
-            let first = sorted.fit_cut(&prefix, cut, how.settings);
+            let first = sorted.fit_cut(&prefix, cut, how.settings, assign);
             if fit.is_none_or(|fit| first.error < fit.error) {
                 fit = Some(first);
             }
@@ -693,7 +729,7 @@ impl Plane {
         if how.refine {
             fit = sorted.refine(fit);
         }
-        fit = sorted.polish(fit, how.polish);
+        fit = polish(&sorted, fit, how.polish);
         // Back to the order the pixels came in.
         let mut indices = [0; 16];
         for (at, &pixel) in order[..self.n].iter().enumerate() {

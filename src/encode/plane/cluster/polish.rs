@@ -14,9 +14,6 @@ use super::super::{Fit, Plane, STEPS};
 /// The most levels an index has here: three bits.
 const LEVELS: usize = 8;
 
-/// How many times [`Polish::Rounding`] solves the endpoints again.
-const ROUNDS: usize = 4;
-
 /// Each channel's part of each pixel's error at each level, by its weight.
 type Parts = [[[u64; LEVELS]; 16]; 4];
 
@@ -28,11 +25,16 @@ pub(crate) enum Polish {
     /// In each channel in turn, of the stored values under and over each
     /// least-squares endpoint of the fit's indices, the pair with the
     /// least error; again for the indices that gives, while the error
-    /// falls.
-    Rounding,
+    /// falls, as many rounds as given at most.
+    Rounding(u8),
     /// In each channel in turn, a step of one stored value at either end or
     /// at both, while the error falls; again while any channel's does.
     Walk,
+    /// [`Polish::Rounding`], and in each round, under each other setting of
+    /// the P-bits, the least-squares endpoints quantised again and the
+    /// stored values as they stand moved to it, each kept where its error
+    /// is less.
+    RoundingAndBits(u8),
     /// [`Polish::Walk`] in the given count of channels only: those whose
     /// endpoints the rounding moved the furthest from their least-squares
     /// ones, by the form.
@@ -48,7 +50,8 @@ impl Plane {
         debug_assert!(self.levels() <= LEVELS, "two or three bits an index");
         match polish {
             Polish::None => fit,
-            Polish::Rounding => self.rounding(fit),
+            Polish::Rounding(rounds) => self.rounding(fit, rounds, false),
+            Polish::RoundingAndBits(rounds) => self.rounding(fit, rounds, true),
             Polish::Walk => self.walk(fit, u8::MAX),
             Polish::Channels(count) => {
                 let worst = self.worst_rounded(&fit, count);
@@ -62,7 +65,7 @@ impl Plane {
     /// searched as `polish` says.
     #[cfg(feature = "unstable-measure")]
     pub(crate) fn polish_ends(&self, ends: &super::super::Ends, polish: Polish) -> Fit {
-        self.polish(self.assign(ends), polish)
+        self.polish(self.assigned(ends), polish)
     }
 
     /// Sets `part` to `channel`'s part of each pixel's error at each level
@@ -150,11 +153,14 @@ impl Plane {
         total
     }
 
-    /// [`Polish::Rounding`].
-    fn rounding(&self, fit: Fit) -> Fit {
+    /// [`Polish::Rounding`] of `rounds` rounds at most, or with `bits`
+    /// [`Polish::RoundingAndBits`].
+    fn rounding(&self, fit: Fit, rounds: u8, bits: bool) -> Fit {
         let most = self.most();
         let mut best = fit;
-        for _ in 0..ROUNDS {
+        // Kept as the stored values change, so each round starts with them.
+        let mut parts = self.parts_of(&best);
+        for _ in 0..rounds {
             if best.error == 0 {
                 break;
             }
@@ -162,7 +168,6 @@ impl Plane {
             let targets = self.targets(&sums);
             let mut ends = best.ends;
             let mut error = best.error;
-            let mut parts = self.parts_of(&best);
             for channel in 0..self.channels {
                 if self.weight[channel] == 0 {
                     continue;
@@ -189,13 +194,46 @@ impl Plane {
                     self.part_of(channel, chosen[0], chosen[1], ends.p, &mut parts[channel]);
                 }
             }
-            if error >= best.error {
+            let mut fit = if error < best.error {
+                self.assigned(&ends)
+            } else {
+                best
+            };
+            debug_assert_eq!(fit.error, error, "the parts against the fit");
+            if bits {
+                for &p in self.settings() {
+                    if p == ends.p {
+                        continue;
+                    }
+                    for moved in [
+                        self.quantise(&sums, &targets, p),
+                        self.turn(&ends, p, &sums),
+                    ] {
+                        let other = self.assigned(&moved);
+                        if other.error < fit.error {
+                            fit = other;
+                        }
+                    }
+                }
+            }
+            if fit.error >= best.error {
                 break;
             }
-            best = self.assign(&ends);
-            debug_assert_eq!(best.error, error, "the parts against the fit");
+            if fit.ends != ends {
+                parts = self.parts_of(&fit);
+            }
+            best = fit;
         }
         best
+    }
+
+    /// [`Plane::assign`], by the shorter way for two-bit indices.
+    fn assigned(&self, ends: &super::super::Ends) -> Fit {
+        if self.levels() == 4 {
+            self.assign_two(ends)
+        } else {
+            self.assign(ends)
+        }
     }
 
     /// [`Polish::Walk`] in the channels whose bits are set in `channels`.
@@ -239,7 +277,7 @@ impl Plane {
                 break;
             }
         }
-        let fit = self.assign(&ends);
+        let fit = self.assigned(&ends);
         debug_assert_eq!(fit.error, error, "the parts against the fit");
         fit
     }
