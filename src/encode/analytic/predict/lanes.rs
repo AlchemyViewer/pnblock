@@ -1402,11 +1402,51 @@ fn read<S: Simd>(outline: &Outline<S>, n: F<S>, mean: f32) -> Reading<S> {
     }
 }
 
+/// Each lane's entry at its place `knot`, under 32, of each of three
+/// columns: picked out by one shuffle of each column's bytes where AVX-512
+/// has it, and read a lane at a time elsewhere, where the shuffle takes many
+/// instructions. The same numbers either way.
+#[cfg_attr(not(debug_assertions), inline(always))]
+fn entries_at<S: Simd>(
+    simd: S,
+    columns: (&[f32; 32], &[f32; 32], &[f32; 32]),
+    knot: U<S>,
+) -> (F<S>, F<S>, F<S>) {
+    let (first_column, second_column, third_column) = columns;
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    if simd.level().as_avx512().is_some() {
+        // The bytes of each lane's entry: four from four times its place.
+        let first = (knot & U::splat(simd, 31)) << 2;
+        let bytes = first | (first << 8) | (first << 16) | (first << 24);
+        let indices: u8x64<S> = (bytes + U::splat(simd, 0x0302_0100)).bitcast();
+        return (
+            entries(simd, first_column, indices),
+            entries(simd, second_column, indices),
+            entries(simd, third_column, indices),
+        );
+    }
+    let knots: [u32; LANES] = knot.into();
+    let (mut first, mut second, mut third) = ([0f32; LANES], [0f32; LANES], [0f32; LANES]);
+    for (lane, &knot) in knots.iter().enumerate() {
+        let knot = (knot & 31) as usize;
+        first[lane] = first_column[knot];
+        second[lane] = second_column[knot];
+        third[lane] = third_column[knot];
+    }
+    (
+        F::from_slice(simd, &first),
+        F::from_slice(simd, &second),
+        F::from_slice(simd, &third),
+    )
+}
+
 /// The error each of the kinds `kinds` of `curves` predicts for a plane of
 /// `n` pixels read at `reading`, its channels' mean weight `mean`:
 /// [`Laid::costs`](super::super::model::Laid::costs) a lane a plane,
 /// nothing for the kinds not asked for. Each lane's entry of a kind's
-/// curve is picked out of the kind's 32 by its place among them.
+/// curve is picked out of the kind's 32 by its place among them: by a
+/// shuffle where AVX-512 has it, a lane at a time elsewhere
+/// ([`entries_at`]).
 #[cfg_attr(debug_assertions, inline(never))]
 #[cfg_attr(not(debug_assertions), inline(always))]
 fn costs<S: Simd>(
@@ -1417,17 +1457,36 @@ fn costs<S: Simd>(
     kinds: [bool; 4],
 ) -> [F<S>; 4] {
     let simd = n.simd;
-    // The bytes of each lane's entry: four from four times its place.
-    let first = reading.knot << 2;
-    let bytes = first | (first << 8) | (first << 16) | (first << 24);
-    let indices: u8x64<S> = (bytes + U::splat(simd, 0x0302_0100)).bitcast();
     let mut costs = [F::splat(simd, 0.0); 4];
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    if simd.level().as_avx512().is_some() {
+        // The bytes of each lane's entry: four from four times its place.
+        let first = reading.knot << 2;
+        let bytes = first | (first << 8) | (first << 16) | (first << 24);
+        let indices: u8x64<S> = (bytes + U::splat(simd, 0x0302_0100)).bitcast();
+        for kind in 0..4 {
+            if kinds[kind] {
+                let at = entries(simd, &curves.at[kind], indices);
+                let step = entries(simd, &curves.step[kind], indices);
+                let read = at + reading.along * step;
+                // A product by 1 is the number itself, to the bit.
+                let per = F::splat(simd, mean) * read;
+                costs[kind] = F::splat(simd, curves.line[kind]) * reading.line + n * per;
+            }
+        }
+        return costs;
+    }
+    // Elsewhere each lane's entries read a lane at a time: the same numbers.
+    let knots: [u32; LANES] = reading.knot.into();
     for kind in 0..4 {
         if kinds[kind] {
-            let at = entries(simd, &curves.at[kind], indices);
-            let step = entries(simd, &curves.step[kind], indices);
-            let read = at + reading.along * step;
-            // A product by 1 is the number itself, to the bit.
+            let (mut at, mut step) = ([0f32; LANES], [0f32; LANES]);
+            for (lane, &knot) in knots.iter().enumerate() {
+                let knot = (knot & 31) as usize;
+                at[lane] = curves.at[kind][knot];
+                step[lane] = curves.step[kind][knot];
+            }
+            let read = F::from_slice(simd, &at) + reading.along * F::from_slice(simd, &step);
             let per = F::splat(simd, mean) * read;
             costs[kind] = F::splat(simd, curves.line[kind]) * reading.line + n * per;
         }

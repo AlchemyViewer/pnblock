@@ -11,32 +11,36 @@
 //!
 //! Here the whole blocks' outlines and the predictions of mode 6 and of the
 //! rotations are made for sixteen blocks of a bin at a time, as Fast's are,
-//! by one more turn of the power method. For the blocks mode 6 leaves open,
-//! each partition into two is outlined and predicted for sixteen blocks at
-//! once, its subsets' sums the second subset's pixels' and the block's less
-//! those, by the predictor's steps on the same numbers. Every choice is
-//! offered to a list of four in lanes in the predictor's order, so that of
-//! two predicted alike the one offered first stays first, as the
-//! predictor's list keeps them.
+//! by one more turn of the power method, and offered to a list of four in
+//! lanes in the predictor's order, so that of two predicted alike the one
+//! offered first stays first, as the predictor's list keeps them.
+//!
+//! For the blocks mode 6 leaves open, the least each partition into two
+//! could be predicted at is found for sixteen blocks at once, as the
+//! predictor bounds it, its subsets' sums the second subset's pixels' and
+//! the block's less those. Each block's four of least bound are predicted
+//! first, a lane a block and a partition each, by the predictor's steps on
+//! the same numbers; then each block's others in order, while their least
+//! is not over what its list takes. Offered out of the predictor's order,
+//! they are kept by it on a tie, as its list keeps them, and a partition
+//! passed over would not have been taken: the list is the predictor's.
 //!
 //! For the opaque blocks left open, the partitions into three are found by
 //! splitting each block's pixels twice and matching partitions to the
 //! parts, and predicted, sixteen blocks at a time again.
 //!
-//! The predictor passes over a partition whose least possible prediction is
-//! over what its list takes, which would not be taken: here every one is
-//! predicted, and the list is the same.
-
 use fearless_simd::prelude::*;
 
 use crate::encode::analytic::model::{Curve, KNOTS, Principal};
 use crate::encode::analytic::stats::{PAIR, SECOND};
 
-use super::super::super::{Form, KINDS, M0, M2, Shortlist, THIRD, THIRD_LANES, Tuning, choice};
+use super::super::super::{
+    Form, KINDS, M0, M1, M2, M3, M7, MARGIN, Shortlist, THIRD, THIRD_LANES, Tuning, choice,
+};
 use super::super::{
     ALONE, COLOURS, CURVES, Columns, F, FAMILY_KINDS, LANES, M, Outline, ROTATED, U, Work, alone,
-    bit, columns, costs, gather, keep_moments, mean_of, paired, part, pick, read, scatter, sums,
-    turned, vector, weighed,
+    bit, columns, costs, entries_at, gather, keep_moments, mean_of, paired, part, pick, read,
+    scatter, sums, turned, vector, weighed,
 };
 
 type I<S> = fearless_simd::i32x16<S>;
@@ -165,6 +169,116 @@ impl<S: Simd> Listed<S> {
         }
     }
 }
+
+/// A list of four in lanes that takes choices offered in any order, as the
+/// predictor's list does: by their prediction, and of two predicted alike,
+/// the one earlier in the predictor's order first, each place's order kept
+/// beside its choice. What it is made of was offered before any partition
+/// into two, and comes before them all.
+struct Ordered<S: Simd> {
+    list: Listed<S>,
+    order: [U<S>; KEPT],
+}
+
+impl<S: Simd> Ordered<S> {
+    /// The list `list`, every choice it holds first in the order.
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    fn of(list: Listed<S>) -> Self {
+        let simd = list.cost[0].simd;
+        Self {
+            list,
+            order: [U::splat(simd, 0); KEPT],
+        }
+    }
+
+    /// Offers `choice`, predicted at `cost`, at the place `order` in the
+    /// predictor's order, in the lanes of `live`: taken at the place of the
+    /// first it comes before, the rest moved down.
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    fn offer(&mut self, choice: U<S>, cost: F<S>, order: U<S>, live: M<S>) {
+        let list = &mut self.list;
+        for at in (1..KEPT).rev() {
+            let before = live & ahead(cost, order, list.cost[at - 1], self.order[at - 1]);
+            let here = live & ahead(cost, order, list.cost[at], self.order[at]);
+            list.cost[at] = pick(before, list.cost[at - 1], pick(here, cost, list.cost[at]));
+            list.choice[at] =
+                before.select(list.choice[at - 1], here.select(choice, list.choice[at]));
+            self.order[at] = before.select(self.order[at - 1], here.select(order, self.order[at]));
+        }
+        let here = live & ahead(cost, order, list.cost[0], self.order[0]);
+        list.cost[0] = pick(here, cost, list.cost[0]);
+        list.choice[0] = here.select(choice, list.choice[0]);
+        self.order[0] = here.select(order, self.order[0]);
+    }
+}
+
+/// Whether a choice predicted at `cost`, at `order` in the predictor's
+/// order, comes before one predicted at `other`, at `other_order`, a lane
+/// each.
+#[cfg_attr(not(debug_assertions), inline(always))]
+fn ahead<S: Simd>(cost: F<S>, order: U<S>, other: F<S>, other_order: U<S>) -> M<S> {
+    cost.simd_lt(other) | (cost.simd_eq(other) & order.simd_lt(other_order))
+}
+
+/// A curve under each of some kinds' curves, laid out to be read a lane a
+/// block, as the predictor's bound takes it: at each entry the least of
+/// their costs, and the least of their lines' factors; each entry's cost,
+/// the step from it to the next, nothing at the last, and its floor
+/// ([`Curve::floors`]), padded to 32 entries.
+struct Under {
+    at: [f32; 32],
+    step: [f32; 32],
+    floor: [f32; 32],
+    line: f32,
+}
+
+/// The curve under the curves of `kinds` of the tuning.
+const fn under(kinds: &[usize]) -> Under {
+    let model = &Tuning::DEFAULT.model;
+    let mut cost = model[kinds[0]].cost;
+    let mut line = model[kinds[0]].line;
+    let mut kind = 1;
+    while kind < kinds.len() {
+        let other = &model[kinds[kind]];
+        if other.line < line {
+            line = other.line;
+        }
+        let mut knot = 0;
+        while knot < KNOTS {
+            if other.cost[knot] < cost[knot] {
+                cost[knot] = other.cost[knot];
+            }
+            knot += 1;
+        }
+        kind += 1;
+    }
+    let mut under = Under {
+        at: [0.0; 32],
+        step: [0.0; 32],
+        floor: [0.0; 32],
+        line,
+    };
+    let mut least = f32::INFINITY;
+    let mut spread = 0.0;
+    let mut knot = 0;
+    while knot < KNOTS {
+        let next = if knot + 1 < KNOTS { knot + 1 } else { knot };
+        under.at[knot] = cost[knot];
+        under.step[knot] = cost[next] - cost[knot];
+        let term = cost[knot] - line * spread;
+        if term < least {
+            least = term;
+        }
+        under.floor[knot] = least;
+        spread = if knot == 0 { 0.125 } else { 2.0 * spread };
+        knot += 1;
+    }
+    under
+}
+
+/// The curves the bound reads for modes 1 and 3, and for mode 7.
+static UNDER_TWO: Under = under(&[M1, M3]);
+static UNDER_SEVEN: Under = under(&[M7]);
 
 /// Mode 6's prediction for the blocks of `group`, then each rotation's of
 /// modes 5 and 4 in turn, offered to each block's list, kept in `work` with
@@ -384,6 +498,17 @@ struct Block<S: Simd, const C: usize> {
 
 /// [`partitions`] of the blocks of `group` in `C` channels, three where
 /// they are opaque: their pixels `x`, of which there are `n`.
+///
+/// Every partition's least possible prediction is found for every block
+/// ([`least_of`]), from the same sums the prediction is made of. Each block
+/// then has its four partitions of least bound predicted first, each lane
+/// its own ([`partition_lanes`]), which bring down what its list takes the
+/// soonest; then the rest in order, each lane taking its next partition
+/// whose least is not over what its list takes, until none is left. The
+/// list keeps choices by their prediction and, of two alike, by their
+/// place in the predictor's order, whatever order they are offered in
+/// ([`Ordered`]), so it keeps what it would keep of every partition offered
+/// in order: one whose least is over what it takes would not be taken.
 #[cfg_attr(debug_assertions, inline(never))]
 #[cfg_attr(not(debug_assertions), inline(always))]
 fn partitions_of<S: Simd, const C: usize>(
@@ -419,26 +544,93 @@ fn partitions_of<S: Simd, const C: usize>(
         w: weighed(simd, wf, channels),
         mean: mean_of(wf, &channels),
     };
-    let mut list = Listed::load(simd, work, group);
-    for partition in 0..64 {
-        partition_of::<S, C>(simd, &block, partition, &mut list);
+    // Whole blocks, whose subsets' counts each partition fixes.
+    debug_assert_eq!(
+        n.simd_eq(F::splat(simd, 16.0)).to_bitmask(),
+        0xFFFF,
+        "sixteen pixels a block"
+    );
+    let under = if C == 3 { &UNDER_TWO } else { &UNDER_SEVEN };
+    let mut list = Ordered::of(Listed::load(simd, work, group));
+    // Every partition's least, kept a block at a time, and each block's
+    // four partitions of least bound, of two alike the lower numbered.
+    let mut leasts = [[0f32; LANES]; 64];
+    let mut least = [F::splat(simd, f32::INFINITY); KEPT];
+    let mut least_at = [U::splat(simd, 0); KEPT];
+    for (partition, leasts) in leasts.iter_mut().enumerate() {
+        let bound = least_of::<S, C>(simd, &block, partition, under);
+        *leasts = bound.into();
+        let number = U::splat(simd, partition as u32);
+        for at in (1..KEPT).rev() {
+            let before = bound.simd_lt(least[at - 1]);
+            let here = bound.simd_lt(least[at]);
+            least[at] = pick(before, least[at - 1], pick(here, bound, least[at]));
+            least_at[at] = before.select(least_at[at - 1], here.select(number, least_at[at]));
+        }
+        let here = bound.simd_lt(least[0]);
+        least[0] = pick(here, bound, least[0]);
+        least_at[0] = here.select(number, least_at[0]);
     }
-    list.store(work, group);
+    // Each block's four least first, where they may be taken, a lane each.
+    let mut done = [0u64; LANES];
+    for (&least, &numbers) in least.iter().zip(&least_at) {
+        let live = !least.simd_gt(list.list.cost[KEPT - 1]);
+        let lanes = live.to_bitmask();
+        let numbers_of: [u32; LANES] = numbers.into();
+        for (lane, done) in done.iter_mut().enumerate() {
+            *done |= (lanes >> lane & 1) << (numbers_of[lane] & 63);
+        }
+        partition_lanes::<S, C>(simd, &block, numbers, live, &mut list);
+    }
+    // Then each block's others whose least is not over what its list
+    // takes, in order, a lane each; once each has been offered one, those
+    // left are found again against the lists as they are then.
+    loop {
+        let bar = list.list.cost[KEPT - 1];
+        let mut under = [0u64; LANES];
+        for (partition, leasts) in leasts.iter().enumerate() {
+            let lanes = !F::from_slice(simd, leasts).simd_gt(bar);
+            let lanes = lanes.to_bitmask();
+            for (lane, under) in under.iter_mut().enumerate() {
+                *under |= (lanes >> lane & 1) << partition;
+            }
+        }
+        let mut numbers = [0u32; LANES];
+        let mut live = 0u64;
+        for lane in 0..group.len() {
+            let rest = under[lane] & !done[lane];
+            if rest != 0 {
+                let partition = rest.trailing_zeros();
+                numbers[lane] = partition;
+                done[lane] |= 1 << partition;
+                live |= 1 << lane;
+            }
+        }
+        if live == 0 {
+            break;
+        }
+        let live = M::from_bitmask(simd, live);
+        partition_lanes::<S, C>(simd, &block, U::from_slice(simd, &numbers), live, &mut list);
+    }
+    list.list.store(work, group);
 }
 
-/// The partition into two `partition` of the blocks `block` holds,
-/// predicted and offered to their lists: the subsets' moments, the second's
-/// from its pixels and the first's as the block's less those, whole numbers
-/// under 2^24, exact; each subset outlined and read, and costed as each
-/// mode's kind, the subsets' costs summed, first and second.
+/// The least the predictor can predict for the partition into two
+/// `partition` of each of the blocks `block` holds, in the modes `under`
+/// lies under, whatever its subsets' outlines, held under by a part in a
+/// thousand: what the predictor's bound takes ([`Model::least`] of each
+/// subset, summed), from the subsets' moments, the second's from its
+/// pixels and the first's as the block's less those.
+///
+/// [`Model::least`]: super::super::super::Model::least
 #[cfg_attr(debug_assertions, inline(never))]
 #[cfg_attr(not(debug_assertions), inline(always))]
-fn partition_of<S: Simd, const C: usize>(
+fn least_of<S: Simd, const C: usize>(
     simd: S,
     block: &Block<S, C>,
     partition: usize,
-    list: &mut Listed<S>,
-) {
+    under: &Under,
+) -> F<S> {
     let zero = F::splat(simd, 0.0);
     let mask = SECOND[partition & 63];
     let mut second_sum = [zero; C];
@@ -454,12 +646,153 @@ fn partition_of<S: Simd, const C: usize>(
             }
         }
     }
+    let second_n = F::splat(simd, mask.count_ones() as f32);
+    let mut first_sum = block.sum;
+    let mut first_products = block.products;
+    for c in 0..C {
+        first_sum[c] = block.sum[c] - second_sum[c];
+        for d in c..C {
+            first_products[c][d] = block.products[c][d] - second_products[c][d];
+        }
+    }
+    let first_n = block.n - second_n;
+    let count = mask.count_ones() as f32;
+    let first = reach_least::<S, C>(
+        (first_n, 16.0 - count),
+        &first_sum,
+        &first_products,
+        block,
+        under,
+    );
+    let second = reach_least::<S, C>(
+        (second_n, count),
+        &second_sum,
+        &second_products,
+        block,
+        under,
+    );
+    (first + second) * F::splat(simd, MARGIN)
+}
+
+/// The least the curve `under` can cost a subset of `n` pixels, the same
+/// count in every lane, whose sums are `sum` and, at and over the
+/// diagonal, `products`, of the channels of `block`, whatever its largest
+/// eigenvalue: [`Model::reach`] and [`Curve::least`] a lane a block. The
+/// eigenvalue is at most the trace, and at most the most the trace and the
+/// sum of the squares of the matrix's entries allow, taken a little wide
+/// for its rounding.
+///
+/// [`Model::reach`]: super::super::super::Model::reach
+#[cfg_attr(not(debug_assertions), inline(always))]
+fn reach_least<S: Simd, const C: usize>(
+    (n, count): (F<S>, f32),
+    sum: &[F<S>; C],
+    products: &[[F<S>; C]; C],
+    block: &Block<S, C>,
+    under: &Under,
+) -> F<S> {
+    let simd = n.simd;
+    let w = &block.w;
+    let (mut trace, mut squares) = (F::splat(simd, 0.0), F::splat(simd, 0.0));
+    for c in 0..C {
+        let entry = w[c] * (n * products[c][c] - sum[c] * sum[c]);
+        trace += entry;
+        squares += entry * entry;
+        for d in c + 1..C {
+            let entry = n * products[c][d] - sum[c] * sum[d];
+            squares += F::splat(simd, 2.0) * w[c] * w[d] * (entry * entry);
+        }
+    }
+    let k = C as f32;
+    let wide = F::splat(simd, k) * squares;
+    let inner =
+        F::splat(simd, k - 1.0) * ((wide - trace * trace) + wide * F::splat(simd, 1.0 / 65_536.0));
+    let top = (trace + root_above(inner)) * F::splat(simd, (1.0 / k) * (1.0 + 1.0 / 65_536.0));
+    let top = pick(top.simd_lt(trace), top, trace);
+    let over = F::splat(simd, (1.0 / block.mean) / (count * count));
+    let (whole, top) = (trace * over, top * over);
+    // Where the curves are read at the top: the exponent says between
+    // which two entries, under the second at 0 or less, and the fraction
+    // how far along.
+    let bits: U<S> = top.bitcast();
+    let at = (bits >> 23).cast_signed() - I::splat(simd, 127 - 3 - 1);
+    let fraction: F<S> =
+        ((bits & U::splat(simd, 0x007F_FFFF)) | U::splat(simd, 0x3F80_0000)).bitcast();
+    let last = KNOTS as i32 - 2;
+    let inside = pick(
+        at.simd_gt(I::splat(simd, last)),
+        F::splat(simd, 1.0),
+        fraction - F::splat(simd, 1.0),
+    );
+    let along = pick(
+        at.simd_le(I::splat(simd, 0)),
+        top * F::splat(simd, 8.0),
+        inside,
+    );
+    let knot = at
+        .max(I::splat(simd, 0))
+        .min(I::splat(simd, last))
+        .cast_unsigned();
+    let (at, step, floor) = entries_at(simd, (&under.at, &under.step, &under.floor), knot);
+    let read = at + along * step;
+    let line = F::splat(simd, under.line);
+    let at_top = line * (whole - top) + read;
+    let below = line * whole + floor;
+    F::splat(simd, count * block.mean) * pick(below.simd_lt(at_top), below, at_top)
+}
+
+/// A number no less than the square root of each lane of `x`, which is 0
+/// or a normal number, and within a part in two hundred of it:
+/// [`root_above`](crate::encode::analytic::model::root_above) a lane a
+/// block.
+#[cfg_attr(not(debug_assertions), inline(always))]
+fn root_above<S: Simd>(x: F<S>) -> F<S> {
+    let simd = x.simd;
+    let bits: U<S> = x.bitcast();
+    let guess: F<S> = (U::splat(simd, 0x5F37_5A86) - (bits >> 1)).bitcast();
+    let reciprocal = guess * (F::splat(simd, 1.5) - F::splat(simd, 0.5) * x * guess * guess);
+    x * reciprocal * F::splat(simd, 1.0025)
+}
+
+/// The partition into two each lane's `partition` gives of the block it
+/// holds of `block`, predicted and offered to its list where `live`: the
+/// subsets' moments, the second's from its pixels and the first's as the
+/// block's less those, whole numbers under 2^24, exact; each subset
+/// outlined and read, and costed as each mode's kind, the subsets' costs
+/// summed, first and second.
+#[cfg_attr(debug_assertions, inline(never))]
+#[cfg_attr(not(debug_assertions), inline(always))]
+fn partition_lanes<S: Simd, const C: usize>(
+    simd: S,
+    block: &Block<S, C>,
+    partition: U<S>,
+    live: M<S>,
+    list: &mut Ordered<S>,
+) {
+    let zero = F::splat(simd, 0.0);
+    let numbers: [u32; LANES] = partition.into();
+    let mut masks = [0u32; LANES];
+    for (mask, &number) in masks.iter_mut().zip(&numbers) {
+        *mask = u32::from(SECOND[(number & 63) as usize]);
+    }
+    let mask = U::from_slice(simd, &masks);
+    let mut second_sum = [zero; C];
+    let mut second_products = [[zero; C]; C];
+    for pixel in 0..16 {
+        let inside = bit(simd, mask, pixel);
+        for c in 0..C {
+            second_sum[c] += pick(inside, block.x[c][pixel], zero);
+            for d in c..C {
+                second_products[c][d] += pick(inside, block.pairs[PAIR[c][d]][pixel], zero);
+            }
+        }
+    }
     for c in 0..C {
         for d in 0..c {
             second_products[c][d] = second_products[d][c];
         }
     }
-    let second_n = F::splat(simd, mask.count_ones() as f32);
+    let second_n = mask.count_ones().to_float::<F<S>>();
     let mut first_sum = block.sum;
     let mut first_products = block.products;
     for c in 0..C {
@@ -484,12 +817,31 @@ fn partition_of<S: Simd, const C: usize>(
         let reading = read(&outline, count, block.mean);
         *cost = costs(&CURVES.two, count, &reading, block.mean, kinds);
     }
-    let bits = (partition as u32) << 3;
+    // The predictor's order: a partition's choices after the whole block's,
+    // two a partition, mode 1's or 7's first.
+    let bits = partition << 3;
+    let order = U::splat(simd, 13) + (partition << 1);
     if C == 3 {
-        list.offer(U::splat(simd, bits | 1), cost[0][0] + cost[1][0]);
-        list.offer(U::splat(simd, bits | 3), cost[0][1] + cost[1][1]);
+        list.offer(
+            bits | U::splat(simd, 1),
+            cost[0][0] + cost[1][0],
+            order,
+            live,
+        );
+        let after = order + U::splat(simd, 1);
+        list.offer(
+            bits | U::splat(simd, 3),
+            cost[0][1] + cost[1][1],
+            after,
+            live,
+        );
     } else {
-        list.offer(U::splat(simd, bits | 7), cost[0][2] + cost[1][2]);
+        list.offer(
+            bits | U::splat(simd, 7),
+            cost[0][2] + cost[1][2],
+            order,
+            live,
+        );
     }
 }
 
