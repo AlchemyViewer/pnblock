@@ -25,6 +25,30 @@ const SHAPES: [(usize, u8, PBits, bool, u8); 10] = [
     (3, 7, PBits::Endpoint, true, 4),
 ];
 
+/// The maths the fit takes without `std` gives what the processor's does,
+/// which the build with `std` takes, so that the two builds make the same
+/// bytes: every quarter from -300 to 300, halves among them, and numbers
+/// of every size and sign, one in every 2^40 of the bits.
+#[test]
+fn the_float_maths_without_std_is_the_processors() {
+    let same = |x: f64| {
+        assert_eq!(libm::round(x).to_bits(), x.round().to_bits(), "{x:e}");
+        assert_eq!(libm::floor(x).to_bits(), x.floor().to_bits(), "{x:e}");
+        if x >= 0.0 {
+            assert_eq!(libm::sqrt(x).to_bits(), x.sqrt().to_bits(), "{x:e}");
+        }
+    };
+    for quarter in -1200..=1200 {
+        same(f64::from(quarter) / 4.0);
+    }
+    for bits in (0..=u64::MAX - (1 << 40)).step_by(1 << 40) {
+        let x = f64::from_bits(bits);
+        if x.is_finite() {
+            same(x);
+        }
+    }
+}
+
 fn plane(shape: usize, x: &[[u8; 4]]) -> Plane {
     let (channels, bits, p, p_one, index_bits) = SHAPES[shape];
     let mut plane = Plane {

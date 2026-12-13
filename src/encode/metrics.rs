@@ -63,6 +63,7 @@ mod tests;
 use core::ops::Range;
 
 use crate::encode::fit::{self, Measure as Form};
+use crate::encode::plane::weighed::float;
 use crate::encode::texels::Texels;
 use crate::encode::{Report, exhaustive};
 use crate::error::Error;
@@ -186,14 +187,14 @@ pub fn perceptual_rows(blue: f64, red: f64) -> [[i32; 3]; 3] {
     ];
     let mut rows = [LUMA, [0; 3], [0; 3]];
     for (side, (weight, divisor)) in [blue, red].into_iter().zip(DIVISORS).enumerate() {
-        let scale = weight.sqrt() / divisor;
+        let scale = float::sqrt(weight) / divisor;
         let difference = differences[side];
         // The channel the difference is of takes what rounding leaves, so
         // that the row sums to 0.
         let own = if side == 0 { 2 } else { 0 };
         let mut row = [0i32; 3];
         for c in (0..3).filter(|&c| c != own) {
-            row[c] = (f64::from(difference[c]) * scale).round() as i32;
+            row[c] = float::round(f64::from(difference[c]) * scale) as i32;
         }
         row[own] = -row.iter().sum::<i32>();
         rows[side + 1] = row;

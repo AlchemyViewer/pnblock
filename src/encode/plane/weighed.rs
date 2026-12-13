@@ -86,6 +86,51 @@ use super::{
 };
 use crate::tables;
 
+/// The maths of 64-bit floats that `core` lacks: the processor's where the
+/// crate has `std`, and `libm`'s without it, which gives the same results
+/// (halves rounded away from zero, the floor, the square root correctly
+/// rounded), so that both builds make the same bytes.
+pub(crate) mod float {
+    /// `x` rounded to the nearest whole number, halves away from zero.
+    #[inline(always)]
+    pub(crate) fn round(x: f64) -> f64 {
+        #[cfg(feature = "std")]
+        {
+            x.round()
+        }
+        #[cfg(not(feature = "std"))]
+        {
+            libm::round(x)
+        }
+    }
+
+    /// The greatest whole number at most `x`.
+    #[inline(always)]
+    pub(crate) fn floor(x: f64) -> f64 {
+        #[cfg(feature = "std")]
+        {
+            x.floor()
+        }
+        #[cfg(not(feature = "std"))]
+        {
+            libm::floor(x)
+        }
+    }
+
+    /// The square root of `x`, correctly rounded.
+    #[inline(always)]
+    pub(crate) fn sqrt(x: f64) -> f64 {
+        #[cfg(feature = "std")]
+        {
+            x.sqrt()
+        }
+        #[cfg(not(feature = "std"))]
+        {
+            libm::sqrt(x)
+        }
+    }
+}
+
 /// A plane whose error is a form across its channels, a scale a pixel and
 /// terms another plane lends it: see the module's account.
 #[derive(Clone, Copy, Debug)]
@@ -484,7 +529,7 @@ impl Weighed {
         for channel in 0..self.plane.channels {
             let c = channel;
             let [low, high] = if self.moved {
-                Self::real_targets(sums, c, &shift).map(|v| v.floor() as i64)
+                Self::real_targets(sums, c, &shift).map(|v| float::floor(v) as i64)
             } else {
                 let (a, b, g, p, q) = (sums.a[c], sums.b[c], sums.g[c], sums.p[c], sums.q[c]);
                 let divisor = a * g - b * b;
@@ -760,7 +805,7 @@ impl Weighed {
                 |pixel: &usize| self.free[channel] || self.error_scale(*pixel, channel) != 0;
             let value = |pixel: usize| {
                 places.as_ref().map_or(plane.x[pixel][channel], |places| {
-                    places[pixel][channel].round().clamp(0.0, 255.0) as u8
+                    float::round(places[pixel][channel]).clamp(0.0, 255.0) as u8
                 })
             };
             let values = (0..plane.n).filter(shows).map(value);
@@ -865,9 +910,7 @@ impl Weighed {
         // Where the linear term moves the least: as near as the decode can
         // be to it.
         let aim = if lift != 0 && weight != 0 {
-            (x as f64 - lift as f64 / weight as f64)
-                .round()
-                .clamp(0.0, 255.0) as i64
+            float::round(x as f64 - lift as f64 / weight as f64).clamp(0.0, 255.0) as i64
         } else {
             x
         };
@@ -915,7 +958,7 @@ impl Weighed {
             let right = linear.map(|o| o as f64 / scale as f64);
             if let Some(y) = solve(&self.form, members, &right) {
                 for &c in members {
-                    aim[c] = (x[c] as f64 - y[c]).round().clamp(0.0, 255.0) as i64;
+                    aim[c] = float::round(x[c] as f64 - y[c]).clamp(0.0, 255.0) as i64;
                 }
             }
         }
