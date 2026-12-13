@@ -60,25 +60,32 @@ AVX2 and 77 at AVX-512, against `Default`'s 499 and 274. Over the 44 and
 the reference set, it left 11 textures with more than 1% of their blocks
 over 16, against 15 at `Fastest` alone and 12 at `Default`.
 
-## Wavelet mips or box mips
+## Box mips or wavelet mips
 
-A JPEG 2000 codestream holds its image at each resolution its transform
-makes, usually down to a 32nd of the whole. pnj2k's decode to BC7 takes
-the mip levels it has from those resolutions as the decode makes them
-(`MipFilter::Wavelet`, its default), for 0.5 to 3.7% of the decode: they
-are the codec's own low-pass filter, sharper than a mean, with a little
-ringing at hard edges, and the decode does no more work for them. Below
-the codestream's lowest resolution, and every level with `MipFilter::Box`,
-a level is the rounded mean of each two by two pixels of the level above.
+pnj2k's decode to BC7 makes each mip level below the first the rounded
+mean of each two by two pixels of the level above (`MipFilter::Box`, its
+default): a GPU's box mips. They look alike whatever made the first
+level, and they are what pnj2k's `bc7::encode_image` makes from pixels,
+so a texture made from a codestream and the same texture made from pixels
+share their mips. The means are vector code: on 36 material textures of
+1024 and 2048 pixels a side, lossless and lossy, a decode to BC7 with
+every mip took 0.997 to 1.002 times as long as with wavelet mips, by
+class.
 
-Box mips are softer, look alike whatever made the first level, and are
-what pnj2k's `bc7::encode_image` makes from pixels, so a texture made from
-a codestream and the same texture made from pixels share their mips. They
-cost a mean of every pixel of the first level: on 40 other textures from
-such a cache, of 512 and 1024 pixels a side, a decode to BC7 with every
-mip takes 1.02 to 1.11 times as long with box mips, and 1.3 to 1.4 times
-on two that decode in a few milliseconds or less. Wavelet mips cost less and keep more detail; choose box mips where a
-texture must look the same however it arrived.
+A JPEG 2000 codestream also holds its image at each resolution its
+transform makes, usually down to a 32nd of the whole, and the decode can
+take the levels it has from those as it makes them (`MipFilter::Wavelet`).
+They are the codec's own low-pass filter, sharper than a mean, with a
+little ringing at hard edges. Each sample of a resolution sits on a pixel
+of the level above, where a box mip's sits between two, so level `m` lies
+(2^m - 1) / 2 pixels of the first level up and to the left of a box mip:
+a quarter of its own pixel at level 1, nearly half by level 5. A renderer
+that blends between levels shows detail moving a little as the level
+changes. On those textures wavelet mips scored 30 to 50 dB against box
+mips of the source, where BC7 took box mips to 40 to 59 dB; held to means
+centred where the wavelet's samples sit, a lossy texture's deepest levels
+rose from 22 to 39 dB. Below the codestream's lowest resolution, a level
+is the mean of the one above with either filter.
 
 ## Alpha-tested textures
 
