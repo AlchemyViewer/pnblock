@@ -118,6 +118,9 @@ pub use decode::{Decoder, Level, decode};
 #[cfg(feature = "unstable-measure")]
 #[cfg_attr(docsrs, doc(cfg(feature = "unstable-measure")))]
 pub use encode::measure;
+#[cfg(any(feature = "unstable-measure", test))]
+#[cfg_attr(docsrs, doc(cfg(feature = "unstable-measure")))]
+pub use encode::metrics;
 #[doc(inline)]
 pub use encode::{Effort, Encoder, Metric, Report, Scratch, Settings};
 #[doc(inline)]

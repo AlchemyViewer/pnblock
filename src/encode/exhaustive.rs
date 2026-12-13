@@ -52,3 +52,33 @@ pub(crate) fn best(texels: &Texels, weights: &[u32; 4]) -> Fitted {
     };
     best
 }
+
+/// The best block for `texels` of every choice, counting the error by
+/// `measure`, as [`best`] does by weights.
+#[cfg(any(feature = "unstable-measure", test))]
+pub(crate) fn best_measured(texels: &Texels, measure: &fit::Measure) -> Fitted {
+    if let Some(color) = texels.solid() {
+        return Fitted {
+            block: solid::block(color),
+            error: 0,
+        };
+    }
+    let opaque = texels.opaque();
+    let mut best: Option<Fitted> = None;
+    let modes = ORDER.into_iter().filter_map(Mode::new);
+    for mode in modes.filter(|mode| opaque || mode.alpha_bits() != 0) {
+        for choice in Choice::of_mode(mode) {
+            let limit = best.map_or(u64::MAX, |best| best.error);
+            if let Some(fitted) = fit::fit_measured(texels, choice, measure, limit) {
+                if fitted.error == 0 {
+                    return fitted;
+                }
+                best = Some(fitted);
+            }
+        }
+    }
+    let Some(best) = best else {
+        unreachable!("the first choice fitted is kept");
+    };
+    best
+}

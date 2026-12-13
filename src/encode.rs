@@ -28,6 +28,9 @@ mod grey;
 #[cfg(feature = "unstable-measure")]
 #[cfg_attr(docsrs, doc(cfg(feature = "unstable-measure")))]
 pub mod measure;
+#[cfg(any(feature = "unstable-measure", test))]
+#[cfg_attr(docsrs, doc(cfg(feature = "unstable-measure")))]
+pub mod metrics;
 mod plane;
 mod solid;
 #[cfg(test)]

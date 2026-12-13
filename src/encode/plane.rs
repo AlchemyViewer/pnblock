@@ -138,6 +138,11 @@ mod tests;
 use crate::block::PBits;
 use crate::tables;
 
+// The fit under a form across the channels. No effort fits by it yet: it
+// is reached from the measuring hooks.
+#[cfg(any(feature = "unstable-measure", test))]
+pub(crate) mod weighed;
+
 /// The cuts kept, of those ranked, to be measured: the best by rank.
 const KEPT: usize = 16;
 
