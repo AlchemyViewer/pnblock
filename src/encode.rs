@@ -704,8 +704,11 @@ impl Encoder {
             });
         }
         // Fast's predictor and fit, with blocks and planes in vector lanes,
-        // likewise.
-        if self.settings.effort == Effort::Fast && choices.is_none() {
+        // likewise, under its own tuning.
+        if self.settings.effort == Effort::Fast
+            && choices.is_none()
+            && core::ptr::eq(tuning, &raw const analytic::FAST)
+        {
             let weigh = &self.weigh;
             return Ok(match scratch {
                 Some(s) => analytic::predict::encode_image_in(

@@ -177,8 +177,9 @@ pub struct Tuning {
     /// keep its alpha, where that costs no more than this.
     pub extreme_price: u32,
     /// Whether a block with alpha whose pixels take at most two colours,
-    /// alpha apart, is fitted as [`TWO_COLOURS`] as well as the choices
-    /// fitted for it, where they do not include it.
+    /// alpha apart, is fitted in mode 4 with no rotation and the index
+    /// selector clear as well as the choices fitted for it, where they do
+    /// not include that choice.
     pub two_colours: bool,
 }
 
