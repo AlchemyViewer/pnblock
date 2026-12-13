@@ -22,6 +22,9 @@ use crate::encode::{Effort, Encoder, Metric, Report, Settings, fit};
 use crate::error::Error;
 use crate::pixels::Pixels;
 
+mod planes;
+pub use planes::{Cluster, MOST_KEPT, TwoBit, two_bit_planes};
+
 pub use crate::encode::analytic::model::{Curve, KNOTS};
 pub use crate::encode::analytic::predict::{Form, Shortlist};
 pub use crate::encode::analytic::{Extremes, Tuning};

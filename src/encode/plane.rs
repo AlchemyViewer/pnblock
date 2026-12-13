@@ -145,6 +145,9 @@
 //! products, quotients; no fused multiply-add), so the bytes are the same
 //! on every platform.
 
+// No effort fits by it yet: it is reached from the measuring hooks.
+#[cfg(any(feature = "unstable-measure", test))]
+pub(crate) mod cluster;
 #[cfg(test)]
 mod tests;
 

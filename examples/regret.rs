@@ -11,6 +11,8 @@
 //! regret images [--threads T] [TUNING | --effort E] FILE.png...
 //! regret exact [--threads T] [TUNING | --effort E] FILE.png...
 //! regret show IN.blocks [--per STEP] [--first N] [TUNING]
+//! regret planes IN.blocks [--threads T] [--out ROWS.tsv] [CLUSTER]
+//! regret planes-time IN.blocks [--count N] [--rounds R] [CLUSTER]
 //! ```
 //!
 //! `sample` draws `--per` blocks (2,048 unless told) from each image, by
@@ -75,16 +77,35 @@
 //! only those kinds' curves, and always prints the plan's curves' and the
 //! spans form's regret beside the curves given.
 //!
+//! `planes` measures the ordered cluster fit of planes with two-bit
+//! indices against the reference fit and the quick fit (`Default`'s, with
+//! alpha's extremes left free, as the other two leave them), plane by
+//! plane. For each sampled block it takes the predictor's best
+//! `--per-mode` choices (2 unless told) of each mode with such planes that
+//! it predicts for the block, every partition scored, and fits each of
+//! their two-bit planes all three ways. It prints each fit's summed error
+//! over the reference fit's in decibels, by kind of plane and class of
+//! block by alpha, by size of subset and by texture, and with `--out` a
+//! row a plane. `planes-time` times the three fits on about `--count`
+//! such planes (20,000 unless told), the least of `--rounds` (5), each
+//! measurement guarded by some fixed arithmetic timed beside it and taken
+//! again where that ran slow: pin it to a free core. `CLUSTER` is any of
+//! `--kept K,...` (cuts fitted, a column each), `--ranked M` (cuts ranked
+//! again by their rounded endpoints, 0 for none), `--axis-turns T` and
+//! `--refine`; it starts from the hook's `Cluster::DEFAULT`.
+//!
 //! Threads here are the tool's own: the crate starts none. Nothing here
-//! is timed, so nothing needs pinning.
+//! but `planes-time` is timed, so nothing else needs pinning.
 
+use std::fmt::Write as _;
 use std::fs::File;
 use std::io::{BufReader, BufWriter, Read, Write};
 use std::time::Instant;
 
 use pnblock::block::{Block, Mode};
 use pnblock::measure::{
-    self, CHOICES, Curve, Extremes, Form, KINDS, KNOTS, Ranked, Shortlist, Tuning,
+    self, CHOICES, Cluster, Curve, Extremes, Form, KINDS, KNOTS, MOST_KEPT, Ranked, Shortlist,
+    Tuning, TwoBit,
 };
 use pnblock::{Choice, Effort, Encoder, Metric, Pixels, Settings};
 
@@ -2300,6 +2321,513 @@ fn images(args: &Args) {
     }
 }
 
+/// What the `planes` commands were told past the common arguments.
+struct PlaneArgs {
+    /// The counts of cuts the cluster fit keeps, a column each.
+    kept: Vec<usize>,
+    /// How many times the cluster fit's axis is turned.
+    turns: u8,
+    /// Whether the cluster fit refines its best fit.
+    refine: bool,
+    /// How many cuts the cluster fit ranks again by their rounded
+    /// endpoints: 0 for none.
+    ranked: usize,
+    /// How many of the choices the predictor ranks best are taken a mode.
+    per_mode: usize,
+    /// How many planes `planes-time` times, about.
+    count: usize,
+    /// How many rounds `planes-time` takes the least of.
+    rounds: usize,
+    files: Vec<String>,
+}
+
+fn plane_args(rest: &[String]) -> PlaneArgs {
+    let mut args = PlaneArgs {
+        kept: vec![1, 2, 4],
+        turns: Cluster::DEFAULT.turns,
+        refine: Cluster::DEFAULT.refine,
+        ranked: Cluster::DEFAULT.ranked,
+        per_mode: 2,
+        count: 20_000,
+        rounds: 5,
+        files: Vec::new(),
+    };
+    let mut list = rest.iter();
+    while let Some(arg) = list.next() {
+        let mut value = |what: &str| list.next().unwrap_or_else(|| panic!("{arg} takes {what}"));
+        match arg.as_str() {
+            "--kept" => {
+                args.kept = value("a list of counts")
+                    .split(',')
+                    .map(|kept| kept.parse().expect("a count"))
+                    .collect();
+            }
+            "--axis-turns" => args.turns = value("a count").parse().expect("a count"),
+            "--refine" => args.refine = true,
+            "--ranked" => args.ranked = value("a count").parse().expect("a count"),
+            "--per-mode" => args.per_mode = value("a count").parse().expect("a count"),
+            "--count" => args.count = value("a count").parse().expect("a count"),
+            "--rounds" => args.rounds = value("a count").parse().expect("a count"),
+            _ => args.files.push(arg.clone()),
+        }
+    }
+    assert!(
+        args.kept
+            .iter()
+            .all(|&kept| (1..=MOST_KEPT).contains(&kept)),
+        "--kept takes counts of 1 to {MOST_KEPT}"
+    );
+    args
+}
+
+impl PlaneArgs {
+    fn how(&self, kept: usize) -> Cluster {
+        Cluster {
+            kept,
+            turns: self.turns,
+            refine: self.refine,
+            ranked: self.ranked,
+        }
+    }
+}
+
+/// The kinds of plane with two-bit indices, in the order the tables give
+/// them.
+const PLANE_KINDS: [&str; 7] = [
+    "mode 2",
+    "mode 3",
+    "mode 7",
+    "mode 5 colours",
+    "mode 5 lone",
+    "mode 4 colours",
+    "mode 4 lone",
+];
+
+fn kind_of(plane: &TwoBit) -> usize {
+    match (plane.mode, plane.lone) {
+        (2, _) => 0,
+        (3, _) => 1,
+        (7, _) => 2,
+        (5, false) => 3,
+        (5, true) => 4,
+        (4, false) => 5,
+        _ => 6,
+    }
+}
+
+/// The classes of block by alpha, in the order the tables give them.
+const ALPHA_CLASSES: [&str; 4] = ["opaque", "one alpha", "two alphas", "varying alpha"];
+
+fn alpha_class(rgba: &Rgba) -> usize {
+    let mut seen = [rgba[0][3]; 2];
+    let mut count = 1;
+    for texel in rgba {
+        if !seen[..count].contains(&texel[3]) {
+            if count == 2 {
+                return 3;
+            }
+            seen[count] = texel[3];
+            count += 1;
+        }
+    }
+    match (count, seen[0]) {
+        (1, 255) => 0,
+        (1, _) => 1,
+        _ => 2,
+    }
+}
+
+/// The sizes of subset the tables split planes by: up to 4 pixels, 5 to
+/// 8, 9 to 12 and 13 to 16.
+const SIZES: [&str; 4] = ["1-4 px", "5-8 px", "9-12 px", "13-16 px"];
+
+/// The choices of `mode` the predictor ranks best for `rgba`, at most
+/// `count`, under `Default`'s tuning with every partition scored.
+fn ranked_of(rgba: &Rgba, mode: u8, count: usize) -> Vec<Choice> {
+    let tuning = Tuning {
+        modes: 1 << mode,
+        settle: 0.0,
+        split: false,
+        shortlist: Shortlist::Every,
+        settle_three: 0.0,
+        ..Tuning::DEFAULT
+    };
+    let none = Ranked {
+        choice: Choice::all().next().expect("a choice"),
+        predicted: 0.0,
+        parts: [measure::Part::default(); 3],
+    };
+    let mut ranked = vec![none; CHOICES];
+    let listed = measure::rank(rgba, Metric::Uniform, &tuning, &mut ranked);
+    ranked[..listed]
+        .iter()
+        .map(|ranked| ranked.choice)
+        .filter(|choice| choice.mode().number() == mode)
+        .take(count)
+        .collect()
+}
+
+/// The planes with two-bit indices of the choices the predictor ranks best
+/// for a block, a few a mode, of the modes it predicts for the block.
+fn planes_of(rgba: &Rgba, per_mode: usize) -> Vec<TwoBit> {
+    let opaque = rgba.iter().all(|texel| texel[3] == 255);
+    let mut planes = Vec::new();
+    for mode in [2, 3, 7, 5, 4] {
+        if !predicted(&Tuning::DEFAULT, mode, opaque) {
+            continue;
+        }
+        for choice in ranked_of(rgba, mode, per_mode) {
+            planes.extend(
+                measure::two_bit_planes(rgba, Metric::Uniform, choice)
+                    .into_iter()
+                    .flatten(),
+            );
+        }
+    }
+    planes
+}
+
+/// One plane as each fit coded it.
+struct PlaneRow {
+    texture: u16,
+    class: u8,
+    kind: u8,
+    pixels: u8,
+    /// The reference fit's error, the quick fit's, and the cluster fit's
+    /// for each count of cuts kept.
+    errors: Vec<u64>,
+}
+
+/// The quick fit as `Default` runs it, alpha's extremes left free: the
+/// reference fit and the cluster fit keep none.
+const QUICK: Tuning = Tuning {
+    extremes: Extremes::Free,
+    ..Tuning::DEFAULT
+};
+
+fn plane_rows(sample: &Sample, args: &Args, told: &PlaneArgs) -> Vec<PlaneRow> {
+    let rows = spread(&sample.blocks, args.threads, |block| {
+        if block.solid() {
+            return Vec::new();
+        }
+        let class = alpha_class(&block.rgba) as u8;
+        planes_of(&block.rgba, told.per_mode)
+            .iter()
+            .map(|plane| {
+                let mut errors = vec![plane.reference(), plane.quick(&QUICK)];
+                errors.extend(told.kept.iter().map(|&kept| plane.cluster(&told.how(kept))));
+                PlaneRow {
+                    texture: block.texture,
+                    class,
+                    kind: kind_of(plane) as u8,
+                    pixels: plane.pixels() as u8,
+                    errors,
+                }
+            })
+            .collect()
+    });
+    rows.into_iter().flatten().collect()
+}
+
+/// A row of a table of planes: how many, the reference fit's error a
+/// plane, and each other fit's summed error over the reference's in
+/// decibels; then, for the cluster fit keeping the most cuts asked for,
+/// in how many planes it beats the quick fit and the reference fit, and
+/// loses to them.
+fn plane_table_row(label: &str, rows: &[&PlaneRow], columns: usize) {
+    if rows.is_empty() {
+        return;
+    }
+    let mut sums = vec![0f64; columns];
+    for row in rows {
+        for (sum, &error) in sums.iter_mut().zip(&row.errors) {
+            *sum += error as f64;
+        }
+    }
+    let mut line = format!(
+        "| {label} | {} | {:.1} |",
+        rows.len(),
+        sums[0] / rows.len() as f64
+    );
+    for sum in &sums[1..] {
+        let _ = write!(line, " {:+.3} |", decibels(*sum, sums[0]));
+    }
+    let last = columns - 1;
+    let count = |of: &dyn Fn(&PlaneRow) -> bool| rows.iter().filter(|row| of(row)).count();
+    let share = |n: usize| 100.0 * n as f64 / rows.len() as f64;
+    let under_quick = count(&|row| row.errors[last] < row.errors[1]);
+    let over_quick = count(&|row| row.errors[last] > row.errors[1]);
+    let under_reference = count(&|row| row.errors[last] < row.errors[0]);
+    let over_reference = count(&|row| row.errors[last] > row.errors[0]);
+    let _ = write!(
+        line,
+        " {:.1} / {:.1} | {:.2} / {:.1} |",
+        share(under_quick),
+        share(over_quick),
+        share(under_reference),
+        share(over_reference)
+    );
+    println!("{line}");
+}
+
+fn plane_heading(first: &str, told: &PlaneArgs) {
+    let mut heading = format!("| {first} | planes | reference a plane | quick dB |");
+    let mut rule = String::from("|---|---:|---:|---:|");
+    for kept in &told.kept {
+        let _ = write!(heading, " cluster {kept} dB |");
+        rule += "---:|";
+    }
+    let last = told.kept.last().expect("a count");
+    let _ = write!(
+        heading,
+        " cluster {last} under / over quick % | under / over reference % |"
+    );
+    rule += "---:|---:|";
+    println!("{heading}\n{rule}");
+}
+
+fn planes(args: &Args) {
+    let told = plane_args(&args.rest);
+    let path = told.files.first().expect("a sample to read");
+    let sample = Sample::read(path).expect("the sample is read");
+    let started = Instant::now();
+    let rows = plane_rows(&sample, args, &told);
+    let columns = 2 + told.kept.len();
+    println!(
+        "{} planes with two-bit indices from {} blocks of {} textures in {:.0} s: the predictor's \
+         best {} choices a mode; the cluster fit's axis turned {} times{}; decibels are each fit's \
+         summed error over the reference fit's, so under 0 is better than the reference\n",
+        rows.len(),
+        sample.blocks.len(),
+        sample.textures.len(),
+        started.elapsed().as_secs_f64(),
+        told.per_mode,
+        told.turns,
+        if told.refine {
+            ", its best fit refined"
+        } else {
+            ""
+        },
+    );
+    if let Some(out) = &args.out {
+        let mut file = BufWriter::new(File::create(out).expect("the rows are written"));
+        let mut heading = String::from("texture\tclass\tkind\tpixels\treference\tquick");
+        for kept in &told.kept {
+            let _ = write!(heading, "\tcluster{kept}");
+        }
+        writeln!(file, "{heading}").expect("written");
+        for row in &rows {
+            let errors: Vec<String> = row.errors.iter().map(u64::to_string).collect();
+            writeln!(
+                file,
+                "{}\t{}\t{}\t{}\t{}",
+                sample.textures[usize::from(row.texture)],
+                ALPHA_CLASSES[usize::from(row.class)],
+                PLANE_KINDS[usize::from(row.kind)],
+                row.pixels,
+                errors.join("\t")
+            )
+            .expect("written");
+        }
+    }
+    let all: Vec<&PlaneRow> = rows.iter().collect();
+
+    println!("By kind of plane and class of block:\n");
+    plane_heading("kind, class", &told);
+    plane_table_row("all", &all, columns);
+    for (class, class_name) in ALPHA_CLASSES.iter().enumerate() {
+        let of: Vec<&PlaneRow> = all
+            .iter()
+            .copied()
+            .filter(|row| usize::from(row.class) == class)
+            .collect();
+        plane_table_row(&format!("all, {class_name}"), &of, columns);
+    }
+    for (kind, kind_name) in PLANE_KINDS.iter().enumerate() {
+        let of_kind: Vec<&PlaneRow> = all
+            .iter()
+            .copied()
+            .filter(|row| usize::from(row.kind) == kind)
+            .collect();
+        plane_table_row(kind_name, &of_kind, columns);
+        for (class, class_name) in ALPHA_CLASSES.iter().enumerate() {
+            let of: Vec<&PlaneRow> = of_kind
+                .iter()
+                .copied()
+                .filter(|row| usize::from(row.class) == class)
+                .collect();
+            plane_table_row(&format!("{kind_name}, {class_name}"), &of, columns);
+        }
+    }
+
+    println!("\nBy size of subset:\n");
+    plane_heading("pixels", &told);
+    for (size, size_name) in SIZES.iter().enumerate() {
+        let of: Vec<&PlaneRow> = all
+            .iter()
+            .copied()
+            .filter(|row| (usize::from(row.pixels) - 1) / 4 == size)
+            .collect();
+        plane_table_row(size_name, &of, columns);
+    }
+
+    println!("\nBy texture:\n");
+    plane_heading("texture", &told);
+    let mut better = vec![(0, 0); told.kept.len()];
+    for (texture, texture_name) in sample.textures.iter().enumerate() {
+        let of: Vec<&PlaneRow> = all
+            .iter()
+            .copied()
+            .filter(|row| usize::from(row.texture) == texture)
+            .collect();
+        plane_table_row(texture_name, &of, columns);
+        let sums: Vec<f64> = (0..columns)
+            .map(|column| of.iter().map(|row| row.errors[column] as f64).sum())
+            .collect();
+        for (at, count) in better.iter_mut().enumerate() {
+            count.0 += usize::from(sums[2 + at] < sums[1]);
+            count.1 += usize::from(sums[2 + at] > sums[1]);
+        }
+    }
+    println!();
+    for (kept, (under, over)) in told.kept.iter().zip(better) {
+        println!("Cluster {kept} under the quick fit on {under} textures, over it on {over}.");
+    }
+}
+
+/// A fit timed by `planes-time`: its name, and the fit.
+type Fitter<'a> = (String, Box<dyn Fn(&TwoBit) -> u64 + 'a>);
+
+/// Some fixed arithmetic, timed: what a measurement next to it ran at.
+fn guard() -> f64 {
+    let started = Instant::now();
+    let mut x = 0x9E37_79B9_7F4A_7C15u64;
+    for _ in 0..200_000 {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+    }
+    std::hint::black_box(x);
+    started.elapsed().as_secs_f64()
+}
+
+fn planes_time(args: &Args) {
+    let told = plane_args(&args.rest);
+    let path = told.files.first().expect("a sample to read");
+    let sample = Sample::read(path).expect("the sample is read");
+    // Every so many blocks, for about the count of planes asked for.
+    let blocks: Vec<&Sampled> = sample
+        .blocks
+        .iter()
+        .filter(|block| !block.solid())
+        .collect();
+    let stride = (blocks.len() * 18 / told.count.max(1)).max(1);
+    let mut kinds: Vec<Vec<TwoBit>> = vec![Vec::new(); PLANE_KINDS.len()];
+    for block in blocks.iter().step_by(stride) {
+        for plane in planes_of(&block.rgba, told.per_mode) {
+            kinds[kind_of(&plane)].push(plane);
+        }
+    }
+    let mut fitters: Vec<Fitter<'_>> = vec![
+        (
+            "reference".to_string(),
+            Box::new(|plane: &TwoBit| plane.reference()),
+        ),
+        (
+            "quick".to_string(),
+            Box::new(|plane: &TwoBit| plane.quick(&QUICK)),
+        ),
+    ];
+    for &kept in &told.kept {
+        let how = told.how(kept);
+        fitters.push((
+            format!("cluster {kept}"),
+            Box::new(move |plane: &TwoBit| plane.cluster(&how)),
+        ));
+    }
+    let mut least_guard = f64::INFINITY;
+    let mut disturbed = 0;
+    // The least time of each fitter over each kind's planes.
+    let mut least = vec![vec![f64::INFINITY; fitters.len()]; PLANE_KINDS.len()];
+    let mut digests = vec![vec![0u64; fitters.len()]; PLANE_KINDS.len()];
+    for _ in 0..told.rounds {
+        for (kind, planes) in kinds.iter().enumerate() {
+            if planes.is_empty() {
+                continue;
+            }
+            for (at, (_, fit)) in fitters.iter().enumerate() {
+                for _try in 0..4 {
+                    let before = guard();
+                    let started = Instant::now();
+                    let mut total = 0u64;
+                    for plane in planes {
+                        total = total.wrapping_add(fit(std::hint::black_box(plane)));
+                    }
+                    let took = started.elapsed().as_secs_f64();
+                    let after = guard();
+                    least_guard = least_guard.min(before).min(after);
+                    digests[kind][at] = total;
+                    if before.max(after) <= 1.05 * least_guard {
+                        least[kind][at] = least[kind][at].min(took);
+                        break;
+                    }
+                    disturbed += 1;
+                }
+            }
+        }
+    }
+    println!(
+        "Nanoseconds a plane, the least of {} rounds, {disturbed} measurements disturbed and taken again; \
+         the cluster fit's axis turned {} times{}:\n",
+        told.rounds,
+        told.turns,
+        if told.refine {
+            ", its best fit refined"
+        } else {
+            ""
+        },
+    );
+    let mut heading = String::from("| kind | planes | pixels a plane |");
+    let mut rule = String::from("|---|---:|---:|");
+    for (name, _) in &fitters {
+        let _ = write!(heading, " {name} |");
+        rule += "---:|";
+    }
+    println!("{heading}\n{rule}");
+    let mut totals = vec![0f64; fitters.len()];
+    let mut count = 0;
+    let mut pixels = 0;
+    for (kind, planes) in kinds.iter().enumerate() {
+        if planes.is_empty() {
+            continue;
+        }
+        let kind_pixels: usize = planes.iter().map(TwoBit::pixels).sum();
+        let mut line = format!(
+            "| {} | {} | {:.1} |",
+            PLANE_KINDS[kind],
+            planes.len(),
+            kind_pixels as f64 / planes.len() as f64
+        );
+        for (at, total) in totals.iter_mut().enumerate() {
+            *total += least[kind][at];
+            let _ = write!(
+                line,
+                " {:.0} |",
+                1e9 * least[kind][at] / planes.len() as f64
+            );
+        }
+        println!("{line}");
+        count += planes.len();
+        pixels += kind_pixels;
+    }
+    let mut line = format!("| all | {count} | {:.1} |", pixels as f64 / count as f64);
+    for total in &totals {
+        let _ = write!(line, " {:.0} |", 1e9 * total / count as f64);
+    }
+    println!("{line}");
+    std::hint::black_box(digests);
+}
+
 fn main() {
     let mut list = std::env::args().skip(1);
     let command = list.next().unwrap_or_default();
@@ -2313,8 +2841,11 @@ fn main() {
         "images" => images(&args),
         "exact" => exact(&args),
         "show" => show(&args),
+        "planes" => planes(&args),
+        "planes-time" => planes_time(&args),
         _ => println!(
-            "regret sample | oracle | report | calibrate | images | exact | show: see the file's head"
+            "regret sample | oracle | report | calibrate | images | exact | show | planes | \
+             planes-time: see the file's head"
         ),
     }
 }
