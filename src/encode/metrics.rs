@@ -140,7 +140,9 @@ impl Measure {
         }
     }
 
-    /// This measure with colour counted by how much of it can show.
+    /// This measure with colour counted by how much of it can show: for
+    /// alpha that is opacity. Where alpha is data, as a mask's is, colour
+    /// under it counts all the same.
     #[must_use]
     pub const fn visible(mut self) -> Self {
         self.visible = true;

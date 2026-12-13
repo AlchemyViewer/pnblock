@@ -89,13 +89,17 @@ pub(in super::super) fn encode_in<S: Simd>(
     let mut stats = Stats::EMPTY;
     // The lanes hold the fit's numbers where every weight counts and they
     // sum to little; otherwise a block at a time.
-    if weights.contains(&0) || weights.iter().sum::<u32>() > LANE_WEIGHT {
+    if weights.contains(&0) || weigh.sum() > LANE_WEIGHT {
         for (n, bytes) in blocks.iter_mut().enumerate() {
             let texels = Texels::cut(pixels, 4 * (n % across), 4 * (n / across));
             let fitted = encode_by(&mut stats, &texels, weigh, &DEFAULT, &FAMILIES);
             let packed = fitted.block.bytes();
             debug_assert_eq!(
-                crate::encode::fit::pack(&texels, &fitted.block, weights),
+                crate::encode::fit::pack(
+                    &texels,
+                    &fitted.block,
+                    &weigh.at(texels.opaque()).weights
+                ),
                 (packed, fitted.error),
                 "the fit's account against the decoder's"
             );
@@ -170,7 +174,11 @@ fn batch<S: Simd>(
             let fitted = encode_by(stats, &texels, weigh, &DEFAULT, &FAMILIES);
             let packed = fitted.block.bytes();
             debug_assert_eq!(
-                crate::encode::fit::pack(&texels, &fitted.block, weights),
+                crate::encode::fit::pack(
+                    &texels,
+                    &fitted.block,
+                    &weigh.at(texels.opaque()).weights
+                ),
                 (packed, fitted.error),
                 "the fit's account against the decoder's"
             );
@@ -183,8 +191,10 @@ fn batch<S: Simd>(
         for (plane, x) in planes.iter().zip(work.x[at].iter_mut()) {
             plane.store_slice(x);
         }
+        // Opaque, every pixel's alpha 255; alpha counts, so it is held.
+        let opaque = planes[3].simd_eq(u8x16::splat(simd, 255)).to_bitmask() as u16 == u16::MAX;
         if let Some(grey) = Grey::of_planes(simd, &planes, mask) {
-            let coded = grey::code(simd, &grey, weights);
+            let coded = grey::code(simd, &grey, &weigh.at(opaque).weights);
             *bytes = coded.bytes;
             if coded.error == 0 {
                 report.count(Mode::ALL[6], 16, 0);
@@ -199,8 +209,6 @@ fn batch<S: Simd>(
             }
             work.grey[at] = coded.error;
         }
-        // Opaque, every pixel's alpha 255; alpha counts, so it is held.
-        let opaque = planes[3].simd_eq(u8x16::splat(simd, 255)).to_bitmask() as u16 == u16::MAX;
         work.held[at] = opaque;
         work.tied[at] = tied_of(&planes, mask);
         if opaque {
@@ -212,8 +220,8 @@ fn batch<S: Simd>(
         }
     }
     // In the uniform metric's units, which the estimates' thresholds are
-    // in.
-    let wf = weigh.floats();
+    // in: of the opaque blocks, and of the others.
+    let (held_wf, wf) = (weigh.at(true).floats(), weigh.at(false).floats());
 
     // Each block's list: the whole block's choices, then for those mode 6
     // leaves open every partition into two, and for the opaque ones of
@@ -221,7 +229,7 @@ fn batch<S: Simd>(
     let mut opened = [0u8; BATCH];
     let mut opened_count = 0;
     for group in held[..held_count].chunks(LANES) {
-        let settled = rank::whole::<S, true>(simd, work, group, &wf);
+        let settled = rank::whole::<S, true>(simd, work, group, &held_wf);
         for (lane, &at) in group.iter().enumerate() {
             if settled >> lane & 1 == 0 {
                 opened[opened_count] = at;
@@ -230,7 +238,7 @@ fn batch<S: Simd>(
         }
     }
     for group in opened[..opened_count].chunks(LANES) {
-        rank::partitions::<S, true>(simd, work, group, &wf);
+        rank::partitions::<S, true>(simd, work, group, &held_wf);
     }
     opened_count = 0;
     for group in free[..free_count].chunks(LANES) {
@@ -432,6 +440,7 @@ fn below_alpha(work: &Work, at: usize, layout: &Layout, weights: &[u32; 4]) -> u
 /// predictions to the bit, in the same order.
 #[cfg(debug_assertions)]
 fn check_list(stats: &Stats, work: &Work, at: usize, weigh: &Weigh) {
+    let weigh = &weigh.at(work.held[at]);
     let weights = &weigh.weights;
     let made = Stats::of(&super::texels_of(work, at));
     assert_eq!(
@@ -481,7 +490,7 @@ fn check(work: &Work, at: usize, weigh: &Weigh, made: ([u8; 16], u64)) {
         "the block encoded alone"
     );
     assert_eq!(
-        crate::encode::fit::pack(texels, &fitted.block, &weigh.weights),
+        crate::encode::fit::pack(texels, &fitted.block, &weigh.at(texels.opaque()).weights),
         made,
         "the fit's account against the decoder's"
     );
@@ -542,7 +551,9 @@ mod tests {
             let pixels = Pixels::rgba8(&rgba, width as u32, height as u32, 4 * width);
             let across = width.div_ceil(4);
             let count = across * height.div_ceil(4);
-            for weights in [
+            // Read in their unit, as an encode reads them, and an opaque
+            // block's apart.
+            for weigh in [
                 [1; 4],
                 [3, 5, 1, 0],
                 [1, 1, 1, 7],
@@ -550,9 +561,11 @@ mod tests {
                 [1, 2, 3, 4],
                 [9, 1, 1, 244],
                 [200, 30, 20, 6],
-            ] {
-                // Read in their unit, as an encode reads them.
-                let weigh = Weigh::normalised(weights);
+            ]
+            .map(Weigh::normalised)
+            .into_iter()
+            .chain([Weigh::perceptual(crate::Effort::Default)])
+            {
                 let mut first = vec![[0u8; 16]; count];
                 let expected = by_block(&pixels, &mut first, across, &weigh);
                 for level in crate::decode::every_level() {
@@ -566,7 +579,7 @@ mod tests {
                     );
                     assert!(
                         blocks == first && report == expected,
-                        "{level:?}, weights {weights:?}"
+                        "{level:?}, {weigh:?}"
                     );
                 }
             }

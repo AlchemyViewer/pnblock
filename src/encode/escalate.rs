@@ -18,6 +18,7 @@ use fearless_simd::Level;
 
 use super::check::{self, RUN};
 use super::texels::Texels;
+use super::weigh::Weigh;
 use super::{Encoder, Report, Scratch, Settings};
 use crate::block::Mode;
 use crate::pixels::Pixels;
@@ -36,7 +37,8 @@ struct Escalation<'a> {
     level: Level,
     pixels: &'a Pixels<'a>,
     across: usize,
-    weights: [u32; 4],
+    /// How a block's error counts.
+    counted: Weigh,
     limit: check::Limit,
     /// Where a run decodes.
     decoded: [u8; RUN * 64],
@@ -85,7 +87,7 @@ impl Encoder {
             level,
             pixels,
             across,
-            weights: self.weights,
+            counted: self.counted,
             limit,
             decoded: [0; RUN * 64],
             errors: [0; RUN],
@@ -106,7 +108,7 @@ impl Encoder {
                     pixels,
                     &blocks[first..first + len],
                     (column, row),
-                    &e.weights,
+                    &e.counted,
                     limit,
                     Some(&mut e.errors),
                     &mut e.decoded,
@@ -180,7 +182,7 @@ impl Escalation<'_> {
                 self.pixels,
                 core::slice::from_ref(&block),
                 (n % self.across, n / self.across),
-                &self.weights,
+                &self.counted,
                 self.limit,
                 Some(&mut self.errors),
                 &mut self.decoded,

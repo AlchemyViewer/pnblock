@@ -209,10 +209,9 @@ fn fit<S: Simd, const N: usize, const KIND: usize>(
     weigh: &Weigh,
     tuning: &Tuning,
 ) {
-    let weights = &weigh.weights;
     debug_assert_eq!(settings_of(&shape), KIND, "the kind's settings");
     debug_assert!(
-        weights.iter().sum::<u32>() <= LANE_WEIGHT,
+        weigh.sum() <= LANE_WEIGHT,
         "weights whose numbers fit the lanes"
     );
     debug_assert!(weigh.shift <= 8, "a unit the price fits the lanes in");
@@ -221,8 +220,8 @@ fn fit<S: Simd, const N: usize, const KIND: usize>(
     for (job, &plane) in jobs.iter_mut().zip(&work.order[at..at + count]) {
         *job = work.jobs[usize::from(plane)];
     }
-    let unit = weights.iter().all(|&weight| weight == 1);
-    let planes = load::<S, N>(simd, work, &jobs, weights);
+    let unit = weigh.unit();
+    let planes = load::<S, N>(simd, work, &jobs, weigh);
     let first = first::<S, N>(simd, &planes, shape.index_bits, tuning);
     let pins = pins_of::<S, N>(simd, &jobs, &first.targets, shape);
     // The pixels at 0 or 255 of the planes alpha's ends are pinned in,
@@ -270,6 +269,7 @@ fn fit<S: Simd, const N: usize, const KIND: usize>(
         let job = &jobs[lane];
         let block = usize::from(job.block);
         stats.set(&work.x[block], work.mask[block], &work.moments[block]);
+        let weigh = &weigh.at(work.held[block]);
         let fitted = plane_of(stats, job, shape, weigh).fit_along(tuning, None);
         let bits = share_of(job.spec(), &fitted, shape);
         work.low[at + lane] = bits as u64;
@@ -280,6 +280,7 @@ fn fit<S: Simd, const N: usize, const KIND: usize>(
     }
     #[cfg(debug_assertions)]
     for (lane, job) in jobs.iter().enumerate().take(count) {
+        let weigh = &weigh.at(work.held[usize::from(job.block)]);
         check(work, job, at + lane, shape, weigh, tuning);
     }
 }
@@ -773,7 +774,7 @@ fn load<S: Simd, const N: usize>(
     simd: S,
     work: &Work,
     jobs: &[Job; LANES],
-    weights: &[u32; 4],
+    weigh: &Weigh,
 ) -> Planes<S, N> {
     let mut x = [[F::splat(simd, 0.0); 16]; N];
     for (k, x) in x.iter_mut().enumerate() {
@@ -792,14 +793,16 @@ fn load<S: Simd, const N: usize>(
     for (pixel, keep) in keep.iter_mut().enumerate() {
         *keep = bit(simd, mask, pixel);
     }
-    // Each channel's weight, a lane each: all the same where every weight
-    // is 1, as most metrics have them.
+    // Each channel's weight, a lane each, by whether the lane's block is
+    // opaque: all the same where every weight is 1, as most metrics have
+    // them.
     let mut wv = [F::splat(simd, 1.0); N];
     let mut wiv = [I::splat(simd, 1); N];
-    if weights.iter().any(|&weight| weight != 1) {
+    if !weigh.unit() {
         let mut w = [[0f32; LANES]; N];
         let mut wi = [[0i32; LANES]; N];
         for (lane, job) in jobs.iter().enumerate() {
+            let weights = &weigh.at(work.held[usize::from(job.block)]).weights;
             for k in 0..N {
                 let weight = weights[job.channel(k)];
                 w[k][lane] = weight as f32;

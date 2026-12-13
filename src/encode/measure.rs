@@ -129,7 +129,7 @@ pub fn rank(rgba: &[[u8; 4]; 16], metric: Metric, tuning: &Tuning, out: &mut [Ra
     let count = predict::rank_listed(
         &Stats::of(&texels),
         texels.opaque(),
-        &metric.weights(),
+        &weights_of(metric, &texels),
         tuning,
         &mut list[..size],
     );
@@ -162,7 +162,6 @@ pub fn rank(rgba: &[[u8; 4]; 16], metric: Metric, tuning: &Tuning, out: &mut [Ra
 /// encode.
 #[must_use]
 pub fn predict_all(blocks: &[[[u8; 4]; 16]], metric: Metric, tuning: &Tuning, rank: bool) -> u64 {
-    let weights = metric.weights();
     let mut stats = Stats::EMPTY;
     let families = predict::Families::of(&tuning.model);
     let mut digest = 0xCBF2_9CE4_8422_2325u64;
@@ -183,7 +182,7 @@ pub fn predict_all(blocks: &[[[u8; 4]; 16]], metric: Metric, tuning: &Tuning, ra
         let count = predict::rank_with(
             &stats,
             texels.opaque(),
-            &weights,
+            &weights_of(metric, &texels),
             tuning,
             &families,
             out,
@@ -211,7 +210,7 @@ pub fn fit(
     tuning: &Tuning,
 ) -> ([u8; 16], u64) {
     let texels = texels(rgba);
-    let weights = metric.weights();
+    let weights = weights_of(metric, &texels);
     let fitted = analytic::fit(&texels, &Stats::of(&texels), choice, &weights, tuning);
     let (bytes, error) = fit::pack(&texels, &fitted.block, &weights);
     debug_assert_eq!(error, fitted.error, "the fit's account against a decode");
@@ -227,7 +226,7 @@ pub fn fit(
 #[must_use]
 pub fn plain(rgba: &[[u8; 4]; 16], metric: Metric) -> ([u8; 16], u64) {
     let texels = texels(rgba);
-    let weights = metric.weights();
+    let weights = weights_of(metric, &texels);
     let Some(floor) = analytic::plain(&texels, &Stats::of(&texels), &weights, u64::MAX) else {
         unreachable!("no error reaches the greatest number");
     };
@@ -249,4 +248,13 @@ pub fn encode(
 ) -> Result<Report, Error> {
     let encoder = Encoder::new(&Settings::new(Effort::Default).with_metric(metric));
     encoder.run(&pixels, None, blocks, tuning, None)
+}
+
+/// The weights the block `texels` counts by under `metric`, as
+/// [`Effort::Default`] counts them, which the hooks on a block read as they
+/// are: each a unit of the uniform metric's error.
+fn weights_of(metric: Metric, texels: &Texels) -> [u32; 4] {
+    crate::encode::weigh::Weigh::of(metric, Effort::Default)
+        .at(texels.opaque())
+        .weights
 }

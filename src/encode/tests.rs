@@ -122,7 +122,7 @@ fn lean_encodes_fit_a_main_threads_stack() {
 /// uniform metric's units, whatever units its weights are in. Each effort
 /// at every level, on noise, ramps and flat colour with alpha opaque, soft
 /// and cut out, and with weights whose sum the lanes of the fit hold and
-/// past it.
+/// past it, an opaque block's apart from the others' too.
 #[test]
 fn weights_in_a_larger_unit_make_the_same_blocks() {
     let (width, height) = (44, 36);
@@ -159,15 +159,21 @@ fn weights_in_a_larger_unit_make_the_same_blocks() {
         } else {
             (pixels, crate::decode::every_level().collect())
         };
-        for (weights, shifts) in [
-            ([1u32; 4], 1..=6),
-            ([3, 5, 1, 2], 1..=5),
-            ([2, 1, 1, 0], 1..=6),
+        // Weights all 1 but an opaque block's, apart.
+        let apart = Weigh {
+            opaque: [1, 2, 1, 1],
+            ..Weigh::weights([1; 4])
+        };
+        for (weigh, shifts) in [
+            (Weigh::weights([1; 4]), 1..=6),
+            (Weigh::weights([3, 5, 1, 2]), 1..=5),
+            (Weigh::weights([2, 1, 1, 0]), 1..=6),
+            (apart, 1..=6),
         ] {
             for level in levels.iter().copied() {
                 let made = |weigh: Weigh| {
                     let encoder = Encoder {
-                        weights: weigh.weights,
+                        counted: weigh,
                         weigh,
                         level: Some(level),
                         ..Encoder::new(&Settings::new(effort))
@@ -178,14 +184,15 @@ fn weights_in_a_larger_unit_make_the_same_blocks() {
                         .expect("sizes that agree");
                     (blocks, report)
                 };
-                let (expected, report) = made(Weigh::weights(weights));
+                let (expected, report) = made(weigh);
                 for shift in shifts.clone() {
                     let (blocks, at) = made(Weigh {
-                        weights: weights.map(|weight| weight << shift),
+                        weights: weigh.weights.map(|weight| weight << shift),
+                        opaque: weigh.opaque.map(|weight| weight << shift),
                         shift,
                         factor: 1,
                     });
-                    let what = format!("{effort:?} at {level:?}, {weights:?} by 2^{shift}");
+                    let what = format!("{effort:?} at {level:?}, {weigh:?} by 2^{shift}");
                     assert!(blocks == expected, "{what}");
                     assert_eq!(at.error, report.error << shift, "{what}");
                     assert_eq!(at.worst, report.worst << shift, "{what}");

@@ -19,6 +19,7 @@ use fearless_simd::{Level, u8x16, u32x4};
 
 use super::Report;
 use super::texels::{Texels, rgb_rows};
+use super::weigh::Weigh;
 use crate::pixels::{Order, PixelFormat, Pixels};
 
 /// The blocks decoded at a time: a run of a block row, as an image four
@@ -52,14 +53,14 @@ pub(super) struct Checks {
 }
 
 /// Counts into `report` what `checks` asks of `blocks`, the image
-/// `pixels` encoded `across` a row, its error counted by `weights`,
+/// `pixels` encoded `across` a row, its error counted by `weigh`,
 /// decoding and comparing with `level`'s instruction set.
 pub(super) fn check(
     level: Level,
     pixels: &Pixels<'_>,
     blocks: &[[u8; 16]],
     across: usize,
-    weights: &[u32; 4],
+    weigh: &Weigh,
     checks: Checks,
     report: &mut Report,
 ) {
@@ -74,7 +75,7 @@ pub(super) fn check(
                     pixels,
                     run,
                     (r * RUN, row),
-                    weights,
+                    weigh,
                     checks.limit,
                     alpha.as_mut(),
                     None,
@@ -93,16 +94,16 @@ pub(super) fn check(
 
 /// The blocks of `run` over `limit`, a bit each from the lowest: those
 /// with a pixel the image `pixels` has that decodes further than its
-/// threshold from it in a channel `weights` counts, its colour left out
+/// threshold from it in a channel `weigh` counts, its colour left out
 /// where its alpha is 0 and `limit` says so.
 ///
 /// `run` is up to [`RUN`] blocks of block row `row`, the first block
 /// `column` blocks from the row's start, as an encode wrote them. The run
 /// is decoded and held to the pixels with `level`'s instruction set.
 /// Where `errors` is given, each of the run's blocks has its squared error
-/// as it decodes written there, each channel's counted by `weights`, over
-/// the pixels the image has, every channel of every pixel counted: what a
-/// [`Report`] counts of the block. The run is decoded into `decoded`, which
+/// as it decodes written there, each channel's counted by the block's
+/// weights in `weigh`, over the pixels the image has, every channel of
+/// every pixel counted: what a [`Report`] counts of the block. The run is decoded into `decoded`, which
 /// the caller keeps from run to run.
 #[expect(
     clippy::too_many_arguments,
@@ -113,12 +114,12 @@ pub(crate) fn over(
     pixels: &Pixels<'_>,
     run: &[[u8; 16]],
     (column, row): (usize, usize),
-    weights: &[u32; 4],
+    weigh: &Weigh,
     limit: Limit,
     errors: Option<&mut [u64; RUN]>,
     decoded: &mut [u8; RUN * 64],
 ) -> u32 {
-    fearless_simd::dispatch!(level, simd => run_in(simd, level, pixels, run, (column, row), weights, Some(limit), None, errors, decoded))
+    fearless_simd::dispatch!(level, simd => run_in(simd, level, pixels, run, (column, row), weigh, Some(limit), None, errors, decoded))
 }
 
 /// Counts into `alpha`, where given, the pixels of `run` by alpha, and
@@ -136,7 +137,7 @@ fn run_in<S: Simd>(
     pixels: &Pixels<'_>,
     run: &[[u8; 16]],
     (column, row): (usize, usize),
-    weights: &[u32; 4],
+    weigh: &Weigh,
     limit: Option<Limit>,
     mut alpha: Option<&mut [u64; 3]>,
     mut errors: Option<&mut [u64; RUN]>,
@@ -145,9 +146,10 @@ fn run_in<S: Simd>(
     debug_assert!(run.len() <= RUN);
     debug_assert!(errors.is_none() || limit.is_some());
     let (width, height) = (pixels.width as usize, pixels.height as usize);
-    // The bytes of the channels the metric weighs, a bit a byte.
+    // The bytes of the channels the metric weighs, a bit a byte: the
+    // same in an opaque block.
     let weighed = (0..16)
-        .filter(|&b| weights[b % 4] != 0)
+        .filter(|&b| weigh.weights[b % 4] != 0)
         .fold(0u64, |m, b| m | 1 << b);
     let wide = 4 * run.len();
     if limit.is_some() {
@@ -155,10 +157,16 @@ fn run_in<S: Simd>(
     }
     let clear_colour_ignored = limit.is_some_and(|l| l.clear_colour_ignored);
     let zero = u8x16::splat(simd, 0);
-    // The weights a pixel's four channels take, where a block's sums fit
-    // 32-bit lanes.
-    let lanes =
-        (weights.iter().all(|&w| w <= LANE_WEIGHT)).then(|| u32x4::from_slice(simd, weights));
+    // The weights a pixel's four channels take, of a block with alpha and
+    // of an opaque one, where a block's sums fit 32-bit lanes.
+    let fits = |weights: &[u32; 4]| weights.iter().all(|&w| w <= LANE_WEIGHT);
+    let lanes = (fits(&weigh.weights) && fits(&weigh.opaque)).then(|| {
+        [
+            u32x4::from_slice(simd, &weigh.weights),
+            u32x4::from_slice(simd, &weigh.opaque),
+        ]
+    });
+    let full = u8x16::splat(simd, 255);
     let top = 4 * row;
     let mut over = 0u32;
     for k in 0..run.len() {
@@ -182,7 +190,7 @@ fn run_in<S: Simd>(
                 (left, top),
                 decoded,
                 (4 * wide, 16 * k),
-                weights,
+                weigh,
                 limit,
                 alpha.as_deref_mut(),
             );
@@ -193,7 +201,6 @@ fn run_in<S: Simd>(
             continue;
         };
         if let Some(alpha) = alpha.as_deref_mut() {
-            let full = u8x16::splat(simd, 255);
             for row in rows {
                 let clear = (row.simd_eq(zero).to_bitmask() & ALPHA_LANES).count_ones();
                 let opaque = (row.simd_eq(full).to_bitmask() & ALPHA_LANES).count_ones();
@@ -203,6 +210,18 @@ fn run_in<S: Simd>(
             }
         }
         if let Some(limit) = limit.map(|l| u8x16::splat(simd, l.threshold)) {
+            // The block's weights: an opaque block's where every pixel's
+            // alpha is 255.
+            let mut opaque = true;
+            for row in &rows {
+                opaque &= row.simd_eq(full).to_bitmask() & ALPHA_LANES == ALPHA_LANES;
+            }
+            let weights = if opaque {
+                &weigh.opaque
+            } else {
+                &weigh.weights
+            };
+            let lanes = lanes.map(|lanes| lanes[usize::from(opaque)]);
             let mut off = 0;
             let mut sum = u32x4::splat(simd, 0);
             let mut error = 0u64;
@@ -250,18 +269,19 @@ fn run_in<S: Simd>(
 /// Counts into `alpha`, where given, the pixels the image has of the
 /// block whose top left pixel is at `(left, top)` in `pixels`, a pixel at
 /// a time, and gives whether the block is over `limit`, where given, and
-/// its squared error under `weights` where `limit` is given: its decode at
-/// byte `at` of `decoded`'s rows, `stride` bytes apart.
+/// its squared error under its weights in `weigh` where `limit` is given:
+/// its decode at byte `at` of `decoded`'s rows, `stride` bytes apart.
 fn alone(
     pixels: &Pixels<'_>,
     (left, top): (usize, usize),
     decoded: &[u8],
     (stride, at): (usize, usize),
-    weights: &[u32; 4],
+    weigh: &Weigh,
     limit: Option<Limit>,
     alpha: Option<&mut [u64; 3]>,
 ) -> (bool, u64) {
     let texels = Texels::cut(pixels, left, top);
+    let weights = &weigh.at(texels.opaque()).weights;
     if let Some(alpha) = alpha {
         for &[.., a] in texels.present() {
             match a {
@@ -300,6 +320,7 @@ mod tests {
     use fearless_simd::Level;
 
     use super::{Limit, RUN, over};
+    use crate::encode::weigh::Weigh;
     use crate::encode::{Effort, Encoder, Metric, Settings};
     use crate::pixels::{PixelFormat, Pixels, PixelsMut};
 
@@ -307,9 +328,10 @@ mod tests {
     /// threshold in a weighed channel, the colour of clear pixels left out
     /// where asked, and no other, and its errors are those the encode's
     /// report sums, of every channel either way, at every level the machine
-    /// has: on an image of RGBA with some pixels clear and its RGB, wider
-    /// than a run and cut at both edges, with weights the lanes sum and
-    /// weights too large for them.
+    /// has: on an image of RGBA with some pixels clear and a band opaque,
+    /// and its RGB, wider than a run and cut at both edges, with weights the
+    /// lanes sum, weights too large for them, and weights of opaque blocks
+    /// apart.
     #[test]
     fn a_runs_mask_marks_the_blocks_over_and_no_other() {
         let (width, height) = (150u32, 9u32);
@@ -318,7 +340,9 @@ mod tests {
             .map(|i| {
                 seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
                 let ramp = (i / 4 % width * 3 + i / 4 / width * 11) as u8;
-                if i % 4 == 3 && (i / 4).is_multiple_of(5) {
+                if i % 4 == 3 && i / 4 % width < 32 {
+                    255
+                } else if i % 4 == 3 && (i / 4).is_multiple_of(5) {
                     0
                 } else if seed >> 29 == 0 {
                     (seed >> 21) as u8
@@ -338,26 +362,20 @@ mod tests {
         let best = Level::try_detect().unwrap_or(Level::baseline());
         let levels = [best, Level::baseline(), Level::fallback()];
         let mut clear_left_out = false;
-        for (pixels, weights) in [
-            (
-                Pixels::rgba8(&rgba, width, height, 4 * width as usize),
-                [1u32; 4],
-            ),
-            (
-                Pixels::rgba8(&rgba, width, height, 4 * width as usize),
-                [3, 5, 1, 0],
-            ),
-            (
-                Pixels::rgb8(&rgb, width, height, 3 * width as usize),
-                [1u32; 4],
-            ),
-            (
-                Pixels::rgba8(&rgba, width, height, 4 * width as usize),
-                [65535, 7, 4097, 300],
-            ),
+        let rgba8 = Pixels::rgba8(&rgba, width, height, 4 * width as usize);
+        let rgb8 = Pixels::rgb8(&rgb, width, height, 3 * width as usize);
+        for (pixels, metric) in [
+            (rgba8, Metric::Uniform),
+            (rgba8, Metric::Weights([3, 5, 1, 0])),
+            (rgb8, Metric::Uniform),
+            (rgba8, Metric::Weights([65535, 7, 4097, 300])),
+            (rgba8, Metric::Perceptual),
+            (rgb8, Metric::Perceptual),
         ] {
+            let weigh = Weigh::of(metric, Effort::Fastest).counted();
+            // The channels weighed, the same in a block of either kind.
+            let weights = weigh.weights;
             let mut blocks = vec![0u8; 16 * count];
-            let metric = Metric::Weights(weights.map(|w| w as u16));
             let report = Encoder::new(&Settings::new(Effort::Fastest).with_metric(metric))
                 .encode(pixels, &mut blocks)
                 .expect("sizes that agree");
@@ -408,7 +426,7 @@ mod tests {
                                 &pixels,
                                 run,
                                 (r * RUN, row),
-                                &weights,
+                                &weigh,
                                 limit,
                                 Some(&mut errors),
                                 &mut decoded,
@@ -420,7 +438,7 @@ mod tests {
                                     &pixels,
                                     run,
                                     (r * RUN, row),
-                                    &weights,
+                                    &weigh,
                                     limit,
                                     None,
                                     &mut decoded,
@@ -448,7 +466,7 @@ mod tests {
                     assert_eq!(
                         (sum, worst),
                         (report.error(), report.worst()),
-                        "{weights:?} at {level:?}"
+                        "{metric:?} at {level:?}"
                     );
                 }
                 assert!(want.iter().any(|&o| o) || threshold == 20);

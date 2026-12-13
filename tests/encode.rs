@@ -856,6 +856,92 @@ fn weights_all_alike_encode_as_the_uniform_metric_whatever_they_are() {
     }
 }
 
+/// Each effort's weights under the perceptual metric for an opaque block,
+/// in 32nds of the uniform metric's unit; any other block counts 32 in
+/// every channel.
+fn perceptual(effort: Effort) -> [u64; 4] {
+    match effort {
+        Effort::Faster => [24, 51, 21, 32],
+        Effort::Fast => [30, 37, 29, 32],
+        _ => [21, 58, 17, 32],
+    }
+}
+
+/// Under the perceptual metric an opaque block is counted by its effort's
+/// own weights and any other block every channel alike, 32 each: the error
+/// reported is each block's as it decodes, by the weights of its kind, and
+/// the reference effort's weights are the default effort's. A block with
+/// alpha is encoded as under the uniform metric, so an image whose every
+/// block has some is the uniform metric's blocks, at 32 times the error.
+/// The quick efforts make the same blocks and report at every level the
+/// machine has.
+#[test]
+fn perceptual_weighs_opaque_blocks_by_the_effort_and_others_alike() {
+    let alpha = Image::made(37, 29, 0, 0, 7);
+    assert!((0..alpha.blocks()).all(|n| !alpha.opaque(n)));
+    for effort in EFFORTS {
+        let mut images = if effort == Effort::Reference {
+            vec![Image::made(8, 4, 2, 2, 5), Image::made(8, 4, 0, 4, 6)]
+        } else {
+            mixed_images().to_vec()
+        };
+        if effort != Effort::Reference {
+            images.push(alpha.clone());
+        }
+        for image in &images {
+            let settings = Settings::new(effort).with_metric(Metric::Perceptual);
+            let mut blocks = vec![0u8; 16 * image.blocks()];
+            let report = Encoder::new(&settings)
+                .encode(image.pixels(), &mut blocks)
+                .expect("sizes that agree");
+            let decoded = decode(&blocks, image.width, image.height);
+            let (opaque, other) = (
+                errors(image, &decoded, perceptual(effort)),
+                errors(image, &decoded, [32; 4]),
+            );
+            let each: Vec<u64> = (0..image.blocks())
+                .map(|n| if image.opaque(n) { opaque[n] } else { other[n] })
+                .collect();
+            assert_eq!(report.error(), each.iter().sum::<u64>(), "{effort:?}");
+            assert_eq!(report.worst(), each.iter().copied().max().unwrap_or(0));
+            if effort != Effort::Reference {
+                for level in Level::available() {
+                    let encoder = Encoder::at(&settings, level).expect("a level it has");
+                    let mut at = vec![0u8; blocks.len()];
+                    let again = encoder
+                        .encode(image.pixels(), &mut at)
+                        .expect("sizes that agree");
+                    assert!(at == blocks && again == report, "{effort:?} at {level:?}");
+                }
+            }
+            if (0..image.blocks()).all(|n| !image.opaque(n)) {
+                let mut uniform = vec![0u8; blocks.len()];
+                let expected = Encoder::new(&Settings::new(effort))
+                    .encode(image.pixels(), &mut uniform)
+                    .expect("sizes that agree");
+                assert!(uniform == blocks, "{effort:?}");
+                assert_eq!(report.error(), 32 * expected.error(), "{effort:?}");
+            }
+            // Blocks over a threshold encoded again by the default effort,
+            // and still counted by the effort's own weights.
+            if effort == Effort::Fastest {
+                let again = settings.with_threshold(8).with_escalation(Effort::Default);
+                let report = Encoder::new(&again)
+                    .encode(image.pixels(), &mut blocks)
+                    .expect("sizes that agree");
+                let decoded = decode(&blocks, image.width, image.height);
+                let (opaque, other) = (
+                    errors(image, &decoded, perceptual(effort)),
+                    errors(image, &decoded, [32; 4]),
+                );
+                let each =
+                    (0..image.blocks()).map(|n| if image.opaque(n) { opaque[n] } else { other[n] });
+                assert_eq!(report.error(), each.sum::<u64>(), "encoded again");
+            }
+        }
+    }
+}
+
 /// Made-up images for the tests of every level and every machine: noise,
 /// edges, ramps and flat colour, with alpha of every kind, and blocks past
 /// the edges.

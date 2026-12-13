@@ -135,18 +135,28 @@ pub enum Metric {
     /// held opaque: its alpha may decode to 254, and its colours gain the
     /// low bit that holding it costs them in modes 6 and 7.
     Weights([u16; 4]),
-}
-
-impl Metric {
-    /// What a unit of squared error counts for in each channel.
-    const fn weights(self) -> [u32; 4] {
-        match self {
-            Self::Uniform => [1; 4],
-            Self::Weights([red, green, blue, alpha]) => {
-                [red as u32, green as u32, blue as u32, alpha as u32]
-            }
-        }
-    }
+    /// Squared error weighed for colour as it is seen: in a block whose
+    /// pixels are all opaque, red, green and blue each by a weight of its
+    /// own, green most and blue least; in a block with any alpha under
+    /// 255, every channel alike, as [`Metric::Uniform`] counts it. It is
+    /// for colour textures (base colour, albedo, diffuse, emission). Data
+    /// (normal maps, packed occlusion, roughness and metal, grey masks and
+    /// heights) wants [`Metric::Uniform`].
+    ///
+    /// The weights are tuned for each effort on whole colour textures,
+    /// against the error in each channel, in luma, across the blocks'
+    /// edges and as SSIMULACRA 2 scores it, so the efforts do not count
+    /// error alike; [`Effort::Reference`] weighs as [`Effort::Default`]
+    /// does. A grey error, alike in red, green and blue, counts as under
+    /// the uniform metric. The error an encode reports is in 32nds of the
+    /// uniform metric's unit, by its effort's weights: it compares encodes
+    /// of one effort, not of two.
+    ///
+    /// Alpha counts as under the uniform metric, and colour counts where
+    /// alpha hides it: alpha here is data, as a mask's is. Colour counted
+    /// by how much of it shows is a measure of its own, for alpha that is
+    /// opacity, and not this metric.
+    Perceptual,
 }
 
 /// How an [`Encoder`] encodes.
@@ -422,11 +432,11 @@ impl core::fmt::Debug for Scratch {
 #[derive(Clone, Copy, Debug)]
 pub struct Encoder {
     settings: Settings,
-    /// The metric's weights, which the error reported and the checks are
-    /// counted by.
-    weights: [u32; 4],
     /// How the efforts count error.
     weigh: weigh::Weigh,
+    /// How the error reported and the checks are counted: the efforts' in
+    /// the metric's own units.
+    counted: weigh::Weigh,
     /// The analytical encoder's constants for the effort.
     tuning: &'static analytic::Tuning,
     /// The instruction set the vector code runs on where the encoder is
@@ -440,8 +450,8 @@ impl Encoder {
     pub const fn new(settings: &Settings) -> Self {
         Self {
             settings: *settings,
-            weights: settings.metric.weights(),
-            weigh: weigh::Weigh::of(settings.metric),
+            weigh: weigh::Weigh::of(settings.metric, settings.effort),
+            counted: weigh::Weigh::of(settings.metric, settings.effort).counted(),
             tuning: match settings.effort {
                 Effort::Fastest | Effort::Faster | Effort::Fast => &analytic::FAST,
                 Effort::Default | Effort::Reference => &analytic::DEFAULT,
@@ -584,7 +594,7 @@ impl Encoder {
                 pixels,
                 blocks,
                 across,
-                &self.weights,
+                &self.counted,
                 checks,
                 &mut report,
             );
@@ -734,9 +744,12 @@ impl Encoder {
         let families = analytic::predict::Families::of(&tuning.model);
         for (n, bytes) in blocks.iter_mut().enumerate() {
             let texels = Texels::cut(pixels, 4 * (n % across), 4 * (n / across));
+            // What the block counts by: under a metric that weighs opaque
+            // blocks apart, by whether its pixels are.
+            let weights = &self.weigh.at(texels.opaque()).weights;
             let fitted = match choices {
                 None if self.settings.effort == Effort::Reference => {
-                    exhaustive::best(&texels, &self.weigh.weights)
+                    exhaustive::best(&texels, weights)
                 }
                 None => {
                     let (weigh, stats) = (&self.weigh, &mut stats);
@@ -747,12 +760,12 @@ impl Encoder {
             // The quick fit's error is the decoder's own arithmetic, and
             // needs no decode to know; the reference effort's is measured.
             let (packed, error) = if self.settings.effort == Effort::Reference {
-                fit::pack(&texels, &fitted.block, &self.weigh.weights)
+                fit::pack(&texels, &fitted.block, weights)
             } else {
                 (fitted.block.bytes(), fitted.error)
             };
             debug_assert_eq!(
-                fit::pack(&texels, &fitted.block, &self.weigh.weights),
+                fit::pack(&texels, &fitted.block, weights),
                 (packed, error),
                 "the fit's account against the decoder's"
             );
@@ -771,6 +784,7 @@ impl Encoder {
         tuning: &analytic::Tuning,
         level: fearless_simd::Level,
     ) -> Fitted {
+        let weigh = &self.weigh.at(texels.opaque());
         // The rule for a block of one colour is the fit of its choice, so
         // that an encode's own choices make its blocks again.
         if choice == solid::CHOICE
@@ -788,7 +802,7 @@ impl Encoder {
             && let Some(grey) = grey::Grey::of(texels)
         {
             if choice.mode() == Mode::ALL[6] {
-                return grey::fitted(&grey, &self.weigh.weights).0;
+                return grey::fitted(&grey, &weigh.weights).0;
             }
             if choice.mode() == Mode::ALL[3]
                 && choice.partition() == 0
@@ -804,13 +818,13 @@ impl Encoder {
         };
         if let Some(lean) = lean {
             let stats = analytic::stats::Stats::of(texels);
-            return analytic::lean::fit_chosen(&stats, choice, &self.weigh, lean, level);
+            return analytic::lean::fit_chosen(&stats, choice, weigh, lean, level);
         }
         if self.settings.effort != Effort::Reference {
             let stats = analytic::stats::Stats::of(texels);
-            return analytic::fit_chosen_by(texels, &stats, choice, &self.weigh, tuning);
+            return analytic::fit_chosen_by(texels, &stats, choice, weigh, tuning);
         }
-        let Some(fitted) = fit::fit(texels, choice, &self.weigh.weights, u64::MAX) else {
+        let Some(fitted) = fit::fit(texels, choice, &weigh.weights, u64::MAX) else {
             unreachable!("no error reaches a limit of the greatest number");
         };
         fitted

@@ -591,8 +591,13 @@ fn batch<S: Simd>(
             u8x16::from_slice(simd, &work.x[at][2]),
             u8x16::from_slice(simd, &work.x[at][3]),
         ];
+        // Opaque, or every pixel's alpha 0, as the pixels the image has
+        // say; where alpha counts, it is held.
+        let alpha = planes[3];
+        let opaque = alpha.simd_eq(u8x16::splat(simd, 255)).to_bitmask() as u16 | !mask == u16::MAX;
+        let nothing = alpha.simd_eq(u8x16::splat(simd, 0)).to_bitmask() as u16 | !mask == u16::MAX;
         if let Some(grey) = Grey::of_planes(simd, &planes, mask) {
-            let coded = grey::code(simd, &grey, weights);
+            let coded = grey::code(simd, &grey, &weigh.at(opaque).weights);
             *bytes = coded.bytes;
             if coded.error == 0 {
                 report.count(Mode::ALL[6], mask.count_ones(), 0);
@@ -610,11 +615,6 @@ fn batch<S: Simd>(
             work.grey[at] = coded.error;
         }
         work.ruled[at] = false;
-        // Opaque, or every pixel's alpha 0, as the sum of alpha over the
-        // pixels the image has says; where alpha counts, it is held.
-        let alpha = u8x16::from_slice(simd, &work.x[at][3]);
-        let opaque = alpha.simd_eq(u8x16::splat(simd, 255)).to_bitmask() as u16 | !mask == u16::MAX;
-        let nothing = alpha.simd_eq(u8x16::splat(simd, 0)).to_bitmask() as u16 | !mask == u16::MAX;
         let is_held = opaque && weights[3] != 0;
         let is_clear = !is_held && nothing && weights[3] != 0;
         work.held[at] = is_held || is_clear;
@@ -638,14 +638,14 @@ fn batch<S: Simd>(
         }
     }
     // In the uniform metric's units, which the estimates' thresholds are
-    // in.
-    let wf = weigh.floats();
+    // in: of the opaque blocks, and of the others.
+    let (held_wf, wf) = (weigh.at(true).floats(), weigh.at(false).floats());
 
     // The estimates, then the partitions of the blocks they leave open.
     let mut open = [0u8; BATCH];
     let mut open_count = 0;
     for group in held[..held_count].chunks(LANES) {
-        let settled = estimate::<S, true, false>(simd, work, group, &wf, lean);
+        let settled = estimate::<S, true, false>(simd, work, group, &held_wf, lean);
         for (lane, &at) in group.iter().enumerate() {
             if settled >> lane & 1 == 0 {
                 open[open_count] = at;
@@ -654,7 +654,7 @@ fn batch<S: Simd>(
         }
     }
     for group in open[..open_count].chunks(LANES) {
-        partition::<S, true, false>(simd, work, group, &wf, lean);
+        partition::<S, true, false>(simd, work, group, &held_wf, lean);
     }
     open_count = 0;
     for group in clear[..clear_count].chunks(LANES) {
@@ -811,7 +811,13 @@ fn batch<S: Simd>(
         }
         let packed = packed.to_le_bytes();
         #[cfg(debug_assertions)]
-        check(work, at, &packed, best_error, weights);
+        check(
+            work,
+            at,
+            &packed,
+            best_error,
+            &weigh.at(opaque_at(work, at)).weights,
+        );
         // A block of one channel's bytes as one are written already.
         let grey = work.grey[at];
         let (mode, error) = if grey_kept((bits & 7) as u8, best_error, grey) {
@@ -822,6 +828,13 @@ fn batch<S: Simd>(
         };
         report.count(Mode::ALL[mode], mask.count_ones(), error);
     }
+}
+
+/// Whether the `at`th block's pixels are all opaque where alpha counts:
+/// held, and not at 0. What its weights are an opaque block's by.
+#[cfg_attr(not(debug_assertions), inline(always))]
+fn opaque_at(work: &Work, at: usize) -> bool {
+    work.held[at] && !work.clear[at]
 }
 
 /// Holds the block `packed` made of the `at`th block to its own rules and
@@ -1934,7 +1947,8 @@ fn fit<S: Simd, const N: usize>(
     weigh: &Weigh,
     lean: &Lean,
 ) {
-    let weights = &weigh.weights;
+    // Alpha's weight, the same in a block of either kind.
+    let alpha_weight = weigh.weights[3];
     let mut jobs = [work.jobs[usize::from(group[0])]; LANES];
     for (lane, job) in jobs.iter_mut().enumerate().take(count) {
         *job = work.jobs[usize::from(group[lane])];
@@ -1961,7 +1975,7 @@ fn fit<S: Simd, const N: usize>(
         for k in 0..N {
             alpha[lane] |= u32::from(job.channel(k) == 3) << k;
         }
-        if alpha[lane] != 0 && weights[3] != 0 {
+        if alpha[lane] != 0 && alpha_weight != 0 {
             let at = alpha[lane].trailing_zeros();
             pins[lane] = Pins::of(simd, &work.x[usize::from(job.block)][3], job.present, at);
         }
@@ -1970,13 +1984,14 @@ fn fit<S: Simd, const N: usize>(
     let alpha = U::from_slice(simd, &alpha);
     let held_p = U::from_slice(simd, &held_p);
     let n = present.count_ones().to_float::<F<S>>();
-    let unit = weights.iter().all(|&weight| weight == 1);
+    let unit = weigh.unit();
     let mut wv = [F::splat(simd, 1.0); N];
     if !unit {
         for (k, wv) in wv.iter_mut().enumerate() {
             let mut w = [0f32; LANES];
             for (w, job) in w.iter_mut().zip(&jobs) {
-                *w = weights[job.channel(k)] as f32;
+                let block = usize::from(job.block);
+                *w = weigh.at(opaque_at(work, block)).weights[job.channel(k)] as f32;
             }
             *wv = vector(simd, &w);
         }
@@ -2036,7 +2051,7 @@ fn fit<S: Simd, const N: usize>(
         };
         // The lanes' 32 bits hold a pixel's error by weights that sum to
         // at most 2^15; past that, a lane at a time in 64.
-        let changes = if weights.iter().sum::<u32>() <= 1 << 15 {
+        let changes = if weigh.sum() <= 1 << 15 {
             priced::<S, N>(
                 simd,
                 (&x, &extremes),

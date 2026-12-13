@@ -341,7 +341,11 @@ pub(super) fn encode_in<S: Simd>(
             let fitted = encode_by(&mut stats, &texels, weigh, &FAST, &FAMILIES);
             let packed = fitted.block.bytes();
             debug_assert_eq!(
-                crate::encode::fit::pack(&texels, &fitted.block, weights),
+                crate::encode::fit::pack(
+                    &texels,
+                    &fitted.block,
+                    &weigh.at(texels.opaque()).weights
+                ),
                 (packed, fitted.error),
                 "the fit's account against the decoder's"
             );
@@ -352,7 +356,7 @@ pub(super) fn encode_in<S: Simd>(
     }
     let mut start = 0;
     // The fit's lanes hold its numbers where the weights sum to little.
-    let in_lanes = weights.iter().sum::<u32>() <= LANE_WEIGHT;
+    let in_lanes = weigh.sum() <= LANE_WEIGHT;
     for chunk in blocks.chunks_mut(BATCH) {
         let place = Place {
             start,
@@ -401,7 +405,6 @@ fn batch<S: Simd>(
     weigh: &Weigh,
     report: &mut Report,
 ) {
-    let weights = &weigh.weights;
     let count = out.len();
     let mut held = [0u8; BATCH];
     let mut free = [0u8; BATCH];
@@ -428,8 +431,12 @@ fn batch<S: Simd>(
         for (plane, x) in planes.iter().zip(work.x[at].iter_mut()) {
             plane.store_slice(x);
         }
+        // Opaque, as the alpha of the pixels the image has says; alpha
+        // counts, so it is held.
+        let opaque =
+            planes[3].simd_eq(u8x16::splat(simd, 255)).to_bitmask() as u16 | !mask == u16::MAX;
         if let Some(grey) = Grey::of_planes(simd, &planes, mask) {
-            let coded = grey::code(simd, &grey, weights);
+            let coded = grey::code(simd, &grey, &weigh.at(opaque).weights);
             *bytes = coded.bytes;
             if coded.error == 0 {
                 report.count(Mode::ALL[6], mask.count_ones(), 0);
@@ -444,10 +451,6 @@ fn batch<S: Simd>(
             }
             work.grey[at] = coded.error;
         }
-        // Opaque, as the sum of alpha over the pixels the image has says;
-        // alpha counts, so it is held.
-        let opaque =
-            planes[3].simd_eq(u8x16::splat(simd, 255)).to_bitmask() as u16 | !mask == u16::MAX;
         work.held[at] = opaque;
         work.two[at] = FAST.two_colours && !opaque && two_colours(simd, &work.x[at], &planes, mask);
         work.tied[at] = tied_of(&planes, mask);
@@ -460,14 +463,14 @@ fn batch<S: Simd>(
         }
     }
     // In the uniform metric's units, which the estimates' thresholds are
-    // in.
-    let wf = weigh.floats();
+    // in: of the opaque blocks, and of the others.
+    let (held_wf, wf) = (weigh.at(true).floats(), weigh.at(false).floats());
 
     // The whole blocks, then the partitions of those mode 6 leaves open.
     let mut open = [0u8; BATCH];
     let mut open_count = 0;
     for group in held[..held_count].chunks(LANES) {
-        let settled = whole::<S, true>(simd, work, group, &wf);
+        let settled = whole::<S, true>(simd, work, group, &held_wf);
         for (lane, &at) in group.iter().enumerate() {
             if settled >> lane & 1 == 0 {
                 open[open_count] = at;
@@ -476,7 +479,7 @@ fn batch<S: Simd>(
         }
     }
     for group in open[..open_count].chunks(LANES) {
-        partition::<S, true>(simd, work, group, &wf);
+        partition::<S, true>(simd, work, group, &held_wf);
     }
     open_count = 0;
     for group in free[..free_count].chunks(LANES) {
@@ -493,12 +496,13 @@ fn batch<S: Simd>(
     }
 
     // The choices: partitions into three where they are asked for, and
-    // the planes of each choice fitted, counted by kind.
+    // the planes of each choice fitted, counted by kind. Only opaque blocks
+    // are given partitions into three.
     let model = Model {
         tuning: &FAST,
         families: &FAMILIES,
-        weight: wf,
-        unit: *weights == [1; 4],
+        weight: held_wf,
+        unit: held_wf.map(f32::to_bits) == [1f32.to_bits(); 4],
     };
     // Partitions into three, sixteen whole blocks at a time; of a block the
     // image has only some pixels of, a block at a time.
@@ -514,7 +518,7 @@ fn batch<S: Simd>(
         let (x, _, _) = gather::<S, 3>(simd, work, group);
         let mut ranked = Ranked::load(simd, work, group);
         let every = M::from_bitmask(simd, 0xFFFF);
-        let partitions = (&wf, &x);
+        let partitions = (&held_wf, &x);
         listed::rank::threes(
             simd,
             work,
@@ -665,6 +669,7 @@ fn fitted_alone(
     weigh: &Weigh,
     axes: &mut Axes,
 ) -> (u16, [u8; 16], u64) {
+    let weigh = &weigh.at(work.held[at]);
     let mut best = (0, [0; 16], u64::MAX);
     for place in 0..usize::from(work.listed_count[at]) {
         let bits = work.listed[at][place];
@@ -694,7 +699,7 @@ fn fitted_alone(
 /// bytes and error, and how many planes its choices have.
 #[cfg_attr(not(debug_assertions), inline(always))]
 fn assembled(work: &Work, at: usize, weigh: &Weigh, job: usize) -> (u16, [u8; 16], u64, usize) {
-    let weights = &weigh.weights;
+    let weights = &weigh.at(work.held[at]).weights;
     let held = u16::from(work.held[at]);
     let (mut best, mut best_error, mut best_job) = (0, u64::MAX, job);
     let mut next = job;
@@ -884,7 +889,7 @@ fn check_block(work: &Work, at: usize, weigh: &Weigh, made: ([u8; 16], u64)) {
         "the block encoded alone"
     );
     assert_eq!(
-        crate::encode::fit::pack(texels, &fitted.block, &weigh.weights),
+        crate::encode::fit::pack(texels, &fitted.block, &weigh.at(texels.opaque()).weights),
         made,
         "the fit's account against the decoder's"
     );
@@ -952,6 +957,7 @@ fn keep_for_fit(axes: &mut Axes, work: &Work, at: usize, place: (usize, usize), 
 /// those made a block at a time, to the bit.
 #[cfg(debug_assertions)]
 fn check(stats: &Stats, weigh: &Weigh, work: &Work, at: usize) {
+    let weigh = &weigh.at(super::super::opaque(stats));
     let weights = &weigh.weights;
     let made = Stats::of(&texels_of(work, at));
     assert_eq!(
@@ -2319,7 +2325,9 @@ mod tests {
             let pixels = Pixels::rgba8(&rgba, width as u32, height as u32, 4 * width);
             let across = width.div_ceil(4);
             let count = across * height.div_ceil(4);
-            for weights in [
+            // Read in their unit, as an encode reads them, and an opaque
+            // block's apart.
+            for weigh in [
                 [1; 4],
                 [3, 5, 1, 0],
                 [1, 1, 1, 7],
@@ -2328,9 +2336,11 @@ mod tests {
                 [0, 1, 1, 1],
                 [9, 1, 1, 244],
                 [200, 30, 20, 6],
-            ] {
-                // Read in their unit, as an encode reads them.
-                let weigh = Weigh::normalised(weights);
+            ]
+            .map(Weigh::normalised)
+            .into_iter()
+            .chain([Weigh::perceptual(crate::Effort::Fast)])
+            {
                 let mut first = vec![[0u8; 16]; count];
                 let expected = by_block(&pixels, &mut first, across, &weigh);
                 for level in crate::decode::every_level() {
@@ -2339,7 +2349,7 @@ mod tests {
                         super::super::encode_image(level, &pixels, &mut blocks, across, &weigh);
                     assert!(
                         blocks == first && report == expected,
-                        "{level:?}, weights {weights:?}"
+                        "{level:?}, {weigh:?}"
                     );
                 }
             }

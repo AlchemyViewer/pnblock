@@ -50,7 +50,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
   mode's partition, or its rotation and index selection):
   `Encoder::encode` decides for itself and `Encoder::encode_as` is told.
   The `Report` holds the error of the blocks as they decode, the worst
-  block and the count of blocks by mode. The same pixels make the same
+  block and the count of blocks by mode. The `Metric` says how error
+  counts: every channel alike, as data wants; by a weight a channel; or,
+  for colour textures, perceptually, by weights each effort has tuned for
+  its opaque blocks. The same pixels make the same
   bytes on every machine and at every instruction set; `Encoder::at`
   holds an encoder to one. `Encoder::encode_with` keeps the vector
   code's working memory in a `Scratch` from one encode to the next, for

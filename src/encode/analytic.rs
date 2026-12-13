@@ -905,7 +905,8 @@ fn kept(stats: &Stats, weights: &[u32; 4]) -> bool {
 
 /// The block for `texels` coded as `choice` as an encode under `tuning`
 /// codes it where it keeps that choice: the quick fit, and for mode 6 the
-/// plainest block where the floor holds and that is better.
+/// plainest block where the floor holds and that is better. The error is
+/// counted by `weigh`, by its opaque blocks' weights where the block is.
 pub(crate) fn fit_chosen_by(
     texels: &Texels,
     stats: &Stats,
@@ -913,6 +914,7 @@ pub(crate) fn fit_chosen_by(
     weigh: &Weigh,
     tuning: &Tuning,
 ) -> Fitted {
+    let weigh = &weigh.at(opaque(stats));
     match heavier(stats, weigh, tuning) {
         Some(heavier) => measured(
             texels,
@@ -1080,7 +1082,8 @@ pub(crate) fn encode_with(
     encode_by(stats, texels, &Weigh::weights(*weights), tuning, families)
 }
 
-/// [`encode_with`] with the error counted by `weigh`.
+/// [`encode_with`] with the error counted by `weigh`, by its opaque
+/// blocks' weights where the block is.
 pub(crate) fn encode_by(
     stats: &mut Stats,
     texels: &Texels,
@@ -1088,6 +1091,7 @@ pub(crate) fn encode_by(
     tuning: &Tuning,
     families: &predict::Families,
 ) -> Fitted {
+    let weigh = &weigh.at(texels.opaque());
     if let Some(color) = texels.solid() {
         return Fitted {
             block: solid::block(color),

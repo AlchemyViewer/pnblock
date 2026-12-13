@@ -491,7 +491,7 @@ fn encode_in<S: Simd>(
         let fitted = block_in(simd, &mut stats, &texels, weigh, lean);
         let packed = fitted.block.bytes();
         debug_assert_eq!(
-            crate::encode::fit::pack(&texels, &fitted.block, &weigh.weights),
+            crate::encode::fit::pack(&texels, &fitted.block, &weigh.at(texels.opaque()).weights),
             (packed, fitted.error),
             "the fit's account against the decoder's"
         );
@@ -513,6 +513,7 @@ fn block_in<S: Simd>(
     weigh: &Weigh,
     lean: &Lean,
 ) -> Fitted {
+    let weigh = &weigh.at(texels.opaque());
     if let Some(color) = texels.solid() {
         return Fitted {
             block: solid::block(color),
@@ -939,6 +940,7 @@ pub(crate) fn fit_chosen(
     lean: &Lean,
     level: Level,
 ) -> Fitted {
+    let weigh = &weigh.at(opaque(stats));
     dispatch!(level, simd => {
         let xf = core::array::from_fn(
             #[inline(always)]
@@ -1868,15 +1870,20 @@ mod tests {
             for lean in [&FASTEST, &FASTER] {
                 // Weights summing past 2^15 among them, whose errors the
                 // lanes take a lane at a time, each read in its unit as an
-                // encode reads it.
+                // encode reads it, and an opaque block's apart.
                 for weights in [
                     [1; 4],
                     [3, 5, 1, 0],
                     [1, 1, 1, 7],
                     [2, 1, 1, 1],
                     [9000, 30000, 1, 20000],
-                ] {
-                    let weights = Weigh::normalised(weights);
+                ]
+                .map(Weigh::normalised)
+                .into_iter()
+                .chain([
+                    Weigh::perceptual(crate::Effort::Fastest),
+                    Weigh::perceptual(crate::Effort::Faster),
+                ]) {
                     let mut first = vec![[0u8; 16]; count];
                     let baseline = Level::baseline();
                     let expected =
