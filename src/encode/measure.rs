@@ -272,7 +272,8 @@ fn weights_of(metric: Metric, texels: &Texels) -> [u32; 4] {
 /// Each block, in rows from the top, is chosen among candidates made from
 /// it and from the blocks before and above it, for the least error under
 /// `metric` plus `rdo`'s lambda times a model of its size after the
-/// compressor.
+/// compressor. Error counts as [`Effort::Default`] counts it under
+/// `metric`.
 ///
 /// # Errors
 ///
@@ -354,9 +355,7 @@ fn rewrite(
         level,
         &pixels,
         blocks,
-        &crate::encode::weigh::Weigh::of(metric, Effort::Default)
-            .counted()
-            .weights,
+        &crate::encode::weigh::Weigh::of(metric, Effort::Default),
         rdo,
     ))
 }
