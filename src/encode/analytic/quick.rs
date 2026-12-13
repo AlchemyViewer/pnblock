@@ -532,6 +532,10 @@ pub(crate) struct Plane<'a> {
     /// What a unit of squared error counts for in each channel of the
     /// block, by the channel's own number.
     pub(crate) weight: [u32; 4],
+    /// How many times a squared error in `weight`'s units is halved to be
+    /// in the uniform metric's, which the tuning's prices and the
+    /// predictor's axes are in.
+    pub(crate) shift: u8,
     /// The bits stored of each channel of an endpoint.
     pub(crate) bits: u8,
     /// The P-bits under the plane's endpoints.
@@ -702,6 +706,12 @@ struct Ends {
 }
 
 impl Plane<'_> {
+    /// Each channel's weight in the uniform metric's units, as the
+    /// predictor reads it: exact.
+    fn floats(&self) -> [f32; 4] {
+        crate::encode::weigh::floats(&self.weight, self.shift)
+    }
+
     /// The values an index can take.
     #[cfg(test)]
     const fn levels(&self) -> usize {
@@ -2244,7 +2254,7 @@ impl Plane<'_> {
                 };
                 let unpinned = self.fit_along(&free, axis);
                 if tuning.extreme_price != 0 {
-                    let price = u64::from(tuning.extreme_price);
+                    let price = u64::from(tuning.extreme_price) << self.shift;
                     let pinned_cost = pinned.error + price * self.lost(&pinned, keep.at);
                     let free_cost = unpinned.error + price * self.lost(&unpinned, keep.at);
                     return if pinned_cost > free_cost {
@@ -2295,8 +2305,8 @@ impl Plane<'_> {
         }
         // A channel's number is under 4, which the bounds need not check.
         let channels: [usize; N] = core::array::from_fn(|channel| self.channels[channel] & 3);
-        let weight: [f32; N] =
-            core::array::from_fn(|channel| self.weight[channels[channel]] as f32);
+        let floats = self.floats();
+        let weight: [f32; N] = core::array::from_fn(|channel| floats[channels[channel]]);
         let found = match given {
             Some(given) => Some(core::array::from_fn(|channel| given[channel])),
             None => axis::<N>(&moments, &channels, &weight, tuning.fit_turns),
@@ -2381,7 +2391,12 @@ impl Plane<'_> {
         };
         let (mut indices, mut error) = self.corrected_shaped::<N>(&ends, values);
         if tuning.extreme_price != 0
-            && self.priced(&ends, values, &mut indices, tuning.extreme_price)
+            && self.priced(
+                &ends,
+                values,
+                &mut indices,
+                tuning.extreme_price << self.shift,
+            )
         {
             error = self.measure(&ends, &indices, mask);
         }
@@ -2494,7 +2509,7 @@ impl Plane<'_> {
             let value = core::array::from_fn(|channel| otherwise[self.channels[channel]]);
             return self.flat(&value, mask);
         }
-        let weight = self.weight.map(|weight| weight as f32);
+        let weight = self.floats();
         let outline = principal(&moments, self.channels(), &weight, tuning.fit_turns);
         if outline.trace <= 0.0 {
             let mean = mean(&moments);

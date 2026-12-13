@@ -53,6 +53,7 @@ use crate::encode::fit::Fitted;
 use crate::encode::solid;
 #[cfg(test)]
 use crate::encode::texels::Texels;
+use crate::encode::weigh::Weigh;
 use crate::pixels::Pixels;
 use crate::tables;
 
@@ -437,11 +438,11 @@ pub(crate) fn encode_image(
     pixels: &Pixels<'_>,
     blocks: &mut [[u8; 16]],
     across: usize,
-    weights: &[u32; 4],
+    weigh: &Weigh,
     lean: &Lean,
 ) -> Report {
     let mut work = Work::new();
-    encode_image_in(level, &mut work, pixels, blocks, across, weights, lean)
+    encode_image_in(level, &mut work, pixels, blocks, across, weigh, lean)
 }
 
 /// [`encode_image`] in `work`, which an earlier encode may have left as it
@@ -452,10 +453,10 @@ pub(crate) fn encode_image_in(
     pixels: &Pixels<'_>,
     blocks: &mut [[u8; 16]],
     across: usize,
-    weights: &[u32; 4],
+    weigh: &Weigh,
     lean: &Lean,
 ) -> Report {
-    dispatch!(level, simd => lanes::encode_in(simd, work, pixels, blocks, across, weights, lean))
+    dispatch!(level, simd => lanes::encode_in(simd, work, pixels, blocks, across, weigh, lean))
 }
 
 /// [`encode_image`] a block at a time, each by [`block_in`]: what the
@@ -466,10 +467,10 @@ pub(crate) fn encode_by_block(
     pixels: &Pixels<'_>,
     blocks: &mut [[u8; 16]],
     across: usize,
-    weights: &[u32; 4],
+    weigh: &Weigh,
     lean: &Lean,
 ) -> Report {
-    dispatch!(level, simd => encode_in(simd, pixels, blocks, across, weights, lean))
+    dispatch!(level, simd => encode_in(simd, pixels, blocks, across, weigh, lean))
 }
 
 /// [`encode_by_block`] with the vectors of `simd`.
@@ -480,17 +481,17 @@ fn encode_in<S: Simd>(
     pixels: &Pixels<'_>,
     blocks: &mut [[u8; 16]],
     across: usize,
-    weights: &[u32; 4],
+    weigh: &Weigh,
     lean: &Lean,
 ) -> Report {
     let mut report = Report::default();
     let mut stats = Stats::EMPTY;
     for (n, bytes) in blocks.iter_mut().enumerate() {
         let texels = Texels::cut(pixels, 4 * (n % across), 4 * (n / across));
-        let fitted = block_in(simd, &mut stats, &texels, weights, lean);
+        let fitted = block_in(simd, &mut stats, &texels, weigh, lean);
         let packed = fitted.block.bytes();
         debug_assert_eq!(
-            crate::encode::fit::pack(&texels, &fitted.block, weights),
+            crate::encode::fit::pack(&texels, &fitted.block, &weigh.weights),
             (packed, fitted.error),
             "the fit's account against the decoder's"
         );
@@ -509,7 +510,7 @@ fn block_in<S: Simd>(
     simd: S,
     stats: &mut Stats,
     texels: &Texels,
-    weights: &[u32; 4],
+    weigh: &Weigh,
     lean: &Lean,
 ) -> Fitted {
     if let Some(color) = texels.solid() {
@@ -521,7 +522,7 @@ fn block_in<S: Simd>(
     // A block of one channel coded exactly as one is settled, and so is a
     // grey one of two values.
     let one = crate::encode::grey::Grey::of(texels);
-    let grey = one.map(|grey| crate::encode::grey::fitted(&grey, weights));
+    let grey = one.map(|grey| crate::encode::grey::fitted(&grey, &weigh.weights));
     if let Some((grey, _)) = grey
         && grey.error == 0
     {
@@ -535,7 +536,7 @@ fn block_in<S: Simd>(
     {
         return grey;
     }
-    let own = block_own(simd, stats, texels, weights, lean, grey.is_none());
+    let own = block_own(simd, stats, texels, weigh, lean, grey.is_none());
     match grey {
         Some((grey, _)) if super::grey_kept(own.block.mode.number(), own.error, grey.error) => grey,
         _ => own,
@@ -551,10 +552,11 @@ fn block_own<S: Simd>(
     simd: S,
     stats: &mut Stats,
     texels: &Texels,
-    weights: &[u32; 4],
+    weigh: &Weigh,
     lean: &Lean,
     six_too: bool,
 ) -> Fitted {
+    let weights = &weigh.weights;
     stats.fill(texels);
     let stats = &*stats;
     let xf = [
@@ -563,7 +565,9 @@ fn block_own<S: Simd>(
         floats(simd, &stats.x[2]),
         floats(simd, &stats.x[3]),
     ];
-    let wf = weights.map(|weight| weight as f32);
+    // In the uniform metric's units, which the estimates' thresholds are
+    // in.
+    let wf = weigh.floats();
     let held = opaque(stats) && weights[3] != 0;
     let clear = !held && clear(stats) && weights[3] != 0;
     let mut known = Known::NONE;
@@ -592,11 +596,11 @@ fn block_own<S: Simd>(
     {
         *room = Some(six);
     }
-    let mut fitted = fit_in(simd, stats, &xf, choice, weights, lean, &known);
+    let mut fitted = fit_in(simd, stats, &xf, choice, weigh, lean, &known);
     // On a block with alpha, where asked, the next best too, and the one
     // whose error is the least kept, the first of those as good.
     for choice in more.into_iter().flatten() {
-        let other = fit_in(simd, stats, &xf, choice, weights, lean, &known);
+        let other = fit_in(simd, stats, &xf, choice, weigh, lean, &known);
         if other.error < fitted.error {
             fitted = other;
         }
@@ -931,7 +935,7 @@ fn threes<S: Simd>(
 pub(crate) fn fit_chosen(
     stats: &Stats,
     choice: Choice,
-    weights: &[u32; 4],
+    weigh: &Weigh,
     lean: &Lean,
     level: Level,
 ) -> Fitted {
@@ -940,7 +944,7 @@ pub(crate) fn fit_chosen(
             #[inline(always)]
             |channel| floats(simd, &stats.x[channel]),
         );
-        fit_in(simd, stats, &xf, choice, weights, lean, &Known::NONE)
+        fit_in(simd, stats, &xf, choice, weigh, lean, &Known::NONE)
     })
 }
 
@@ -979,10 +983,11 @@ fn fit_in<S: Simd>(
     stats: &Stats,
     xf: &[f32x16<S>; 4],
     choice: Choice,
-    weights: &[u32; 4],
+    weigh: &Weigh,
     lean: &Lean,
     known: &Known,
 ) -> Fitted {
+    let weights = &weigh.weights;
     let mode = choice.mode();
     let m = mode.info();
     let mut block = Block::new(mode);
@@ -1002,12 +1007,13 @@ fn fit_in<S: Simd>(
         error = u64::from(weights[3]) * below;
     }
     let _ = simd;
-    let wf = weights.map(|weight| weight as f32);
+    let wf = weigh.floats();
     let pass = Pass {
         stats,
         xf,
         weights,
         wf: &wf,
+        shift: weigh.shift,
         lean,
         held_p: u8::from(!clear),
     };
@@ -1034,7 +1040,11 @@ struct Pass<'a, S: Simd> {
     stats: &'a Stats,
     xf: &'a [f32x16<S>; 4],
     weights: &'a [u32; 4],
+    /// The weights in the uniform metric's units.
     wf: &'a [f32; 4],
+    /// How many times a squared error in `weights`' units is halved to be
+    /// in the uniform metric's, which the effort's price is in.
+    shift: u8,
     lean: &'a Lean,
     /// What alpha is held at, where it is, as its P-bits and its ends'
     /// stored values say: 1 and the greatest on an opaque block, 0 and 0
@@ -1473,7 +1483,7 @@ fn plane<S: Simd, const N: usize>(
             shape.index_bits,
             weights,
             present,
-            pass.lean.price,
+            pass.lean.price << pass.shift,
             &mut indices,
             error,
         );
@@ -1857,7 +1867,8 @@ mod tests {
             let count = across * height.div_ceil(4);
             for lean in [&FASTEST, &FASTER] {
                 // Weights summing past 2^15 among them, whose errors the
-                // lanes take a lane at a time.
+                // lanes take a lane at a time, each read in its unit as an
+                // encode reads it.
                 for weights in [
                     [1; 4],
                     [3, 5, 1, 0],
@@ -1865,6 +1876,7 @@ mod tests {
                     [2, 1, 1, 1],
                     [9000, 30000, 1, 20000],
                 ] {
+                    let weights = Weigh::normalised(weights);
                     let mut first = vec![[0u8; 16]; count];
                     let baseline = Level::baseline();
                     let expected =

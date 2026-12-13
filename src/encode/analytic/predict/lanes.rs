@@ -61,12 +61,13 @@ use super::super::lean::lanes::{KIND_LIST, KINDS};
 use super::super::model::{KNOTS, Principal};
 use super::super::quick::LANE_WEIGHT;
 use super::super::stats::{Moments, PAIR, SECOND, Stats, tied};
-use super::super::{FAST, IN_ORDER, TWO_COLOURS, Tuning, encode_with, fit_under, grey_kept};
+use super::super::{FAST, IN_ORDER, TWO_COLOURS, Tuning, encode_by, fit_under, grey_kept};
 use super::{
     Axes, Best, Candidate, Families, List, M1, M3, M4_COLOR_2, M4_COLOR_3, M4_LONE_2, M4_LONE_3,
     M4_PAIR_2, M4_PAIR_3, M5_COLOR, M5_LONE, M5_PAIR, M6, M6_HELD, M7, Model, threes,
 };
 use crate::encode::grey::{self, Grey};
+use crate::encode::weigh::Weigh;
 
 /// Blocks a vector's lanes hold.
 const LANES: usize = 16;
@@ -329,14 +330,15 @@ pub(super) fn encode_in<S: Simd>(
     pixels: &Pixels<'_>,
     blocks: &mut [[u8; 16]],
     across: usize,
-    weights: &[u32; 4],
+    weigh: &Weigh,
 ) -> Report {
+    let weights = &weigh.weights;
     let mut report = Report::default();
     let mut stats = Stats::EMPTY;
     if weights.contains(&0) {
         for (n, bytes) in blocks.iter_mut().enumerate() {
             let texels = Texels::cut(pixels, 4 * (n % across), 4 * (n / across));
-            let fitted = encode_with(&mut stats, &texels, weights, &FAST, &FAMILIES);
+            let fitted = encode_by(&mut stats, &texels, weigh, &FAST, &FAMILIES);
             let packed = fitted.block.bytes();
             debug_assert_eq!(
                 crate::encode::fit::pack(&texels, &fitted.block, weights),
@@ -364,7 +366,7 @@ pub(super) fn encode_in<S: Simd>(
             pixels,
             chunk,
             place,
-            weights,
+            weigh,
             &mut report,
         );
         start += chunk.len();
@@ -396,9 +398,10 @@ fn batch<S: Simd>(
     pixels: &Pixels<'_>,
     out: &mut [[u8; 16]],
     place: Place,
-    weights: &[u32; 4],
+    weigh: &Weigh,
     report: &mut Report,
 ) {
+    let weights = &weigh.weights;
     let count = out.len();
     let mut held = [0u8; BATCH];
     let mut free = [0u8; BATCH];
@@ -456,10 +459,9 @@ fn batch<S: Simd>(
             free_count += 1;
         }
     }
-    let mut wf = [0f32; 4];
-    for (wf, &weight) in wf.iter_mut().zip(weights) {
-        *wf = weight as f32;
-    }
+    // In the uniform metric's units, which the estimates' thresholds are
+    // in.
+    let wf = weigh.floats();
 
     // The whole blocks, then the partitions of those mode 6 leaves open.
     let mut open = [0u8; BATCH];
@@ -537,7 +539,7 @@ fn batch<S: Simd>(
         }
         work.listed_count[at] = fitted_of(work, at);
         #[cfg(debug_assertions)]
-        check(stats, weights, work, at);
+        check(stats, weigh, work, at);
         // A block with alpha of two colours fitted as one more choice, as
         // the encode a block at a time fits it.
         let fitted = usize::from(work.listed_count[at]);
@@ -557,7 +559,7 @@ fn batch<S: Simd>(
         }
     }
     debug_assert!(binned.jobs <= PLANES, "at most six planes a block");
-    fit_planes(simd, work, stats, &binned, weights, &FAST);
+    fit_planes(simd, work, stats, &binned, weigh, &FAST);
 
     // The blocks: of each one's choices the first of the least error, its
     // planes' shares and its choice's own bits, or its choices fitted
@@ -572,9 +574,9 @@ fn batch<S: Simd>(
             continue;
         }
         let (bits, packed, error) = if work.alone[at] {
-            fitted_alone(stats, work, at, weights, &mut axes)
+            fitted_alone(stats, work, at, weigh, &mut axes)
         } else {
-            let (bits, packed, error, planes) = assembled(work, at, weights, job);
+            let (bits, packed, error, planes) = assembled(work, at, weigh, job);
             job += planes;
             (bits, packed, error)
         };
@@ -587,7 +589,7 @@ fn batch<S: Simd>(
             (bits, error)
         };
         #[cfg(debug_assertions)]
-        check_block(work, at, weights, (*bytes, error));
+        check_block(work, at, weigh, (*bytes, error));
         report.count(Mode::ALL[usize::from(bits & 7)], mask.count_ones(), error);
     }
 }
@@ -660,7 +662,7 @@ fn fitted_alone(
     stats: &mut Stats,
     work: &Work,
     at: usize,
-    weights: &[u32; 4],
+    weigh: &Weigh,
     axes: &mut Axes,
 ) -> (u16, [u8; 16], u64) {
     let mut best = (0, [0; 16], u64::MAX);
@@ -674,7 +676,7 @@ fn fitted_alone(
             &texels_of(work, at),
             stats,
             choice,
-            weights,
+            weigh,
             &FAST,
             bound,
             axes_of(axes, work, at, choice),
@@ -691,12 +693,8 @@ fn fitted_alone(
 /// job is `job`: of its choices the first of the least error, its bits,
 /// bytes and error, and how many planes its choices have.
 #[cfg_attr(not(debug_assertions), inline(always))]
-fn assembled(
-    work: &Work,
-    at: usize,
-    weights: &[u32; 4],
-    job: usize,
-) -> (u16, [u8; 16], u64, usize) {
+fn assembled(work: &Work, at: usize, weigh: &Weigh, job: usize) -> (u16, [u8; 16], u64, usize) {
+    let weights = &weigh.weights;
     let held = u16::from(work.held[at]);
     let (mut best, mut best_error, mut best_job) = (0, u64::MAX, job);
     let mut next = job;
@@ -832,7 +830,7 @@ fn fit_planes<S: Simd>(
     work: &mut Work,
     stats: &mut Stats,
     binned: &Binned,
-    weights: &[u32; 4],
+    weigh: &Weigh,
     tuning: &Tuning,
 ) {
     // The planes in order of their bins: counted, then placed, after the
@@ -858,7 +856,7 @@ fn fit_planes<S: Simd>(
         while at < to {
             let count = (to - at).min(LANES);
             let shape = kind.shape;
-            let (w, t) = (weights, tuning);
+            let (w, t) = (weigh, tuning);
             match (kind.n, fit::settings_of(&shape)) {
                 (1, _) => fit::group::<S, 1, 2>(simd, work, stats, at, count, shape, w, t),
                 (2, _) => fit::group::<S, 2, 2>(simd, work, stats, at, count, shape, w, t),
@@ -876,17 +874,17 @@ fn fit_planes<S: Simd>(
 /// Holds the bytes and error made of the `at`th block, `made`, to those of
 /// the encode a block at a time, and to the decoder.
 #[cfg(debug_assertions)]
-fn check_block(work: &Work, at: usize, weights: &[u32; 4], made: ([u8; 16], u64)) {
+fn check_block(work: &Work, at: usize, weigh: &Weigh, made: ([u8; 16], u64)) {
     let texels = &texels_of(work, at);
     let mut stats = Stats::EMPTY;
-    let fitted = encode_with(&mut stats, texels, weights, &FAST, &FAMILIES);
+    let fitted = encode_by(&mut stats, texels, weigh, &FAST, &FAMILIES);
     assert_eq!(
         made,
         (fitted.block.bytes(), fitted.error),
         "the block encoded alone"
     );
     assert_eq!(
-        crate::encode::fit::pack(texels, &fitted.block, weights),
+        crate::encode::fit::pack(texels, &fitted.block, &weigh.weights),
         made,
         "the fit's account against the decoder's"
     );
@@ -953,7 +951,8 @@ fn keep_for_fit(axes: &mut Axes, work: &Work, at: usize, place: (usize, usize), 
 /// listed for it, how many are fitted, and the outline found of it to
 /// those made a block at a time, to the bit.
 #[cfg(debug_assertions)]
-fn check(stats: &Stats, weights: &[u32; 4], work: &Work, at: usize) {
+fn check(stats: &Stats, weigh: &Weigh, work: &Work, at: usize) {
+    let weights = &weigh.weights;
     let made = Stats::of(&texels_of(work, at));
     assert_eq!(
         (made.x, made.whole, made.mask),
@@ -964,10 +963,11 @@ fn check(stats: &Stats, weights: &[u32; 4], work: &Work, at: usize) {
     let mut out = [Candidate::NONE; KEPT];
     let mut axes = Axes::NONE;
     let size = FAST.checked_for(opaque);
-    let count = super::rank_with(
+    let wf = weigh.floats();
+    let count = super::rank_by(
         stats,
         opaque,
-        weights,
+        (weights, &wf),
         &FAST,
         &FAMILIES,
         &mut out[..size],
@@ -989,7 +989,6 @@ fn check(stats: &Stats, weights: &[u32; 4], work: &Work, at: usize) {
     assert_eq!((fitted, listed), (count, expected), "the predictor's list");
     let whole = &work.whole[at];
     let channels: &[usize] = if opaque { &[0, 1, 2] } else { &[0, 1, 2, 3] };
-    let wf = weights.map(|weight| weight as f32);
     let outline = super::principal(&stats.whole, channels, &wf, FAST.model_turns);
     let bits = |outline: &Principal| {
         [
@@ -2277,13 +2276,13 @@ mod tests {
         pixels: &Pixels<'_>,
         blocks: &mut [[u8; 16]],
         across: usize,
-        weights: &[u32; 4],
+        weigh: &Weigh,
     ) -> Report {
         let mut report = Report::default();
         let mut stats = Stats::EMPTY;
         for (n, bytes) in blocks.iter_mut().enumerate() {
             let texels = Texels::cut(pixels, 4 * (n % across), 4 * (n / across));
-            let fitted = encode_with(&mut stats, &texels, weights, &FAST, &FAMILIES);
+            let fitted = encode_by(&mut stats, &texels, weigh, &FAST, &FAMILIES);
             *bytes = fitted.block.bytes();
             report.count(fitted.block.mode, texels.mask.count_ones(), fitted.error);
         }
@@ -2330,12 +2329,14 @@ mod tests {
                 [9, 1, 1, 244],
                 [200, 30, 20, 6],
             ] {
+                // Read in their unit, as an encode reads them.
+                let weigh = Weigh::normalised(weights);
                 let mut first = vec![[0u8; 16]; count];
-                let expected = by_block(&pixels, &mut first, across, &weights);
+                let expected = by_block(&pixels, &mut first, across, &weigh);
                 for level in crate::decode::every_level() {
                     let mut blocks = vec![[0u8; 16]; count];
                     let report =
-                        super::super::encode_image(level, &pixels, &mut blocks, across, &weights);
+                        super::super::encode_image(level, &pixels, &mut blocks, across, &weigh);
                     assert!(
                         blocks == first && report == expected,
                         "{level:?}, weights {weights:?}"

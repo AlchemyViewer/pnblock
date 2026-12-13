@@ -1,11 +1,13 @@
 //! The encoder's frames: an encode fits a main thread's stack, in an
 //! unoptimised build too.
 
+use std::format;
 use std::vec;
 use std::vec::Vec;
 
 use crate::block::Mode;
 use crate::choice::Choice;
+use crate::encode::weigh::Weigh;
 use crate::encode::{Effort, Encoder, Settings};
 use crate::pixels::Pixels;
 
@@ -111,5 +113,85 @@ fn lean_encodes_fit_a_main_threads_stack() {
                 .join()
                 .expect("the encodes fit the stack");
         });
+    }
+}
+
+/// Weights a power of two times others, read in a unit that much larger,
+/// make the blocks the others make, of the same modes, at an error that
+/// power times theirs: every threshold an effort works to is read in the
+/// uniform metric's units, whatever units its weights are in. Each effort
+/// at every level, on noise, ramps and flat colour with alpha opaque, soft
+/// and cut out, and with weights whose sum the lanes of the fit hold and
+/// past it.
+#[test]
+fn weights_in_a_larger_unit_make_the_same_blocks() {
+    let (width, height) = (44, 36);
+    let mut state = 3u64;
+    let mut rgba = Vec::with_capacity(4 * width * height);
+    for y in 0..height {
+        for x in 0..width {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1);
+            let noise = (state >> 32).to_le_bytes();
+            let ramp = (8 * x + 3 * y) as u8;
+            let pixel = match (x / 11 + y / 9) % 4 {
+                0 => [noise[0], noise[1], noise[2], 255],
+                1 => [ramp, ramp / 2 + noise[0] % 9, 200 - ramp / 4, 255],
+                2 => [90 + noise[1] % 5, 140, 60 + noise[2] % 3, (40 * x) as u8],
+                _ => [ramp, noise[2], 30, if noise[3] < 128 { 0 } else { 255 }],
+            };
+            rgba.extend_from_slice(&pixel);
+        }
+    }
+    let pixels = Pixels::rgba8(&rgba, width as u32, height as u32, 4 * width);
+    let tiny = Pixels::rgba8(&rgba[..4 * 8], 4, 2, 16);
+    let blocks_of = |pixels: &Pixels<'_>| 16 * pixels.width.div_ceil(4) * pixels.height.div_ceil(4);
+    for effort in [
+        Effort::Fastest,
+        Effort::Faster,
+        Effort::Fast,
+        Effort::Default,
+        Effort::Reference,
+    ] {
+        let (pixels, levels): (_, Vec<_>) = if effort == Effort::Reference {
+            (tiny, vec![crate::decode::best()])
+        } else {
+            (pixels, crate::decode::every_level().collect())
+        };
+        for (weights, shifts) in [
+            ([1u32; 4], 1..=6),
+            ([3, 5, 1, 2], 1..=5),
+            ([2, 1, 1, 0], 1..=6),
+        ] {
+            for level in levels.iter().copied() {
+                let made = |weigh: Weigh| {
+                    let encoder = Encoder {
+                        weights: weigh.weights,
+                        weigh,
+                        level: Some(level),
+                        ..Encoder::new(&Settings::new(effort))
+                    };
+                    let mut blocks = vec![0u8; blocks_of(&pixels) as usize];
+                    let report = encoder
+                        .encode(pixels, &mut blocks)
+                        .expect("sizes that agree");
+                    (blocks, report)
+                };
+                let (expected, report) = made(Weigh::weights(weights));
+                for shift in shifts.clone() {
+                    let (blocks, at) = made(Weigh {
+                        weights: weights.map(|weight| weight << shift),
+                        shift,
+                        factor: 1,
+                    });
+                    let what = format!("{effort:?} at {level:?}, {weights:?} by 2^{shift}");
+                    assert!(blocks == expected, "{what}");
+                    assert_eq!(at.error, report.error << shift, "{what}");
+                    assert_eq!(at.worst, report.worst << shift, "{what}");
+                    assert_eq!(at.modes, report.modes, "{what}");
+                }
+            }
+        }
     }
 }

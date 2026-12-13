@@ -36,6 +36,7 @@ mod solid;
 #[cfg(test)]
 mod tests;
 mod texels;
+mod weigh;
 
 use crate::block::Mode;
 use crate::choice::Choice;
@@ -119,6 +120,15 @@ pub enum Metric {
     /// Squared error with a unit in each channel counted as its weight:
     /// red, green, blue, alpha. A channel of weight 0 is not fitted at
     /// all.
+    ///
+    /// The weights are relative: the efforts read them as many units of
+    /// the uniform metric's error, so that weights all alike encode as
+    /// [`Metric::Uniform`] does, the same blocks in the same time, and an
+    /// encode's work follows the weights' ratios and not their size. The
+    /// unit is the power of two nearest the mean weight of the colours
+    /// that count (or of alpha, where none does), once the weights are
+    /// taken over their greatest common divisor. The error an encode
+    /// reports is in the weights' own units.
     ///
     /// A weight of 0 on alpha says the alpha is not looked at, as that of
     /// an image without any is not. An opaque block is then no longer
@@ -412,7 +422,11 @@ impl core::fmt::Debug for Scratch {
 #[derive(Clone, Copy, Debug)]
 pub struct Encoder {
     settings: Settings,
+    /// The metric's weights, which the error reported and the checks are
+    /// counted by.
     weights: [u32; 4],
+    /// How the efforts count error.
+    weigh: weigh::Weigh,
     /// The analytical encoder's constants for the effort.
     tuning: &'static analytic::Tuning,
     /// The instruction set the vector code runs on where the encoder is
@@ -427,6 +441,7 @@ impl Encoder {
         Self {
             settings: *settings,
             weights: settings.metric.weights(),
+            weigh: weigh::Weigh::of(settings.metric),
             tuning: match settings.effort {
                 Effort::Fastest | Effort::Faster | Effort::Fast => &analytic::FAST,
                 Effort::Default | Effort::Reference => &analytic::DEFAULT,
@@ -586,6 +601,24 @@ impl Encoder {
         tuning: &analytic::Tuning,
         scratch: Option<&mut Scratch>,
     ) -> Result<Report, Error> {
+        // The efforts count in the weights over their common divisor.
+        let mut report = self.encode_weighed(pixels, choices, blocks, tuning, scratch)?;
+        let factor = u64::from(self.weigh.factor);
+        report.error = report.error.saturating_mul(factor);
+        report.worst = report.worst.saturating_mul(factor);
+        Ok(report)
+    }
+
+    /// [`encode_blocks`](Self::encode_blocks), its error counted as the
+    /// efforts count it.
+    fn encode_weighed(
+        &self,
+        pixels: &Pixels<'_>,
+        choices: Option<&[Choice]>,
+        blocks: &mut [u8],
+        tuning: &analytic::Tuning,
+        scratch: Option<&mut Scratch>,
+    ) -> Result<Report, Error> {
         let (width, height) = (pixels.width, pixels.height);
         let too_large = Error::TooLarge { width, height };
         let (w, h) = (
@@ -646,7 +679,7 @@ impl Encoder {
         if let Some(lean) = lean
             && choices.is_none()
         {
-            let weights = &self.weights;
+            let weigh = &self.weigh;
             return Ok(match scratch {
                 Some(s) => analytic::lean::encode_image_in(
                     level,
@@ -654,16 +687,16 @@ impl Encoder {
                     pixels,
                     blocks,
                     across,
-                    weights,
+                    weigh,
                     lean,
                 ),
-                None => analytic::lean::encode_image(level, pixels, blocks, across, weights, lean),
+                None => analytic::lean::encode_image(level, pixels, blocks, across, weigh, lean),
             });
         }
         // Fast's predictor and fit, with blocks and planes in vector lanes,
         // likewise.
         if self.settings.effort == Effort::Fast && choices.is_none() {
-            let weights = &self.weights;
+            let weigh = &self.weigh;
             return Ok(match scratch {
                 Some(s) => analytic::predict::encode_image_in(
                     level,
@@ -671,9 +704,9 @@ impl Encoder {
                     pixels,
                     blocks,
                     across,
-                    weights,
+                    weigh,
                 ),
-                None => analytic::predict::encode_image(level, pixels, blocks, across, weights),
+                None => analytic::predict::encode_image(level, pixels, blocks, across, weigh),
             });
         }
         // Default's fit, with the planes of the choices it checks in vector
@@ -682,7 +715,7 @@ impl Encoder {
             && choices.is_none()
             && core::ptr::eq(tuning, &raw const analytic::DEFAULT)
         {
-            let weights = &self.weights;
+            let weigh = &self.weigh;
             return Ok(match scratch {
                 Some(s) => analytic::predict::encode_listed_in(
                     level,
@@ -690,9 +723,9 @@ impl Encoder {
                     pixels,
                     blocks,
                     across,
-                    weights,
+                    weigh,
                 ),
-                None => analytic::predict::encode_listed(level, pixels, blocks, across, weights),
+                None => analytic::predict::encode_listed(level, pixels, blocks, across, weigh),
             });
         }
         // Each block's statistics are made in the one place, and the
@@ -703,23 +736,23 @@ impl Encoder {
             let texels = Texels::cut(pixels, 4 * (n % across), 4 * (n / across));
             let fitted = match choices {
                 None if self.settings.effort == Effort::Reference => {
-                    exhaustive::best(&texels, &self.weights)
+                    exhaustive::best(&texels, &self.weigh.weights)
                 }
                 None => {
-                    let (weights, stats) = (&self.weights, &mut stats);
-                    analytic::encode_with(stats, &texels, weights, tuning, &families)
+                    let (weigh, stats) = (&self.weigh, &mut stats);
+                    analytic::encode_by(stats, &texels, weigh, tuning, &families)
                 }
                 Some(choices) => self.fit_as(&texels, choices[n], tuning, level),
             };
             // The quick fit's error is the decoder's own arithmetic, and
             // needs no decode to know; the reference effort's is measured.
             let (packed, error) = if self.settings.effort == Effort::Reference {
-                fit::pack(&texels, &fitted.block, &self.weights)
+                fit::pack(&texels, &fitted.block, &self.weigh.weights)
             } else {
                 (fitted.block.bytes(), fitted.error)
             };
             debug_assert_eq!(
-                fit::pack(&texels, &fitted.block, &self.weights),
+                fit::pack(&texels, &fitted.block, &self.weigh.weights),
                 (packed, error),
                 "the fit's account against the decoder's"
             );
@@ -755,7 +788,7 @@ impl Encoder {
             && let Some(grey) = grey::Grey::of(texels)
         {
             if choice.mode() == Mode::ALL[6] {
-                return grey::fitted(&grey, &self.weights).0;
+                return grey::fitted(&grey, &self.weigh.weights).0;
             }
             if choice.mode() == Mode::ALL[3]
                 && choice.partition() == 0
@@ -771,13 +804,13 @@ impl Encoder {
         };
         if let Some(lean) = lean {
             let stats = analytic::stats::Stats::of(texels);
-            return analytic::lean::fit_chosen(&stats, choice, &self.weights, lean, level);
+            return analytic::lean::fit_chosen(&stats, choice, &self.weigh, lean, level);
         }
         if self.settings.effort != Effort::Reference {
             let stats = analytic::stats::Stats::of(texels);
-            return analytic::fit_chosen(texels, &stats, choice, &self.weights, tuning);
+            return analytic::fit_chosen_by(texels, &stats, choice, &self.weigh, tuning);
         }
-        let Some(fitted) = fit::fit(texels, choice, &self.weights, u64::MAX) else {
+        let Some(fitted) = fit::fit(texels, choice, &self.weigh.weights, u64::MAX) else {
             unreachable!("no error reaches a limit of the greatest number");
         };
         fitted

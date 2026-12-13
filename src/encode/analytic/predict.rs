@@ -88,6 +88,7 @@ use super::model::{
 use super::stats::{Moments, PAIR, SECOND, Seconds, Stats, parts};
 use crate::block::Mode;
 use crate::encode::Report;
+use crate::encode::weigh::Weigh;
 use crate::pixels::Pixels;
 
 mod lanes;
@@ -103,10 +104,10 @@ pub(crate) fn encode_image(
     pixels: &Pixels<'_>,
     blocks: &mut [[u8; 16]],
     across: usize,
-    weights: &[u32; 4],
+    weigh: &Weigh,
 ) -> Report {
     let mut work = Work::new();
-    encode_image_in(level, &mut work, pixels, blocks, across, weights)
+    encode_image_in(level, &mut work, pixels, blocks, across, weigh)
 }
 
 /// [`encode_image`] in `work`, which an earlier encode may have left as it
@@ -117,9 +118,9 @@ pub(crate) fn encode_image_in(
     pixels: &Pixels<'_>,
     blocks: &mut [[u8; 16]],
     across: usize,
-    weights: &[u32; 4],
+    weigh: &Weigh,
 ) -> Report {
-    fearless_simd::dispatch!(level, simd => lanes::encode_in(simd, work, pixels, blocks, across, weights))
+    fearless_simd::dispatch!(level, simd => lanes::encode_in(simd, work, pixels, blocks, across, weigh))
 }
 
 /// Encodes the image `pixels` into `blocks`, `across` a row, as
@@ -131,10 +132,10 @@ pub(crate) fn encode_listed(
     pixels: &Pixels<'_>,
     blocks: &mut [[u8; 16]],
     across: usize,
-    weights: &[u32; 4],
+    weigh: &Weigh,
 ) -> Report {
     let mut work = Work::new();
-    encode_listed_in(level, &mut work, pixels, blocks, across, weights)
+    encode_listed_in(level, &mut work, pixels, blocks, across, weigh)
 }
 
 /// [`encode_listed`] in `work`, as [`encode_image_in`].
@@ -144,9 +145,9 @@ pub(crate) fn encode_listed_in(
     pixels: &Pixels<'_>,
     blocks: &mut [[u8; 16]],
     across: usize,
-    weights: &[u32; 4],
+    weigh: &Weigh,
 ) -> Report {
-    fearless_simd::dispatch!(level, simd => lanes::listed::encode_in(simd, work, pixels, blocks, across, weights))
+    fearless_simd::dispatch!(level, simd => lanes::listed::encode_in(simd, work, pixels, blocks, across, weigh))
 }
 
 /// The most choices a block is given a prediction for: mode 6, mode 5's
@@ -1888,8 +1889,39 @@ pub(crate) fn rank_with(
     out: &mut [Candidate],
     axes: &mut Axes,
 ) -> usize {
+    let weight = weights.map(|weight| weight as f32);
+    rank_by(
+        stats,
+        opaque,
+        (weights, &weight),
+        tuning,
+        families,
+        out,
+        axes,
+    )
+}
+
+/// [`rank_with`], the predictions made with each channel's weight as
+/// `weight` has it: `weights` in the units the tuning's thresholds are in.
+pub(crate) fn rank_by(
+    stats: &Stats,
+    opaque: bool,
+    (weights, weight): (&[u32; 4], &[f32; 4]),
+    tuning: &Tuning,
+    families: &Families,
+    out: &mut [Candidate],
+    axes: &mut Axes,
+) -> usize {
     let [first] = out else {
-        let count = rank_listed_with(stats, opaque, weights, tuning, families, out, axes);
+        let count = rank_listed_by(
+            stats,
+            opaque,
+            (weights, weight),
+            tuning,
+            families,
+            out,
+            axes,
+        );
         if count == 0 {
             return 0;
         }
@@ -1913,7 +1945,15 @@ pub(crate) fn rank_with(
         return most;
     };
     let mut best = Best::NONE;
-    rank_into(stats, opaque, weights, tuning, families, &mut best, axes);
+    rank_into(
+        stats,
+        opaque,
+        (weights, weight),
+        tuning,
+        families,
+        &mut best,
+        axes,
+    );
     if !best.any {
         return 0;
     }
@@ -1939,14 +1979,23 @@ pub(crate) fn rank_listed(
 ) -> usize {
     let mut axes = Axes::NONE;
     let families = Families::of(&tuning.model);
-    rank_listed_with(stats, opaque, weights, tuning, &families, out, &mut axes)
+    let weight = weights.map(|weight| weight as f32);
+    rank_listed_by(
+        stats,
+        opaque,
+        (weights, &weight),
+        tuning,
+        &families,
+        out,
+        &mut axes,
+    )
 }
 
-/// [`rank_listed`], reading and keeping what [`rank_with`] reads and keeps.
-fn rank_listed_with(
+/// [`rank_listed`], reading and keeping what [`rank_by`] reads and keeps.
+fn rank_listed_by(
     stats: &Stats,
     opaque: bool,
-    weights: &[u32; 4],
+    weights: (&[u32; 4], &[f32; 4]),
     tuning: &Tuning,
     families: &Families,
     out: &mut [Candidate],
@@ -1957,12 +2006,12 @@ fn rank_listed_with(
     list.count
 }
 
-/// [`rank`] into `sink`, reading and keeping what [`rank_with`] reads and
+/// [`rank`] into `sink`, reading and keeping what [`rank_by`] reads and
 /// keeps.
 fn rank_into(
     stats: &Stats,
     opaque: bool,
-    weights: &[u32; 4],
+    (weights, weight): (&[u32; 4], &[f32; 4]),
     tuning: &Tuning,
     families: &Families,
     sink: &mut impl Sink,
@@ -1971,8 +2020,9 @@ fn rank_into(
     let model = Model {
         tuning,
         families,
-        weight: weights.map(|weight| weight as f32),
-        unit: *weights == [1; 4],
+        weight: *weight,
+        // Every weight exactly 1, to the bit.
+        unit: weight.map(f32::to_bits) == [1f32.to_bits(); 4],
     };
     let list = sink;
     let has = |mode: u8| tuning.modes >> mode & 1 != 0;
@@ -3362,8 +3412,15 @@ pub(crate) fn axes_of(
     let mut every = Every(std::vec::Vec::new());
     let mut axes = Axes::NONE;
     let families = Families::of(&tuning.model);
+    let weight = weights.map(|weight| weight as f32);
     rank_into(
-        stats, opaque, weights, tuning, &families, &mut every, &mut axes,
+        stats,
+        opaque,
+        (weights, &weight),
+        tuning,
+        &families,
+        &mut every,
+        &mut axes,
     );
     let second = SECOND[usize::from(axes.partition) & 63];
     let mut kept = std::vec::Vec::new();
@@ -3481,8 +3538,15 @@ pub(crate) fn rank_in_order(
     let mut every = Every(std::vec::Vec::new());
     let mut axes = Axes::NONE;
     let families = Families::of(&tuning.model);
+    let weight = weights.map(|weight| weight as f32);
     rank_into(
-        stats, opaque, weights, tuning, &families, &mut every, &mut axes,
+        stats,
+        opaque,
+        (weights, &weight),
+        tuning,
+        &families,
+        &mut every,
+        &mut axes,
     );
     every.0.sort_by(|a, b| {
         a.predicted

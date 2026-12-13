@@ -797,6 +797,65 @@ fn weights_of_one_are_uniform_and_of_none_count_nothing(effort: Effort) {
     }
 }
 
+/// Weights all alike are the uniform metric whatever they are: the same
+/// blocks, of the same modes, the same blocks over a threshold, and the
+/// error and the worst block's the uniform metric's times the weight. Each
+/// effort, the quick ones at every level the machine has and with blocks
+/// over the threshold encoded again.
+#[test]
+fn weights_all_alike_encode_as_the_uniform_metric_whatever_they_are() {
+    let mixed = mixed_images();
+    let small = [Image::made(8, 4, 2, 2, 5)];
+    for effort in EFFORTS {
+        let images: &[Image] = if effort == Effort::Reference {
+            &small
+        } else {
+            &mixed[..2]
+        };
+        let again = (effort == Effort::Fastest).then_some(Effort::Default);
+        for image in images {
+            let settings = |metric| {
+                let settings = Settings::new(effort).with_metric(metric).with_threshold(8);
+                match again {
+                    Some(again) => settings.with_escalation(again),
+                    None => settings,
+                }
+            };
+            let mut uniform = vec![0u8; 16 * image.blocks()];
+            let expected = Encoder::new(&settings(Metric::Uniform))
+                .encode(image.pixels(), &mut uniform)
+                .expect("sizes that agree");
+            let levels: Vec<_> = if effort == Effort::Reference {
+                vec![None]
+            } else {
+                Level::available().map(Some).collect()
+            };
+            for k in [2u16, 3, 7, 64, 255, 1000, 65_535] {
+                let settings = settings(Metric::Weights([k; 4]));
+                for &level in &levels {
+                    let encoder = match level {
+                        Some(level) => Encoder::at(&settings, level).expect("a level it has"),
+                        None => Encoder::new(&settings),
+                    };
+                    let mut blocks = vec![0u8; uniform.len()];
+                    let report = encoder
+                        .encode(image.pixels(), &mut blocks)
+                        .expect("sizes that agree");
+                    let k = u64::from(k);
+                    let at = format!("{effort:?} at {level:?}, weights of {k}");
+                    assert!(blocks == uniform, "{at}");
+                    assert_eq!(report.error(), k * expected.error(), "{at}");
+                    assert_eq!(report.worst(), k * expected.worst(), "{at}");
+                    assert_eq!(report.over(), expected.over(), "{at}");
+                    for mode in Mode::ALL {
+                        assert_eq!(report.blocks_of(mode), expected.blocks_of(mode), "{at}");
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// Made-up images for the tests of every level and every machine: noise,
 /// edges, ramps and flat colour, with alpha of every kind, and blocks past
 /// the edges.

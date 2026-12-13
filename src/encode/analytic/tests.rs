@@ -13,6 +13,7 @@ use crate::block::{Block, Mode};
 use crate::choice::Choice;
 use crate::encode::fit::pack;
 use crate::encode::texels::Texels;
+use crate::encode::weigh::Weigh;
 use crate::tables;
 
 /// Numbers that look random, the same on every run.
@@ -1968,7 +1969,7 @@ fn a_choices_planes_in_any_order_are_kept_or_given_up_alike() {
                             &texels,
                             &stats,
                             choice,
-                            &weights,
+                            &Weigh::weights(weights),
                             &Tuning::DEFAULT,
                             bound,
                             &predict::Axes::NONE,
@@ -2049,7 +2050,13 @@ fn a_block_weighed_otherwise_reports_the_metrics_error() {
                     }
                     let choice = Choice::of(&fitted.block).expect("a choice");
                     let stats = Stats::of(&texels);
-                    let again = super::fit_chosen(&texels, &stats, choice, &weights, &tuning);
+                    let again = super::fit_chosen_by(
+                        &texels,
+                        &stats,
+                        choice,
+                        &Weigh::weights(weights),
+                        &tuning,
+                    );
                     assert_eq!(again.block, fitted.block, "{kind} made again");
                     assert_eq!(again.error, fitted.error, "{kind} made again");
                 }

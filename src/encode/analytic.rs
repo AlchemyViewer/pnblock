@@ -22,7 +22,7 @@
 //! is worse, mode 6 is fitted in its place. Where alpha's ends are pinned
 //! ([`Extremes`]) the quick fit of mode 6 may not start from the plainest
 //! endpoints, and the plainest block is then taken where it is better. So
-//! every block an encode writes is what [`fit_chosen`] makes of its own
+//! every block an encode writes is what [`fit_chosen_by`] makes of its own
 //! choice, and an encode's choices make its blocks again.
 //!
 //! The regret tool (`examples/regret.rs`) holds the predictions and the
@@ -44,6 +44,7 @@ use crate::encode::fit::Fitted;
 use crate::encode::grey::{self, Grey};
 use crate::encode::solid;
 use crate::encode::texels::Texels;
+use crate::encode::weigh::Weigh;
 use crate::tables;
 
 use model::Curve;
@@ -430,6 +431,10 @@ struct Layer {
 /// alpha counts, as [the reference fit](crate::encode::fit) holds it:
 /// alpha's endpoints at the greatest value stored, and the P-bits over
 /// them set.
+#[cfg_attr(
+    not(any(feature = "unstable-measure", test)),
+    expect(dead_code, reason = "for the repository's tools and tests")
+)]
 pub(crate) fn fit(
     texels: &Texels,
     stats: &Stats,
@@ -437,11 +442,22 @@ pub(crate) fn fit(
     weights: &[u32; 4],
     tuning: &Tuning,
 ) -> Fitted {
+    fit_by(texels, stats, choice, &Weigh::weights(*weights), tuning)
+}
+
+/// [`fit`] with the error counted by `weigh`.
+fn fit_by(
+    texels: &Texels,
+    stats: &Stats,
+    choice: Choice,
+    weigh: &Weigh,
+    tuning: &Tuning,
+) -> Fitted {
     fit_under(
         texels,
         stats,
         choice,
-        weights,
+        weigh,
         tuning,
         u64::MAX,
         &Axes::NONE,
@@ -473,12 +489,13 @@ fn fit_under(
     texels: &Texels,
     stats: &Stats,
     choice: Choice,
-    weights: &[u32; 4],
+    weigh: &Weigh,
     tuning: &Tuning,
     bound: u64,
     axes: &Axes,
     order: [u8; 3],
 ) -> Fitted {
+    let weights = &weigh.weights;
     let mode = choice.mode();
     let m = mode.info();
     let mut block = Block::new(mode);
@@ -587,6 +604,7 @@ fn fit_under(
             channels: [0; 4],
             count: 0,
             weight: *weights,
+            shift: weigh.shift,
             bits: layer.bits,
             p: mode.p_bits(),
             p_one: holds && mode.p_bits() != PBits::None,
@@ -696,12 +714,22 @@ fn mode_6() -> Choice {
 /// error than this one. `stats` are those of `texels`. Each pixel's index
 /// is found as the quick fit finds its last ones, from the level nearest
 /// its projection outward, which is the index trying every level gives.
+#[cfg_attr(
+    not(any(feature = "unstable-measure", test)),
+    expect(dead_code, reason = "for the repository's tools and tests")
+)]
 pub(crate) fn plain(
     texels: &Texels,
     stats: &Stats,
     weights: &[u32; 4],
     bound: u64,
 ) -> Option<Fitted> {
+    plain_by(texels, stats, &Weigh::weights(*weights), bound)
+}
+
+/// [`plain`] with the error counted by `weigh`.
+fn plain_by(texels: &Texels, stats: &Stats, weigh: &Weigh, bound: u64) -> Option<Fitted> {
+    let weights = &weigh.weights;
     let six = mode_6();
     let mode = six.mode();
     let plane = Plane {
@@ -710,6 +738,7 @@ pub(crate) fn plain(
         channels: [0, 1, 2, 3],
         count: 4,
         weight: *weights,
+        shift: weigh.shift,
         bits: mode.info().color_bits,
         p: mode.p_bits(),
         p_one: false,
@@ -789,7 +818,8 @@ pub(crate) fn plain_every(texels: &Texels, weights: &[u32; 4], bound: u64) -> Op
 /// greatest of whole numbers with each pixel's number in their low bits,
 /// the lower-numbered pixel of the least alike and the higher of the
 /// greatest.
-fn flat(stats: &Stats, weights: &[u32; 4], tuning: &Tuning) -> Option<Fitted> {
+fn flat(stats: &Stats, weigh: &Weigh, tuning: &Tuning) -> Option<Fitted> {
+    let weights = &weigh.weights;
     let opaque = opaque(stats);
     let (channels, limit): (&[usize], f32) = if opaque {
         (&[0, 1, 2], tuning.flat)
@@ -833,6 +863,7 @@ fn flat(stats: &Stats, weights: &[u32; 4], tuning: &Tuning) -> Option<Fitted> {
         channels: [0, 1, 2, 3],
         count: if held { 3 } else { 4 },
         weight: *weights,
+        shift: weigh.shift,
         bits: mode.info().color_bits,
         p: mode.p_bits(),
         p_one: held,
@@ -875,36 +906,36 @@ fn kept(stats: &Stats, weights: &[u32; 4]) -> bool {
 /// The block for `texels` coded as `choice` as an encode under `tuning`
 /// codes it where it keeps that choice: the quick fit, and for mode 6 the
 /// plainest block where the floor holds and that is better.
-pub(crate) fn fit_chosen(
+pub(crate) fn fit_chosen_by(
     texels: &Texels,
     stats: &Stats,
     choice: Choice,
-    weights: &[u32; 4],
+    weigh: &Weigh,
     tuning: &Tuning,
 ) -> Fitted {
-    match heavier(stats, weights, tuning) {
+    match heavier(stats, weigh, tuning) {
         Some(heavier) => measured(
             texels,
-            weights,
+            weigh,
             fit_chosen_under(texels, stats, choice, &heavier, tuning),
         ),
-        None => fit_chosen_under(texels, stats, choice, weights, tuning),
+        None => fit_chosen_under(texels, stats, choice, weigh, tuning),
     }
 }
 
-/// [`fit_chosen`] under the weights the encode chose by.
+/// [`fit_chosen_by`] under the weights the encode chose by.
 fn fit_chosen_under(
     texels: &Texels,
     stats: &Stats,
     choice: Choice,
-    weights: &[u32; 4],
+    weigh: &Weigh,
     tuning: &Tuning,
 ) -> Fitted {
-    let fitted = fit(texels, stats, choice, weights, tuning);
-    if choice != mode_6() || !floors(stats, weights, tuning) {
+    let fitted = fit_by(texels, stats, choice, weigh, tuning);
+    if choice != mode_6() || !floors(stats, &weigh.weights, tuning) {
         return fitted;
     }
-    plain(texels, stats, weights, fitted.error).unwrap_or(fitted)
+    plain_by(texels, stats, weigh, fitted.error).unwrap_or(fitted)
 }
 
 /// Whether every pixel the image has in the block is opaque: its alpha
@@ -1035,10 +1066,25 @@ pub(crate) fn encode(texels: &Texels, weights: &[u32; 4], tuning: &Tuning) -> Fi
 /// [`encode`], its block's statistics made in `stats`, a place the caller
 /// keeps from block to block, and the tuning's curves read as `families`
 /// lays them out, which the caller makes once.
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "the tests encode a block at a time")
+)]
 pub(crate) fn encode_with(
     stats: &mut Stats,
     texels: &Texels,
     weights: &[u32; 4],
+    tuning: &Tuning,
+    families: &predict::Families,
+) -> Fitted {
+    encode_by(stats, texels, &Weigh::weights(*weights), tuning, families)
+}
+
+/// [`encode_with`] with the error counted by `weigh`.
+pub(crate) fn encode_by(
+    stats: &mut Stats,
+    texels: &Texels,
+    weigh: &Weigh,
     tuning: &Tuning,
     families: &predict::Families,
 ) -> Fitted {
@@ -1051,7 +1097,7 @@ pub(crate) fn encode_with(
     // A block of one channel coded exactly as one is settled, and so is a
     // grey one of two values.
     let one = Grey::of(texels);
-    let grey = one.map(|grey| grey::fitted(&grey, weights));
+    let grey = one.map(|grey| grey::fitted(&grey, &weigh.weights));
     if let Some((grey, _)) = grey
         && grey.error == 0
     {
@@ -1062,13 +1108,13 @@ pub(crate) fn encode_with(
     }
     stats.fill(texels);
     let stats = &*stats;
-    let own = match heavier(stats, weights, tuning) {
+    let own = match heavier(stats, weigh, tuning) {
         Some(heavier) => measured(
             texels,
-            weights,
+            weigh,
             encode_filled(texels, stats, &heavier, tuning, families),
         ),
-        None => encode_filled(texels, stats, weights, tuning, families),
+        None => encode_filled(texels, stats, weigh, tuning, families),
     };
     match grey {
         Some((grey, _)) if grey_kept(own.block.mode.number(), own.error, grey.error) => grey,
@@ -1088,21 +1134,25 @@ pub(crate) const fn grey_kept(mode: u8, own: u64, grey: u64) -> bool {
 /// The weights a block with alpha is predicted, fitted and chosen under
 /// where [`Tuning::alpha_weight`] asks for alpha to count more, and alpha
 /// counts at all.
-fn heavier(stats: &Stats, weights: &[u32; 4], tuning: &Tuning) -> Option<[u32; 4]> {
+fn heavier(stats: &Stats, weigh: &Weigh, tuning: &Tuning) -> Option<Weigh> {
+    let weights = &weigh.weights;
     if tuning.alpha_weight <= 1 || weights[3] == 0 || opaque(stats) {
         return None;
     }
     let [r, g, b, a] = *weights;
-    Some([r, g, b, a.saturating_mul(tuning.alpha_weight)])
+    Some(Weigh {
+        weights: [r, g, b, a.saturating_mul(tuning.alpha_weight)],
+        ..*weigh
+    })
 }
 
-/// `fitted` with its error measured again under `weights`: what the block
+/// `fitted` with its error measured again under `weigh`: what the block
 /// decodes to against the pixels the image has.
-fn measured(texels: &Texels, weights: &[u32; 4], fitted: Fitted) -> Fitted {
+fn measured(texels: &Texels, weigh: &Weigh, fitted: Fitted) -> Fitted {
     let bytes = fitted.block.bytes();
     Fitted {
         block: fitted.block,
-        error: texels.error(&crate::reference::texels(&bytes), weights),
+        error: texels.error(&crate::reference::texels(&bytes), &weigh.weights),
     }
 }
 
@@ -1111,19 +1161,20 @@ fn measured(texels: &Texels, weights: &[u32; 4], fitted: Fitted) -> Fitted {
 fn encode_filled(
     texels: &Texels,
     stats: &Stats,
-    weights: &[u32; 4],
+    weigh: &Weigh,
     tuning: &Tuning,
     families: &predict::Families,
 ) -> Fitted {
+    let weights = &weigh.weights;
     let floor = floors(stats, weights, tuning);
     if tuning.flat > 0.0
-        && let Some(fitted) = flat(stats, weights, tuning)
+        && let Some(fitted) = flat(stats, weigh, tuning)
     {
         // The floor, where it is asked for and better.
         if !floor {
             return fitted;
         }
-        return plain(texels, stats, weights, fitted.error).unwrap_or(fitted);
+        return plain_by(texels, stats, weigh, fitted.error).unwrap_or(fitted);
     }
     let size = tuning.checked_for(opaque(stats));
     // A list of one, or as many as are fitted and one more, filled only
@@ -1139,10 +1190,10 @@ fn encode_filled(
     // The axes the predictor finds on the way, for the fit not to find
     // them again.
     let mut axes = Axes::NONE;
-    let mut count = predict::rank_with(
+    let mut count = predict::rank_by(
         stats,
         opaque(stats),
-        weights,
+        (weights, &weigh.floats()),
         tuning,
         families,
         &mut out[..size],
@@ -1160,7 +1211,7 @@ fn encode_filled(
             texels,
             stats,
             choice,
-            weights,
+            weigh,
             tuning,
             u64::MAX,
             &axes,
@@ -1183,7 +1234,7 @@ fn encode_filled(
             texels,
             stats,
             candidate.choice,
-            weights,
+            weigh,
             tuning,
             bound,
             &axes,
@@ -1197,7 +1248,7 @@ fn encode_filled(
         return match best {
             Some(best) => best,
             // No choice listed: mode 6 by the quick fit.
-            None => fit(texels, stats, six, weights, tuning),
+            None => fit_by(texels, stats, six, weigh, tuning),
         };
     }
     // The floor. Mode 6's quick fit starts from the plainest endpoints
@@ -1215,7 +1266,7 @@ fn encode_filled(
     // list's best: it stops as soon as its error reaches that, and the
     // list's best is kept, as it is where the two are as good.
     let bound = best.map_or(u64::MAX, |best| best.error);
-    let Some(floor) = plain(texels, stats, weights, bound) else {
+    let Some(floor) = plain_by(texels, stats, weigh, bound) else {
         let Some(best) = best else {
             unreachable!("no error reaches the greatest number");
         };
@@ -1224,7 +1275,7 @@ fn encode_filled(
     let fitted = if has_six {
         None
     } else {
-        Some(fit(texels, stats, six, weights, tuning))
+        Some(fit_by(texels, stats, six, weigh, tuning))
     };
     match fitted {
         Some(fitted) if fitted.error <= floor.error => fitted,

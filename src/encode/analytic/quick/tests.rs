@@ -37,6 +37,7 @@ fn plane(stats: &Stats, mode: u8, count: usize, mask: u16) -> Plane<'_> {
         channels: [0, 1, 2, 3],
         count,
         weight: [1; 4],
+        shift: 0,
         bits: mode.color_bits(),
         p: mode.p_bits(),
         p_one: false,

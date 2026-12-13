@@ -48,6 +48,7 @@ use crate::choice::Choice;
 use crate::encode::Report;
 use crate::encode::solid;
 use crate::encode::texels::Texels;
+use crate::encode::weigh::Weigh;
 use crate::pixels::{Order, Pixels};
 use crate::tables;
 
@@ -528,14 +529,14 @@ pub(super) fn encode_in<S: Simd>(
     pixels: &Pixels<'_>,
     blocks: &mut [[u8; 16]],
     across: usize,
-    weights: &[u32; 4],
+    weigh: &Weigh,
     lean: &Lean,
 ) -> Report {
     let mut report = Report::default();
     let mut start = 0;
     for chunk in blocks.chunks_mut(BATCH) {
         let place = Place { start, across };
-        batch(simd, work, pixels, chunk, place, weights, lean, &mut report);
+        batch(simd, work, pixels, chunk, place, weigh, lean, &mut report);
         start += chunk.len();
     }
     report
@@ -562,10 +563,11 @@ fn batch<S: Simd>(
     pixels: &Pixels<'_>,
     out: &mut [[u8; 16]],
     place: Place,
-    weights: &[u32; 4],
+    weigh: &Weigh,
     lean: &Lean,
     report: &mut Report,
 ) {
+    let weights = &weigh.weights;
     let count = out.len();
     let mut held = [0u8; BATCH];
     let mut free = [0u8; BATCH];
@@ -635,10 +637,9 @@ fn batch<S: Simd>(
             free_count += 1;
         }
     }
-    let mut wf = [0f32; 4];
-    for (wf, &weight) in wf.iter_mut().zip(weights) {
-        *wf = weight as f32;
-    }
+    // In the uniform metric's units, which the estimates' thresholds are
+    // in.
+    let wf = weigh.floats();
 
     // The estimates, then the partitions of the blocks they leave open.
     let mut open = [0u8; BATCH];
@@ -762,10 +763,10 @@ fn batch<S: Simd>(
             group[..end - at].copy_from_slice(&work.order[at..end]);
             let shape = kind.shape;
             match kind.n {
-                1 => fit::<S, 1>(simd, work, &group, end - at, shape, weights, lean),
-                2 => fit::<S, 2>(simd, work, &group, end - at, shape, weights, lean),
-                3 => fit::<S, 3>(simd, work, &group, end - at, shape, weights, lean),
-                _ => fit::<S, 4>(simd, work, &group, end - at, shape, weights, lean),
+                1 => fit::<S, 1>(simd, work, &group, end - at, shape, weigh, lean),
+                2 => fit::<S, 2>(simd, work, &group, end - at, shape, weigh, lean),
+                3 => fit::<S, 3>(simd, work, &group, end - at, shape, weigh, lean),
+                _ => fit::<S, 4>(simd, work, &group, end - at, shape, weigh, lean),
             }
             at = end;
         }
@@ -1930,9 +1931,10 @@ fn fit<S: Simd, const N: usize>(
     group: &[u16; LANES],
     count: usize,
     shape: Shape,
-    weights: &[u32; 4],
+    weigh: &Weigh,
     lean: &Lean,
 ) {
+    let weights = &weigh.weights;
     let mut jobs = [work.jobs[usize::from(group[0])]; LANES];
     for (lane, job) in jobs.iter_mut().enumerate().take(count) {
         *job = work.jobs[usize::from(group[lane])];
@@ -2040,7 +2042,7 @@ fn fit<S: Simd, const N: usize>(
                 (&x, &extremes),
                 (&rounded.wide, &wv),
                 alpha,
-                (shape.index_bits, lean.price),
+                (shape.index_bits, lean.price << weigh.shift),
                 &mut indices,
             )
         } else {
@@ -2049,7 +2051,7 @@ fn fit<S: Simd, const N: usize>(
                 (&x, &extremes),
                 (&rounded.wide, &wv),
                 alpha,
-                (shape.index_bits, lean.price),
+                (shape.index_bits, lean.price << weigh.shift),
                 &mut indices,
             )
         };

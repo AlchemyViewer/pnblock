@@ -57,6 +57,7 @@ use super::super::super::quick::{
 use super::super::super::stats::Stats;
 use super::super::super::{Extremes, Tuning};
 use super::{F, LANES, M, U, Work, bit, lanes, pick, turn};
+use crate::encode::weigh::Weigh;
 
 type I<S> = i32x16<S>;
 type D<S> = f64x8<S>;
@@ -140,7 +141,9 @@ pub(super) const fn settings_of(shape: &Shape) -> usize {
 /// assignment over the pixels' own span, solved once, its indices corrected
 /// and nothing refitted; alpha's ends pinned, with a margin of at most 15,
 /// so that a margin's product with an error stays within 32 bits, as does
-/// an error and the price of sixteen pixels.
+/// an error and the price of sixteen pixels: the price in the weights'
+/// units, which weights the lanes hold, summing to at most [`LANE_WEIGHT`],
+/// read in a unit of at most 2^8.
 const fn fits(tuning: &Tuning) -> bool {
     tuning.insets[0][0] == 0.0
         && tuning.insets[0][1] == 0.0
@@ -151,7 +154,7 @@ const fn fits(tuning: &Tuning) -> bool {
         && !tuning.packed
         && matches!(tuning.extremes, Extremes::Ends)
         && tuning.pin_margin <= 15
-        && tuning.extreme_price <= 1 << 20
+        && tuning.extreme_price <= 1 << 12
 }
 
 const _: () = assert!(
@@ -176,12 +179,12 @@ pub(super) fn group<S: Simd, const N: usize, const KIND: usize>(
     at: usize,
     count: usize,
     shape: Shape,
-    weights: &[u32; 4],
+    weigh: &Weigh,
     tuning: &Tuning,
 ) {
     simd.vectorize(
         #[inline(always)]
-        || fit::<S, N, KIND>(simd, work, stats, at, count, shape, weights, tuning),
+        || fit::<S, N, KIND>(simd, work, stats, at, count, shape, weigh, tuning),
     );
 }
 
@@ -203,14 +206,16 @@ fn fit<S: Simd, const N: usize, const KIND: usize>(
     at: usize,
     count: usize,
     shape: Shape,
-    weights: &[u32; 4],
+    weigh: &Weigh,
     tuning: &Tuning,
 ) {
+    let weights = &weigh.weights;
     debug_assert_eq!(settings_of(&shape), KIND, "the kind's settings");
     debug_assert!(
         weights.iter().sum::<u32>() <= LANE_WEIGHT,
         "weights whose numbers fit the lanes"
     );
+    debug_assert!(weigh.shift <= 8, "a unit the price fits the lanes in");
     debug_assert!(fits(tuning), "a tuning the lanes fit");
     let mut jobs = [work.jobs[usize::from(work.order[at])]; LANES];
     for (job, &plane) in jobs.iter_mut().zip(&work.order[at..at + count]) {
@@ -222,7 +227,7 @@ fn fit<S: Simd, const N: usize, const KIND: usize>(
     let pins = pins_of::<S, N>(simd, &jobs, &first.targets, shape);
     // The pixels at 0 or 255 of the planes alpha's ends are pinned in,
     // where they have a price; a plane with any has pins.
-    let price = tuning.extreme_price;
+    let price = tuning.extreme_price << weigh.shift;
     let extremes = match &pins {
         Some(pins) if price != 0 => Some(extremes_of::<S, N>(simd, &planes, pins, shape, price)),
         _ => None,
@@ -265,7 +270,7 @@ fn fit<S: Simd, const N: usize, const KIND: usize>(
         let job = &jobs[lane];
         let block = usize::from(job.block);
         stats.set(&work.x[block], work.mask[block], &work.moments[block]);
-        let fitted = plane_of(stats, job, shape, weights).fit_along(tuning, None);
+        let fitted = plane_of(stats, job, shape, weigh).fit_along(tuning, None);
         let bits = share_of(job.spec(), &fitted, shape);
         work.low[at + lane] = bits as u64;
         work.high[at + lane] = (bits >> 64) as u64;
@@ -275,7 +280,7 @@ fn fit<S: Simd, const N: usize, const KIND: usize>(
     }
     #[cfg(debug_assertions)]
     for (lane, job) in jobs.iter().enumerate().take(count) {
-        check(work, job, at + lane, shape, weights, tuning);
+        check(work, job, at + lane, shape, weigh, tuning);
     }
 }
 
@@ -683,7 +688,8 @@ fn one_value<S: Simd, const N: usize, const KIND: usize>(
 
 /// The quick fit's plane for `job`, of the block whose statistics are
 /// `stats`, stored as `shape`.
-fn plane_of<'a>(stats: &'a Stats, job: &Job, shape: Shape, weights: &[u32; 4]) -> Plane<'a> {
+fn plane_of<'a>(stats: &'a Stats, job: &Job, shape: Shape, weigh: &Weigh) -> Plane<'a> {
+    let weights = &weigh.weights;
     let count = usize::from(job.spec().count);
     let mut channels = [0; 4];
     for (k, channel) in channels.iter_mut().enumerate().take(count) {
@@ -695,6 +701,7 @@ fn plane_of<'a>(stats: &'a Stats, job: &Job, shape: Shape, weights: &[u32; 4]) -
         channels,
         count,
         weight: *weights,
+        shift: weigh.shift,
         bits: shape.bits,
         p: shape.p,
         p_one: shape.held && shape.p != PBits::None,
@@ -735,9 +742,9 @@ fn share_of(spec: &Spec, fitted: &Fitted, shape: Shape) -> u128 {
 /// Holds the share and error kept for the plane `job` at `at` to the quick
 /// fit's of it, a plane at a time.
 #[cfg(debug_assertions)]
-fn check(work: &Work, job: &Job, at: usize, shape: Shape, weights: &[u32; 4], tuning: &Tuning) {
+fn check(work: &Work, job: &Job, at: usize, shape: Shape, weigh: &Weigh, tuning: &Tuning) {
     let stats = Stats::of(&super::texels_of(work, usize::from(job.block)));
-    let fitted = plane_of(&stats, job, shape, weights).fit_along(tuning, None);
+    let fitted = plane_of(&stats, job, shape, weigh).fit_along(tuning, None);
     let bits = share_of(job.spec(), &fitted, shape);
     assert_eq!(
         (work.low[at], work.high[at], u64::from(work.errors[at])),
