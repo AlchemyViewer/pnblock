@@ -38,7 +38,8 @@
 //! A candidate is never taken where it decodes a pixel whose alpha is 0 or
 //! 255, which the block decoded exactly, to anything else, nor where a
 //! channel decodes further from the pixels than [`Rdo::cap`] allows, nor
-//! where its error passes the budget [`Rdo::slack`] gives.
+//! where a channel's error passes the budget [`Rdo::slack`] gives it. That
+//! last is checked by decoding the candidate, only where it would be taken.
 
 use fearless_simd::prelude::*;
 use fearless_simd::{Level, mask16x16, mask32x16, u8x16, u16x16, u32x8, u32x16};
@@ -67,9 +68,9 @@ pub struct Rdo {
     /// Where set, no channel of a pixel may decode further from the pixels
     /// than this, or than the block given did where that is further.
     pub cap: Option<u8>,
-    /// Where set, no block's error may grow past the error of the block
-    /// given by more than this share of it: a block given with no error
-    /// keeps none.
+    /// Where set, no channel's error in a block may grow past its error in
+    /// the block given by more than this share of it: a channel given with
+    /// no error keeps none. A channel of weight 0 is free.
     pub slack: Option<f64>,
 }
 
@@ -803,15 +804,26 @@ const PRESENT: [[u8; 16]; 16] = {
     all
 };
 
-/// The pixels the image has whose alpha, 0 or 255, the block `given`
-/// decodes to exactly, a bit each; and the furthest any of their channels
-/// decodes from them.
+/// What a block decodes to, against the pixels the image has.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Held {
+    /// The pixels whose alpha, 0 or 255, it decodes to exactly, a bit
+    /// each.
+    exact: u16,
+    /// The furthest any channel decodes from the pixels.
+    furthest: u8,
+    /// Each channel's squared error, unweighted.
+    errors: [u64; 4],
+}
+
+/// What the block `given` decodes to against `texels`.
 #[inline(always)]
-fn held<S: Simd>(simd: S, given: &[u8; 16], texels: &Texels) -> (u16, u8) {
+fn held<S: Simd>(simd: S, given: &[u8; 16], texels: &Texels) -> Held {
     let rows = crate::fast::block(simd, given);
     let pixels = texels.rgba.as_flattened();
     let (zero, full) = (u8x16::splat(simd, 0), u8x16::splat(simd, 255));
     let (mut exact, mut furthest) = (0u16, 0u8);
+    let mut squares = (u32x8::splat(simd, 0), u32x8::splat(simd, 0));
     for (r, row) in rows.iter().enumerate() {
         let source = u8x16::from_slice(simd, &pixels[16 * r..16 * r + 16]);
         let present = (texels.mask >> (4 * r)) & 0xF;
@@ -823,8 +835,20 @@ fn held<S: Simd>(simd: S, given: &[u8; 16], texels: &Texels) -> (u16, u8) {
         let alpha = same.to_bitmask() as u16;
         let four = (alpha >> 3 & 1) | (alpha >> 6 & 2) | (alpha >> 9 & 4) | (alpha >> 12 & 8);
         exact |= (four & present) << (4 * r);
+        // Four rows of squares under 2^16 sum under 2^18 in each lane.
+        let (low, high) = simd.widen_u8x16(d);
+        let d = simd.combine_u16x8(low, high);
+        let (p, q) = simd.widen_u16x16(d * d);
+        squares = (squares.0 + p, squares.1 + q);
     }
-    (exact, furthest)
+    // Each half holds two pixels' channels in order.
+    let (p, q): ([u32; 8], [u32; 8]) = (squares.0.into(), squares.1.into());
+    let errors = core::array::from_fn(|c| u64::from(p[c] + p[c + 4] + q[c] + q[c + 4]));
+    Held {
+        exact,
+        furthest,
+        errors,
+    }
 }
 
 /// The block for `texels` among those made from `given` and its
@@ -858,21 +882,29 @@ fn choose<S: Simd>(
         return given_as(before, before);
     };
     // What the block given decodes to says what a candidate must keep.
-    let (exact, furthest) = held(simd, &given, texels);
-    let limit = rdo.cap.map_or(u8::MAX, |cap| cap.max(furthest));
-    let target = Target::new(simd, texels, weights, exact, limit);
+    let given_held = held(simd, &given, texels);
+    let limit = rdo.cap.map_or(u8::MAX, |cap| cap.max(given_held.furthest));
+    let target = Target::new(simd, texels, weights, given_held.exact, limit);
     let own = Table::new(simd, &parsed, bits, &target);
     // The block given is never barred: its error is the table's.
     let before = own.sum(&indices_of(&parsed));
-    let budget = rdo
-        .slack
-        .map_or(u64::MAX, |slack| before + (before as f64 * slack) as u64);
+    // Each channel's budget, and their sum, which bounds the whole error.
+    let limits = rdo.slack.map(|slack| -> [u64; 4] {
+        core::array::from_fn(|c| {
+            let error = u64::from(weights[c]) * given_held.errors[c];
+            error + (error as f64 * slack) as u64
+        })
+    });
+    let budget = limits.map_or(u64::MAX, |limits| limits.iter().sum());
     let mut chosen = given_as(before, budget);
 
     let search = Search {
         window,
         rdo,
         lambda,
+        texels,
+        weights,
+        limits,
     };
     // The block before, and then the block above, unless it is the same;
     // the head of the block before is kept for the block above where
@@ -920,9 +952,25 @@ struct Search<'a> {
     window: &'a Window,
     rdo: &'a Rdo,
     lambda: f64,
+    texels: &'a Texels,
+    weights: &'a [u32; 4],
+    /// Each channel's most error, by its weight, where [`Rdo::slack`] is
+    /// set.
+    limits: Option<[u64; 4]>,
 }
 
 impl Search<'_> {
+    /// Whether the candidate `bits` keeps each channel's error within its
+    /// budget.
+    #[inline(always)]
+    fn within<S: Simd>(&self, simd: S, bits: u128) -> bool {
+        let Some(limits) = self.limits else {
+            return true;
+        };
+        let errors = held(simd, &bits.to_le_bytes(), self.texels).errors;
+        (0..4).all(|c| u64::from(self.weights[c]) * errors[c] <= limits[c])
+    }
+
     /// Offers `chosen` the candidates made with a neighbour, `source`: its
     /// parsed block, the table of its head and its bits; this block's own
     /// head `own`; and its indices with endpoints fitted to `target`.
@@ -1087,6 +1135,9 @@ impl Search<'_> {
                 }
                 let wide = bytes(takes[lane]);
                 let bits = (near & !wide) | (theirs & wide);
+                if !self.within(simd, bits) {
+                    continue;
+                }
                 let kind = if bits == theirs { whole } else { kind };
                 chosen.take(bits, errors[n], size[lane], self.lambda, trail[lane], kind);
             }
@@ -1507,6 +1558,39 @@ mod tests {
     }
 
     #[test]
+    fn no_channel_passes_its_slack() {
+        let (width, height) = (41, 26);
+        let data = image(width, height);
+        let pixels = Pixels::rgba8(&data, width as u32, height as u32, 4 * width);
+        let across = width.div_ceil(4);
+        for (weights, slack) in [([1; 4], 0.0), ([3, 5, 1, 0], 0.0), ([1; 4], 0.5)] {
+            let mut blocks = encoded(&pixels, Effort::Fastest);
+            let given = blocks.clone();
+            let rdo = Rdo {
+                slack: Some(slack),
+                ..Rdo::new(1e6)
+            };
+            let tally = rewrite(crate::decode::best(), &pixels, &mut blocks, &weights, &rdo);
+            assert!(tally.kinds[KEPT] < tally.blocks, "some blocks change");
+            for (n, (old, new)) in given.iter().zip(&blocks).enumerate() {
+                let texels = Texels::cut(&pixels, 4 * (n % across), 4 * (n / across));
+                let (old, new) = (crate::reference::texels(old), crate::reference::texels(new));
+                for c in 0..4 {
+                    let error = |d: &[[u8; 4]; 16]| {
+                        let sum: u64 = (0..16)
+                            .filter(|&p| texels.has(p))
+                            .map(|p| u64::from(texels.rgba[p][c].abs_diff(d[p][c])).pow(2))
+                            .sum();
+                        u64::from(weights[c]) * sum
+                    };
+                    let most = error(&old) + (error(&old) as f64 * slack) as u64;
+                    assert!(error(&new) <= most, "block {n} channel {c}");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn every_level_writes_the_same_blocks() {
         let (width, height) = (45, 22);
         let data = image(width, height);
@@ -1747,17 +1831,20 @@ mod tests {
                         noisy[0] |= 1 << (n % 8);
                         for bytes in [*given, noisy] {
                             let decoded = crate::reference::texels(&bytes);
-                            let (mut exact, mut furthest) = (0u16, 0u8);
+                            let (mut exact, mut furthest, mut errors) = (0u16, 0u8, [0u64; 4]);
                             for p in (0..16).filter(|&p| texels.has(p)) {
                                 let (source, out) = (texels.rgba[p], decoded[p]);
                                 if matches!(source[3], 0 | 255) && out[3] == source[3] {
                                     exact |= 1 << p;
                                 }
                                 for c in 0..4 {
-                                    furthest = furthest.max(source[c].abs_diff(out[c]));
+                                    let d = source[c].abs_diff(out[c]);
+                                    furthest = furthest.max(d);
+                                    errors[c] += u64::from(d) * u64::from(d);
                                 }
                             }
-                            assert_eq!(held(simd, &bytes, &texels), (exact, furthest), "{level:?} {n}");
+                            let expected = Held { exact, furthest, errors };
+                            assert_eq!(held(simd, &bytes, &texels), expected, "{level:?} {n}");
                         }
                     }
                 }
