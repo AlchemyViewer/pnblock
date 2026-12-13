@@ -2600,6 +2600,9 @@ struct PlaneRow {
     class: u8,
     kind: u8,
     pixels: u8,
+    /// Whether an earlier plane of the block has the same pixels,
+    /// channels and weights.
+    repeats: bool,
     /// Each fit's error, in the order of the fits.
     errors: Vec<u64>,
 }
@@ -2680,13 +2683,16 @@ fn plane_rows(
             return Vec::new();
         }
         let class = alpha_class(&block.rgba) as u8;
-        planes_of(&block.rgba, told.per_mode, told.bits)
+        let planes = planes_of(&block.rgba, told.per_mode, told.bits);
+        planes
             .iter()
-            .map(|plane| PlaneRow {
+            .enumerate()
+            .map(|(at, plane)| PlaneRow {
                 texture: block.texture,
                 class,
                 kind: kind_of(plane) as u8,
                 pixels: plane.pixels() as u8,
+                repeats: planes[..at].iter().any(|earlier| earlier.sorts_as(plane)),
                 errors: fitters.iter().map(|(_, fit)| fit(plane)).collect(),
             })
             .collect()
@@ -2801,6 +2807,24 @@ fn planes(args: &Args) {
         }
     }
     let all: Vec<&PlaneRow> = rows.iter().collect();
+    let repeats = rows.iter().filter(|row| row.repeats).count();
+    println!(
+        "{repeats} planes ({:.1}%) have the pixels, channels and weights of an earlier plane of \
+         their block: their sort, scan and choice of the best cuts could be shared.\n",
+        100.0 * repeats as f64 / rows.len().max(1) as f64
+    );
+    for (kind, kind_name) in PLANE_KINDS.iter().enumerate() {
+        let of: Vec<&PlaneRow> = all
+            .iter()
+            .copied()
+            .filter(|row| usize::from(row.kind) == kind)
+            .collect();
+        if !of.is_empty() {
+            let repeated = of.iter().filter(|row| row.repeats).count();
+            println!("- {kind_name}: {repeated} of {} repeat", of.len());
+        }
+    }
+    println!();
 
     println!("By kind of plane and class of block:\n");
     plane_heading("kind, class", &fitters);

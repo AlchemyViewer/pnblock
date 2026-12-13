@@ -145,6 +145,21 @@ impl SubsetPlane {
         self.plane.fit().error
     }
 
+    /// Whether `other` has the same pixels, channels and weights, which
+    /// are all the cluster fit's sort, scan and choice of the best cuts
+    /// take: those could be done once for both.
+    #[must_use]
+    pub fn sorts_as(&self, other: &Self) -> bool {
+        let (a, b) = (&self.plane, &other.plane);
+        a.n == b.n
+            && a.channels == b.channels
+            && a.weight[..a.channels] == b.weight[..b.channels]
+            && a.x[..a.n]
+                .iter()
+                .zip(&b.x[..b.n])
+                .all(|(a_x, b_x)| a_x[..a.channels] == b_x[..b.channels])
+    }
+
     /// The bits of each index.
     #[must_use]
     pub fn index_bits(&self) -> u8 {
