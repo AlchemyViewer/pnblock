@@ -28,7 +28,7 @@
 //! hold, and for a block the image has only some pixels of, the block is
 //! encoded a block at a time.
 
-mod rank;
+pub(super) mod rank;
 
 use fearless_simd::prelude::*;
 use fearless_simd::u8x16;

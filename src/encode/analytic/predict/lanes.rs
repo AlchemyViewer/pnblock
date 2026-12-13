@@ -23,9 +23,11 @@
 //!    which side of their mean they lie on along its axis is found, and
 //!    predicted in modes 1 and 3, or 7, sixteen at a time again.
 //! 4. **The choices.** An opaque block that nothing so far predicts low is
-//!    offered a partition into three by the predictor's own way, a block
-//!    at a time, which few blocks take. A choice after the first is fitted
-//!    where it is predicted within [`Tuning::margin`] of the first.
+//!    offered partitions into three, found by splitting the block twice,
+//!    sixteen whole blocks at a time as Default's are, and a block the
+//!    image has only some pixels of a block at a time. A choice after the
+//!    first is fitted where it is predicted within [`Tuning::margin`] of
+//!    the first.
 //! 5. **The fit.** Each choice is cut into its planes, and the planes are
 //!    binned by how they are stored and fitted sixteen at a time, a plane a
 //!    lane, by the quick fit's steps ([`fit`]). A block is the first of its
@@ -464,14 +466,40 @@ fn batch<S: Simd>(
         weight: wf,
         unit: *weights == [1; 4],
     };
+    // Partitions into three, sixteen whole blocks at a time; of a block the
+    // image has only some pixels of, a block at a time.
+    let mut threes = [0u8; BATCH];
+    let mut threes_count = 0;
+    for at in 0..count {
+        if work.solid[at].is_none() && work.three[at] && work.mask[at] == u16::MAX {
+            threes[threes_count] = at as u8;
+            threes_count += 1;
+        }
+    }
+    for group in threes[..threes_count].chunks(LANES) {
+        let (x, _, _) = gather::<S, 3>(simd, work, group);
+        let mut ranked = Ranked::load(simd, work, group);
+        let every = M::from_bitmask(simd, 0xFFFF);
+        let partitions = (&wf, &x);
+        listed::rank::threes(
+            simd,
+            work,
+            group,
+            partitions,
+            (FAST.model_turns, every),
+            &mut ranked,
+        );
+        ranked.store(work, group);
+    }
     let mut binned = Binned::NONE;
     for at in 0..count {
         if work.solid[at].is_some() {
             continue;
         }
-        if work.three[at] || cfg!(debug_assertions) {
+        let partial = work.mask[at] != u16::MAX;
+        if (work.three[at] && partial) || cfg!(debug_assertions) {
             settle(stats, work, at, work.listed[at][0]);
-            if work.three[at] {
+            if work.three[at] && partial {
                 threes_of(stats, &model, work, at);
             }
         }
@@ -1527,6 +1555,20 @@ fn costs<S: Simd>(
         }
     }
     costs
+}
+
+/// A list of choices in lanes, a lane a block, that takes a choice offered
+/// after every one offered before it, as the predictor's list does.
+trait Offered<S: Simd> {
+    /// Offers `choice`, predicted at `cost`, in every lane.
+    fn offer(&mut self, choice: U<S>, cost: F<S>);
+}
+
+impl<S: Simd> Offered<S> for Ranked<S> {
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    fn offer(&mut self, choice: U<S>, cost: F<S>) {
+        Ranked::offer(self, choice, cost);
+    }
 }
 
 /// The choice predicted best so far, a lane a block, and its prediction:

@@ -38,9 +38,9 @@ use super::super::super::{
     Form, KINDS, M0, M1, M2, M3, M7, MARGIN, Shortlist, THIRD, THIRD_LANES, Tuning, choice,
 };
 use super::super::{
-    ALONE, COLOURS, CURVES, Columns, F, FAMILY_KINDS, LANES, M, Outline, ROTATED, U, Work, alone,
-    bit, columns, costs, entries_at, gather, keep_moments, mean_of, paired, part, pick, read,
-    scatter, sums, turned, vector, weighed,
+    ALONE, COLOURS, CURVES, Columns, F, FAMILY_KINDS, LANES, M, Offered, Outline, ROTATED, U, Work,
+    alone, bit, columns, costs, entries_at, gather, keep_moments, mean_of, paired, part, pick,
+    read, scatter, sums, turned, vector, weighed,
 };
 
 type I<S> = fearless_simd::i32x16<S>;
@@ -167,6 +167,13 @@ impl<S: Simd> Listed<S> {
             }
             work.listed_count[at] = KEPT as u8;
         }
+    }
+}
+
+impl<S: Simd> Offered<S> for Listed<S> {
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    fn offer(&mut self, choice: U<S>, cost: F<S>) {
+        Listed::offer(self, choice, cost);
     }
 }
 
@@ -479,7 +486,19 @@ pub(super) fn partitions<S: Simd, const HELD: bool>(
     if HELD {
         let (x, _, n) = gather::<S, 3>(simd, work, group);
         partitions_of::<S, 3>(simd, work, group, wf, &x, n);
-        threes(simd, work, group, wf, &x);
+        let mut list = Listed::load(simd, work, group);
+        // A block's partitions are offered only where nothing listed is
+        // predicted under the setting.
+        let wanted = list.cost[0].simd_ge(F::splat(simd, Tuning::DEFAULT.settle_three));
+        threes(
+            simd,
+            work,
+            group,
+            (wf, &x),
+            (Tuning::DEFAULT.model_turns, wanted),
+            &mut list,
+        );
+        list.store(work, group);
     } else {
         let (x, _, n) = gather::<S, 4>(simd, work, group);
         partitions_of::<S, 4>(simd, work, group, wf, &x, n);
@@ -855,11 +874,14 @@ fn partition_lanes<S: Simd, const C: usize>(
 /// `threes` and `split` find and predict them, a lane a block.
 #[cfg_attr(debug_assertions, inline(never))]
 #[cfg_attr(not(debug_assertions), inline(always))]
-fn threes<S: Simd>(simd: S, work: &mut Work, group: &[u8], wf: &[f32; 4], x: &[[F<S>; 16]; 3]) {
-    let mut list = Listed::load(simd, work, group);
-    // A block's partitions are offered only where nothing listed is
-    // predicted under the setting.
-    let wanted = list.cost[0].simd_ge(F::splat(simd, Tuning::DEFAULT.settle_three));
+pub(in super::super) fn threes<S: Simd>(
+    simd: S,
+    work: &mut Work,
+    group: &[u8],
+    (wf, x): (&[f32; 4], &[[F<S>; 16]; 3]),
+    (turns, wanted): (u8, M<S>),
+    list: &mut impl Offered<S>,
+) {
     let found = split(simd, work, group, wf, x);
     let (sum, products) = sums::<S, 3>(x);
     let w = weighed(simd, wf, [0, 1, 2]);
@@ -881,6 +903,7 @@ fn threes<S: Simd>(simd: S, work: &mut Work, group: &[u8], wf: &[f32; 4], x: &[[
         products: &products,
         w: &w,
         mean,
+        turns,
     };
     // Mode 0's of the partition found for it, mode 2's of its own; each
     // block's two offered in the predictor's order, by number.
@@ -904,7 +927,6 @@ fn threes<S: Simd>(simd: S, work: &mut Work, group: &[u8], wf: &[f32; 4], x: &[[
         zero_first.select(two_bits, zero_bits),
         pick(zero_first, two_cost, zero_cost),
     );
-    list.store(work, group);
 }
 
 /// What the partitions into three of sixteen opaque blocks are predicted
@@ -917,6 +939,9 @@ struct Whole<'a, S: Simd> {
     products: &'a [[F<S>; 3]; 3],
     w: &'a [F<S>; 3],
     mean: f32,
+    /// The power method's turns before the one each subset's eigenvalue is
+    /// read from: the tuning's.
+    turns: u8,
 }
 
 /// The partitions into three a split found for sixteen blocks, a lane a
@@ -986,7 +1011,7 @@ fn three_cost<S: Simd>(simd: S, whole: &Whole<'_, S>, partition: U<S>, kind: usi
         (counts[1], &subset_sums[1], &subset_products[1]),
     ] {
         let s = scatter::<S, 3>(count, sum, products);
-        let (outline, _) = turned::<S, 3>(&s, whole.w, Tuning::DEFAULT.model_turns);
+        let (outline, _) = turned::<S, 3>(&s, whole.w, whole.turns);
         let reading = read(&outline, count, whole.mean);
         total += costs(&THREE, count, &reading, whole.mean, kinds)[kind];
     }
