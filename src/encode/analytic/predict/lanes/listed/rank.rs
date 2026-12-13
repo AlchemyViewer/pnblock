@@ -40,7 +40,7 @@ use super::super::super::{
 use super::super::{
     ALONE, COLOURS, CURVES, Columns, F, FAMILY_KINDS, LANES, M, Offered, Outline, ROTATED, U, Work,
     alone, bit, columns, costs, entries_at, gather, keep_moments, mean_of, paired, part, pick,
-    read, scatter, sums, turned, vector, weighed,
+    read, scatter, sums, turned, untie, vector, weighed,
 };
 
 type I<S> = fearless_simd::i32x16<S>;
@@ -370,6 +370,7 @@ fn held_whole<S: Simd>(
             predicted[4 * family + rotation] = colours[family] + lone[family];
         }
     }
+    untie(simd, work, group, &mut predicted);
     offer_whole(simd, work, group, six_cost, &predicted, &six);
     settled.to_bitmask()
 }
@@ -425,6 +426,7 @@ fn free_whole<S: Simd>(
             predicted[4 * family + rotation] = colour[family] + lone[family];
         }
     }
+    untie(simd, work, group, &mut predicted);
     offer_whole(simd, work, group, six_cost, &predicted, &six);
     settled.to_bitmask()
 }

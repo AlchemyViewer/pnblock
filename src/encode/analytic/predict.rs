@@ -85,7 +85,7 @@ use super::model::{
     Curve, KNOTS, LANES, Laid, Place, Principal, Scatter, at_most, pick, principal, principal_in,
     principal_of, principal_turned, principals, root_above, scatter, something, step,
 };
-use super::stats::{Moments, PAIR, SECOND, Seconds, Stats};
+use super::stats::{Moments, PAIR, SECOND, Seconds, Stats, parts};
 use crate::block::Mode;
 use crate::encode::Report;
 use crate::pixels::Pixels;
@@ -2186,7 +2186,8 @@ fn whole_lean<const HELD: bool, const UNIT: bool, const FULL: bool>(
         });
     }
     if modes[0] || modes[1] {
-        lean::<HELD, UNIT, FULL, _>(model, n, &scatter, &outline, modes, sink, axes);
+        let tied = whole.tied();
+        lean::<HELD, UNIT, FULL, _>(model, n, &scatter, &outline, (modes, tied), sink, axes);
     }
     (outline, settled)
 }
@@ -2917,6 +2918,7 @@ fn rotations(
 ) {
     let (whole_channels, whole_outline) = whole;
     let n = stats.whole.n;
+    let tied = stats.whole.tied();
     let spans = model.spans();
     // For each rotation, what the model reads of the colour plane and
     // whether it has three channels, and of the lone plane, which costs
@@ -2978,6 +2980,9 @@ fn rotations(
             continue;
         }
         for rotation in 0..4 {
+            if parts(tied, rotation) {
+                continue;
+            }
             let kind = if three[rotation] {
                 colour
             } else {
@@ -3097,7 +3102,9 @@ fn partition_lean<const N: usize, const UNIT: bool>(
 /// its curves: each rotation's planes in channels known here, outlined
 /// from the block's scatter matrix `scatter`, and each kind's cost read
 /// in place. `n` is the block's count of pixels, which is not 0, and
-/// `whole` its outline in the channels mode 6 fits. `HELD` says alpha is
+/// `whole` its outline in the channels mode 6 fits; `modes` says whether
+/// modes 5 and 4 are predicted, and which colours are tied
+/// ([`Moments::tied`]), whose rotations are left out. `HELD` says alpha is
 /// held, `UNIT` that every weight is 1, and `FULL` that `n` is 16. The
 /// axes of the colours of three channels, which the fit would find again,
 /// are kept in `axes`.
@@ -3107,7 +3114,7 @@ fn lean<const HELD: bool, const UNIT: bool, const FULL: bool, S: Sink>(
     n: u32,
     scatter: &Scatter,
     whole: &Principal,
-    modes: [bool; 2],
+    (modes, tied): ([bool; 2], u8),
     sink: &mut S,
     axes: &mut Axes,
 ) {
@@ -3189,7 +3196,8 @@ fn lean<const HELD: bool, const UNIT: bool, const FULL: bool, S: Sink>(
             } else {
                 colour[family]
             };
-            predicted[4 * family + rotation] = if wanted[family] { both } else { f32::INFINITY };
+            let offered = wanted[family] && !parts(tied, rotation);
+            predicted[4 * family + rotation] = if offered { both } else { f32::INFINITY };
         }
     }
     if S::LEAST {
@@ -3227,6 +3235,9 @@ fn lean<const HELD: bool, const UNIT: bool, const FULL: bool, S: Sink>(
             continue;
         }
         for rotation in 0..4 {
+            if parts(tied, rotation) {
+                continue;
+            }
             let kind = if HELD && rotation != 0 {
                 pair_of(colour)
             } else {

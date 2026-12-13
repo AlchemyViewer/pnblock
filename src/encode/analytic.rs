@@ -41,6 +41,7 @@ use core::hint::select_unpredictable;
 use crate::block::{Block, Mode, PBits};
 use crate::choice::Choice;
 use crate::encode::fit::Fitted;
+use crate::encode::grey::{self, Grey};
 use crate::encode::solid;
 use crate::encode::texels::Texels;
 use crate::tables;
@@ -1047,16 +1048,41 @@ pub(crate) fn encode_with(
             error: 0,
         };
     }
+    // A block of one channel coded exactly as one is settled, and so is a
+    // grey one of two values.
+    let one = Grey::of(texels);
+    let grey = one.map(|grey| grey::fitted(&grey, weights, true));
+    if let Some((grey, _)) = grey
+        && grey.error == 0
+    {
+        return grey;
+    }
+    if let Some(block) = one.as_ref().and_then(grey::two) {
+        return Fitted { block, error: 0 };
+    }
     stats.fill(texels);
     let stats = &*stats;
-    match heavier(stats, weights, tuning) {
+    let own = match heavier(stats, weights, tuning) {
         Some(heavier) => measured(
             texels,
             weights,
             encode_filled(texels, stats, &heavier, tuning, families),
         ),
         None => encode_filled(texels, stats, weights, tuning, families),
+    };
+    match grey {
+        Some((grey, _)) if grey_kept(own.block.mode.number(), own.error, grey.error) => grey,
+        _ => own,
     }
+}
+
+/// Whether a grey block is kept as the rule codes it, at an error of
+/// `grey`, against the effort's own block of mode `mode` and error `own`:
+/// unless its own is better and of another mode. A grey block's mode 6 is
+/// the rule's, so that a block's choice always makes it again. A `grey` of
+/// `u64::MAX` is no grey block, never kept.
+pub(crate) const fn grey_kept(mode: u8, own: u64, grey: u64) -> bool {
+    grey != u64::MAX && (mode == 6 || grey <= own)
 }
 
 /// The weights a block with alpha is predicted, fitted and chosen under

@@ -42,9 +42,10 @@ use crate::pixels::Pixels;
 use super::super::super::lean::lanes::{LAYOUTS, Layout};
 use super::super::super::quick::LANE_WEIGHT;
 use super::super::super::stats::{PAIR, Stats};
-use super::super::super::{DEFAULT, Tuning, encode_with};
+use super::super::super::{DEFAULT, Tuning, encode_with, grey_kept};
 use super::super::Families;
-use super::{BATCH, Binned, LANES, PLANES, Work, cut, extremes, fit_planes, planes_of};
+use super::{BATCH, Binned, LANES, PLANES, Work, cut, extremes, fit_planes, planes_of, tied_of};
+use crate::encode::grey::{self, Grey};
 
 /// The tuning's curves, laid out once.
 static FAMILIES: Families = Families::of(&Tuning::DEFAULT.model);
@@ -153,7 +154,8 @@ fn batch<S: Simd>(
         let (left, top) = (4 * (n % across), 4 * (n / across));
         let (rows, solid) = cut(simd, pixels, left, top, &mut texels);
         work.mask[at] = texels.mask;
-        work.solid[at] = solid;
+        work.ruled[at] = solid.is_some();
+        work.grey[at] = u64::MAX;
         work.alone[at] = false;
         let mask = work.mask[at];
         if let Some(color) = solid {
@@ -178,9 +180,26 @@ fn batch<S: Simd>(
         for (plane, x) in planes.iter().zip(work.x[at].iter_mut()) {
             plane.store_slice(x);
         }
+        if let Some(grey) = Grey::of_planes(simd, &planes, mask) {
+            let coded = grey::code(simd, &grey, weights, true);
+            *bytes = coded.bytes;
+            if coded.error == 0 {
+                report.count(Mode::ALL[6], 16, 0);
+                work.ruled[at] = true;
+                continue;
+            }
+            if let Some(block) = grey::two(&grey) {
+                *bytes = block.bytes();
+                report.count(Mode::ALL[3], 16, 0);
+                work.ruled[at] = true;
+                continue;
+            }
+            work.grey[at] = coded.error;
+        }
         // Opaque, every pixel's alpha 255; alpha counts, so it is held.
         let opaque = planes[3].simd_eq(u8x16::splat(simd, 255)).to_bitmask() as u16 == u16::MAX;
         work.held[at] = opaque;
+        work.tied[at] = tied_of(&planes, mask);
         if opaque {
             held[held_count] = at as u8;
             held_count += 1;
@@ -227,7 +246,7 @@ fn batch<S: Simd>(
 
     #[cfg(debug_assertions)]
     for at in 0..count {
-        if work.solid[at].is_none() && !work.alone[at] {
+        if !work.ruled[at] && !work.alone[at] {
             stats.set(&work.x[at], work.mask[at], &work.moments[at]);
             check_list(stats, work, at, weights);
         }
@@ -246,7 +265,7 @@ fn batch<S: Simd>(
         let mut to = from;
         // A group's room left past the planes' places.
         while to < count && planes + MOST_PLANES <= PLANES - LANES {
-            if work.solid[to].is_none() && !work.alone[to] {
+            if !work.ruled[to] && !work.alone[to] {
                 let extremes = extremes(simd, work, to);
                 let size = usize::from(work.listed_count[to]);
                 for place in 0..size {
@@ -267,7 +286,7 @@ fn batch<S: Simd>(
         let mut rest = Binned::after(&binned);
         let mut job = 0;
         for at in from..to {
-            if work.solid[at].is_some() || work.alone[at] {
+            if work.ruled[at] || work.alone[at] {
                 continue;
             }
             let extremes = extremes(simd, work, at);
@@ -298,7 +317,7 @@ fn batch<S: Simd>(
         // Each block from both sets' planes, as they were added.
         let (mut job, mut later) = (0, binned.jobs);
         for (at, bytes) in out.iter_mut().enumerate().take(to).skip(from) {
-            if work.solid[at].is_some() || work.alone[at] {
+            if work.ruled[at] || work.alone[at] {
                 continue;
             }
             let (mut best, mut best_error, mut best_places) = (0, u64::MAX, [0u16; 3]);
@@ -351,11 +370,17 @@ fn batch<S: Simd>(
                 let place = usize::from(place);
                 packed |= u128::from(work.low[place]) | u128::from(work.high[place]) << 64;
             }
-            let packed = packed.to_le_bytes();
+            // A grey block's bytes as one channel are written already.
+            let grey = work.grey[at];
+            let (mode, error) = if grey_kept((bits & 7) as u8, best_error, grey) {
+                (6, grey)
+            } else {
+                *bytes = packed.to_le_bytes();
+                (usize::from(bits & 7), best_error)
+            };
             #[cfg(debug_assertions)]
-            check(work, at, weights, (packed, best_error));
-            *bytes = packed;
-            report.count(Mode::ALL[usize::from(bits & 7)], 16, best_error);
+            check(work, at, weights, (*bytes, error));
+            report.count(Mode::ALL[mode], 16, error);
         }
         debug_assert_eq!(
             (job, later),

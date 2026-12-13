@@ -24,6 +24,7 @@ mod check;
 mod escalate;
 mod exhaustive;
 mod fit;
+mod grey;
 #[cfg(feature = "unstable-measure")]
 #[cfg_attr(docsrs, doc(cfg(feature = "unstable-measure")))]
 pub mod measure;
@@ -743,6 +744,27 @@ impl Encoder {
                 block: solid::block(color),
                 error: 0,
             };
+        }
+        // Likewise a block of one channel's mode 6 is the rule's, coded as
+        // one channel, and so is a grey block of two values' mode 3 by the
+        // first partition.
+        if self.settings.effort != Effort::Reference
+            && let Some(grey) = grey::Grey::of(texels)
+        {
+            if choice.mode() == Mode::ALL[6] {
+                let refine = match self.settings.effort {
+                    Effort::Fastest => analytic::lean::FASTEST.refine,
+                    Effort::Faster => analytic::lean::FASTER.refine,
+                    _ => true,
+                };
+                return grey::fitted(&grey, &self.weights, refine).0;
+            }
+            if choice.mode() == Mode::ALL[3]
+                && choice.partition() == 0
+                && let Some(block) = grey::two(&grey)
+            {
+                return Fitted { block, error: 0 };
+            }
         }
         let lean = match self.settings.effort {
             Effort::Fastest => Some(&analytic::lean::FASTEST),
