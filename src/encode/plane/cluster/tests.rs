@@ -501,3 +501,90 @@ fn a_flat_plane_is_solved_outright() {
         assert_eq!(fit.error, plane.flat().expect("one value").error);
     }
 }
+
+/// Planes of every shape, of 1 to 16 pixels, of every kind of pixels, under
+/// several weights.
+fn every_kind_of_plane() -> Vec<Plane> {
+    let mut random = Random(23);
+    let mut planes = Vec::new();
+    for shape in 0..SHAPES.len() {
+        for n in 1..=16 {
+            for kind in 0..3 {
+                for weight in [
+                    [1; 4],
+                    [3, 5, 1, 0],
+                    [0, 1, 1, 7],
+                    [200, 30, 20, 6],
+                    [65_535; 4],
+                ] {
+                    planes.push(plane(shape, &pixels(&mut random, kind, n), weight));
+                }
+            }
+        }
+    }
+    planes
+}
+
+/// The lanes keep the cuts one cut at a time keeps, with their scores to
+/// the bit, and fit the same, at every instruction set the machine has, the
+/// scalar fallback included: on a thread of a large stack, since the
+/// fallback's lanes, unoptimised, take more than a test thread has.
+#[test]
+fn every_level_scans_and_fits_as_one_cut_at_a_time() {
+    std::thread::Builder::new()
+        .stack_size(64 << 20)
+        .spawn(every_level_alike)
+        .expect("a thread")
+        .join()
+        .expect("no panic");
+}
+
+fn every_level_alike() {
+    let hows = [
+        How { kept: 1, ..ONE },
+        How { kept: 2, ..ONE },
+        How {
+            kept: 4,
+            ranked: 0,
+            ..ALL
+        },
+        ALL,
+    ];
+    for plane in every_kind_of_plane() {
+        let mut sorted = plane;
+        sorted.order(2);
+        for most in [1, 4, MOST_KEPT] {
+            let mut one_at_a_time = Best::new(most);
+            sorted.scan(&mut one_at_a_time);
+            let expected: Vec<(u32, [u8; 3])> = one_at_a_time
+                .kept()
+                .iter()
+                .map(|scored| (scored.score.to_bits(), scored.cut))
+                .collect();
+            for level in crate::level::every_level() {
+                let best = lanes::best_at(level, &sorted, most);
+                let found: Vec<(u32, [u8; 3])> = best
+                    .kept()
+                    .iter()
+                    .map(|scored| (scored.score.to_bits(), scored.cut))
+                    .collect();
+                assert_eq!(
+                    found, expected,
+                    "{level:?}, {most} kept, {} pixels",
+                    plane.n
+                );
+            }
+        }
+        for how in &hows {
+            let fit = plane.cluster(how);
+            for level in crate::level::every_level() {
+                let at = plane.cluster_at(level, how);
+                assert_eq!(
+                    (at.ends, at.indices, at.error),
+                    (fit.ends, fit.indices, fit.error),
+                    "{level:?}, {how:?}"
+                );
+            }
+        }
+    }
+}

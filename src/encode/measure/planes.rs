@@ -2,6 +2,7 @@
 //! for a block: for measuring the ordered cluster fit against the
 //! reference fit and the quick fit, plane by plane.
 
+use crate::Level;
 use crate::block::PBits;
 use crate::choice::Choice;
 use crate::encode::Metric;
@@ -31,6 +32,9 @@ pub struct Cluster {
     /// stored values, the best [`Cluster::kept`] of those then fitted: 0
     /// to [`MOST_KEPT`].
     pub ranked: usize,
+    /// The instruction set whose lanes scan the cuts, or none for one cut
+    /// at a time: the same fit either way.
+    pub level: Option<Level>,
 }
 
 impl Cluster {
@@ -41,6 +45,7 @@ impl Cluster {
         turns: 2,
         refine: false,
         ranked: MOST_KEPT,
+        level: None,
     };
 }
 
@@ -111,15 +116,27 @@ impl TwoBit {
     }
 
     /// The squared error of the cluster fit run as `how` says.
+    ///
+    /// # Panics
+    ///
+    /// Where `how` names a level this machine does not have.
     #[must_use]
     pub fn cluster(&self, how: &Cluster) -> u64 {
-        let how = cluster::How {
+        let told = cluster::How {
             kept: how.kept.clamp(1, MOST_KEPT),
             turns: how.turns,
             refine: how.refine,
             ranked: how.ranked.min(MOST_KEPT),
         };
-        self.plane.cluster(&how).error
+        match how.level {
+            None => self.plane.cluster(&told).error,
+            Some(level) => {
+                let Some(token) = level.within(crate::level::best()) else {
+                    panic!("{level:?} is not a level this machine has");
+                };
+                self.plane.cluster_at(token, &told).error
+            }
+        }
     }
 }
 

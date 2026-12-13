@@ -91,8 +91,10 @@
 //! measurement guarded by some fixed arithmetic timed beside it and taken
 //! again where that ran slow: pin it to a free core. `CLUSTER` is any of
 //! `--kept K,...` (cuts fitted, a column each), `--ranked M` (cuts ranked
-//! again by their rounded endpoints, 0 for none), `--axis-turns T` and
-//! `--refine`; it starts from the hook's `Cluster::DEFAULT`.
+//! again by their rounded endpoints, 0 for none), `--axis-turns T`,
+//! `--refine` and `--level avx512|avx2|sse4.2|neon` (the cuts scanned in
+//! that instruction set's lanes, which fit the same); it starts from the
+//! hook's `Cluster::DEFAULT`, which scans one cut at a time.
 //!
 //! Threads here are the tool's own: the crate starts none. Nothing here
 //! but `planes-time` is timed, so nothing else needs pinning.
@@ -107,7 +109,7 @@ use pnblock::measure::{
     self, CHOICES, Cluster, Curve, Extremes, Form, KINDS, KNOTS, MOST_KEPT, Ranked, Shortlist,
     Tuning, TwoBit,
 };
-use pnblock::{Choice, Effort, Encoder, Metric, Pixels, Settings};
+use pnblock::{Choice, Effort, Encoder, Level, Metric, Pixels, Settings};
 
 /// A block's sixteen pixels as RGBA, in rows from the top left.
 type Rgba = [[u8; 4]; 16];
@@ -2332,6 +2334,9 @@ struct PlaneArgs {
     /// How many cuts the cluster fit ranks again by their rounded
     /// endpoints: 0 for none.
     ranked: usize,
+    /// The instruction set whose lanes scan the cuts: none for one at a
+    /// time.
+    level: Option<Level>,
     /// How many of the choices the predictor ranks best are taken a mode.
     per_mode: usize,
     /// How many planes `planes-time` times, about.
@@ -2347,6 +2352,7 @@ fn plane_args(rest: &[String]) -> PlaneArgs {
         turns: Cluster::DEFAULT.turns,
         refine: Cluster::DEFAULT.refine,
         ranked: Cluster::DEFAULT.ranked,
+        level: None,
         per_mode: 2,
         count: 20_000,
         rounds: 5,
@@ -2364,6 +2370,15 @@ fn plane_args(rest: &[String]) -> PlaneArgs {
             }
             "--axis-turns" => args.turns = value("a count").parse().expect("a count"),
             "--refine" => args.refine = true,
+            "--level" => {
+                args.level = Some(match value("a level").as_str() {
+                    "avx512" => Level::Avx512,
+                    "avx2" => Level::Avx2,
+                    "sse4.2" => Level::Sse4_2,
+                    "neon" => Level::Neon,
+                    _ => panic!("--level takes avx512, avx2, sse4.2 or neon"),
+                });
+            }
             "--ranked" => args.ranked = value("a count").parse().expect("a count"),
             "--per-mode" => args.per_mode = value("a count").parse().expect("a count"),
             "--count" => args.count = value("a count").parse().expect("a count"),
@@ -2387,6 +2402,7 @@ impl PlaneArgs {
             turns: self.turns,
             refine: self.refine,
             ranked: self.ranked,
+            level: self.level,
         }
     }
 }
@@ -2778,7 +2794,7 @@ fn planes_time(args: &Args) {
     }
     println!(
         "Nanoseconds a plane, the least of {} rounds, {disturbed} measurements disturbed and taken again; \
-         the cluster fit's axis turned {} times{}:\n",
+         the cluster fit's axis turned {} times{}, {} cuts ranked again, its cuts scanned {}:\n",
         told.rounds,
         told.turns,
         if told.refine {
@@ -2786,6 +2802,11 @@ fn planes_time(args: &Args) {
         } else {
             ""
         },
+        told.ranked,
+        told.level
+            .map_or("one at a time".to_string(), |level| format!(
+                "in {level:?} lanes"
+            )),
     );
     let mut heading = String::from("| kind | planes | pixels a plane |");
     let mut rule = String::from("|---|---:|---:|");

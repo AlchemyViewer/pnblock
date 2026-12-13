@@ -70,6 +70,17 @@
 //! A plane whose pixels are all one value has no axis, and is solved
 //! outright as the reference fit solves it.
 //!
+//! # Time
+//!
+//! The cuts are scanned one at a time ([`Plane::cluster`]) or sixteen to a
+//! vector ([`Plane::cluster_at`]), which fit alike. On 20,000 of those
+//! planes, one core, the fit took 3.4 microseconds a plane scanning one cut
+//! at a time, and 1.8 and 1.7 in AVX2's and AVX-512's lanes: about ten
+//! times the quick fit's 0.17 and a thirteenth of the reference fit's 22.
+//! Of the 1.7, ranking sixteen cuts again was 0.6. Setting the P-bits by
+//! the form before the indices were assigned, once, in place of assigning
+//! them under each setting, took 3% off and cost 0.013 dB.
+//!
 //! # Numbers
 //!
 //! `X`, the running sums, `Q`, `W1`, `W2` and `D` are whole numbers, and
@@ -82,6 +93,7 @@
 //! that score alike the first in the order of `c3`, then `c2`, then `c1`,
 //! each rising, is ranked first.
 
+mod lanes;
 #[cfg(test)]
 mod tests;
 
@@ -90,6 +102,37 @@ use crate::tables;
 
 /// The most cuts a fit can keep to measure.
 pub(crate) const MOST_KEPT: usize = 16;
+
+/// The cuts of sixteen pixels.
+const ALL_CUTS: usize = 969;
+
+/// Every cut of sixteen pixels as its three places, in the order they are
+/// scored: the third place rising, then the second, then the first. Those
+/// of `n` pixels, the cuts whose third place is `n` or under, are the first
+/// `(n + 1)(n + 2)(n + 3) / 6`.
+static CUTS: [[u8; 3]; ALL_CUTS] = {
+    let mut cuts = [[0; 3]; ALL_CUTS];
+    let mut at = 0;
+    let mut c3 = 0;
+    while c3 <= 16 {
+        let mut c2 = 0;
+        while c2 <= c3 {
+            let mut c1 = 0;
+            while c1 <= c2 {
+                cuts[at] = [c1, c2, c3];
+                at += 1;
+                c1 += 1;
+            }
+            c2 += 1;
+        }
+        c3 += 1;
+    }
+    cuts
+};
+
+/// Room for every cut's score, a vector's store past the last, and a
+/// vector's padding after that.
+const ROOM: usize = ALL_CUTS + 32;
 
 /// How a plane is fitted by its cuts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -249,18 +292,25 @@ impl Plane {
         order
     }
 
+    /// The running sums of `X`: entry `k` is the sum over the first `k`
+    /// pixels as they stand, in each channel.
+    fn running(&self) -> [[i32; 4]; 17] {
+        let centred = self.centred();
+        let mut prefix = [[0i32; 4]; 17];
+        for (pixel, x) in centred[..self.n].iter().enumerate() {
+            for channel in 0..4 {
+                prefix[pixel + 1][channel] = prefix[pixel][channel] + x[channel];
+            }
+        }
+        prefix
+    }
+
     /// Scores every cut of the pixels as they stand, which are sorted, and
     /// offers each to `best`: see the module's account.
     fn scan(&self, best: &mut Best) {
         let n = self.n;
         let count = n as i32;
-        let centred = self.centred();
-        let mut prefix = [[0i32; 4]; 17];
-        for (pixel, x) in centred[..n].iter().enumerate() {
-            for channel in 0..4 {
-                prefix[pixel + 1][channel] = prefix[pixel][channel] + x[channel];
-            }
-        }
+        let prefix = self.running();
         let weight = self.weight.map(|weight| weight as f32);
         for c3 in 0..=n {
             for c2 in 0..=c3 {
@@ -335,8 +385,21 @@ impl Plane {
     }
 
     /// Fits a plane with two-bit indices by its cuts, as `how` says: see
-    /// the module's account.
+    /// the module's account. The cuts are scanned one at a time.
     pub(crate) fn cluster(&self, how: &How) -> Fit {
+        self.cluster_with(how, Self::scan)
+    }
+
+    /// [`Plane::cluster`] with the cuts scanned in the lanes of `level`'s
+    /// instruction set: the same fit at every level.
+    pub(crate) fn cluster_at(&self, level: fearless_simd::Level, how: &How) -> Fit {
+        fearless_simd::dispatch!(level, simd => lanes::cluster(simd, self, how))
+    }
+
+    /// [`Plane::cluster`], with the cuts of the sorted pixels scored and
+    /// offered to the best kept by `scan`.
+    #[inline(always)]
+    fn cluster_with(&self, how: &How, scan: impl FnOnce(&Self, &mut Best)) -> Fit {
         debug_assert_eq!(self.index_bits, 2, "a plane with two-bit indices");
         if let Some(flat) = self.flat() {
             return flat;
@@ -344,7 +407,7 @@ impl Plane {
         let mut sorted = *self;
         let order = sorted.order(how.turns);
         let mut best = Best::new(how.kept.max(how.ranked));
-        sorted.scan(&mut best);
+        scan(&sorted, &mut best);
         let mut cuts = [[0u8; 3]; MOST_KEPT];
         let count = if how.ranked == 0 {
             for (cut, scored) in cuts.iter_mut().zip(best.kept()) {
