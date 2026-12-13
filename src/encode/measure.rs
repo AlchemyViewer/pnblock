@@ -284,6 +284,34 @@ pub fn rdo(
     metric: Metric,
     rdo: &Rdo,
 ) -> Result<Tally, Error> {
+    rewrite(crate::decode::best(), pixels, blocks, metric, rdo)
+}
+
+/// [`rdo`] held to `level`'s instruction set, which changes how fast it
+/// runs and nothing it writes; none where the machine lacks the level.
+///
+/// # Errors
+///
+/// As [`rdo`].
+pub fn rdo_at(
+    level: crate::Level,
+    pixels: Pixels<'_>,
+    blocks: &mut [u8],
+    metric: Metric,
+    rdo: &Rdo,
+) -> Option<Result<Tally, Error>> {
+    let level = level.within(crate::decode::best())?;
+    Some(rewrite(level, pixels, blocks, metric, rdo))
+}
+
+/// [`rdo`] with `level`'s instruction set.
+fn rewrite(
+    level: fearless_simd::Level,
+    pixels: Pixels<'_>,
+    blocks: &mut [u8],
+    metric: Metric,
+    rdo: &Rdo,
+) -> Result<Tally, Error> {
     let (width, height) = (pixels.width, pixels.height);
     let too_large = Error::TooLarge { width, height };
     let (w, h) = (
@@ -323,6 +351,7 @@ pub fn rdo(
     }
     let (blocks, _) = blocks.as_chunks_mut::<16>();
     Ok(crate::encode::rdo::rewrite(
+        level,
         &pixels,
         blocks,
         &crate::encode::weigh::Weigh::of(metric, Effort::Default)

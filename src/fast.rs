@@ -655,6 +655,14 @@ fn texels<S: Simd>(
     rows(simd, red_green, blue_alpha, &order[parsed.rotation])
 }
 
+/// The sixteen pixels of the block `bytes` as RGBA, four rows of four
+/// pixels, as [`decode`] decodes them with `simd`'s instruction set.
+#[cfg(feature = "unstable-measure")]
+#[inline(always)]
+pub(crate) fn block<S: Simd>(simd: S, bytes: &[u8; 16]) -> [u8x16<S>; 4] {
+    texels(simd, bytes, parse(bytes), order(PixelFormat::Rgba8))
+}
+
 /// Whether blocks of one subset take [`texels_one`]: where vectors are 128
 /// bits, which make each step of [`texels`] with the endpoints of three
 /// subsets four instructions. That is SSE4.2 on x86, and every level that

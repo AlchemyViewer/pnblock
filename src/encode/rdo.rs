@@ -4,34 +4,44 @@
 //! above, where the error that adds is worth the bytes it saves.
 //!
 //! A block is chosen among candidates made from its two neighbours,
-//! already final:
+//! already final, under three heads (a block's fields but for its
+//! indices):
 //!
-//! - a neighbour's fields but for its indices (its mode, partition and
-//!   endpoints), with this block's pixels at their nearest indices;
+//! - a neighbour's head, with this block's pixels at their nearest
+//!   indices;
 //! - a neighbour's indices, with this block's endpoints fitted to them by
 //!   least squares;
-//! - the block's own fields;
+//! - the block's own head, at its nearest indices;
 //!
-//! and from each of these, the same with a run of bytes taken from the
-//! neighbour: a run at the end, or every byte but a run, as long as the
-//! bytes that say the mode, partition and endpoints stay the candidate's.
-//! A run that covers the whole block is the neighbour itself.
+//! and each of these with a run of the neighbour's bytes: from a byte to
+//! the end, or from the first byte wholly of indices to a byte, the head's
+//! bytes staying the candidate's where the heads differ. A run that covers
+//! the whole block is the neighbour itself.
 //!
-//! Each candidate's error is exact: the error of every index of every
-//! pixel, under a candidate's fields, is laid out once in a table, and a
-//! candidate's indices are looked up in it. Its size is a model of the
-//! compressor: a byte that is not part of a run of at least
+//! Each candidate's error is exact. The error of every index of every
+//! pixel under a head is laid out once in a table, sixteen pixels to a
+//! vector, and a candidate's is the sum of its indices' there, kept by byte
+//! so that each run's comes from sums across the bytes. Its size is a model
+//! of the compressor, worked out for sixteen candidates to a vector: a byte
+//! costs [`Rdo::literal_bits`] unless it is in a run of at least
 //! [`Rdo::min_match`] bytes equal to the same bytes of the block before or
-//! above costs [`Rdo::literal_bits`], and each such run
-//! [`Rdo::match_bits`], or nothing where it goes on from the run the block
-//! before ended with. The least error plus [`Rdo::lambda`] times size
-//! wins, the lambda scaled down where a block's pixels vary little
-//! ([`Rdo::smooth`]), so that smooth gradients keep their steps.
+//! above, and each stretch of such runs costs [`Rdo::match_bits`], or
+//! nothing where it goes on from the run the block before ended with. The
+//! least error plus [`Rdo::lambda`] times size wins, the lambda scaled down
+//! where a block's pixels vary little ([`Rdo::smooth`]). Every step is on
+//! whole numbers but the last weighing, the same at every instruction set.
+//!
+//! The larger functions are inlined into the instruction set's code save in
+//! builds with debug assertions: unoptimised, one frame would hold every
+//! table of every function inlined into it.
 //!
 //! A candidate is never taken where it decodes a pixel whose alpha is 0 or
 //! 255, which the block decoded exactly, to anything else, nor where a
 //! channel decodes further from the pixels than [`Rdo::cap`] allows, nor
 //! where its error passes the budget [`Rdo::slack`] gives.
+
+use fearless_simd::prelude::*;
+use fearless_simd::{Level, mask16x16, mask32x16, u8x16, u16x16, u32x8, u32x16};
 
 use crate::block::Block;
 use crate::encode::texels::Texels;
@@ -48,10 +58,10 @@ pub struct Rdo {
     /// summed, at which the lambda is halved: it is scaled by the variance
     /// over the variance plus this. Zero holds it the same everywhere.
     pub smooth: f64,
-    /// What a run of bytes repeated costs, in bits.
-    pub match_bits: f64,
-    /// What a byte not in such a run costs, in bits.
-    pub literal_bits: f64,
+    /// What a stretch of repeated bytes costs, in bits.
+    pub match_bits: u32,
+    /// What a byte not repeated costs, in bits.
+    pub literal_bits: u32,
     /// The fewest bytes that make a run.
     pub min_match: u8,
     /// Where set, no channel of a pixel may decode further from the pixels
@@ -65,14 +75,14 @@ pub struct Rdo {
 
 impl Rdo {
     /// The settings with `lambda`, no smoothing and no cap, runs of four
-    /// bytes or more, and a byte's bits and a run's priced at 8 and 16.
+    /// bytes or more, and a byte's bits and a stretch's priced at 8 and 16.
     #[must_use]
     pub const fn new(lambda: f64) -> Self {
         Self {
             lambda,
             smooth: 0.0,
-            match_bits: 16.0,
-            literal_bits: 8.0,
+            match_bits: 16,
+            literal_bits: 8,
             min_match: 4,
             cap: None,
             slack: None,
@@ -129,10 +139,50 @@ pub const WHOLE_ABOVE: usize = 8;
 /// How many kinds there are.
 pub const CANDIDATE_KINDS: usize = 9;
 
+/// The most the metric's weights may sum to for a block to be rewritten:
+/// a pixel's squared error over its channels then fits in 24 bits, and a
+/// block's under [`BARRED`].
+pub(crate) const LANE_WEIGHT: u32 = 255;
+
+/// What an index that a candidate may not take costs: more than any
+/// block's error, and summed sixteen times over still a whole number.
+const BARRED: u32 = 1 << 30;
+
+type U<S> = u32x16<S>;
+type M<S> = mask32x16<S>;
+type H<S> = u16x16<S>;
+
 /// Rewrites `blocks`, an encode of `pixels` whose sizes the caller has
 /// checked, in rows from the top, counting a unit of squared error in each
-/// channel as `weights` do.
+/// channel as `weights` do, with `level`'s instruction set. Weights that
+/// sum past [`LANE_WEIGHT`] leave the blocks as they are.
 pub(crate) fn rewrite(
+    level: Level,
+    pixels: &Pixels<'_>,
+    blocks: &mut [[u8; 16]],
+    weights: &[u32; 4],
+    rdo: &Rdo,
+) -> Tally {
+    if weights.iter().sum::<u32>() > LANE_WEIGHT {
+        let across = (pixels.width as usize).div_ceil(4);
+        let mut tally = Tally::default();
+        for (n, block) in blocks.iter().enumerate() {
+            let texels = Texels::cut(pixels, 4 * (n % across), 4 * (n / across));
+            let error = texels.error(&crate::reference::texels(block), weights);
+            tally.blocks += 1;
+            tally.kinds[KEPT] += 1;
+            tally.error_before += error;
+            tally.error_after += error;
+        }
+        return tally;
+    }
+    fearless_simd::dispatch!(level, simd => rewrite_in(simd, pixels, blocks, weights, rdo))
+}
+
+/// [`rewrite`] with `simd`'s instruction set.
+#[inline(always)]
+fn rewrite_in<S: Simd>(
+    simd: S,
     pixels: &Pixels<'_>,
     blocks: &mut [[u8; 16]],
     weights: &[u32; 4],
@@ -141,7 +191,6 @@ pub(crate) fn rewrite(
     let across = (pixels.width as usize).div_ceil(4);
     let mut tally = Tally::default();
     let mut carry = None;
-    let lambda = rdo.lambda;
     for n in 0..blocks.len() {
         let texels = Texels::cut(pixels, 4 * (n % across), 4 * (n / across));
         let window = Window {
@@ -150,9 +199,8 @@ pub(crate) fn rewrite(
                 .checked_sub(across)
                 .map(|k| u128::from_le_bytes(blocks[k])),
             carry,
-            rdo,
         };
-        let chosen = choose(&texels, weights, rdo, lambda, blocks[n], &window);
+        let chosen = choose(simd, &texels, weights, rdo, blocks[n], &window);
         blocks[n] = chosen.bits.to_le_bytes();
         carry = chosen.trail;
         tally.blocks += 1;
@@ -171,12 +219,22 @@ enum Source {
 }
 
 /// The bytes before a block that the model of the compressor sees.
-struct Window<'a> {
+struct Window {
     left: Option<u128>,
     above: Option<u128>,
     /// The neighbour whose run the block before ended in.
     carry: Option<Source>,
-    rdo: &'a Rdo,
+}
+
+impl Window {
+    /// A bit for each byte of `bits` equal to the same byte of the block
+    /// before, and of the block above.
+    fn same(&self, bits: u128) -> (u32, u32) {
+        (
+            self.left.map_or(0, |l| same(bits, l)),
+            self.above.map_or(0, |a| same(bits, a)),
+        )
+    }
 }
 
 /// A bit for each byte of `a` equal to the same byte of `b`.
@@ -192,86 +250,203 @@ fn same(a: u128, b: u128) -> u32 {
     zeros(z as u64) | zeros((z >> 64) as u64) << 8
 }
 
-impl Window<'_> {
-    /// What the block `bits` costs, in bits, and the neighbour whose run
-    /// it ends in.
-    fn bits(&self, bits: u128) -> (f64, Option<Source>) {
-        let left = self.left.map_or(0, |l| same(bits, l));
-        let above = self.above.map_or(0, |a| same(bits, a));
-        // The run of set bits of `mask` from bit `at`.
-        let run = |mask: u32, at: u32| (!(mask >> at)).trailing_zeros().min(16 - at);
-        let (mut at, mut cost, mut trail) = (0, 0.0, None);
-        if let Some(carry) = self.carry {
-            let r = run(if carry == Source::Left { left } else { above }, 0);
-            if r > 0 {
-                at = r;
-                trail = Some(carry);
-            }
+/// The size of a block whose bytes equal to the block before's are `left`
+/// and to the block above's are `above`, a bit a byte, after the block
+/// before ended in a run from `carry`: in bits, and the neighbour whose
+/// run it ends in (1 the block before, 2 the block above, 0 none).
+///
+/// A run is at least [`Rdo::min_match`] equal bytes from one neighbour; a
+/// stretch is runs that touch or overlap, and the bytes from the start of
+/// the block that go on from the run the block before ended in. Each
+/// stretch costs [`Rdo::match_bits`], but one that goes on, and each byte
+/// in none [`Rdo::literal_bits`]. [`sizes`] gives the same in lanes.
+fn size(left: u32, above: u32, carry: Option<Source>, rdo: &Rdo) -> (u32, u32) {
+    let k = u32::from(rdo.min_match.max(1));
+    let cover = |m: u32| {
+        let mut run = m;
+        for s in 1..k {
+            run &= m >> s;
         }
-        while at < 16 {
-            let (l, a) = (run(left, at), run(above, at));
-            let (r, source) = if l >= a {
-                (l, Source::Left)
-            } else {
-                (a, Source::Above)
-            };
-            if r >= u32::from(self.rdo.min_match) {
-                cost += self.rdo.match_bits;
-                at += r;
-                trail = Some(source);
-            } else {
-                cost += self.rdo.literal_bits;
-                at += 1;
-                trail = None;
-            }
+        let mut covered = run;
+        for s in 1..k {
+            covered |= run << s;
         }
-        (cost, trail)
+        covered & 0xFFFF
+    };
+    let (cl, ca) = (cover(left), cover(above));
+    // The bytes from the start that each neighbour repeats.
+    let head = |m: u32| m & !(m + 1);
+    let (hl, ha) = match carry {
+        Some(Source::Left) => (head(left), 0),
+        Some(Source::Above) => (0, head(above)),
+        None => (0, 0),
+    };
+    let covered = cl | ca | hl | ha;
+    let starts = covered & !(covered << 1);
+    let free = (hl | ha) & 1;
+    let bits = rdo.literal_bits * (16 - covered.count_ones())
+        + rdo.match_bits * (starts.count_ones() - free);
+    let (l_end, a_end) = ((cl | hl) >> 15 & 1, (ca | ha) >> 15 & 1);
+    let trail = if l_end == 1 { 1 } else { 2 * a_end };
+    (bits, trail)
+}
+
+/// [`size`] of sixteen candidates, a lane each.
+#[inline(always)]
+fn sizes<S: Simd>(
+    simd: S,
+    left: U<S>,
+    above: U<S>,
+    carry: Option<Source>,
+    rdo: &Rdo,
+) -> (U<S>, U<S>) {
+    let k = u32::from(rdo.min_match.max(1));
+    let cover = |m: U<S>| {
+        let mut run = m;
+        for s in 1..k {
+            run &= m >> s;
+        }
+        let mut covered = run;
+        for s in 1..k {
+            covered |= run << s;
+        }
+        covered & 0xFFFF
+    };
+    let (zero, one) = (U::splat(simd, 0), U::splat(simd, 1));
+    let (cl, ca) = (cover(left), cover(above));
+    let head = |m: U<S>| m & !(m + one);
+    let (hl, ha) = match carry {
+        Some(Source::Left) => (head(left), zero),
+        Some(Source::Above) => (zero, head(above)),
+        None => (zero, zero),
+    };
+    let covered = cl | ca | hl | ha;
+    let starts = covered & !(covered << 1);
+    let free = (hl | ha) & one;
+    let bits = U::splat(simd, rdo.literal_bits)
+        * (U::splat(simd, 16) - simd.count_ones_u32x16(covered))
+        + U::splat(simd, rdo.match_bits) * (simd.count_ones_u32x16(starts) - free);
+    let (l_end, a_end) = ((cl | hl) >> 15 & one, (ca | ha) >> 15 & one);
+    let trail = l_end.simd_eq(one).select(one, a_end + a_end);
+    (bits, trail)
+}
+
+/// The neighbour [`size`] names.
+fn source(trail: u32) -> Option<Source> {
+    match trail {
+        1 => Some(Source::Left),
+        2 => Some(Source::Above),
+        _ => None,
     }
 }
 
-/// Where one set of a block's indices lies, a pixel at a time: the first
-/// bit and the width of each, an anchor's a bit short. A mode with one set
-/// has a second of width 0.
-type Places = [(u8, u8); 16];
+/// Where a block's indices lie, for one mode and partition.
+#[derive(Clone, Copy, Debug)]
+struct Layout {
+    /// The first bit of the indices.
+    start: u8,
+    /// Each index's first bit and width, by its name, `16 * set + pixel`:
+    /// an anchor's a bit short, and of width 0 in a set the mode lacks.
+    places: [(u8, u8); 32],
+    /// The width of each set's indices; 0 for a set the mode lacks.
+    widths: [u8; 2],
+    /// The pixels that are anchors, a bit each.
+    anchors: u16,
+    /// For each byte, the indices wholly in it, a bit a name.
+    inside: [u32; 16],
+    /// For each bit `8 * k`, the name of the index that has bits on both
+    /// sides of it, or [`NONE`].
+    across: [u8; 16],
+}
 
-/// The first bit of the indices of blocks of `block`'s mode and partition,
-/// where each pixel's two indices lie, and, for each byte, the pixels with
-/// a bit of an index in it (the first set's in the low sixteen bits, the
-/// second's in the high).
-fn places(block: &Block) -> (u8, Places, Places, [u32; 16]) {
-    let m = block.mode.info();
-    let start = block.mode.layout().indices;
+/// No index.
+const NONE: u8 = 0xFF;
+
+/// Each mode's first layout in [`LAYOUTS`], its partitions in order.
+const FIRST: [usize; 8] = [0, 16, 80, 144, 208, 209, 210, 211];
+
+/// The layout of each mode and partition.
+static LAYOUTS: [Layout; 275] = {
+    let empty = Layout {
+        start: 0,
+        places: [(0, 0); 32],
+        widths: [0; 2],
+        anchors: 0,
+        inside: [0; 16],
+        across: [NONE; 16],
+    };
+    let mut all = [empty; 275];
+    let mut mode = 0;
+    while mode < 8 {
+        let partitions = 1usize << tables::MODES[mode].partition_bits;
+        let mut partition = 0;
+        while partition < partitions {
+            all[FIRST[mode] + partition] = layout(mode, partition as u8);
+            partition += 1;
+        }
+        mode += 1;
+    }
+    all
+};
+
+/// The layout of `mode`'s `partition`.
+const fn layout(mode: usize, partition: u8) -> Layout {
+    let m = &tables::MODES[mode];
+    let subset_of = tables::partition(m.subsets, partition);
+    let anchor_of = tables::anchors(m.subsets, partition);
     let mut anchors = 0u16;
-    for subset in 0..usize::from(m.subsets) {
-        let pixel = block.anchor(subset);
-        if block.subset(pixel) == subset {
+    let mut subset = 0;
+    while subset < m.subsets {
+        let pixel = anchor_of[subset as usize];
+        if subset_of[pixel as usize] == subset {
             anchors |= 1 << pixel;
         }
+        subset += 1;
     }
-    let mut first = [(0, 0); 16];
-    let mut second = [(0, 0); 16];
+    let start = tables::LAYOUTS[mode].indices;
+    let widths = [m.index_bits, m.index_bits2];
+    let mut places = [(0u8, 0u8); 32];
+    let mut inside = [0u32; 16];
+    let mut across = [NONE; 16];
     let mut at = start;
-    for (pixel, place) in first.iter_mut().enumerate() {
-        let width = m.index_bits - (anchors >> pixel & 1) as u8;
-        *place = (at, width);
-        at += width;
-    }
-    if m.index_bits2 != 0 {
-        for (pixel, place) in second.iter_mut().enumerate() {
-            let width = m.index_bits2 - (anchors >> pixel & 1) as u8;
-            *place = (at, width);
+    let mut name = 0;
+    while name < 32 {
+        let (set, pixel) = (name / 16, name % 16);
+        if widths[set] != 0 {
+            let width = widths[set] - (anchors >> pixel & 1) as u8;
+            places[name] = (at, width);
+            let (low, high) = (at / 8, (at + width - 1) / 8);
+            if low == high {
+                inside[low as usize] |= 1 << name;
+            } else {
+                across[high as usize] = name as u8;
+            }
             at += width;
         }
+        name += 1;
     }
-    let mut touches = [0u32; 16];
-    for (set, places) in [first, second].iter().enumerate() {
-        for (pixel, &(at, width)) in places.iter().enumerate() {
-            for bit in at..at + width {
-                touches[usize::from(bit / 8)] |= 1 << (16 * set + pixel);
-            }
-        }
+    Layout {
+        start,
+        places,
+        widths,
+        anchors,
+        inside,
+        across,
     }
-    (start, first, second, touches)
+}
+
+impl Layout {
+    /// The layout of `block`'s mode and partition.
+    fn of(block: &Block) -> &'static Self {
+        let mode = usize::from(block.mode.number());
+        let partitions = (1usize << block.mode.info().partition_bits) - 1;
+        &LAYOUTS[FIRST[mode] + (usize::from(block.partition) & partitions)]
+    }
+
+    /// The value of each index of `bits`, by name.
+    fn indices(&self, bits: u128) -> [u32; 32] {
+        core::array::from_fn(|name| field(bits, self.places[name]) as u32)
+    }
 }
 
 /// The value of the field `(first, width)` of `bits`.
@@ -282,19 +457,73 @@ fn field(bits: u128, (first, width): (u8, u8)) -> usize {
     ((bits >> first) as u32 & ((1 << width) - 1)) as usize
 }
 
-/// More error than any block has: what an index that a candidate may not
-/// take costs.
-const BARRED: u64 = 1 << 50;
+/// The indices of `block` by name: as [`Layout::indices`] reads them from
+/// its bytes.
+fn indices_of(block: &Block) -> [u32; 32] {
+    core::array::from_fn(|name| {
+        let set = if name < 16 {
+            &block.indices
+        } else {
+            &block.indices2
+        };
+        u32::from(set[name % 16])
+    })
+}
 
-/// What a block's pixels are held to: their error under the metric, and
-/// what a candidate may not do.
-struct Target<'a> {
-    texels: &'a Texels,
-    weights: &'a [u32; 4],
+/// The bits of each byte a bit of `mask` names, the lowest the first.
+fn bytes(mask: u32) -> u128 {
+    let mut wide = 0;
+    for byte in 0..16 {
+        if mask >> byte & 1 != 0 {
+            wide |= 0xFF << (8 * byte);
+        }
+    }
+    wide
+}
+
+/// What a block's pixels are held to, in lanes: a pixel a lane.
+struct Target<S: Simd> {
+    /// Each channel of the pixels.
+    x: [H<S>; 4],
+    /// Each channel's weight.
+    w: [H<S>; 4],
+    /// Whether every weight is 1.
+    unit: bool,
     /// The pixels whose alpha must decode to what it is.
-    exact: u16,
-    /// The furthest a channel may decode from the pixels.
-    limit: u8,
+    exact: mask16x16<S>,
+    /// The furthest a channel may decode, where any is closer than 255.
+    limit: Option<H<S>>,
+    /// Every bit set in the lanes of the pixels the image has, the first
+    /// eight and the last.
+    present: [u32x8<S>; 2],
+    /// The pixels the image has.
+    has: mask16x16<S>,
+}
+
+impl<S: Simd> Target<S> {
+    /// The pixels of `texels` held to `weights`, the alpha of those in
+    /// `exact` to what it is, and every channel to `limit`.
+    #[inline(always)]
+    fn new(simd: S, texels: &Texels, weights: &[u32; 4], exact: u16, limit: u8) -> Self {
+        let x = core::array::from_fn(|c| {
+            let channel: [u16; 16] = core::array::from_fn(|p| u16::from(texels.rgba[p][c]));
+            H::from_slice(simd, &channel)
+        });
+        let w = core::array::from_fn(|c| H::splat(simd, weights[c] as u16));
+        let present: [u32; 16] = core::array::from_fn(|p| if texels.has(p) { u32::MAX } else { 0 });
+        Self {
+            x,
+            w,
+            unit: weights == &[1; 4],
+            exact: mask16x16::from_bitmask(simd, u64::from(exact)),
+            limit: (limit < u8::MAX).then(|| H::splat(simd, u16::from(limit))),
+            present: [
+                u32x8::from_slice(simd, &present[..8]),
+                u32x8::from_slice(simd, &present[8..]),
+            ],
+            has: mask16x16::from_bitmask(simd, u64::from(texels.mask)),
+        }
+    }
 }
 
 /// The head of a block (its fields but for its indices) and what each
@@ -302,22 +531,32 @@ struct Target<'a> {
 struct Table {
     /// The head, its indices 0.
     head: u128,
-    start: u8,
-    first: Places,
-    second: Places,
-    touches: [u32; 16],
-    /// The error of each index of each pixel, in the first set and the
-    /// second: [`BARRED`] where a candidate may not take it, 0 for a pixel
+    layout: &'static Layout,
+    /// The error of each index of each pixel, `[set][index][pixel]`:
+    /// [`BARRED`] added where a candidate may not take it, 0 for a pixel
     /// the image lacks.
-    cost: [[[u64; 16]; 16]; 2],
+    cost: [[[u32; 16]; 16]; 2],
+}
+
+/// The nearest indices under a head, and their error.
+struct Nearest {
+    bits: u128,
+    /// The error, or [`BARRED`] or more where some pixel has no index a
+    /// candidate may take.
+    error: u64,
+    indices: [u32; 32],
+    /// Each index's error, by name.
+    costs: [u32; 32],
 }
 
 impl Table {
-    /// The table of `block`'s head for `target`.
-    fn new(block: &Block, bits: u128, target: &Target<'_>) -> Self {
+    /// The table of the head of `block`, whose bits are `bits`, for
+    /// `target`.
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    fn new<S: Simd>(simd: S, block: &Block, bits: u128, target: &Target<S>) -> Self {
         let m = block.mode.info();
-        let (start, first, second, touches) = places(block);
-        let head = bits & ((1u128 << start) - 1);
+        let layout = Layout::of(block);
+
         // The channels each set interpolates, as the decoder lays them out
         // before its rotation, and where the rotation puts each.
         let rotation = usize::from(block.rotation & 3);
@@ -334,127 +573,149 @@ impl Table {
         } else {
             (0, 1)
         };
-        // Each set's palette of each subset: what every index decodes to,
-        // in the channels the set interpolates, at their places after the
-        // rotation.
-        let mut palettes = [[[[0u8; 4]; 16]; 3]; 2];
-        let mut channels = [[0usize; 4]; 2];
-        let mut counts = [0usize; 2];
-        for stored in 0..4 {
-            let set = if stored < 3 { color_set } else { alpha_set };
-            channels[set][counts[set]] = stored;
-            counts[set] += 1;
-        }
-        for set in 0..2 {
-            let bits = if set == 0 {
-                m.index_bits
-            } else {
-                m.index_bits2
-            };
-            if bits == 0 {
+        // Each stored channel's two ends at each pixel, by its subset.
+        let subset_of = u8x16::from_slice(simd, tables::partition(m.subsets, block.partition & 63));
+        let ends: [[[u8; 4]; 2]; 3] =
+            core::array::from_fn(|subset| [block.endpoint(subset, 0), block.endpoint(subset, 1)]);
+        let end = |e: usize, c: usize| {
+            let mut by_subset = [0u8; 16];
+            for (to, from) in by_subset.iter_mut().zip(&ends) {
+                *to = from[e][c];
+            }
+            let spread = simd.swizzle_dyn_u8x16(u8x16::from_slice(simd, &by_subset), subset_of);
+            let (a, b) = simd.widen_u8x16(spread);
+            simd.combine_u16x8(a, b)
+        };
+        let low: [H<S>; 4] = core::array::from_fn(|c| end(0, c));
+        let high: [H<S>; 4] = core::array::from_fn(|c| end(1, c));
+
+        let zero = H::splat(simd, 0);
+        let (round, flag) = (H::splat(simd, 32), H::splat(simd, 0x4000));
+        let mut cost = [[[0u32; 16]; 16]; 2];
+        for (set, &width) in layout.widths.iter().enumerate() {
+            if width == 0 {
                 continue;
             }
-            let subsets = palettes[set].iter_mut().take(usize::from(m.subsets));
-            for (subset, palette) in subsets.enumerate() {
-                let (low, high) = (block.endpoint(subset, 0), block.endpoint(subset, 1));
-                for (entry, &w) in palette.iter_mut().zip(tables::weights(bits)) {
-                    let w = u32::from(w);
-                    for &stored in &channels[set][..counts[set]] {
-                        let (lo, hi) = (u32::from(low[stored]), u32::from(high[stored]));
-                        entry[stored] = (((64 - w) * lo + w * hi + 32) >> 6) as u8;
+            let interpolated = (0..4).filter(|&c| {
+                if c < 3 {
+                    color_set == set
+                } else {
+                    alpha_set == set
+                }
+            });
+            for (index, &w) in tables::weights(width).iter().enumerate() {
+                let (w, v) = (
+                    H::splat(simd, u16::from(w)),
+                    H::splat(simd, 64 - u16::from(w)),
+                );
+                let mut sum = (u32x8::splat(simd, 0), u32x8::splat(simd, 0));
+                let mut barred = mask16x16::from_bitmask(simd, 0);
+                for stored in interpolated.clone() {
+                    let channel = moved(stored);
+                    let value = (low[stored] * v + high[stored] * w + round) >> 6;
+                    let x = target.x[channel];
+                    let d = simd.max_u16x16(x, value) - simd.min_u16x16(x, value);
+                    if let Some(limit) = target.limit {
+                        barred |= d.simd_gt(limit);
                     }
-                }
-            }
-        }
-        let mut cost = [[[0; 16]; 16]; 2];
-        for pixel in 0..16 {
-            if !target.texels.has(pixel) {
-                continue;
-            }
-            let source = target.texels.rgba[pixel];
-            let subset = block.subset(pixel);
-            let held = target.exact >> pixel & 1 != 0;
-            for (set, bits) in [(0, m.index_bits), (1, m.index_bits2)] {
-                if bits == 0 {
-                    continue;
-                }
-                let palette = &palettes[set][subset];
-                for (index, error) in cost[set][pixel][..1 << bits].iter_mut().enumerate() {
-                    let mut sum = 0;
-                    for &stored in &channels[set][..counts[set]] {
-                        let channel = moved(stored);
-                        let difference = source[channel].abs_diff(palette[index][stored]);
-                        if difference > target.limit || held && channel == 3 && difference != 0 {
-                            sum = BARRED;
-                            break;
-                        }
-                        let d = u64::from(difference);
-                        sum += u64::from(target.weights[channel]) * d * d;
+                    if channel == 3 {
+                        barred |= target.exact & d.simd_ne(zero);
                     }
-                    *error = sum;
+                    let (p, q) = if target.unit {
+                        simd.widen_u16x16(d * d)
+                    } else {
+                        simd.widening_mul_u16x16(d * d, target.w[channel])
+                    };
+                    sum = (sum.0 + p, sum.1 + q);
                 }
+                let (fp, fq) = simd.widen_u16x16(barred.select(flag, zero));
+                let cost = &mut cost[set][index];
+                ((sum.0 | fp << 16) & target.present[0]).store_slice(&mut cost[..8]);
+                ((sum.1 | fq << 16) & target.present[1]).store_slice(&mut cost[8..]);
             }
         }
         Self {
-            head,
-            start,
-            first,
-            second,
-            touches,
+            head: bits & ((1u128 << layout.start) - 1),
+            layout,
             cost,
         }
     }
 
+    /// The error of index `name` at `value`.
+    fn at(&self, name: usize, value: u32) -> u64 {
+        u64::from(self.cost[name / 16][value as usize][name % 16])
+    }
+
+    /// The error of the indices `indices`, by name.
+    fn sum(&self, indices: &[u32; 32]) -> u64 {
+        (0..32).map(|name| self.at(name, indices[name])).sum()
+    }
+
+    /// The error of the index `name` as `bits` has it.
+    fn of(&self, name: usize, bits: u128) -> u64 {
+        self.at(name, field(bits, self.layout.places[name]) as u32)
+    }
+
     /// The error of the block whose bits are `bits`, under this head.
+    #[cfg(test)]
     fn error(&self, bits: u128) -> u64 {
-        let mut error = 0;
-        for pixel in 0..16 {
-            error += self.cost[0][pixel][field(bits, self.first[pixel])];
-            error += self.cost[1][pixel][field(bits, self.second[pixel])];
-        }
-        error
+        (0..32).map(|name| self.of(name, bits)).sum()
     }
 
-    /// The error of the pixels `touched` ([`places`]) in `bits`.
-    fn part(&self, bits: u128, touched: u32) -> u64 {
-        let mut error = 0;
-        let mut rest = touched;
-        while rest != 0 {
-            let k = rest.trailing_zeros() as usize;
-            rest &= rest - 1;
-            let (set, pixel) = (k / 16, k % 16);
-            let place = if set == 0 {
-                self.first[pixel]
-            } else {
-                self.second[pixel]
-            };
-            error += self.cost[set][pixel][field(bits, place)];
-        }
-        error
-    }
-
-    /// The head with each pixel at its nearest index, or at the index
-    /// `toward` has there where that is as near, as `toward` has it for a
+    /// The head with each pixel at its nearest index, or at its index in
+    /// `toward` (by name) where that is as near, as `toward` has it for a
     /// pixel the image lacks.
-    fn nearest(&self, toward: u128) -> u128 {
-        let mut bits = self.head;
-        for (set, places) in [&self.first, &self.second].into_iter().enumerate() {
-            for (pixel, &place) in places.iter().enumerate() {
-                let (first, width) = place;
-                if width == 0 {
-                    continue;
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    fn nearest<S: Simd>(&self, simd: S, toward: &[u32; 32]) -> Nearest {
+        let layout = self.layout;
+        let mut out = Nearest {
+            bits: self.head,
+            error: 0,
+            indices: [0; 32],
+            costs: [0; 32],
+        };
+        let anchors = M::from_bitmask(simd, u64::from(layout.anchors));
+        let most = U::splat(simd, u32::MAX);
+        for (set, &width) in layout.widths.iter().enumerate() {
+            if width == 0 {
+                continue;
+            }
+            let wanted = U::from_slice(simd, &toward[16 * set..16 * set + 16]);
+            let costs = &self.cost[set][..1 << width];
+            let mut best = most;
+            for (index, cost) in costs.iter().enumerate() {
+                let cost = U::from_slice(simd, cost);
+                best = wanted
+                    .simd_eq(U::splat(simd, index as u32))
+                    .select(cost, best);
+            }
+            let mut chosen = wanted;
+            for (index, cost) in costs.iter().enumerate() {
+                let mut cost = U::from_slice(simd, cost);
+                // An anchor's index has no top bit.
+                if index >= costs.len() / 2 {
+                    cost = anchors.select(most, cost);
                 }
-                let costs = &self.cost[set][pixel][..1 << width];
-                let mut index = field(toward, place);
-                for (i, &c) in costs.iter().enumerate() {
-                    if c < costs[index] {
-                        index = i;
-                    }
-                }
-                bits |= (index as u128) << first;
+                let less = cost.simd_lt(best);
+                best = less.select(cost, best);
+                chosen = less.select(U::splat(simd, index as u32), chosen);
+            }
+            // Sixteen errors, each under 2^24, sum under 2^32 where none
+            // is barred.
+            out.error += if simd.reduce_max_u32x16(best) >= BARRED {
+                u64::from(BARRED)
+            } else {
+                u64::from(simd.reduce_sum_u32x16(best))
+            };
+            chosen.store_slice(&mut out.indices[16 * set..16 * set + 16]);
+            best.store_slice(&mut out.costs[16 * set..16 * set + 16]);
+        }
+        for (name, &(first, width)) in layout.places.iter().enumerate() {
+            if width != 0 {
+                out.bits |= u128::from(out.indices[name]) << first;
             }
         }
-        bits
+        out
     }
 }
 
@@ -462,9 +723,9 @@ impl Table {
 #[derive(Clone, Copy, Debug)]
 struct Chosen {
     bits: u128,
-    /// The error plus the lambda times the bits.
+    /// The error plus the lambda times the size.
     cost: f64,
-    bits_cost: f64,
+    size: u32,
     error: u64,
     /// The error of the block given.
     before: u64,
@@ -475,25 +736,23 @@ struct Chosen {
 }
 
 impl Chosen {
-    /// Takes `bits` where it costs less, or as much in fewer bits.
-    fn offer(&mut self, bits: u128, error: u64, window: &Window<'_>, lambda: f64, kind: usize) {
-        if error >= BARRED || error > self.budget || error as f64 >= self.cost {
-            return;
+    /// Whether a candidate of `error` and `size` would be taken.
+    fn takes(&self, error: u64, size: u32, lambda: f64) -> bool {
+        if error >= u64::from(BARRED) || error > self.budget {
+            return false;
         }
-        let (size, trail) = window.bits(bits);
-        let cost = error as f64 + lambda * size;
-        if cost < self.cost || cost <= self.cost && size < self.bits_cost {
-            *self = Self {
-                bits,
-                cost,
-                bits_cost: size,
-                error,
-                before: self.before,
-                budget: self.budget,
-                trail,
-                kind,
-            };
-        }
+        let cost = error as f64 + lambda * f64::from(size);
+        cost < self.cost || cost <= self.cost && size < self.size
+    }
+
+    /// Takes the candidate `bits`, which [`Chosen::takes`].
+    fn take(&mut self, bits: u128, error: u64, size: u32, lambda: f64, trail: u32, kind: usize) {
+        self.bits = bits;
+        self.cost = error as f64 + lambda * f64::from(size);
+        self.size = size;
+        self.error = error;
+        self.trail = source(trail);
+        self.kind = kind;
     }
 }
 
@@ -515,187 +774,499 @@ fn variance(texels: &Texels, weights: &[u32; 4]) -> f64 {
         .sum()
 }
 
+/// The lambda for `texels`: [`Rdo::lambda`], scaled down where the pixels
+/// vary little where [`Rdo::smooth`] says so.
+fn lambda_of(rdo: &Rdo, texels: &Texels, weights: &[u32; 4]) -> f64 {
+    if rdo.smooth > 0.0 {
+        let variance = variance(texels, weights);
+        rdo.lambda * variance / (variance + rdo.smooth)
+    } else {
+        rdo.lambda
+    }
+}
+
+/// The bytes of a row of four pixels that the image has, for each four
+/// bits of a block's mask.
+const PRESENT: [[u8; 16]; 16] = {
+    let mut all = [[0u8; 16]; 16];
+    let mut mask = 0;
+    while mask < 16 {
+        let mut byte = 0;
+        while byte < 16 {
+            if mask >> (byte / 4) & 1 != 0 {
+                all[mask][byte] = 0xFF;
+            }
+            byte += 1;
+        }
+        mask += 1;
+    }
+    all
+};
+
+/// The pixels the image has whose alpha, 0 or 255, the block `given`
+/// decodes to exactly, a bit each; and the furthest any of their channels
+/// decodes from them.
+#[inline(always)]
+fn held<S: Simd>(simd: S, given: &[u8; 16], texels: &Texels) -> (u16, u8) {
+    let rows = crate::fast::block(simd, given);
+    let pixels = texels.rgba.as_flattened();
+    let (zero, full) = (u8x16::splat(simd, 0), u8x16::splat(simd, 255));
+    let (mut exact, mut furthest) = (0u16, 0u8);
+    for (r, row) in rows.iter().enumerate() {
+        let source = u8x16::from_slice(simd, &pixels[16 * r..16 * r + 16]);
+        let present = (texels.mask >> (4 * r)) & 0xF;
+        let d = (simd.saturating_sub_u8x16(source, *row) | simd.saturating_sub_u8x16(*row, source))
+            & u8x16::from_slice(simd, &PRESENT[usize::from(present)]);
+        furthest = furthest.max(simd.reduce_max_u8x16(d));
+        let same = (source.simd_eq(zero) | source.simd_eq(full)) & d.simd_eq(zero);
+        // The alpha bytes, the fourth of each pixel, to a bit a pixel.
+        let alpha = same.to_bitmask() as u16;
+        let four = (alpha >> 3 & 1) | (alpha >> 6 & 2) | (alpha >> 9 & 4) | (alpha >> 12 & 8);
+        exact |= (four & present) << (4 * r);
+    }
+    (exact, furthest)
+}
+
 /// The block for `texels` among those made from `given` and its
-/// neighbours in `window`, at the image's `lambda`.
-fn choose(
+/// neighbours in `window`.
+#[cfg_attr(not(debug_assertions), inline(always))]
+fn choose<S: Simd>(
+    simd: S,
     texels: &Texels,
     weights: &[u32; 4],
     rdo: &Rdo,
-    lambda: f64,
     given: [u8; 16],
-    window: &Window<'_>,
+    window: &Window,
 ) -> Chosen {
     let bits = u128::from_le_bytes(given);
-    let parsed = Block::parse(&given);
-    // What the block given decodes to says what a candidate must keep.
-    let decoded = parsed.map_or([[0; 4]; 16], |block| block.decode());
-    let mut exact = 0u16;
-    let mut furthest = 0u8;
-    for pixel in 0..16 {
-        if !texels.has(pixel) {
-            continue;
-        }
-        let (source, out) = (texels.rgba[pixel], decoded[pixel]);
-        if matches!(source[3], 0 | 255) && out[3] == source[3] {
-            exact |= 1 << pixel;
-        }
-        for c in 0..4 {
-            furthest = furthest.max(source[c].abs_diff(out[c]));
-        }
-    }
-    let target = Target {
-        texels,
-        weights,
-        exact,
-        limit: rdo.cap.map_or(u8::MAX, |cap| cap.max(furthest)),
-    };
-    let variance = variance(texels, weights);
-    let lambda = if rdo.smooth > 0.0 {
-        lambda * variance / (variance + rdo.smooth)
-    } else {
-        lambda
-    };
-    let before = texels.error(&decoded, weights);
-    let (size, trail) = window.bits(bits);
-    let mut chosen = Chosen {
+    let (left, above) = window.same(bits);
+    let (size, trail) = size(left, above, window.carry, rdo);
+    let lambda = lambda_of(rdo, texels, weights);
+    let given_as = |before: u64, budget: u64| Chosen {
         bits,
-        cost: before as f64 + lambda * size,
-        bits_cost: size,
+        cost: before as f64 + lambda * f64::from(size),
+        size,
         error: before,
         before,
-        budget: rdo
-            .slack
-            .map_or(u64::MAX, |slack| before + (before as f64 * slack) as u64),
-        trail,
+        budget,
+        trail: source(trail),
         kind: KEPT,
     };
     // A reserved block, which no encode writes, is left as it is.
-    let Some(own) = parsed else {
-        return chosen;
+    let Some(parsed) = Block::parse(&given) else {
+        let before = texels.error(&crate::reference::texels(&given), weights);
+        return given_as(before, before);
     };
-    let own = Table::new(&own, bits, &target);
+    // What the block given decodes to says what a candidate must keep.
+    let (exact, furthest) = held(simd, &given, texels);
+    let limit = rdo.cap.map_or(u8::MAX, |cap| cap.max(furthest));
+    let target = Target::new(simd, texels, weights, exact, limit);
+    let own = Table::new(simd, &parsed, bits, &target);
+    // The block given is never barred: its error is the table's.
+    let before = own.sum(&indices_of(&parsed));
+    let budget = rdo
+        .slack
+        .map_or(u64::MAX, |slack| before + (before as f64 * slack) as u64);
+    let mut chosen = given_as(before, budget);
 
-    let neighbours = [
-        (window.left, Source::Left),
-        (
-            window.above.filter(|&a| Some(a) != window.left),
-            Source::Above,
-        ),
-    ];
-    for (neighbour, source) in neighbours {
-        let Some(theirs) = neighbour else { continue };
-        let Some(block) = Block::parse(&theirs.to_le_bytes()) else {
-            continue;
-        };
-        let (head, mine, refit, whole) = match source {
-            Source::Left => (LEFT, OWN_LEFT, REFIT_LEFT, WHOLE_LEFT),
-            Source::Above => (ABOVE, OWN_ABOVE, REFIT_ABOVE, WHOLE_ABOVE),
-        };
-        // Their head, and their bytes or this block's indices.
-        let table = Table::new(&block, theirs, &target);
-        search(
-            &table,
-            theirs,
-            true,
-            window,
-            lambda,
-            head,
-            whole,
+    let search = Search {
+        window,
+        rdo,
+        lambda,
+    };
+    // The block before, and then the block above, unless it is the same;
+    // the head of the block before is kept for the block above where
+    // theirs is the same.
+    let mut left_table = None;
+    if let Some(theirs) = window.left
+        && let Some(block) = Block::parse(&theirs.to_le_bytes())
+    {
+        let table = Table::new(simd, &block, theirs, &target);
+        search.neighbour(
+            simd,
+            (&block, &table, theirs),
+            Source::Left,
+            &own,
+            &target,
             &mut chosen,
         );
-        // This block's head with runs of their bytes, unless the heads are
-        // one.
-        if own.head != table.head {
-            search(
-                &own,
-                theirs,
-                false,
-                window,
-                lambda,
-                mine,
-                whole,
-                &mut chosen,
-            );
-        }
-        // Their indices with endpoints fitted to them.
-        let fitted = refit_ends(&block, texels, weights);
-        let Ok(packed) = fitted.pack() else { continue };
-        let fitted_bits = u128::from_le_bytes(packed);
-        let table = Table::new(&fitted, fitted_bits, &target);
-        if table.head != own.head {
-            search(
-                &table,
-                theirs,
-                false,
-                window,
-                lambda,
-                refit,
-                whole,
-                &mut chosen,
-            );
-        }
+        left_table = Some(table);
+    }
+    if let Some(theirs) = window.above.filter(|&a| Some(a) != window.left)
+        && let Some(block) = Block::parse(&theirs.to_le_bytes())
+    {
+        let built;
+        let table = match &left_table {
+            Some(left) if left.head == theirs & ((1u128 << left.layout.start) - 1) => left,
+            _ => {
+                built = Table::new(simd, &block, theirs, &target);
+                &built
+            }
+        };
+        search.neighbour(
+            simd,
+            (&block, table, theirs),
+            Source::Above,
+            &own,
+            &target,
+            &mut chosen,
+        );
     }
     chosen
 }
 
-/// Offers `chosen` the candidates of `table`'s head mixed with `theirs`,
-/// a neighbour: the head at its nearest indices (ties to theirs), with a
-/// run of their bytes; and with their bytes but for a run. Where `shared`
-/// the head is theirs, and a run may start anywhere; otherwise it starts
-/// at the first byte wholly of indices, so the head stays the table's.
-#[expect(clippy::too_many_arguments, reason = "a prototype's search")]
-fn search(
-    table: &Table,
-    theirs: u128,
-    shared: bool,
-    window: &Window<'_>,
+/// What every search of a block shares.
+struct Search<'a> {
+    window: &'a Window,
+    rdo: &'a Rdo,
     lambda: f64,
-    kind: usize,
-    whole: usize,
-    chosen: &mut Chosen,
-) {
-    let from = usize::from(if shared {
-        table.start / 8
-    } else {
-        table.start.div_ceil(8)
-    });
-    if from >= 16 {
-        return;
+}
+
+impl Search<'_> {
+    /// Offers `chosen` the candidates made with a neighbour, `source`: its
+    /// parsed block, the table of its head and its bits; this block's own
+    /// head `own`; and its indices with endpoints fitted to `target`.
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    fn neighbour<S: Simd>(
+        &self,
+        simd: S,
+        (block, table, theirs): (&Block, &Table, u128),
+        source: Source,
+        own: &Table,
+        target: &Target<S>,
+        chosen: &mut Chosen,
+    ) {
+        let their = indices_of(block);
+        let (head, mine, refitted, whole) = match source {
+            Source::Left => (LEFT, OWN_LEFT, REFIT_LEFT, WHOLE_LEFT),
+            Source::Above => (ABOVE, OWN_ABOVE, REFIT_ABOVE, WHOLE_ABOVE),
+        };
+        // Their head, and their bytes or this block's indices.
+        self.run(simd, table, (theirs, &their), true, (head, whole), chosen);
+        // This block's head with runs of their bytes, unless the heads are
+        // one.
+        if own.head != table.head {
+            let their_here = own.layout.indices(theirs);
+            let theirs = (theirs, &their_here);
+            self.run(simd, own, theirs, false, (mine, whole), chosen);
+        }
+        // Their indices with endpoints fitted to them: a block whose fields
+        // fit its mode.
+        let fitted = refit(simd, block, target);
+        let fitted_bits = u128::from_le_bytes(fitted.bytes());
+        // A head that is theirs or this block's has been searched.
+        let keep = (1u128 << table.layout.start) - 1;
+        if fitted_bits & keep == theirs & keep || fitted_bits & keep == own.head {
+            return;
+        }
+        let table = Table::new(simd, &fitted, fitted_bits, target);
+        self.run(
+            simd,
+            &table,
+            (theirs, &their),
+            false,
+            (refitted, whole),
+            chosen,
+        );
     }
-    let nearest = table.nearest(theirs);
-    // No candidate under the head has less error than its nearest indices.
-    let least = table.error(nearest);
-    if least > chosen.budget || least as f64 >= chosen.cost {
-        return;
-    }
-    let tail = !0u128 << (8 * from);
-    let mixed = (nearest & !tail) | (theirs & tail);
-    // Each family: a start, and the bytes put in from the other.
-    for (start, other) in [(nearest, theirs), (mixed, nearest)] {
-        let error = table.error(start);
-        let kind_of = |bits: u128| if bits == theirs { whole } else { kind };
-        chosen.offer(start, error, window, lambda, kind_of(start));
+
+    /// Offers `chosen` the candidates of `table`'s head beside `theirs`, a
+    /// neighbour's bits and its indices as the table lays them out: the
+    /// head at its nearest indices (ties to theirs), and
+    /// that with their bytes from a byte to the end, or from the first
+    /// byte of indices to a byte. Where `shared` the head is theirs and a
+    /// run may start in the head's bytes; otherwise at the first byte
+    /// wholly of indices, so the head stays the table's. `kinds` names the
+    /// candidates, and theirs whole.
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    fn run<S: Simd>(
+        &self,
+        simd: S,
+        table: &Table,
+        (theirs, their): (u128, &[u32; 32]),
+        shared: bool,
+        (kind, whole): (usize, usize),
+        chosen: &mut Chosen,
+    ) {
+        let layout = table.layout;
+        let from = usize::from(if shared {
+            layout.start / 8
+        } else {
+            layout.start.div_ceil(8)
+        });
+        if from >= 16 {
+            return;
+        }
+        let nearest = table.nearest(simd, their);
+        let least = nearest.error;
+        if least >= u64::from(BARRED) || least > chosen.budget || least as f64 >= chosen.cost {
+            return;
+        }
+        let near = nearest.bits;
+        // Each index's error at the nearest and as theirs, by the byte it
+        // lies in; and of the index across each byte's start, at the
+        // nearest, as theirs, and with the nearest's bits below the byte
+        // and theirs above, and the other way about.
+        let mut byte = [[0u64; 17]; 2];
+        let mut cross = [[0u64; 17]; 2];
+        let mut mixed = [[0u64; 17]; 2];
+        for (j, &inside) in layout.inside.iter().enumerate() {
+            let mut rest = inside;
+            while rest != 0 {
+                let name = rest.trailing_zeros() as usize;
+                rest &= rest - 1;
+                byte[0][j] += u64::from(nearest.costs[name]);
+                byte[1][j] += table.at(name, their[name]);
+            }
+        }
+        for (k, &name) in layout.across.iter().enumerate() {
+            if name == NONE {
+                continue;
+            }
+            let name = usize::from(name);
+            let low = (1u128 << (8 * k)) - 1;
+            cross[0][k] = u64::from(nearest.costs[name]);
+            cross[1][k] = table.at(name, their[name]);
+            mixed[0][k] = table.of(name, (near & low) | (theirs & !low));
+            mixed[1][k] = table.of(name, (theirs & low) | (near & !low));
+        }
+        // Below a byte at the nearest, and from a byte on as theirs or at
+        // the nearest: what runs of bytes add up to.
+        let mut below = [0u64; 17];
+        for a in 1..=16 {
+            below[a] = below[a - 1] + byte[0][a - 1] + cross[0][a - 1];
+        }
+        let (mut theirs_on, mut near_on) = ([0u64; 17], [0u64; 17]);
+        for a in (0..16).rev() {
+            theirs_on[a] = theirs_on[a + 1] + byte[1][a] + cross[1][a + 1];
+            near_on[a] = near_on[a + 1] + byte[0][a] + cross[0][a + 1];
+        }
+
+        // The candidates: the bytes taken from theirs, a bit a byte, and
+        // the error.
+        let mut take = [0u32; 32];
+        let mut errors = [u64::MAX; 32];
+        errors[0] = least;
+        let mut count = 1;
         for a in from..16 {
-            let (mut bits, mut error) = (start, error);
-            for b in a..16 {
-                let byte = 0xFFu128 << (8 * b);
-                if (bits ^ other) & byte == 0 {
+            take[count] = 0xFFFF & !((1 << a) - 1);
+            errors[count] = below[a] + theirs_on[a] + mixed[0][a];
+            count += 1;
+        }
+        for c in from + 1..16 {
+            take[count] = ((1 << c) - 1) & !((1 << from) - 1);
+            let run = theirs_on[from] - theirs_on[c] - cross[1][c];
+            errors[count] = below[from] + mixed[0][from] + run + mixed[1][c] + near_on[c];
+            count += 1;
+        }
+        if errors[..count]
+            .iter()
+            .all(|&e| e as f64 >= chosen.cost || e > chosen.budget)
+        {
+            return;
+        }
+
+        let (near_left, near_above) = self.window.same(near);
+        let (their_left, their_above) = self.window.same(theirs);
+        for (half, takes) in take.as_chunks::<16>().0.iter().enumerate() {
+            if 16 * half >= count {
+                break;
+            }
+            let t = U::from_slice(simd, takes);
+            let left = (U::splat(simd, near_left) & !t) | (U::splat(simd, their_left) & t);
+            let above = (U::splat(simd, near_above) & !t) | (U::splat(simd, their_above) & t);
+            let (size, trail) = sizes(simd, left, above, self.window.carry, self.rdo);
+            let (size, trail): ([u32; 16], [u32; 16]) = (size.into(), trail.into());
+            for lane in 0..16 {
+                let n = 16 * half + lane;
+                if n >= count {
+                    break;
+                }
+                if !chosen.takes(errors[n], size[lane], self.lambda) {
                     continue;
                 }
-                let touched = table.touches[b];
-                error -= table.part(bits, touched);
-                bits = (bits & !byte) | (other & byte);
-                error += table.part(bits, touched);
-                chosen.offer(bits, error, window, lambda, kind_of(bits));
+                let wide = bytes(takes[lane]);
+                let bits = (near & !wide) | (theirs & wide);
+                let kind = if bits == theirs { whole } else { kind };
+                chosen.take(bits, errors[n], size[lane], self.lambda, trail[lane], kind);
             }
         }
     }
 }
 
+/// `block` with its endpoints fitted to `target`'s pixels by least squares
+/// under its indices, cut to the bits the mode stores, and its P-bits
+/// those that give the least error. A subset with none of the image's
+/// pixels keeps its endpoints.
+///
+/// The least squares' terms are whole sums over the pixels, a pixel a
+/// lane, of each pixel's weight of 64, its square, its value and the two's
+/// product; the fit is exact as binary fractions, as a pixel at a time
+/// gives it ([`refit_ends`] in the tests).
+#[cfg_attr(not(debug_assertions), inline(always))]
+fn refit<S: Simd>(simd: S, block: &Block, target: &Target<S>) -> Block {
+    let m = block.mode.info();
+    let mut out = *block;
+    let rotation = usize::from(block.rotation & 3);
+    let moved = |stored: usize| match rotation {
+        0 => stored,
+        r if stored == 3 => r - 1,
+        r if stored == r - 1 => 3,
+        _ => stored,
+    };
+    let zero = H::splat(simd, 0);
+    // Each set's weight of 64 at each pixel.
+    let weights_of = |indices: &[u8; 16], bits: u8| {
+        let mut by_index = [0u8; 16];
+        let weights = tables::weights(bits);
+        by_index[..weights.len()].copy_from_slice(weights);
+        let picked = simd.swizzle_dyn_u8x16(
+            u8x16::from_slice(simd, &by_index),
+            u8x16::from_slice(simd, indices),
+        );
+        let (a, b) = simd.widen_u8x16(picked);
+        simd.combine_u16x8(a, b)
+    };
+    let first = weights_of(&block.indices, m.index_bits);
+    let second = if m.index_bits2 == 0 {
+        first
+    } else {
+        weights_of(&block.indices2, m.index_bits2)
+    };
+    // Whether the first set interpolates a stored channel.
+    let firsts = |stored: usize| m.index_bits2 == 0 || (stored < 3) != block.index_selector;
+    let (a, b) = simd.widen_u8x16(u8x16::from_slice(
+        simd,
+        tables::partition(m.subsets, block.partition & 63),
+    ));
+    let subset_of = simd.combine_u16x8(a, b);
+    let sum32 = |(p, q): (u32x8<S>, u32x8<S>)| simd.reduce_sum_u32x8(p) + simd.reduce_sum_u32x8(q);
+    for subset in 0..usize::from(m.subsets) {
+        let members = if m.subsets == 1 {
+            target.has
+        } else {
+            target.has & subset_of.simd_eq(H::splat(simd, subset as u16))
+        };
+        let n = members.to_bitmask().count_ones();
+        if n == 0 {
+            continue;
+        }
+        // The sums of the weights and of their squares, a set at a time.
+        let sums = |w: H<S>| {
+            let w = members.select(w, zero);
+            (
+                u32::from(simd.reduce_sum_u16x16(w)),
+                sum32(simd.widen_u16x16(w * w)),
+            )
+        };
+        let (first_sums, second_sums) = (sums(first), sums(second));
+        // The two ends of each stored channel, unrounded.
+        let mut ends = [[0.0f64; 4]; 2];
+        for stored in 0..4 {
+            if m.channel_bits(stored) == 0 {
+                continue;
+            }
+            let (w, (sw, sww)) = if firsts(stored) {
+                (first, first_sums)
+            } else {
+                (second, second_sums)
+            };
+            let x = members.select(target.x[moved(stored)], zero);
+            let sx = u32::from(simd.reduce_sum_u16x16(x));
+            let swx = sum32(simd.widening_mul_u16x16(w, x));
+            // With t a weight over 64: the sums of (1 - t)^2, (1 - t) t,
+            // t^2, (1 - t) x and t x, each exact as a binary fraction.
+            let [n, w, ww, x, wx] = [n, sw, sww, sx, swx].map(f64::from);
+            let aa = (4096.0 * n - 128.0 * w + ww) / 4096.0;
+            let ab = (64.0 * w - ww) / 4096.0;
+            let bb = ww / 4096.0;
+            let ax = (64.0 * x - wx) / 64.0;
+            let bx = wx / 64.0;
+            let det = aa * bb - ab * ab;
+            let (low, high) = if det.abs() < 1e-9 {
+                (x / n, x / n)
+            } else {
+                ((bb * ax - ab * bx) / det, (aa * bx - ab * ax) / det)
+            };
+            ends[0][stored] = low.clamp(0.0, 255.0);
+            ends[1][stored] = high.clamp(0.0, 255.0);
+        }
+        // Each choice of P-bits, the ends rounded under it; with one, its
+        // error is not needed.
+        let choices: &[[u8; 2]] = if !m.has_p_bits() {
+            &[[0, 0]]
+        } else if m.shared_p_bits != 0 {
+            &[[0, 0], [1, 1]]
+        } else {
+            &[[0, 0], [0, 1], [1, 0], [1, 1]]
+        };
+        let mut best = (u32::MAX, [[0u8; 4]; 2], [0u8; 2]);
+        for &p in choices {
+            let mut stored = [[0u8; 4]; 2];
+            let mut wide = [[255u8; 4]; 2];
+            for end in 0..2 {
+                for channel in 0..4 {
+                    let width = m.channel_bits(channel);
+                    if width == 0 {
+                        continue;
+                    }
+                    let p = m.has_p_bits().then_some(p[end]);
+                    let (s, w) = round(ends[end][channel], width, p);
+                    stored[end][channel] = s;
+                    wide[end][channel] = w;
+                }
+            }
+            if choices.len() == 1 {
+                best = (0, stored, p);
+                break;
+            }
+            // A channel the mode stores none of decodes alike under every
+            // choice, and is left out.
+            let mut sum = (u32x8::splat(simd, 0), u32x8::splat(simd, 0));
+            for stored_channel in (0..4).filter(|&c| m.channel_bits(c) != 0) {
+                let w = if firsts(stored_channel) {
+                    first
+                } else {
+                    second
+                };
+                let (lo, hi) = (
+                    H::splat(simd, u16::from(wide[0][stored_channel])),
+                    H::splat(simd, u16::from(wide[1][stored_channel])),
+                );
+                let value = (lo * (H::splat(simd, 64) - w) + hi * w + H::splat(simd, 32)) >> 6;
+                let channel = moved(stored_channel);
+                let x = target.x[channel];
+                let d = members.select(simd.max_u16x16(x, value) - simd.min_u16x16(x, value), zero);
+                let (a, b) = if target.unit {
+                    simd.widen_u16x16(d * d)
+                } else {
+                    simd.widening_mul_u16x16(d * d, target.w[channel])
+                };
+                sum = (sum.0 + a, sum.1 + b);
+            }
+            let error = sum32(sum);
+            if error < best.0 {
+                best = (error, stored, p);
+            }
+        }
+        for end in 0..2 {
+            for channel in 0..4 {
+                if m.channel_bits(channel) != 0 {
+                    out.endpoints[subset][end][channel] = best.1[end][channel];
+                }
+            }
+        }
+        if m.has_p_bits() {
+            out.p_bits[subset] = best.2;
+        }
+    }
+    out
+}
+
 /// `block` with its endpoints fitted to `texels` by least squares under
 /// its indices, cut to the bits the mode stores, and its P-bits those that
-/// give the least error. A subset with none of the image's pixels keeps
-/// its endpoints.
+/// give the least error, a pixel at a time: what [`refit`] is held to.
+#[cfg(test)]
 fn refit_ends(block: &Block, texels: &Texels, weights: &[u32; 4]) -> Block {
     let m = block.mode.info();
     let mut out = *block;
@@ -714,10 +1285,26 @@ fn refit_ends(block: &Block, texels: &Texels, weights: &[u32; 4]) -> Block {
             (&block.indices2, m.index_bits2)
         }
     };
+    // For each subset and stored channel, sums over the pixels the image
+    // has of 1, each pixel's weight of 64, its square, the pixel and the
+    // two's product: the least squares' terms times 4096 or 64, whole.
+    let subset_of = tables::partition(m.subsets, block.partition & 63);
+    let mut sums = [[[0u32; 5]; 4]; 3];
+    let mut members = [0u16; 3];
+    for p in (0..16).filter(|&p| texels.has(p)) {
+        let subset = usize::from(subset_of[p]);
+        members[subset] |= 1 << p;
+        for (stored, sums) in sums[subset].iter_mut().enumerate() {
+            let (indices, bits) = set(stored);
+            let w = u32::from(tables::weights(bits)[usize::from(indices[p])]);
+            let x = u32::from(texels.rgba[p][moved(stored)]);
+            for (sum, term) in sums.iter_mut().zip([1, w, w * w, x, w * x]) {
+                *sum += term;
+            }
+        }
+    }
     for subset in 0..usize::from(m.subsets) {
-        let members: u16 = (0..16)
-            .filter(|&p| texels.has(p) && block.subset(p) == subset)
-            .fold(0, |mask, p| mask | 1 << p);
+        let members = members[subset];
         if members == 0 {
             continue;
         }
@@ -727,24 +1314,17 @@ fn refit_ends(block: &Block, texels: &Texels, weights: &[u32; 4]) -> Block {
             if m.channel_bits(stored) == 0 {
                 continue;
             }
-            let (indices, bits) = set(stored);
-            let table = tables::weights(bits);
-            let (mut aa, mut ab, mut bb, mut ax, mut bx, mut n, mut sum) =
-                (0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
-            for p in (0..16).filter(|&p| members >> p & 1 != 0) {
-                let t = f64::from(table[usize::from(indices[p])]) / 64.0;
-                let x = f64::from(texels.rgba[p][moved(stored)]);
-                aa += (1.0 - t) * (1.0 - t);
-                ab += (1.0 - t) * t;
-                bb += t * t;
-                ax += (1.0 - t) * x;
-                bx += t * x;
-                n += 1.0;
-                sum += x;
-            }
+            // With t a weight over 64: the sums of (1 - t)^2, (1 - t) t,
+            // t^2, (1 - t) x and t x, each exact as a binary fraction.
+            let [n, w, ww, x, wx] = sums[subset][stored].map(f64::from);
+            let aa = (4096.0 * n - 128.0 * w + ww) / 4096.0;
+            let ab = (64.0 * w - ww) / 4096.0;
+            let bb = ww / 4096.0;
+            let ax = (64.0 * x - wx) / 64.0;
+            let bx = wx / 64.0;
             let det = aa * bb - ab * ab;
             let (low, high) = if det.abs() < 1e-9 {
-                (sum / n, sum / n)
+                (x / n, x / n)
             } else {
                 ((bb * ax - ab * bx) / det, (aa * bx - ab * ax) / det)
             };
@@ -775,8 +1355,9 @@ fn refit_ends(block: &Block, texels: &Texels, weights: &[u32; 4]) -> Block {
                     wide[end][channel] = w;
                 }
             }
+            // With one choice, its error is not needed.
             let mut error = 0u64;
-            for pixel in (0..16).filter(|&p| members >> p & 1 != 0) {
+            for pixel in (0..16).filter(|&p| choices.len() > 1 && members >> p & 1 != 0) {
                 for stored_channel in 0..4 {
                     let (indices, bits) = set(stored_channel);
                     let w = u32::from(tables::weights(bits)[usize::from(indices[pixel])]);
@@ -868,10 +1449,10 @@ mod tests {
         out
     }
 
-    fn encoded(pixels: &Pixels<'_>) -> std::vec::Vec<[u8; 16]> {
+    fn encoded(pixels: &Pixels<'_>, effort: Effort) -> std::vec::Vec<[u8; 16]> {
         let count = (pixels.width as usize).div_ceil(4) * (pixels.height as usize).div_ceil(4);
         let mut blocks = std::vec![0u8; 16 * count];
-        let encoder = Encoder::new(&Settings::new(Effort::Fast));
+        let encoder = Encoder::new(&Settings::new(effort));
         encoder.encode(*pixels, &mut blocks).unwrap();
         blocks.as_chunks::<16>().0.to_vec()
     }
@@ -883,13 +1464,14 @@ mod tests {
         let pixels = Pixels::rgba8(&data, width as u32, height as u32, 4 * width);
         let weights = [1; 4];
         for lambda in [0.0, 20.0, 400.0] {
-            let mut blocks = encoded(&pixels);
+            let mut blocks = encoded(&pixels, Effort::Fast);
             let given = blocks.clone();
             let rdo = Rdo {
                 cap: Some(24),
                 ..Rdo::new(lambda)
             };
-            let tally = rewrite(&pixels, &mut blocks, &weights, &rdo);
+            let level = crate::decode::best();
+            let tally = rewrite(level, &pixels, &mut blocks, &weights, &rdo);
             let across = width.div_ceil(4);
             let (mut before, mut after) = (0, 0);
             for (n, (old, new)) in given.iter().zip(&blocks).enumerate() {
@@ -925,6 +1507,61 @@ mod tests {
     }
 
     #[test]
+    fn every_level_writes_the_same_blocks() {
+        let (width, height) = (45, 22);
+        let data = image(width, height);
+        let pixels = Pixels::rgba8(&data, width as u32, height as u32, 4 * width);
+        for effort in [Effort::Fastest, Effort::Fast] {
+            for rdo in [
+                Rdo::new(2.0),
+                Rdo {
+                    min_match: 3,
+                    cap: Some(12),
+                    slack: Some(0.5),
+                    ..Rdo::new(50.0)
+                },
+            ] {
+                let mut first: Option<std::vec::Vec<[u8; 16]>> = None;
+                for level in crate::decode::every_level() {
+                    let mut blocks = encoded(&pixels, effort);
+                    rewrite(level, &pixels, &mut blocks, &[1, 2, 3, 1], &rdo);
+                    match &first {
+                        None => first = Some(blocks),
+                        Some(first) => assert_eq!(first, &blocks, "{level:?}"),
+                    }
+                }
+            }
+        }
+    }
+
+    /// The rewrite fits in half the stack of a Windows program's main
+    /// thread at every level, unoptimised too, where each function has a
+    /// frame of its own; at the fallback level, twice that, as the
+    /// efforts' vector code does.
+    #[test]
+    fn a_rewrite_fits_half_a_main_threads_stack() {
+        const HALF_MAIN_STACK: usize = 512 * 1024;
+        let (width, height) = (21, 13);
+        let data = image(width, height);
+        for level in crate::decode::every_level() {
+            let fallback = matches!(level, fearless_simd::Level::Fallback(_));
+            let data = &data;
+            std::thread::scope(|scope| {
+                std::thread::Builder::new()
+                    .stack_size(HALF_MAIN_STACK * if fallback { 2 } else { 1 })
+                    .spawn_scoped(scope, move || {
+                        let pixels = Pixels::rgba8(data, width as u32, height as u32, 4 * width);
+                        let mut blocks = encoded(&pixels, Effort::Fast);
+                        rewrite(level, &pixels, &mut blocks, &[1; 4], &Rdo::new(5.0));
+                    })
+                    .expect("a thread starts")
+                    .join()
+                    .expect("the rewrite fits the stack");
+            });
+        }
+    }
+
+    #[test]
     fn a_block_beside_its_twin_repeats_it() {
         // Two blocks of nearly the same pixels side by side: at a lambda
         // that prices a byte above any error, the second is written as the
@@ -938,27 +1575,89 @@ mod tests {
             }
         }
         let pixels = Pixels::rgba8(&data, 8, 4, 32);
-        let mut blocks = encoded(&pixels);
+        let mut blocks = encoded(&pixels, Effort::Fast);
         assert_ne!(blocks[0], blocks[1]);
-        rewrite(&pixels, &mut blocks, &[1; 4], &Rdo::new(1e9));
+        let level = crate::decode::best();
+        rewrite(level, &pixels, &mut blocks, &[1; 4], &Rdo::new(1e9));
         assert_eq!(blocks[0], blocks[1]);
     }
 
-    #[test]
-    fn refit_reaches_the_least_squares_of_exact_indices() {
-        // A block of mode 6 that decodes exactly is refitted to itself.
-        let mut block = Block::new(crate::block::Mode::new(6).unwrap());
-        block.endpoints[0] = [[10, 20, 30, 127], [100, 90, 80, 127]];
-        block.p_bits[0] = [1, 1];
-        for (pixel, index) in block.indices.iter_mut().enumerate() {
-            *index = (pixel as u8 * 5) % 8;
-        }
-        let texels = Texels {
-            rgba: block.decode(),
-            mask: u16::MAX,
+    /// The table a pixel and an index at a time, as the decoder works.
+    fn reference(
+        block: &Block,
+        texels: &Texels,
+        weights: &[u32; 4],
+        exact: u16,
+        limit: u8,
+    ) -> [[[u32; 16]; 16]; 2] {
+        let m = block.mode.info();
+        let mut cost = [[[0; 16]; 16]; 2];
+        let rotation = usize::from(block.rotation & 3);
+        let moved = |stored: usize| match rotation {
+            0 => stored,
+            r if stored == 3 => r - 1,
+            r if stored == r - 1 => 3,
+            _ => stored,
         };
-        let fitted = refit_ends(&block, &texels, &[1; 4]);
-        assert_eq!(texels.error(&fitted.decode(), &[1; 4]), 0);
+        let (color_set, alpha_set) = if m.index_bits2 == 0 {
+            (0, 0)
+        } else if block.index_selector {
+            (1, 0)
+        } else {
+            (0, 1)
+        };
+        for pixel in (0..16).filter(|&p| texels.has(p)) {
+            let source = texels.rgba[pixel];
+            let subset = block.subset(pixel);
+            let (low, high) = (block.endpoint(subset, 0), block.endpoint(subset, 1));
+            for (set, bits) in [(0, m.index_bits), (1, m.index_bits2)] {
+                if bits == 0 {
+                    continue;
+                }
+                for (index, &w) in tables::weights(bits).iter().enumerate() {
+                    let w = u32::from(w);
+                    let (mut error, mut barred) = (0, false);
+                    for stored in 0..4 {
+                        let ours = if stored < 3 { color_set } else { alpha_set };
+                        if ours != set {
+                            continue;
+                        }
+                        let (lo, hi) = (u32::from(low[stored]), u32::from(high[stored]));
+                        let value = (((64 - w) * lo + w * hi + 32) >> 6) as u8;
+                        let channel = moved(stored);
+                        let d = source[channel].abs_diff(value);
+                        barred |= d > limit || channel == 3 && exact >> pixel & 1 != 0 && d != 0;
+                        error += weights[channel] * u32::from(d) * u32::from(d);
+                    }
+                    cost[set][index][pixel] = error | if barred { BARRED } else { 0 };
+                }
+            }
+        }
+        cost
+    }
+
+    #[test]
+    fn tables_in_lanes_are_a_pixel_at_a_times() {
+        let (width, height) = (24, 16);
+        let data = image(width, height);
+        let pixels = Pixels::rgba8(&data, width as u32, height as u32, 4 * width);
+        let across = width / 4;
+        for level in crate::decode::every_level() {
+            fearless_simd::dispatch!(level, simd => {
+                for effort in [Effort::Fastest, Effort::Fast, Effort::Default] {
+                    for (n, given) in encoded(&pixels, effort).iter().enumerate() {
+                        let texels = Texels::cut(&pixels, 4 * (n % across), 4 * (n / across));
+                        let block = Block::parse(given).unwrap();
+                        let weights = [3, 1, 2, 5];
+                        let (exact, limit) = ((n as u16).wrapping_mul(0x9E37), [255, 9][n % 2]);
+                        let target = Target::new(simd, &texels, &weights, exact, limit);
+                        let table = Table::new(simd, &block, u128::from_le_bytes(*given), &target);
+                        let want = reference(&block, &texels, &weights, exact, limit);
+                        assert_eq!(table.cost, want, "{level:?} {effort:?} block {n}");
+                    }
+                }
+            });
+        }
     }
 
     #[test]
@@ -976,31 +1675,198 @@ mod tests {
             seed
         };
         let across = width / 4;
+        let level = crate::decode::best();
+        fearless_simd::dispatch!(level, simd => {
+            for effort in [Effort::Fastest, Effort::Fast, Effort::Default] {
+                for (n, given) in encoded(&pixels, effort).iter().enumerate() {
+                    let texels = Texels::cut(&pixels, 4 * (n % across), 4 * (n / across));
+                    let block = Block::parse(given).unwrap();
+                    let bits = u128::from_le_bytes(*given);
+                    let target = Target::new(simd, &texels, &[1, 2, 3, 4], 0, u8::MAX);
+                    let table = Table::new(simd, &block, bits, &target);
+                    for _ in 0..8 {
+                        let tail = u128::from(noise()) << 64 | u128::from(noise());
+                        let candidate = table.head | (tail & !0u128 << table.layout.start);
+                        let decoded = crate::reference::texels(&candidate.to_le_bytes());
+                        let error = texels.error(&decoded, &[1, 2, 3, 4]);
+                        assert_eq!(table.error(candidate), error, "{effort:?} block {n}");
+                    }
+                }
+            }
+        });
+    }
+
+    #[test]
+    fn layouts_read_indices_as_the_parser_does() {
+        let (width, height) = (24, 16);
+        let data = image(width, height);
+        let pixels = Pixels::rgba8(&data, width as u32, height as u32, 4 * width);
+        let mut seed = 0x5851_F42D_4C95_7F2D_u64;
+        let mut noise = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
         for effort in [Effort::Fastest, Effort::Fast, Effort::Default] {
-            let count = across * height / 4;
-            let mut blocks = std::vec![0u8; 16 * count];
-            let encoder = Encoder::new(&Settings::new(effort));
-            encoder.encode(pixels, &mut blocks).unwrap();
-            for (n, given) in blocks.as_chunks::<16>().0.iter().enumerate() {
-                let texels = Texels::cut(&pixels, 4 * (n % across), 4 * (n / across));
-                let block = Block::parse(given).unwrap();
-                let bits = u128::from_le_bytes(*given);
-                let target = Target {
-                    texels: &texels,
-                    weights: &[1, 2, 3, 4],
-                    exact: 0,
-                    limit: u8::MAX,
-                };
-                let table = Table::new(&block, bits, &target);
+            for given in encoded(&pixels, effort) {
+                let bits = u128::from_le_bytes(given);
+                let layout = Layout::of(&Block::parse(&given).unwrap());
+                // Any bits after the head are some block's indices.
                 for _ in 0..8 {
                     let tail = u128::from(noise()) << 64 | u128::from(noise());
-                    let candidate = table.head | (tail & !0u128 << table.start);
-                    let decoded = crate::reference::texels(&candidate.to_le_bytes());
-                    let error = texels.error(&decoded, &[1, 2, 3, 4]);
-                    assert_eq!(table.error(candidate), error, "{effort:?} block {n}");
+                    let keep = (1u128 << layout.start) - 1;
+                    let other = (bits & keep) | (tail & !keep);
+                    let block = Block::parse(&other.to_le_bytes()).unwrap();
+                    assert_eq!(layout.indices(other), indices_of(&block));
                 }
             }
         }
+    }
+
+    #[test]
+    fn held_is_the_decoders() {
+        // Blocks of encodes, at the image's edges too, and blocks of noise.
+        let (width, height) = (27, 18);
+        let data = image(width, height);
+        let pixels = Pixels::rgba8(&data, width as u32, height as u32, 4 * width);
+        let across = width.div_ceil(4);
+        let mut seed = 0x2545_F491_4F6C_DD1D_u64;
+        let mut noise = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        for level in crate::decode::every_level() {
+            fearless_simd::dispatch!(level, simd => {
+                for effort in [Effort::Fastest, Effort::Fast] {
+                    for (n, given) in encoded(&pixels, effort).iter().enumerate() {
+                        let texels = Texels::cut(&pixels, 4 * (n % across), 4 * (n / across));
+                        let mut noisy = (u128::from(noise()) << 64 | u128::from(noise())).to_le_bytes();
+                        noisy[0] |= 1 << (n % 8);
+                        for bytes in [*given, noisy] {
+                            let decoded = crate::reference::texels(&bytes);
+                            let (mut exact, mut furthest) = (0u16, 0u8);
+                            for p in (0..16).filter(|&p| texels.has(p)) {
+                                let (source, out) = (texels.rgba[p], decoded[p]);
+                                if matches!(source[3], 0 | 255) && out[3] == source[3] {
+                                    exact |= 1 << p;
+                                }
+                                for c in 0..4 {
+                                    furthest = furthest.max(source[c].abs_diff(out[c]));
+                                }
+                            }
+                            assert_eq!(held(simd, &bytes, &texels), (exact, furthest), "{level:?} {n}");
+                        }
+                    }
+                }
+            });
+        }
+    }
+
+    #[test]
+    fn sizes_in_lanes_are_size() {
+        let mut seed = 0x0123_4567_89AB_CDEF_u64;
+        let mut noise = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        let level = crate::decode::best();
+        fearless_simd::dispatch!(level, simd => {
+            for min_match in 1..6 {
+                let rdo = Rdo {
+                    min_match,
+                    ..Rdo::new(1.0)
+                };
+                for carry in [None, Some(Source::Left), Some(Source::Above)] {
+                    for _ in 0..64 {
+                        // Runs are likelier than noise gives them.
+                        let masks: [[u32; 16]; 2] = core::array::from_fn(|_| {
+                            core::array::from_fn(|_| {
+                                let (a, b) = (noise(), noise());
+                                ((a | b | (a >> 16)) & 0xFFFF) as u32
+                            })
+                        });
+                        let (bits, trails) = sizes(
+                            simd,
+                            U::from_slice(simd, &masks[0]),
+                            U::from_slice(simd, &masks[1]),
+                            carry,
+                            &rdo,
+                        );
+                        let (bits, trails): ([u32; 16], [u32; 16]) = (bits.into(), trails.into());
+                        for lane in 0..16 {
+                            let want = size(masks[0][lane], masks[1][lane], carry, &rdo);
+                            assert_eq!((bits[lane], trails[lane]), want);
+                        }
+                    }
+                }
+            }
+        });
+    }
+
+    #[test]
+    fn size_counts_runs() {
+        let rdo = Rdo::new(1.0);
+        // Nothing repeated: sixteen bytes.
+        assert_eq!(size(0, 0, None, &rdo), (128, 0));
+        // The block before whole: one run, to the end.
+        assert_eq!(size(0xFFFF, 0, None, &rdo), (16, 1));
+        // That going on from the block before's run costs nothing.
+        assert_eq!(size(0xFFFF, 0, Some(Source::Left), &rdo), (0, 1));
+        // Three bytes are short of a run but for going on from one.
+        assert_eq!(size(0b111, 0, None, &rdo), (128, 0));
+        assert_eq!(size(0b111, 0, Some(Source::Left), &rdo), (13 * 8, 0));
+        // Runs from both neighbours that touch are one stretch.
+        assert_eq!(size(0x00FF, 0xFF00, None, &rdo), (16, 2));
+    }
+
+    #[test]
+    fn refits_in_lanes_are_a_pixel_at_a_times() {
+        let (width, height) = (26, 17);
+        let data = image(width, height);
+        let pixels = Pixels::rgba8(&data, width as u32, height as u32, 4 * width);
+        let across = width.div_ceil(4);
+        for level in crate::decode::every_level() {
+            fearless_simd::dispatch!(level, simd => {
+                for (effort, weights) in [(Effort::Fastest, [1; 4]), (Effort::Fast, [3, 1, 2, 5]), (Effort::Default, [1; 4])] {
+                    let blocks = encoded(&pixels, effort);
+                    for n in 0..blocks.len() {
+                        // A neighbour's fields, fitted to this block's pixels.
+                        let texels = Texels::cut(&pixels, 4 * (n % across), 4 * (n / across));
+                        let theirs = Block::parse(&blocks[(n * 7 + 3) % blocks.len()]).unwrap();
+                        let target = Target::new(simd, &texels, &weights, 0, u8::MAX);
+                        let want = refit_ends(&theirs, &texels, &weights);
+                        assert_eq!(refit(simd, &theirs, &target), want, "{level:?} {effort:?} {n}");
+                    }
+                }
+            });
+        }
+    }
+
+    #[test]
+    fn refit_reaches_the_least_squares_of_exact_indices() {
+        // A block of mode 6 that decodes exactly is refitted to itself.
+        let mut block = Block::new(crate::block::Mode::new(6).unwrap());
+        block.endpoints[0] = [[10, 20, 30, 127], [100, 90, 80, 127]];
+        block.p_bits[0] = [1, 1];
+        for (pixel, index) in block.indices.iter_mut().enumerate() {
+            *index = (pixel as u8 * 5) % 8;
+        }
+        let texels = Texels {
+            rgba: block.decode(),
+            mask: u16::MAX,
+        };
+        let fitted = refit_ends(&block, &texels, &[1; 4]);
+        assert_eq!(texels.error(&fitted.decode(), &[1; 4]), 0);
+        let level = crate::decode::best();
+        fearless_simd::dispatch!(level, simd => {
+            let target = Target::new(simd, &texels, &[1; 4], 0, u8::MAX);
+            assert_eq!(refit(simd, &block, &target), fitted);
+        });
     }
 
     #[test]
