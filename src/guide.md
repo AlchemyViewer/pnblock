@@ -105,6 +105,14 @@ level 0 is done, a third more of level 0's RGBA8. Give it the cutoff the
 renderer tests against, 128 for a test at one half, and leave it off for
 alpha that is blended.
 
+Set the cutoff, and the clear-colour switch below, from the material's
+alpha mode alone, and only where its alpha is opacity. Alpha that is
+data, such as gloss, an emissive mask or a specular map's environment
+strength, must get neither: a cutoff of 128 raised a legacy normal map's
+mean gloss at 16 pixels a side from 88 to 95, and an emissive mask's mean
+at 32 pixels by 70%, and the switch leaves the colour of a mask's zeros,
+which show, out of the threshold.
+
 BC7 keeps alpha 0 and 255 exact in nearly every pixel. On the first
 cache's 18 textures with alpha, `Fastest` and `Faster` moved 0.03% of all pixels off
 an exact 255 and under 0.01% off an exact 0; `Fast` and `Default` moved
