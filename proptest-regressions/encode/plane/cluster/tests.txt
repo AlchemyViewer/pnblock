@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 411345e2c3c4686f58588ea40a18e4e90b7921c3da5e9c77cbf6c2b46e89c448 # shrinks to plane = Plane { n: 1, x: [[242, 0, 0, 0], [0, 0, 0, 0], [0, 0, 0, 0], [0, 0, 0, 0], [0, 0, 0, 0], [0, 0, 0, 0], [0, 0, 0, 0], [0, 0, 0, 0], [0, 0, 0, 0], [0, 0, 0, 0], [0, 0, 0, 0], [0, 0, 0, 0], [0, 0, 0, 0], [0, 0, 0, 0], [0, 0, 0, 0], [0, 0, 0, 0]], channels: 1, weight: [1, 1, 1, 1], bits: 8, p: None, p_one: false, index_bits: 2 }, three = None, stored = [[0, 0, 0, 0], [0, 0, 0, 0]], p = [false, false], polish = None

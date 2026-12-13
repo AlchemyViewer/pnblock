@@ -7,9 +7,8 @@ use std::vec::Vec;
 
 use proptest::prelude::*;
 
-use super::super::{Ends, cuts};
+use super::super::cuts;
 use super::*;
-use crate::block::PBits;
 
 /// The shapes of plane with two-bit indices the modes have: channels,
 /// stored bits, P-bits, whether those are held at 1.
@@ -37,13 +36,16 @@ const ALL: How = How {
     kept: MOST_KEPT,
     turns: 2,
     refine: false,
-    ranked: 0,
+    ranked: [0; 4],
+    settings: 0,
+    runs: false,
+    polish: Polish::None,
 };
 
 /// One cut fitted, the best of sixteen by their rounded endpoints.
 const ONE: How = How {
     kept: 1,
-    ranked: MOST_KEPT,
+    ranked: [MOST_KEPT as u8; 4],
     ..ALL
 };
 
@@ -209,6 +211,16 @@ fn decoded(plane: &Plane, ends: &Ends, indices: &[u8]) -> u64 {
     error
 }
 
+fn polishes() -> impl Strategy<Value = Polish> {
+    prop_oneof![
+        Just(Polish::None),
+        Just(Polish::Rounding),
+        Just(Polish::Walk),
+        (1..=3u8).prop_map(Polish::Channels),
+        Just(Polish::Reference),
+    ]
+}
+
 fn planes() -> impl Strategy<Value = Plane> {
     let weight = prop_oneof![
         3 => Just([1u32; 4]),
@@ -244,7 +256,7 @@ fn every_cut_is_scored_once() {
         let mut plane = plane(1, &x, [1; 4]);
         plane.order(4);
         let mut best = Best::new(MOST_KEPT);
-        plane.scan(&mut best);
+        plane.scan(&EVERY_PLACE, plane.n, &mut best);
         assert_eq!(best.count as u64, cuts(n, 4));
         let mut seen: Vec<[u8; 3]> = best.kept().iter().map(|scored| scored.cut).collect();
         seen.sort_unstable();
@@ -262,7 +274,7 @@ proptest! {
         let mut sorted = plane;
         sorted.order(4);
         let mut best = Best::new(MOST_KEPT);
-        sorted.scan(&mut best);
+        sorted.scan(&EVERY_PLACE, sorted.n, &mut best);
         let scale = spread_of(&sorted);
         for scored in best.kept() {
             let direct = unrounded(&sorted, &indices_of(scored.cut, sorted.n)[..sorted.n]);
@@ -286,9 +298,12 @@ proptest! {
         plane in planes(),
         kept in 1..=MOST_KEPT,
         refine in any::<bool>(),
-        ranked in prop_oneof![Just(0), 1..=MOST_KEPT],
+        ranked in prop_oneof![Just(0), 1..=MOST_KEPT as u8],
+        settings in 0..=4u8,
+        runs in any::<bool>(),
+        polish in polishes(),
     ) {
-        let how = How { kept, turns: 2, refine, ranked };
+        let how = How { kept, turns: 2, refine, ranked: [ranked; 4], settings, runs, polish };
         let fit = plane.cluster(&how);
         prop_assert!(plane.settings().contains(&fit.ends.p));
         for end in fit.ends.stored {
@@ -305,13 +320,15 @@ proptest! {
         prop_assert!(fit.indices[plane.n..].iter().all(|&index| index == 0));
         let again = plane.cluster(&how);
         prop_assert_eq!((again.ends, again.indices, again.error), (fit.ends, fit.indices, fit.error));
-        // Keeping more cuts never does worse, and refining never.
-        let more = How { kept: MOST_KEPT, ..how };
-        prop_assert!(plane.cluster(&more).error <= fit.error || refine);
-        if !refine {
-            let refined = How { refine: true, ..how };
-            prop_assert!(plane.cluster(&refined).error <= fit.error);
-        }
+        // Keeping more cuts never does worse, refining never, and
+        // searching never.
+        let plain = How { refine: false, polish: Polish::None, ..how };
+        let more = How { kept: MOST_KEPT, ..plain };
+        prop_assert!(plane.cluster(&more).error <= plane.cluster(&plain).error);
+        let refined = How { refine: true, ..plain };
+        prop_assert!(plane.cluster(&refined).error <= plane.cluster(&plain).error);
+        let unsearched = How { polish: Polish::None, ..how };
+        prop_assert!(fit.error <= plane.cluster(&unsearched).error);
     }
 }
 
@@ -329,7 +346,7 @@ fn along_one_channel_the_order_reaches_the_best_of_every_assignment() {
             let mut sorted = plane(shape, &x, [1; 4]);
             sorted.order(4);
             let mut best = Best::new(1);
-            sorted.scan(&mut best);
+            sorted.scan(&EVERY_PLACE, n, &mut best);
             let found = unrounded(&sorted, &indices_of(best.kept()[0].cut, n)[..n]);
             let mut least = f64::INFINITY;
             every_assignment(n, |indices| {
@@ -408,7 +425,7 @@ fn small_subsets_against_every_assignment_at_length() {
     for (kept, ranked) in [(1, 0), (4, 0), (16, 0), (1, 16), (2, 16)] {
         let how = How {
             kept,
-            ranked,
+            ranked: [ranked; 4],
             ..ALL
         };
         for (shape, figures) in against_every_assignment(400, 6, &how)
@@ -479,7 +496,7 @@ fn a_plane_of_one_channel_against_any_endpoints_at_length() {
             let how = How {
                 kept,
                 refine,
-                ranked,
+                ranked: [ranked; 4],
                 ..ALL
             };
             for shape in [LONE_4, LONE_5] {
@@ -503,7 +520,7 @@ fn a_flat_plane_is_solved_outright() {
 }
 
 /// Planes of every shape, of 1 to 16 pixels, of every kind of pixels, under
-/// several weights.
+/// several weights, none at all among them, which scores every cut alike.
 fn every_kind_of_plane() -> Vec<Plane> {
     let mut random = Random(23);
     let mut planes = Vec::new();
@@ -516,6 +533,7 @@ fn every_kind_of_plane() -> Vec<Plane> {
                     [0, 1, 1, 7],
                     [200, 30, 20, 6],
                     [65_535; 4],
+                    [0; 4],
                 ] {
                     planes.push(plane(shape, &pixels(&mut random, kind, n), weight));
                 }
@@ -525,12 +543,13 @@ fn every_kind_of_plane() -> Vec<Plane> {
     planes
 }
 
-/// The lanes keep the cuts one cut at a time keeps, with their scores to
-/// the bit, and fit the same, at every instruction set the machine has, the
-/// scalar fallback included: on a thread of a large stack, since the
-/// fallback's lanes, unoptimised, take more than a test thread has.
+/// The lanes sort, keep the cuts one cut at a time keeps, with their scores
+/// to the bit, rank them again and fit the same, at every instruction set
+/// the machine has, the scalar fallback included: on a thread of a large
+/// stack, since the fallback's lanes, unoptimised, take more than a test
+/// thread has.
 #[test]
-fn every_level_scans_and_fits_as_one_cut_at_a_time() {
+fn every_level_sorts_scans_ranks_and_fits_as_one_cut_at_a_time() {
     std::thread::Builder::new()
         .stack_size(64 << 20)
         .spawn(every_level_alike)
@@ -545,34 +564,74 @@ fn every_level_alike() {
         How { kept: 2, ..ONE },
         How {
             kept: 4,
-            ranked: 0,
+            ranked: [0; 4],
             ..ALL
         },
         ALL,
+        How {
+            settings: 1,
+            runs: true,
+            ..ONE
+        },
+        How {
+            ranked: [16, 8, 4, 2],
+            settings: 2,
+            polish: Polish::Walk,
+            ..ONE
+        },
     ];
     for plane in every_kind_of_plane() {
         let mut sorted = plane;
-        sorted.order(2);
-        for most in [1, 4, MOST_KEPT] {
-            let mut one_at_a_time = Best::new(most);
-            sorted.scan(&mut one_at_a_time);
-            let expected: Vec<(u32, [u8; 3])> = one_at_a_time
-                .kept()
-                .iter()
-                .map(|scored| (scored.score.to_bits(), scored.cut))
-                .collect();
-            for level in crate::level::every_level() {
-                let best = lanes::best_at(level, &sorted, most);
-                let found: Vec<(u32, [u8; 3])> = best
+        let order = sorted.order(2);
+        for level in crate::level::every_level() {
+            let mut at = plane;
+            assert_eq!(lanes::order_at(level, &mut at, 2), order, "{level:?}");
+            assert_eq!(at.x, sorted.x, "{level:?}");
+        }
+        for runs in [false, true] {
+            let (stops, count) = sorted.stops(runs);
+            for most in [1, 4, MOST_KEPT] {
+                let mut one_at_a_time = Best::new(most);
+                sorted.scan(&stops, count, &mut one_at_a_time);
+                let expected: Vec<(u32, [u8; 3])> = one_at_a_time
                     .kept()
                     .iter()
                     .map(|scored| (scored.score.to_bits(), scored.cut))
                     .collect();
-                assert_eq!(
-                    found, expected,
-                    "{level:?}, {most} kept, {} pixels",
-                    plane.n
-                );
+                for level in crate::level::every_level() {
+                    let best = lanes::best_at(level, &sorted, &stops, count, most);
+                    let found: Vec<(u32, [u8; 3])> = best
+                        .kept()
+                        .iter()
+                        .map(|scored| (scored.score.to_bits(), scored.cut))
+                        .collect();
+                    assert_eq!(
+                        found, expected,
+                        "{level:?}, {most} kept, runs {runs}, {} pixels",
+                        plane.n
+                    );
+                }
+                if most == MOST_KEPT {
+                    for kept in [1, 3, MOST_KEPT] {
+                        let mut expected = [[0; 3]; MOST_KEPT];
+                        let count = sorted.rerank(one_at_a_time.kept(), kept, &mut expected);
+                        for level in crate::level::every_level() {
+                            let mut found = [[0; 3]; MOST_KEPT];
+                            let found_count = lanes::rerank_at(
+                                level,
+                                &sorted,
+                                one_at_a_time.kept(),
+                                kept,
+                                &mut found,
+                            );
+                            assert_eq!(
+                                found[..found_count],
+                                expected[..count],
+                                "{level:?}, {kept} kept of those ranked again"
+                            );
+                        }
+                    }
+                }
             }
         }
         for how in &hows {
@@ -586,5 +645,96 @@ fn every_level_alike() {
                 );
             }
         }
+    }
+}
+
+/// Each stored value the table gives under a target is the one the search
+/// finds, for every shape, target and P-bit.
+#[test]
+fn the_tables_give_what_the_search_finds() {
+    for shape in 0..SHAPES.len() {
+        let plane = plane(shape, &[[0; 4]], [1; 4]);
+        for p in 0..2 {
+            for stored in 0..=plane.most() {
+                assert_eq!(
+                    plane.widened(stored, p),
+                    i64::from(plane.widen(stored, p)),
+                    "shape {shape}"
+                );
+            }
+            for target in 0..=255 {
+                assert_eq!(
+                    plane.under_target(target, p),
+                    plane.under(target, p),
+                    "shape {shape}, P-bit {p}, target {target}"
+                );
+            }
+        }
+    }
+}
+
+proptest! {
+    /// A cut is fitted as the reference fit fits it.
+    #[test]
+    fn a_cut_is_fitted_as_the_reference_fit_fits_it(
+        plane in planes(),
+        places in any::<[u8; 3]>(),
+    ) {
+        let mut cut = places.map(|place| place % (plane.n as u8 + 1));
+        cut.sort_unstable();
+        let mut first = [0; 15];
+        first[..3].copy_from_slice(&cut);
+        let expected = plane.first(&first);
+        let found = plane.fit_cut(&plane.prefix(), cut, 0);
+        prop_assert_eq!(
+            (found.ends, found.indices, found.error),
+            (expected.ends, expected.indices, expected.error)
+        );
+        // Under fewer settings of the P-bits, never better.
+        for settings in 1..=4 {
+            prop_assert!(plane.fit_cut(&plane.prefix(), cut, settings).error >= found.error);
+        }
+    }
+}
+
+/// The shapes of plane with three-bit indices: modes 0 and 1, and mode 4's
+/// colours and lone channel.
+const THREE_BIT: [(usize, u8, PBits); 4] = [
+    (3, 4, PBits::Endpoint),
+    (3, 6, PBits::Subset),
+    (3, 5, PBits::None),
+    (1, 6, PBits::None),
+];
+
+proptest! {
+    /// A search of the stored values never makes a fit worse, and leaves
+    /// each pixel at its nearest index with the error the decoder makes,
+    /// with indices of two bits or three.
+    #[test]
+    fn a_search_never_makes_a_fit_worse(
+        plane in planes(),
+        three in prop::option::of(0..THREE_BIT.len()),
+        stored in any::<[[u8; 4]; 2]>(),
+        p in any::<[bool; 2]>(),
+        polish in polishes(),
+    ) {
+        let mut plane = plane;
+        if let Some(shape) = three {
+            (plane.channels, plane.bits, plane.p) = THREE_BIT[shape];
+            plane.index_bits = 3;
+            plane.p_one = false;
+        }
+        let setting = plane.settings()[usize::from(p[0]) % plane.settings().len()];
+        let mut ends = Ends { stored: [[0; 4]; 2], p: setting };
+        for (end, stored) in ends.stored.iter_mut().zip(stored) {
+            for channel in 0..plane.channels {
+                end[channel] = (u16::from(stored[channel]) % (u16::from(plane.most()) + 1)) as u8;
+            }
+        }
+        let start = plane.assign(&ends);
+        let fit = plane.polish(start, polish);
+        prop_assert!(fit.error <= start.error);
+        prop_assert_eq!(fit.error, plane.assign(&fit.ends).error);
+        prop_assert_eq!(fit.indices, plane.assign(&fit.ends).indices);
     }
 }

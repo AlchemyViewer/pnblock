@@ -1,6 +1,7 @@
-//! Planes with two-bit indices, one at a time, as a choice lays them out
-//! for a block: for measuring the ordered cluster fit against the
-//! reference fit and the quick fit, plane by plane.
+//! Planes, one at a time, as a choice lays them out for a block: for
+//! measuring the ordered cluster fit of planes with two-bit indices, and
+//! searches of the stored values after a fit, against the reference fit and
+//! the quick fit, plane by plane.
 
 use crate::Level;
 use crate::block::PBits;
@@ -9,12 +10,45 @@ use crate::encode::Metric;
 use crate::encode::analytic::Tuning;
 use crate::encode::analytic::quick;
 use crate::encode::analytic::stats::Stats;
-use crate::encode::plane::{Keep, Plane, cluster};
+use crate::encode::plane::cluster::polish;
+use crate::encode::plane::{Ends, Keep, Plane, cluster};
 use crate::encode::texels::Texels;
 use crate::tables;
 
 /// The most cuts [`Cluster::kept`] can be.
 pub const MOST_KEPT: usize = cluster::MOST_KEPT;
+
+/// How a fit's stored values are searched once it is made.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Polish {
+    /// Not at all.
+    None,
+    /// In each channel in turn, of the stored values under and over each
+    /// least-squares endpoint of the fit's indices, the pair with the least
+    /// error, each pixel at its nearest index; again for the indices that
+    /// gives, while the error falls.
+    Rounding,
+    /// In each channel in turn, a step of one stored value at either end or
+    /// at both, while the error falls; again while any channel's does.
+    Walk,
+    /// The walk in the given count of channels only: those rounded the
+    /// furthest from their least-squares endpoints.
+    Channels(u8),
+    /// The reference fit's own walk of the stored values.
+    Reference,
+}
+
+impl Polish {
+    fn told(self) -> polish::Polish {
+        match self {
+            Self::None => polish::Polish::None,
+            Self::Rounding => polish::Polish::Rounding,
+            Self::Walk => polish::Polish::Walk,
+            Self::Channels(count) => polish::Polish::Channels(count),
+            Self::Reference => polish::Polish::Reference,
+        }
+    }
+}
 
 /// How the cluster fit runs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -27,11 +61,20 @@ pub struct Cluster {
     /// Whether the best fit's endpoints are solved again for its indices
     /// while the error falls.
     pub refine: bool,
-    /// Where not 0, how many cuts are kept by their unrounded error and
-    /// ranked again by the error of their endpoints rounded to the nearest
-    /// stored values, the best [`Cluster::kept`] of those then fitted: 0
-    /// to [`MOST_KEPT`].
-    pub ranked: usize,
+    /// For planes of up to 4 pixels, 5 to 8, 9 to 12 and 13 to 16: where
+    /// not 0, how many cuts are kept by their unrounded error and ranked
+    /// again by the error of their endpoints rounded to the nearest stored
+    /// values, the best [`Cluster::kept`] of those then fitted, 1 to
+    /// [`MOST_KEPT`].
+    pub ranked: [u8; 4],
+    /// Where not 0, how many settings of the P-bits a cut is fitted under:
+    /// those whose quantised endpoints leave the least error with the cut's
+    /// own indices. 0 for every setting.
+    pub settings: u8,
+    /// Whether the cuts are only those between runs of pixels alike.
+    pub runs: bool,
+    /// How the best fit's stored values are searched.
+    pub polish: Polish,
     /// The instruction set whose lanes scan the cuts, or none for one cut
     /// at a time: the same fit either way.
     pub level: Option<Level>,
@@ -44,16 +87,19 @@ impl Cluster {
         kept: 1,
         turns: 2,
         refine: false,
-        ranked: MOST_KEPT,
+        ranked: [MOST_KEPT as u8; 4],
+        settings: 0,
+        runs: false,
+        polish: Polish::None,
         level: None,
     };
 }
 
-/// One plane with two-bit indices of a block coded as some choice: a
-/// subset's pixels in the channels one set of indices interpolates, laid
-/// out once for each of the three fits.
+/// One plane of a block coded as some choice: a subset's pixels in the
+/// channels one set of indices interpolates, laid out once for each of the
+/// three fits.
 #[derive(Clone, Debug)]
-pub struct TwoBit {
+pub struct SubsetPlane {
     /// As the reference fit takes it.
     plane: Plane,
     /// The block, as the quick fit takes it.
@@ -74,7 +120,7 @@ pub struct TwoBit {
     pub lone: bool,
 }
 
-impl TwoBit {
+impl SubsetPlane {
     /// The pixels the plane fits.
     #[must_use]
     pub fn pixels(&self) -> usize {
@@ -94,9 +140,32 @@ impl TwoBit {
         self.plane.fit().error
     }
 
+    /// The bits of each index.
+    #[must_use]
+    pub fn index_bits(&self) -> u8 {
+        self.plane.index_bits
+    }
+
     /// The squared error of the quick fit under `tuning`.
     #[must_use]
     pub fn quick(&self, tuning: &Tuning) -> u64 {
+        self.quick_fit(tuning).error
+    }
+
+    /// The squared error of the quick fit under `tuning`, each pixel then
+    /// at its nearest index and the stored values searched as `polish`
+    /// says.
+    #[must_use]
+    pub fn quick_polished(&self, tuning: &Tuning, polish: Polish) -> u64 {
+        let fitted = self.quick_fit(tuning);
+        let ends = Ends {
+            stored: fitted.stored,
+            p: fitted.p,
+        };
+        self.plane.polish_ends(&ends, polish.told()).error
+    }
+
+    fn quick_fit(&self, tuning: &Tuning) -> quick::Fitted {
         let plane = quick::Plane {
             stats: &self.stats,
             mask: self.mask,
@@ -109,25 +178,30 @@ impl TwoBit {
             bits: self.plane.bits,
             p: self.plane.p,
             p_one: self.p_one,
-            index_bits: 2,
+            index_bits: self.plane.index_bits,
             keep: quick::Keep::NONE,
         };
-        plane.fit_along(tuning, None).error
+        plane.fit_along(tuning, None)
     }
 
     /// The squared error of the cluster fit run as `how` says.
     ///
     /// # Panics
     ///
-    /// Where `how` names a level this machine does not have.
+    /// Where the plane's indices are not of two bits, or `how` names a
+    /// level this machine does not have.
     #[must_use]
     pub fn cluster(&self, how: &Cluster) -> u64 {
         let told = cluster::How {
             kept: how.kept.clamp(1, MOST_KEPT),
             turns: how.turns,
             refine: how.refine,
-            ranked: how.ranked.min(MOST_KEPT),
+            ranked: how.ranked.map(|ranked| ranked.min(MOST_KEPT as u8)),
+            settings: how.settings,
+            runs: how.runs,
+            polish: how.polish.told(),
         };
+        assert_eq!(self.plane.index_bits, 2, "a plane with two-bit indices");
         match how.level {
             None => self.plane.cluster(&told).error,
             Some(level) => {
@@ -140,15 +214,21 @@ impl TwoBit {
     }
 }
 
-/// The planes with two-bit indices of the block `rgba` coded as `choice`
-/// under `metric`, every pixel of the block the image's.
+/// The planes with `index_bits` bits an index of the block `rgba` coded as
+/// `choice` under `metric`, every pixel of the block the image's.
 ///
-/// They are a subset each in modes 2, 3 and 7; the colours, the lone
-/// channel or both in modes 4 and 5, as the index selector says; none in
-/// the other modes. An opaque block's alpha is held at 255, as an encode
-/// holds it, and a plane of nothing else is none.
+/// With two bits, they are a subset each in modes 2, 3 and 7; the colours,
+/// the lone channel or both in modes 4 and 5, as the index selector says;
+/// none in the other modes. With three, a subset each in modes 0 and 1,
+/// and one of mode 4's two. An opaque block's alpha is held at 255, as an
+/// encode holds it, and a plane of nothing else is none.
 #[must_use]
-pub fn two_bit_planes(rgba: &[[u8; 4]; 16], metric: Metric, choice: Choice) -> [Option<TwoBit>; 3] {
+pub fn subset_planes(
+    rgba: &[[u8; 4]; 16],
+    metric: Metric,
+    choice: Choice,
+    index_bits: u8,
+) -> [Option<SubsetPlane>; 3] {
     let texels = Texels {
         rgba: *rgba,
         mask: u16::MAX,
@@ -200,8 +280,8 @@ pub fn two_bit_planes(rgba: &[[u8; 4]; 16], metric: Metric, choice: Choice) -> [
         for (pixel, &of) in subset_of.iter().enumerate() {
             mask |= u16::from(of == subset) << pixel;
         }
-        for (slots, bits, index_bits, lone) in layers.iter().cloned() {
-            if slots.is_empty() || index_bits != 2 {
+        for (slots, bits, layer_bits, lone) in layers.iter().cloned() {
+            if slots.is_empty() || layer_bits != index_bits {
                 continue;
             }
             let holds = held && slots.contains(&alpha);
@@ -238,7 +318,7 @@ pub fn two_bit_planes(rgba: &[[u8; 4]; 16], metric: Metric, choice: Choice) -> [
                 }
             }
             let stats = stats.get_or_insert_with(|| Stats::of(&texels)).clone();
-            planes[count] = Some(TwoBit {
+            planes[count] = Some(SubsetPlane {
                 plane,
                 stats,
                 mask,
