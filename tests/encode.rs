@@ -1730,3 +1730,110 @@ fn an_encode_told_its_choices_chooses_none_again() {
     assert_eq!(blocks, plain);
     assert_eq!(report.rewritten(), 0);
 }
+
+/// `image` encoded with `settings` a band of `rows` block rows at a time,
+/// each below the last: its blocks and the bands' reports merged.
+fn banded(image: &Image, settings: &Settings, rows: usize) -> (Vec<u8>, Report) {
+    const NEW: Scratch = Scratch::new();
+    let mut scratch = Box::new(NEW);
+    let encoder = Encoder::new(settings);
+    let (width, across) = (image.width as usize, image.across());
+    let mut blocks = vec![0u8; 16 * image.blocks()];
+    let mut merged = Report::default();
+    let mut top = 0;
+    while top < image.height as usize {
+        let height = (4 * rows).min(image.height as usize - top);
+        let pixels = Pixels::rgba8(
+            &image.rgba[4 * width * top..],
+            image.width,
+            height as u32,
+            4 * width,
+        );
+        let (done, band) = blocks.split_at_mut(16 * across * (top / 4));
+        let above = done
+            .len()
+            .checked_sub(16 * across)
+            .map_or(&[][..], |at| &done[at..]);
+        let band = &mut band[..16 * across * height.div_ceil(4)];
+        let report = encoder
+            .encode_below(&mut scratch, pixels, above, band)
+            .expect("sizes that agree");
+        merged.merge(&report);
+        top += height;
+    }
+    (blocks, merged)
+}
+
+/// Bands encoded each below the last, a block row or two at a time, write
+/// the blocks of an encode of the whole image and, merged, its report: with
+/// the pass for size, under each metric, with a threshold and without.
+#[test]
+fn bands_below_one_another_write_the_whole_images_blocks() {
+    for image in mixed_images() {
+        for effort in QUICK {
+            for metric in [Metric::Uniform, Metric::Perceptual] {
+                for threshold in [None, Some(6)] {
+                    let mut settings = Settings::new(effort)
+                        .with_metric(metric)
+                        .with_rdo(Rdo::Capped);
+                    if let Some(threshold) = threshold {
+                        settings = settings.with_threshold(threshold);
+                    }
+                    let whole = encoded(&image, &settings);
+                    assert!(whole.1.rewritten() > 0, "{effort:?} {metric:?}");
+                    for rows in [1, 2] {
+                        let bands = banded(&image, &settings, rows);
+                        assert!(bands == whole, "{effort:?} {metric:?} {threshold:?} {rows}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// A row above of another width is refused, and nothing is written.
+#[test]
+fn a_row_above_of_another_width_is_refused() {
+    const NEW: Scratch = Scratch::new();
+    let mut scratch = Box::new(NEW);
+    let image = Image::made(10, 8, 0, 4, 13);
+    let encoder = Encoder::new(&Settings::new(Effort::Fast).with_rdo(Rdo::Capped));
+    let mut blocks = vec![7u8; 16 * image.blocks()];
+    let result = encoder.encode_below(&mut scratch, image.pixels(), &[0; 32], &mut blocks);
+    assert_eq!(
+        result,
+        Err(Error::Blocks {
+            width: 10,
+            height: 4,
+            expected: 48,
+            found: 32,
+        })
+    );
+    assert!(blocks.iter().all(|&b| b == 7));
+}
+
+/// Without the pass for size a band encodes as it does alone, whatever lies
+/// above it; and the reference effort has no pass, so with it the blocks
+/// are those without.
+#[test]
+fn without_a_pass_the_row_above_is_not_read() {
+    const NEW: Scratch = Scratch::new();
+    let mut scratch = Box::new(NEW);
+    let image = Image::made(20, 8, 2, 5, 14);
+    for effort in QUICK {
+        let settings = Settings::new(effort);
+        let alone = encoded(&image, &settings);
+        let mut blocks = vec![0u8; alone.0.len()];
+        let report = Encoder::new(&settings)
+            .encode_below(&mut scratch, image.pixels(), &[0x55; 80], &mut blocks)
+            .expect("sizes that agree");
+        assert!(blocks == alone.0 && report == alone.1, "{effort:?}");
+    }
+    let image = Image::made(8, 4, 2, 4, 15);
+    let plain = encoded(&image, &Settings::new(Effort::Reference));
+    let rdo = encoded(
+        &image,
+        &Settings::new(Effort::Reference).with_rdo(Rdo::Capped),
+    );
+    assert_eq!(plain, rdo);
+}

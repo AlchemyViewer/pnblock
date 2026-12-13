@@ -71,19 +71,24 @@ does. Blocks that go straight to the GPU gain nothing by it.
 
 | Effort | The 44 | Reference set | Reference set, decoded from JPEG 2000 |
 |---|---|---|---|
-| `Fastest` | 0.902 | 0.960 | 0.910 |
-| `Faster`, `Fast`, `Default` | 0.851 to 0.859 | 0.919 to 0.924 | 0.858 to 0.868 |
+| `Fastest` | 0.904 | 0.962 | 0.917 |
+| `Fast` | 0.859 | 0.930 | 0.877 |
 
-Each figure is a set's blocks packed at Zstandard's level 3, each texture
-as one frame of its first level, over the same without the pass. Each
+Each figure is a set's blocks over the same without the pass, every mip
+level of a texture packed as one frame at Zstandard's level 3. Each
 effort trades as much error as left its scores where they stood beside
-the encoders it is measured against, `Fastest` less than the others; at
-its trade, `Fastest` lost none of its own scores and gained in most.
-What the encode made is guarded: no block's error grows past the most
-of twice its own, the image's mean block error and about 60 dB over the
-block, so two textures the encode had made nearly lossless, at 71 to
-78 dB, came down to 60 to 64 dB and no further. Each effort's trade was
-set under the uniform metric.
+the encoders it is measured against: `Fastest` less than the others,
+which trade as `Fast` does. At its trade, `Fastest` lost none of its own
+scores and gained in most. What the encode made is guarded: no block's
+error grows past the most of twice its own, the mean error of its row's
+blocks and about 60 dB over the block, so two textures the encode had
+made nearly lossless, at 71 to 73 dB, came down to 60 to 63 dB and no
+further. Each effort's trade was set under the uniform metric.
+
+Each row of blocks is chosen below the row above it alone, so a program
+that encodes a band of rows at a time writes the whole image's blocks
+with [`Encoder::encode_below`](crate::Encoder::encode_below), giving each
+band the last row of blocks of the band before.
 
 It takes about 1.3 to 2.2 µs a block on one core, some 20 times
 `Fastest`'s encode: run it where the cache is written, not on a frame.
@@ -93,7 +98,7 @@ over, so the count a viewer decides by holds.
 
 A few textures pack larger instead: the pass models a compressor that
 sees the block before and the block above, and a texture whose blocks
-repeat ones further back can lose those repeats. Two to six of the 86
+repeat ones further back can lose those repeats. Three to six of the 86
 did, the worst by 17%; the totals moved by 0.1% at most. A cache that
 must never grow encodes such a texture both ways and keeps the smaller,
 for one more encode without the pass and one more pack:

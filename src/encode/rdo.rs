@@ -244,6 +244,7 @@ type H<S> = u16x16<S>;
 /// checked, in rows from the top, counting each block's squared error as
 /// `weigh` counts it, with `level`'s instruction set. Weights that sum past
 /// [`LANE_WEIGHT`] leave the blocks as they are.
+#[cfg(any(feature = "unstable-measure", test))]
 pub(crate) fn rewrite(
     level: Level,
     pixels: &Pixels<'_>,
@@ -251,6 +252,20 @@ pub(crate) fn rewrite(
     weigh: &Weigh,
     rdo: &Rdo,
 ) -> Tally {
+    rewrite_below(level, pixels, blocks, &[], weigh, rdo)
+}
+
+/// [`rewrite`], the first row of `blocks` lying below `above`, a row of
+/// blocks already final, or nothing where it is empty.
+pub(crate) fn rewrite_below(
+    level: Level,
+    pixels: &Pixels<'_>,
+    blocks: &mut [[u8; 16]],
+    above: &[[u8; 16]],
+    weigh: &Weigh,
+    rdo: &Rdo,
+) -> Tally {
+    debug_assert!(above.is_empty() || above.len() == (pixels.width as usize).div_ceil(4));
     let mut tally = if weigh.sum() > LANE_WEIGHT {
         let across = (pixels.width as usize).div_ceil(4);
         let mut tally = Tally::default();
@@ -277,7 +292,7 @@ pub(crate) fn rewrite(
             }),
             ..*rdo
         };
-        fearless_simd::dispatch!(level, simd => rewrite_in(simd, pixels, blocks, weigh, &rdo))
+        fearless_simd::dispatch!(level, simd => rewrite_in(simd, pixels, blocks, above, weigh, &rdo))
     };
     // The error in the metric's own units.
     let factor = u64::from(weigh.factor);
@@ -293,6 +308,7 @@ fn rewrite_in<S: Simd>(
     simd: S,
     pixels: &Pixels<'_>,
     blocks: &mut [[u8; 16]],
+    above: &[[u8; 16]],
     weigh: &Weigh,
     rdo: &Rdo,
 ) -> Tally {
@@ -347,9 +363,10 @@ fn rewrite_in<S: Simd>(
                 .checked_sub(1)
                 .filter(|_| !first)
                 .map(|k| u128::from_le_bytes(blocks[k])),
-            above: n
-                .checked_sub(across)
-                .map(|k| u128::from_le_bytes(blocks[k])),
+            above: match n.checked_sub(across) {
+                Some(k) => Some(u128::from_le_bytes(blocks[k])),
+                None => above.get(n).map(|&row| u128::from_le_bytes(row)),
+            },
             carry,
         };
         let given = blocks[n];
