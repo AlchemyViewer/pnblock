@@ -29,9 +29,6 @@
 //! - Where none of those is exact either, a step from the best pair so far:
 //!   each end moved to the next odd value down and up, the other held.
 //!
-//! The last two are asked for (`refine`): the quickest effort takes the
-//! first four alone.
-//!
 //! The first pair of the least error is kept, the search stopping at an
 //! exact one. A grey block of two values that mode 6 does not code exactly,
 //! as one of 0 and 1 is not, is coded exactly in mode 3 ([`two`]). Scoring a pair is a few dozen operations on sixteen bytes:
@@ -229,8 +226,8 @@ pub(crate) fn two(grey: &Grey) -> Option<Block> {
 
 /// [`code`] at the machine's best vectors, to the same bytes as at any, as
 /// a fit, and whether the rule settles it ([`NEAR`]).
-pub(crate) fn fitted(grey: &Grey, weights: &[u32; 4], refine: bool) -> (Fitted, bool) {
-    let coded = dispatch!(crate::decode::best(), simd => code(simd, grey, weights, refine));
+pub(crate) fn fitted(grey: &Grey, weights: &[u32; 4]) -> (Fitted, bool) {
+    let coded = dispatch!(crate::decode::best(), simd => code(simd, grey, weights));
     let fitted = Fitted {
         block: coded.block(),
         error: coded.error,
@@ -245,16 +242,16 @@ struct Scored<S: Simd> {
     indices: u8x16<S>,
 }
 
-/// `grey` coded in mode 6 by the search, refined where `refine` says, its
-/// error weighed by the colour weights of `weights`. Out of line, built for
+/// `grey` coded in mode 6 by the search, its error weighed by the colour
+/// weights of `weights`. Out of line, built for
 /// `simd`'s instruction set inside [`Simd::vectorize`]: few blocks are of
 /// one channel, and the search inlined would crowd the loop over every
 /// block.
 #[inline(never)]
-pub(crate) fn code<S: Simd>(simd: S, grey: &Grey, weights: &[u32; 4], refine: bool) -> Coded {
+pub(crate) fn code<S: Simd>(simd: S, grey: &Grey, weights: &[u32; 4]) -> Coded {
     simd.vectorize(
         #[inline(always)]
-        || search(simd, grey, weights, refine),
+        || search(simd, grey, weights),
     )
 }
 
@@ -262,7 +259,7 @@ pub(crate) fn code<S: Simd>(simd: S, grey: &Grey, weights: &[u32; 4], refine: bo
 /// here is inlined into it, and none is a closure, which would be built
 /// without it.
 #[cfg_attr(not(debug_assertions), inline(always))]
-fn search<S: Simd>(simd: S, grey: &Grey, weights: &[u32; 4], refine: bool) -> Coded {
+fn search<S: Simd>(simd: S, grey: &Grey, weights: &[u32; 4]) -> Coded {
     let x = u8x16::from_slice(simd, &grey.x);
     // The pixels the image has, a byte of all ones each; the values the
     // least and most are taken of, a pixel it lacks at one it has.
@@ -294,9 +291,7 @@ fn search<S: Simd>(simd: S, grey: &Grey, weights: &[u32; 4], refine: bool) -> Co
         [low - 2, high + 2],
     ];
     keep(simd, &mut best, &four(simd, pixels, pairs));
-    if refine {
-        refined(simd, grey, pixels, &mut best);
-    }
+    refined(simd, grey, pixels, &mut best);
     // The first pair is always scored: its ends are odd and in range.
     let Some(best) = best else {
         unreachable!("the least and most values' odd neighbours are in range");
@@ -626,9 +621,7 @@ mod tests {
             let Some(one) = Grey::of(&texels) else {
                 unreachable!("a block made of one channel");
             };
-            let refine = kind % 2 == 0;
-            let coded =
-                levels.map(|level| dispatch!(level, simd => code(simd, &one, &weights, refine)));
+            let coded = levels.map(|level| dispatch!(level, simd => code(simd, &one, &weights)));
             assert_eq!(coded[0], coded[1], "{texels:?}");
             assert_eq!(coded[0], coded[2], "{texels:?}");
             let coded = coded[0];

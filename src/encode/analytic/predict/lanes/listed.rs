@@ -181,7 +181,7 @@ fn batch<S: Simd>(
             plane.store_slice(x);
         }
         if let Some(grey) = Grey::of_planes(simd, &planes, mask) {
-            let coded = grey::code(simd, &grey, weights, true);
+            let coded = grey::code(simd, &grey, weights);
             *bytes = coded.bytes;
             if coded.error == 0 {
                 report.count(Mode::ALL[6], 16, 0);

@@ -590,7 +590,7 @@ fn batch<S: Simd>(
             u8x16::from_slice(simd, &work.x[at][3]),
         ];
         if let Some(grey) = Grey::of_planes(simd, &planes, mask) {
-            let coded = grey::code(simd, &grey, weights, lean.refine);
+            let coded = grey::code(simd, &grey, weights);
             *bytes = coded.bytes;
             if coded.error == 0 {
                 report.count(Mode::ALL[6], mask.count_ones(), 0);

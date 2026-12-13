@@ -752,12 +752,7 @@ impl Encoder {
             && let Some(grey) = grey::Grey::of(texels)
         {
             if choice.mode() == Mode::ALL[6] {
-                let refine = match self.settings.effort {
-                    Effort::Fastest => analytic::lean::FASTEST.refine,
-                    Effort::Faster => analytic::lean::FASTER.refine,
-                    _ => true,
-                };
-                return grey::fitted(&grey, &self.weights, refine).0;
+                return grey::fitted(&grey, &self.weights).0;
             }
             if choice.mode() == Mode::ALL[3]
                 && choice.partition() == 0

@@ -100,9 +100,6 @@ pub(crate) struct Lean {
     /// nearest it of those that keep its alpha, where that costs no more
     /// than this. 0 for none.
     pub(crate) price: u32,
-    /// Whether a block of one channel's search goes past its first four
-    /// pairs of ends ([`grey`](crate::encode::grey)).
-    pub(crate) refine: bool,
     /// Whether a block of one channel coded as one within a few units of
     /// error, none of its values 0, is settled so, without its own block's
     /// estimate and fit.
@@ -121,7 +118,6 @@ pub(crate) static FASTEST: Lean = Lean {
     checks_alpha: 2,
     margin: 0.0,
     price: 16,
-    refine: false,
     near: true,
 };
 
@@ -137,7 +133,6 @@ pub(crate) static FASTER: Lean = Lean {
     checks_alpha: 3,
     margin: 1.5,
     price: 16,
-    refine: true,
     near: false,
 };
 
@@ -526,7 +521,7 @@ fn block_in<S: Simd>(
     // A block of one channel coded exactly as one is settled, and so is a
     // grey one of two values.
     let one = crate::encode::grey::Grey::of(texels);
-    let grey = one.map(|grey| crate::encode::grey::fitted(&grey, weights, lean.refine));
+    let grey = one.map(|grey| crate::encode::grey::fitted(&grey, weights));
     if let Some((grey, _)) = grey
         && grey.error == 0
     {

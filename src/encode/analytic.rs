@@ -1051,7 +1051,7 @@ pub(crate) fn encode_with(
     // A block of one channel coded exactly as one is settled, and so is a
     // grey one of two values.
     let one = Grey::of(texels);
-    let grey = one.map(|grey| grey::fitted(&grey, weights, true));
+    let grey = one.map(|grey| grey::fitted(&grey, weights));
     if let Some((grey, _)) = grey
         && grey.error == 0
     {
