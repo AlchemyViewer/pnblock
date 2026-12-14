@@ -1,0 +1,19 @@
+[package]
+name = "pnblock-gpu-check"
+description = "Holds what a GPU decodes from BC1 to BC7 blocks to pnblock's decoders and profiles"
+version = "0.0.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[dependencies]
+pnblock = { path = ".." }
+pollster = "1.0.3"
+wgpu = "31.0.1"
+
+# A workspace of its own, as the fuzz targets are: the GPU stack stays out of
+# the main workspace's builds, and the tool keeps its own lockfile.
+[workspace]
+
+[profile.release]
+debug = false
