@@ -71,19 +71,28 @@ does. Blocks that go straight to the GPU gain nothing by it.
 
 | Effort | The 44 | Reference set | Reference set, decoded from JPEG 2000 |
 |---|---|---|---|
-| `Fastest` | 0.904 | 0.962 | 0.917 |
-| `Fast` | 0.859 | 0.930 | 0.877 |
+| `Fastest` | 0.905 / 0.915 | 0.962 / 0.963 | 0.914 / 0.918 |
+| `Faster` | 0.864 / 0.876 | 0.931 / 0.934 | 0.875 / 0.880 |
+| `Fast` | 0.857 / 0.869 | 0.930 / 0.932 | 0.874 / 0.879 |
+| `Default` | 0.866 / 0.876 | 0.936 / 0.938 | 0.882 / 0.888 |
 
-Each figure is a set's blocks over the same without the pass, every mip
-level of a texture packed as one frame at Zstandard's level 3. Each
-effort trades as much error as left its scores where they stood beside
-the encoders it is measured against: `Fastest` less than the others,
-which trade as `Fast` does. At its trade, `Fastest` lost none of its own
-scores and gained in most. What the encode made is guarded: no block's
-error grows past the most of twice its own, the mean error of its row's
-blocks and about 60 dB over the block, so two textures the encode had
-made nearly lossless, at 71 to 73 dB, came down to 60 to 63 dB and no
-further. Each effort's trade was set under the uniform metric.
+Each figure is a set's blocks with the pass over the same without it,
+first under the uniform metric, then under the perceptual metric with
+data maps kept uniform. Each texture's blocks are packed as one frame at
+Zstandard's level 3, and kept without the pass where that packs smaller
+(as below). Each effort trades as much error as left its scores where
+they stood beside the encoders it is measured against, under either
+metric: `Fastest` less than the others, which trade alike, and every
+metric takes its effort's trade. At its trade, `Fastest` gained in most
+of its own scores, the pass finding blocks with less error than its own
+search does. [`Reference`](crate::Effort::Reference) has no pass, and
+writes the same blocks with the setting as without.
+
+What the encode made is guarded: no block's error grows past the most of
+twice its own, the mean error of its row's blocks and about 60 dB over
+the block, so textures and maps the encode made nearly lossless can fall
+towards 60 dB a block. Three the encode had made at 71 to 78 dB came to
+58 to 65 dB, still above the encoders the efforts are measured against.
 
 Each row of blocks is chosen below the row above it alone, so a program
 that encodes a band of rows at a time writes the whole image's blocks
@@ -98,10 +107,11 @@ over, so the count a viewer decides by holds.
 
 A few textures pack larger instead: the pass models a compressor that
 sees the block before and the block above, and a texture whose blocks
-repeat ones further back can lose those repeats. Three to six of the 86
-did, the worst by 17%; the totals moved by 0.1% at most. A cache that
-must never grow encodes such a texture both ways and keeps the smaller,
-for one more encode without the pass and one more pack:
+repeat ones further back can lose those repeats. Three to eight of the
+86 did, the worst by 17%; keeping the smaller moved a set's total by
+0.2% at most. A cache that must never grow encodes such a texture both
+ways and keeps the smaller, for one more encode without the pass and one
+more pack:
 
 ```
 use pnblock::{Effort, Encoder, Pixels, Rdo, Settings};

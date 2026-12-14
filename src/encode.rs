@@ -167,8 +167,9 @@ pub enum Metric {
 pub enum Rdo {
     /// Each effort's own trade: as much error for size as left its scores
     /// on a set of textures at or above those of the encoders it is
-    /// measured against. [`Effort::Reference`] has none, and encodes as
-    /// without it.
+    /// measured against, under [`Metric::Uniform`] and
+    /// [`Metric::Perceptual`] alike. [`Effort::Reference`] has none: it
+    /// writes the same blocks with it as without.
     Capped,
 }
 
@@ -303,28 +304,31 @@ impl Settings {
     /// row starts afresh, with no block before its first. What the encode
     /// made is guarded: a block's error grows at most to twice its own, to
     /// the mean error of its row's blocks or to 4 in [`Metric::Uniform`]'s
-    /// units (about 60 dB over a block), whichever is the most; an alpha of
-    /// 0 or 255 decoded exactly stays so; and with a
-    /// threshold ([`Settings::with_threshold`]) no block goes past it that
-    /// was within it, nor further past it than it was, in the channels it
-    /// counts. The report is of the blocks written, and counts those the
-    /// pass changed ([`Report::rewritten`]).
+    /// units (about 60 dB over a block), whichever is the most, so a
+    /// texture or map the encode made nearly lossless can fall towards
+    /// 60 dB a block; an alpha of 0 or 255 decoded exactly stays so; and
+    /// with a threshold ([`Settings::with_threshold`]) no block goes past
+    /// it that was within it, nor further past it than it was, in the
+    /// channels it counts. The report is of the blocks written, and counts
+    /// those the pass changed ([`Report::rewritten`]).
     ///
     /// On the textures the [guide](crate#a-disk-cache) gives figures for,
-    /// every mip level of a texture packed as one frame at Zstandard's level
-    /// 3, [`Effort::Fastest`]'s blocks came to 0.90 to 0.96 of their size
-    /// without it, and [`Effort::Fast`]'s to 0.86 to 0.93. A few textures
-    /// packed up to 17% larger instead; the guide shows how a cache can
-    /// keep the smaller. Each effort's trade was set under
-    /// [`Metric::Uniform`]. It takes about 1.3 to 2.2 µs a block on one
-    /// core, some 20 times [`Effort::Fastest`]'s encode.
+    /// each texture's blocks packed as one frame at Zstandard's level 3,
+    /// the blocks came to 0.86 to 0.96 of their size without it, by set,
+    /// effort and metric; [`Effort::Fastest`], which trades least, saves
+    /// least. A few textures packed up to 17% larger instead; the guide
+    /// shows how a cache can keep the smaller. Every metric takes its
+    /// effort's trade, and the scores held under [`Metric::Uniform`] and
+    /// [`Metric::Perceptual`] alike. It takes about 1.3 to 2.2 µs a block
+    /// on one core, some 20 times [`Effort::Fastest`]'s encode.
     ///
     /// [`Encoder::encode_below`] encodes a band of rows below the row of
     /// blocks above it, as the whole image's encode does; bands encoded so,
     /// one below another, write the whole image's blocks.
     /// [`Encoder::encode_with`] on a band reads no row above it.
     /// [`Encoder::encode_as`] obeys its choices and changes no block after,
-    /// and [`Effort::Reference`] has no pass. Weights that sum past 255
+    /// and [`Effort::Reference`] has no pass: it writes the same blocks with
+    /// the setting as without. Weights that sum past 255
     /// ([`Metric::Weights`]) leave the blocks as the effort made them. Every
     /// level writes the same blocks.
     #[must_use]
