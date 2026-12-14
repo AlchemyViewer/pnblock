@@ -2029,10 +2029,11 @@ fn fit<S: Simd, const N: usize>(
         targets::<S, N, false>(simd, pixels, (n, &sum), &wv, &axis, top)
     };
     let rounded = round_ends::<S, N>(simd, &pins, &targets, &wv, alpha, (shape, held_p), flat);
-    let (mut indices, mut errors) = if full {
-        last::<S, N, true>(simd, pixels, &rounded.wide, &wv, top, unit)
-    } else {
-        last::<S, N, false>(simd, pixels, &rounded.wide, &wv, top, unit)
+    let (mut indices, mut errors) = match (full, lean.corrects(&shape)) {
+        (true, false) => last::<S, N, true, false>(simd, pixels, &rounded.wide, &wv, top, unit),
+        (false, false) => last::<S, N, false, false>(simd, pixels, &rounded.wide, &wv, top, unit),
+        (true, true) => last::<S, N, true, true>(simd, pixels, &rounded.wide, &wv, top, unit),
+        (false, true) => last::<S, N, false, true>(simd, pixels, &rounded.wide, &wv, top, unit),
     };
     // Pixels at 0 or 255 moved to a level that keeps them, at a price, and
     // each lane's error changed by what that changes.
@@ -3067,9 +3068,13 @@ fn round_ends<S: Simd, const N: usize>(
 /// the pixels `keep` marks: in total where every weight is 1 (`unit`), and
 /// by channel otherwise, whole numbers under 2^24. `FULL` where every
 /// lane's plane fits all sixteen pixels, which `keep` then marks.
+/// `CORRECTED` where a pixel's index is then the next level on the side of
+/// its place wherever that decodes nearer, each channel by its weight in
+/// `w`, summed in the channels' order, the nearest along the line on a
+/// tie.
 #[cfg_attr(debug_assertions, inline(never))]
 #[cfg_attr(not(debug_assertions), inline(always))]
-fn last<S: Simd, const N: usize, const FULL: bool>(
+fn last<S: Simd, const N: usize, const FULL: bool, const CORRECTED: bool>(
     simd: S,
     (x, keep): (&[[F<S>; 16]; N], &[M<S>; 16]),
     ends: &[[F<S>; N]; 2],
@@ -3078,6 +3083,7 @@ fn last<S: Simd, const N: usize, const FULL: bool>(
     unit: bool,
 ) -> ([U<S>; 16], [F<S>; N]) {
     let zero = F::splat(simd, 0.0);
+    let one = F::splat(simd, 1.0);
     let round = F::splat(simd, ROUND);
     let topv = F::splat(simd, top);
     let mut step = [zero; N];
@@ -3094,6 +3100,7 @@ fn last<S: Simd, const N: usize, const FULL: bool>(
     let sixty_fourths = F::splat(simd, 64.0 / top);
     let half = F::splat(simd, 32.0);
     let sixty_fourth = F::splat(simd, 1.0 / 64.0);
+    let low = U::splat(simd, 15);
     let mut levels = [U::splat(simd, 0); 16];
     let mut squares = zero;
     let mut errors = [zero; N];
@@ -3106,25 +3113,71 @@ fn last<S: Simd, const N: usize, const FULL: bool>(
         }
         let t = (along * scale).max(zero).min(topv);
         let level = t + round;
-        let weight = ((level - round) * sixty_fourths + round) - round;
+        let index = level - round;
+        let weight = (index * sixty_fourths + round) - round;
         // The index is the low bits of the rounded float.
         let bits: U<S> = level.bitcast();
-        levels[p] = bits & U::splat(simd, 15);
-        let mut pixel = zero;
+        let mut chosen = bits & low;
+        // The shift by six of the format's interpolation: a whole number
+        // over 64, exact, and its floor; and the pixel's distance from what
+        // it decodes to, whole numbers under 2^9, exact in any order.
+        let mut squares_of = [zero; N];
         for k in 0..N {
-            // The shift by six of the format's interpolation: a whole
-            // number over 64, exact, and its floor; and the pixel's
-            // distance from what it decodes to, whole numbers under 2^9,
-            // exact in any order.
             let down = ((weight * step[k] + half) * sixty_fourth).floor();
             let off = down - apart[k];
-            if unit {
-                pixel += off * off;
+            squares_of[k] = off * off;
+        }
+        let mut pixel = zero;
+        if CORRECTED {
+            let next = pick(t.simd_gt(index), index + one, index - one)
+                .max(zero)
+                .min(topv);
+            let next_weight = (next * sixty_fourths + round) - round;
+            let mut there = [zero; N];
+            for k in 0..N {
+                let down = ((next_weight * step[k] + half) * sixty_fourth).floor();
+                let off = down - apart[k];
+                there[k] = off * off;
+            }
+            // The next level kept where its error is the less: where every
+            // weight is 1, in total, whole numbers under 2^24, which is
+            // then the pixel's; otherwise by what it changes, each channel
+            // by its weight, summed in the channels' order, as the code a
+            // block at a time sums it.
+            let nearer = if unit {
+                let (mut near, mut far) = (zero, zero);
+                for k in 0..N {
+                    near += squares_of[k];
+                    far += there[k];
+                }
+                let nearer = far.simd_lt(near);
+                pixel = pick(nearer, far, near);
+                nearer
             } else {
+                let mut more = zero;
+                for k in 0..N {
+                    more += w[k] * (there[k] - squares_of[k]);
+                }
+                let nearer = more.simd_lt(zero);
+                for k in 0..N {
+                    squares_of[k] = pick(nearer, there[k], squares_of[k]);
+                }
+                nearer
+            };
+            let next_bits: U<S> = (next + round).bitcast();
+            chosen = nearer.select(next_bits & low, chosen);
+        } else if unit {
+            for &square in &squares_of {
+                pixel += square;
+            }
+        }
+        levels[p] = chosen;
+        if !unit {
+            for (k, &square) in squares_of.iter().enumerate() {
                 errors[k] += if FULL {
-                    off * off
+                    square
                 } else {
-                    pick(keep[p], off * off, zero)
+                    pick(keep[p], square, zero)
                 };
             }
         }

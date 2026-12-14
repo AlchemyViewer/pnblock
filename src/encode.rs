@@ -76,7 +76,9 @@ pub enum Effort {
     /// for, and modes 0 and 2 with one partition each, found by splitting
     /// the block twice, where nothing before them is estimated low. A block with
     /// alpha fits the three it estimates best; an opaque block fits its
-    /// second as well where that is estimated near its first.
+    /// second as well where that is estimated near its first. In modes 6
+    /// and 1, a pixel's index, its nearest along the line, is then the next
+    /// level wherever that decodes nearer.
     Faster,
     /// The choice a block's statistics predict best, with one partition a
     /// mode, and the next where it is predicted near the first, each fitted

@@ -105,6 +105,21 @@ pub(crate) struct Lean {
     /// error, none of its values 0, is settled so, without its own block's
     /// estimate and fit.
     pub(crate) near: bool,
+    /// Whether a pixel's index, its nearest along the line, is then the
+    /// next level on the side of its place wherever that decodes nearer,
+    /// each channel by its weight, on the planes where nearly all of what
+    /// that gains is: mode 6's, whose indices have sixteen levels, and mode
+    /// 1's, whose subsets share their P-bit.
+    pub(crate) corrected: bool,
+}
+
+impl Lean {
+    /// Whether a plane stored as `shape` has its indices corrected
+    /// ([`Lean::corrected`]).
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    pub(super) const fn corrects(&self, shape: &Shape) -> bool {
+        self.corrected && (shape.index_bits == 4 || matches!(shape.p, PBits::Subset))
+    }
 }
 
 /// What [`Effort::Fastest`](crate::Effort::Fastest) uses.
@@ -120,6 +135,7 @@ pub(crate) static FASTEST: Lean = Lean {
     margin: 0.0,
     price: 16,
     near: true,
+    corrected: false,
 };
 
 /// What [`Effort::Faster`](crate::Effort::Faster) uses.
@@ -135,6 +151,7 @@ pub(crate) static FASTER: Lean = Lean {
     margin: 1.5,
     price: 16,
     near: false,
+    corrected: true,
 };
 
 /// The model's curves the per-block estimates read, laid out once.
@@ -1472,10 +1489,11 @@ fn plane<S: Simd, const N: usize>(
     );
     planed.stored = ends.0;
     planed.p = ends.2;
+    let corrected = pass.lean.corrects(&shape);
     let (mut indices, mut error) = if weights.iter().all(|&weight| weight == 1) {
-        last::<S, N, true>(pass, channels, &ends.1, top, keep)
+        last::<S, N, true>(pass, channels, &ends.1, (top, corrected), keep)
     } else {
-        last::<S, N, false>(pass, channels, &ends.1, top, keep)
+        last::<S, N, false>(pass, channels, &ends.1, (top, corrected), keep)
     };
     if pass.lean.price != 0 {
         error = priced::<N>(
@@ -1710,7 +1728,9 @@ fn code(row: &[[u8; 4]; 256], target: f32, up: bool, forced: bool) -> (u8, i32, 
 /// `channels`: its place on the line, by one multiplication and a
 /// rounding, as though the levels were evenly spaced; and the squared
 /// error of the pixels `keep` marks as they then decode, each channel's by
-/// its weight. `UNIT` says every weight is 1. `top` is the greatest index.
+/// its weight. `UNIT` says every weight is 1. `top` is the greatest index;
+/// where `corrected`, each index is then the next level on the side of the
+/// pixel's place wherever that decodes nearer ([`Lean::corrected`]).
 ///
 /// The decode is the format's, `e0 + ((w * (e1 - e0) + 32) >> 6)`, in
 /// floats: the product and the sum are whole numbers, the shift a division
@@ -1720,7 +1740,7 @@ fn last<S: Simd, const N: usize, const UNIT: bool>(
     pass: &Pass<'_, S>,
     channels: [usize; N],
     ends: &[[i32; N]; 2],
-    top: f32,
+    (top, corrected): (f32, bool),
     keep: mask32x16<S>,
 ) -> ([u8; 16], u64) {
     let weights = pass.weights;
@@ -1750,18 +1770,56 @@ fn last<S: Simd, const N: usize, const UNIT: bool>(
     }
     let t = (along * scale).max(zero).min(f32x16::splat(simd, top));
     let level = t + round;
-    let w = ((level - round) * (64.0 / top) + round) - round;
+    let index = level - round;
+    let w = (index * (64.0 / top) + round) - round;
     // The index is the low bits of the rounded float.
     let (a, b) = level.to_bits().split();
     let (c, d) = a.narrow(b).split();
-    let indices = c.narrow(d).to_array();
+    let mut indices = c.narrow(d).to_array();
+    let mut offs = offsets_at(pass, channels, (&from, &step), w);
+    if corrected {
+        // The next level on the side of each pixel's place, kept where it
+        // decodes nearer: where what it changes, each channel by its
+        // weight, summed in the channels' order, is below nothing, as the
+        // vector lanes take it. Where every weight is 1, whole numbers
+        // under 2^24, the order of the two totals they compare.
+        let next = t
+            .simd_gt(index)
+            .select(index + 1.0, index - 1.0)
+            .max(zero)
+            .min(f32x16::splat(simd, top));
+        let others = offsets_at(
+            pass,
+            channels,
+            (&from, &step),
+            (next * (64.0 / top) + round) - round,
+        );
+        let mut more = zero;
+        for c in 0..N {
+            let change = others[c] * others[c] - offs[c] * offs[c];
+            more += if UNIT {
+                change
+            } else {
+                weights[channels[c] & 3] as f32 * change
+            };
+        }
+        let nearer = more.simd_lt(zero);
+        for c in 0..N {
+            offs[c] = nearer.select(others[c], offs[c]);
+        }
+        let (a, b) = (next + round).to_bits().split();
+        let (c, d) = a.narrow(b).split();
+        let next = c.narrow(d).to_array();
+        let taken = nearer.to_bitmask();
+        for (pixel, index) in indices.iter_mut().enumerate() {
+            if taken >> pixel & 1 != 0 {
+                *index = next[pixel];
+            }
+        }
+    }
     let mut error = 0u64;
     let mut squares = zero;
-    for c in 0..N {
-        let y = (w * step[c] + 32.0) * (1.0 / 64.0);
-        let near = (y + round) - round;
-        let down = near.simd_gt(y).select(near - 1.0, near);
-        let off = (down + from[c]) - pass.xf[channels[c] & 3];
+    for (c, &off) in offs.iter().enumerate() {
         if UNIT {
             squares += off * off;
         } else {
@@ -1773,6 +1831,29 @@ fn last<S: Simd, const N: usize, const UNIT: bool>(
         error = keep.select(squares, zero).reduce_sum() as u64;
     }
     (indices, error)
+}
+
+/// Each channel's distance from what each pixel decodes to at the level
+/// of weight `w`, on the line from `from` by `step`: whole numbers, exact.
+/// A plain function, not a closure, which would be built without the
+/// caller's instruction set.
+#[cfg_attr(not(debug_assertions), inline(always))]
+fn offsets_at<S: Simd, const N: usize>(
+    pass: &Pass<'_, S>,
+    channels: [usize; N],
+    (from, step): (&[f32; N], &[f32; N]),
+    w: f32x16<S>,
+) -> [f32x16<S>; N] {
+    let simd = w.simd;
+    let round = f32x16::splat(simd, ROUND);
+    let mut offsets = [f32x16::splat(simd, 0.0); N];
+    for (c, offset) in offsets.iter_mut().enumerate() {
+        let y = (w * step[c] + 32.0) * (1.0 / 64.0);
+        let near = (y + round) - round;
+        let down = near.simd_gt(y).select(near - 1.0, near);
+        *offset = (down + from[c]) - pass.xf[channels[c] & 3];
+    }
+    offsets
 }
 
 #[cfg(test)]
