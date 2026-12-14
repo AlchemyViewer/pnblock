@@ -21,8 +21,10 @@
 use fearless_simd::prelude::*;
 use fearless_simd::{f32x16, i32x16, mask32x16, u32x16};
 
+use super::Tuning;
+use super::lean::Shape;
 use super::quick::WEIGHT_MAGIC;
-use settle::Priced;
+use settle::{Pins, Priced};
 
 pub(in crate::encode::analytic) mod assign;
 pub(in crate::encode::analytic) mod index;
@@ -158,4 +160,158 @@ pub(in crate::encode::analytic) struct First<S: Simd, const N: usize> {
     pub(in crate::encode::analytic) q: [F<S>; N],
     pub(in crate::encode::analytic) targets: [[F<S>; N]; 2],
     pub(in crate::encode::analytic) flat: u16,
+}
+
+/// The endpoints of the planes `planes`, whose first assignment is `first`,
+/// rounded with alpha's ends as `pins` say, stored as `shape`, and their
+/// last indices and error, `unit` where every weight is 1, as `R` rounds
+/// and indexes them, and at a price on `extremes`, [`settle::priced`].
+#[cfg_attr(not(debug_assertions), inline(always))]
+fn finish<S: Simd, const N: usize, const KIND: usize, R: Recipe>(
+    simd: S,
+    planes: &Planes<S, N>,
+    first: &First<S, N>,
+    pins: Option<&Pins<S, N>>,
+    (shape, unit): (Shape, bool),
+    extremes: Option<&Priced<S, N>>,
+) -> Fits<S, N> {
+    let ends = match R::ROUND {
+        Round::ByForm => round::round::<S, N, KIND>(simd, first, &planes.w, pins, shape),
+    };
+    let (mut indices, mut errors) = match R::INDEX {
+        Index::Corrected => index::corrected::<S, N>(simd, planes, &ends, shape.index_bits, unit),
+    };
+    if let Some(extremes) = extremes {
+        settle::priced::<S, N>(simd, planes, &ends, extremes, &mut indices, &mut errors);
+    }
+    Fits {
+        stored: ends.stored,
+        p: ends.p,
+        indices,
+        errors,
+    }
+}
+
+/// How an effort fits its planes: the form each stage takes.
+pub(in crate::encode::analytic) trait Recipe {
+    /// How each pixel's first level is found.
+    const ASSIGN: Assign;
+    /// How the endpoints of least squares are taken.
+    const SOLVE: Solve;
+    /// Which setting of the P-bits each lane keeps.
+    const ROUND: Round;
+    /// How each pixel's last level is found.
+    const INDEX: Index;
+}
+
+/// How a fit finds each pixel's first level.
+pub(in crate::encode::analytic) enum Assign {
+    /// The levels spread evenly along each plane's axis over its pixels'
+    /// span, drawn in by the tuning's insets ([`assign::spread`]).
+    Spread,
+}
+
+/// How a fit takes the endpoints of least squares.
+pub(in crate::encode::analytic) enum Solve {
+    /// In 32-bit floats, the quotients as they round ([`solve::quick`]).
+    Quick,
+}
+
+/// Which setting of the P-bits a fit keeps in each lane.
+pub(in crate::encode::analytic) enum Round {
+    /// The setting of least form ([`round::least_form`]), its ends
+    /// rounded by the form.
+    ByForm,
+}
+
+/// How a fit finds each pixel's last level.
+pub(in crate::encode::analytic) enum Index {
+    /// The level along the line, then the nearer of it and the next on
+    /// the side of the pixel's projection as they decode
+    /// ([`index::corrected`]).
+    Corrected,
+}
+
+/// Where a fit's planes go: the caller's packing of each plane's fields
+/// into its block.
+pub(in crate::encode::analytic) trait Pack<S: Simd, const N: usize> {
+    /// Packs the sixteen planes `fitted`.
+    fn pack(&mut self, fitted: &Fits<S, N>);
+}
+
+/// The quick fit's recipe, Fast's and Default's.
+pub(in crate::encode::analytic) struct Quick;
+
+impl Recipe for Quick {
+    const ASSIGN: Assign = Assign::Spread;
+    const SOLVE: Solve = Solve::Quick;
+    const ROUND: Round = Round::ByForm;
+    const INDEX: Index = Index::Corrected;
+}
+
+/// The sixteen planes `planes`, the first `count` of them, stored as
+/// `shape` and of the settings of the P-bits of row `KIND`, fitted as `R`
+/// says under `tuning`, alpha's ends held as each lane's code in `pins`
+/// says ([`settle::pins_of`]); `unit` where every weight is 1, and the
+/// price read in a unit of `2^shift`. Pinned, and free where the pinned
+/// fit's error is over the free one's by more than the tuning's margin, or
+/// at a price, its error and the price of what it loses over the free
+/// one's; a plane of one value fitted as one ([`settle::one_value`]).
+/// Each plane's ends, P-bits, indices and error go to `out`, which packs
+/// them, there to be read in place: a fit of sixteen planes is too large
+/// to hand back without a copy. The lanes whose plane is of one value and
+/// which no setting and index fit as pinned, a bit each, to be fitted
+/// alone.
+#[cfg_attr(debug_assertions, inline(never))]
+#[cfg_attr(not(debug_assertions), inline(always))]
+pub(in crate::encode::analytic) fn fit<S: Simd, const N: usize, const KIND: usize, R: Recipe>(
+    simd: S,
+    planes: &Planes<S, N>,
+    (pins, count): (&[u8; 16], usize),
+    shape: Shape,
+    (unit, shift): (bool, u8),
+    tuning: &Tuning,
+    out: &mut impl Pack<S, N>,
+) -> u32 {
+    let assigned = match R::ASSIGN {
+        Assign::Spread => assign::spread::<S, N>(simd, planes, shape.index_bits, tuning),
+    };
+    let first = match R::SOLVE {
+        Solve::Quick => solve::quick::<S, N>(simd, planes, &assigned),
+    };
+    let pins = settle::pins_of::<S, N>(simd, pins, &first.targets, shape);
+    // The pixels at 0 or 255 of the planes alpha's ends are pinned in,
+    // where they have a price; a plane with any has pins.
+    let price = tuning.extreme_price << shift;
+    let extremes = match &pins {
+        Some(pins) if price != 0 => Some(settle::extremes_of::<S, N>(
+            simd, planes, pins, shape, price,
+        )),
+        _ => None,
+    };
+    let extremes = extremes.as_ref();
+    let mut fitted =
+        finish::<S, N, KIND, R>(simd, planes, &first, pins.as_ref(), (shape, unit), extremes);
+    // Pinned, and free where the pinned fit's error is over the free one's
+    // by more than the margin, or at a price, its error and the price of
+    // what it loses over the free one's.
+    let margin = tuning.pin_margin;
+    if margin != 0 && pins.is_some() {
+        let free = finish::<S, N, KIND, R>(simd, planes, &first, None, (shape, unit), extremes);
+        fitted.keep_free(&free, margin, extremes);
+    }
+    let lanes = (1u32 << count) - 1;
+    let flat = u32::from(first.flat) & lanes;
+    let mut alone = 0;
+    if flat != 0 {
+        let mut one = settle::one_value::<S, N, KIND>(simd, planes, &first, pins.as_ref(), shape);
+        alone = u32::from(one.unreached) & flat;
+        if margin != 0 && pins.is_some() {
+            let free = settle::one_value::<S, N, KIND>(simd, planes, &first, None, shape);
+            one.fitted.keep_free(&free.fitted, margin, extremes);
+        }
+        fitted.take(&one.fitted, flat as u16);
+    }
+    out.pack(&fitted);
+    alone
 }

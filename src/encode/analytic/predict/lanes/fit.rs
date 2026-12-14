@@ -40,21 +40,21 @@
 //! that keep it, where that costs no more than the price: each pixel's
 //! level checked in every lane at once, and only for the pixels some lane
 //! loses, only the levels that keep it, a run from an end.
+//!
+//! The steps are the fit kernel's stages ([`kernel`]), taken as the quick
+//! recipe ([`Quick`]). This module loads each bin's planes into the lanes,
+//! packs each plane's fields into its block, and fits alone a plane the
+//! lanes cannot keep pinned.
 
 use fearless_simd::prelude::*;
 use fearless_simd::{i32x16, u8x16, u64x8};
 
 use crate::block::PBits;
-use crate::tables;
 
-use super::super::super::kernel::index::corrected;
-use super::super::super::kernel::round::{beside, round};
-use super::super::super::kernel::settle::{Pins, Priced, extremes_of, priced};
-use super::super::super::kernel::{First, Fits, Planes};
-use super::super::super::kernel::{assign, solve};
+use super::super::super::kernel::{self, Fits, Planes, Quick};
 use super::super::super::lean::Shape;
 use super::super::super::lean::lanes::{PLACES, PLANS, Spec, place_wide, place_words, words_of};
-use super::super::super::quick::{Fitted, Keep, LANE_WEIGHT, Plane, SETTING_COUNTS, SETTINGS};
+use super::super::super::quick::{Fitted, Keep, LANE_WEIGHT, Plane};
 use super::super::super::stats::Stats;
 use super::super::super::{Extremes, Tuning};
 use super::{F, LANES, M, U, Work, bit, lanes, turn};
@@ -162,6 +162,23 @@ const _: () = assert!(
     "the efforts' fits the lanes'"
 );
 
+/// Where the quick fit's planes go: each plane's share of its block's bits
+/// and its error, kept in `work` at `at` in the planes' order ([`pack`]).
+struct Packer<'a> {
+    work: &'a mut Work,
+    at: usize,
+    jobs: &'a [Job; LANES],
+    shape: Shape,
+}
+
+impl<S: Simd, const N: usize> kernel::Pack<S, N> for Packer<'_> {
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    fn pack(&mut self, fitted: &Fits<S, N>) {
+        let simd = fitted.errors.simd;
+        pack::<S, N>(simd, self.work, self.at, self.jobs, fitted, self.shape);
+    }
+}
+
 /// [`fit`] as a function of its own, made for `simd`'s instruction set, so
 /// that a batch's frame holds no group's values and each group's frame only
 /// its own. Inlined into the batch, every kind's group fit was kept side by
@@ -222,46 +239,25 @@ fn fit<S: Simd, const N: usize, const KIND: usize>(
     }
     let unit = weigh.unit();
     let planes = load::<S, N>(simd, work, &jobs, weigh);
-    let assigned = assign::spread::<S, N>(simd, &planes, shape.index_bits, tuning);
-    let first = solve::quick::<S, N>(simd, &planes, &assigned);
-    let pins = pins_of::<S, N>(simd, &jobs, &first.targets, shape);
-    // The pixels at 0 or 255 of the planes alpha's ends are pinned in,
-    // where they have a price; a plane with any has pins.
-    let price = tuning.extreme_price << weigh.shift;
-    let extremes = match &pins {
-        Some(pins) if price != 0 => Some(extremes_of::<S, N>(simd, &planes, pins, shape, price)),
-        _ => None,
+    let mut codes = [0u8; LANES];
+    for (code, job) in codes.iter_mut().zip(&jobs) {
+        *code = job.pins;
+    }
+    let mut packer = Packer {
+        work,
+        at,
+        jobs: &jobs,
+        shape,
     };
-    let extremes = extremes.as_ref();
-    let mut fitted = solve::<S, N, KIND>(
+    let mut alone = kernel::fit::<S, N, KIND, Quick>(
         simd,
         &planes,
-        &first,
-        pins.as_ref(),
-        (shape, unit),
-        extremes,
+        (&codes, count),
+        shape,
+        (unit, weigh.shift),
+        tuning,
+        &mut packer,
     );
-    // Pinned, and free where the pinned fit's error is over the free one's
-    // by more than the margin, or at a price, its error and the price of
-    // what it loses over the free one's.
-    let margin = tuning.pin_margin;
-    if margin != 0 && pins.is_some() {
-        let free = solve::<S, N, KIND>(simd, &planes, &first, None, (shape, unit), extremes);
-        fitted.keep_free(&free, margin, extremes);
-    }
-    let lanes = (1u32 << count) - 1;
-    let flat = u32::from(first.flat) & lanes;
-    let mut alone = 0;
-    if flat != 0 {
-        let mut one = one_value::<S, N, KIND>(simd, &planes, &first, pins.as_ref(), shape);
-        alone = u32::from(one.unreached) & flat;
-        if margin != 0 && pins.is_some() {
-            let free = one_value::<S, N, KIND>(simd, &planes, &first, None, shape);
-            one.fitted.keep_free(&free.fitted, margin, extremes);
-        }
-        fitted.take(&one.fitted, flat as u16);
-    }
-    pack::<S, N>(simd, work, at, &jobs, &fitted, shape);
     // A plane of one value where no setting and index keeps alpha as
     // pinned: fitted alone.
     while alone != 0 {
@@ -283,143 +279,6 @@ fn fit<S: Simd, const N: usize, const KIND: usize>(
     for (lane, job) in jobs.iter().enumerate().take(count) {
         let weigh = &weigh.at(work.held[usize::from(job.block)]);
         check(work, job, at + lane, shape, weigh, tuning);
-    }
-}
-
-/// The endpoints of the planes `planes`, whose first assignment is `first`,
-/// rounded with alpha's ends as `pins` say, stored as `shape`, and their
-/// last indices and error, `unit` where every weight is 1: [`round`] and
-/// [`corrected`], and at a price on `extremes`, [`priced`].
-#[cfg_attr(not(debug_assertions), inline(always))]
-fn solve<S: Simd, const N: usize, const KIND: usize>(
-    simd: S,
-    planes: &Planes<S, N>,
-    first: &First<S, N>,
-    pins: Option<&Pins<S, N>>,
-    (shape, unit): (Shape, bool),
-    extremes: Option<&Priced<S, N>>,
-) -> Fits<S, N> {
-    let ends = round::<S, N, KIND>(simd, first, &planes.w, pins, shape);
-    let (mut indices, mut errors) = corrected::<S, N>(simd, planes, &ends, shape.index_bits, unit);
-    if let Some(extremes) = extremes {
-        priced::<S, N>(simd, planes, &ends, extremes, &mut indices, &mut errors);
-    }
-    Fits {
-        stored: ends.stored,
-        p: ends.p,
-        indices,
-        errors,
-    }
-}
-
-/// The fit of planes of one value in their channels, and the lanes where
-/// no setting and index keeps alpha as pinned, a bit each.
-struct OneValue<S: Simd, const N: usize> {
-    fitted: Fits<S, N>,
-    unreached: u16,
-}
-
-/// The fit of the planes `planes` whose pixels are each of one value in
-/// their channels, of the settings of the P-bits of row `KIND`, stored as
-/// `shape`, with alpha's ends as `pins` say: [`Plane::fit_along`]'s fit of
-/// a plane without an axis, a lane a plane. Each setting and each index of
-/// the lower half is tried, every pixel at that index, and each channel
-/// takes the pair of the two codes beside its value under each end's P-bit
-/// that decodes nearest it, the first of those as near, alpha only where it
-/// decodes exactly where pinned; the first of the least error is kept.
-#[cfg_attr(debug_assertions, inline(never))]
-#[cfg_attr(not(debug_assertions), inline(always))]
-fn one_value<S: Simd, const N: usize, const KIND: usize>(
-    simd: S,
-    planes: &Planes<S, N>,
-    first: &First<S, N>,
-    pins: Option<&Pins<S, N>>,
-    shape: Shape,
-) -> OneValue<S, N> {
-    let settings = &SETTINGS[KIND][..SETTING_COUNTS[KIND]];
-    let paired = shape.p != PBits::None;
-    let precision = shape.bits + u8::from(paired);
-    let levels = tables::weights(shape.index_bits);
-    let zero = I::splat(simd, 0);
-    let most = I::splat(simd, i32::MAX);
-    let none = M::from_bitmask(simd, 0);
-    // Each channel's one value, its sum over the count exactly; the codes
-    // beside it over each P-bit; and where alpha must decode exactly.
-    let mut value = [zero; N];
-    let mut codes = [[[U::splat(simd, 0); 4]; N]; 2];
-    let mut exact = [none; N];
-    for k in 0..N {
-        value[k] = (first.sum[k] / first.n).to_int::<I<S>>();
-        for (bit, codes) in codes.iter_mut().enumerate() {
-            codes[k] = beside(
-                value[k].cast_unsigned(),
-                precision,
-                paired,
-                U::splat(simd, bit as u32),
-            );
-        }
-        if let Some(pins) = pins {
-            exact[k] = pins.alpha[k];
-        }
-    }
-    let mut least = most;
-    let mut best = Fits {
-        stored: [[U::splat(simd, 0); N]; 2],
-        p: [U::splat(simd, 0); 2],
-        indices: [U::splat(simd, 0); 16],
-        errors: U::splat(simd, 0),
-    };
-    let mut level_kept = U::splat(simd, 0);
-    for setting in settings {
-        let (p0, p1) = (usize::from(setting[0] & 1), usize::from(setting[1] & 1));
-        for (level, &w) in levels[..levels.len() / 2].iter().enumerate() {
-            let (w0, w1) = (
-                I::splat(simd, 64 - i32::from(w)),
-                I::splat(simd, i32::from(w)),
-            );
-            let mut total = zero;
-            let mut dead = none;
-            let mut pair = [[U::splat(simd, 0); N]; 2];
-            for k in 0..N {
-                let (low, high) = (&codes[p0][k], &codes[p1][k]);
-                let mut nearest = most;
-                let (mut under, mut over) = (low[0], high[0]);
-                for (l, h) in [(0, 0), (0, 1), (1, 0), (1, 1)] {
-                    let (e0, e1) = (low[2 * l + 1].cast_signed(), high[2 * h + 1].cast_signed());
-                    let decoded = (w0 * e0 + w1 * e1 + I::splat(simd, 32)) >> 6;
-                    let difference = (decoded - value[k]).abs();
-                    let allowed = !exact[k] | difference.simd_eq(zero);
-                    let better = allowed & difference.simd_lt(nearest);
-                    nearest = better.select(difference, nearest);
-                    under = better.select(low[2 * l], under);
-                    over = better.select(high[2 * h], over);
-                }
-                dead |= nearest.simd_eq(most);
-                total += planes.wi[k] * (nearest * nearest);
-                pair[0][k] = under;
-                pair[1][k] = over;
-            }
-            let total = dead.select(most, total);
-            let take = total.simd_lt(least);
-            least = take.select(total, least);
-            for (stored, pair) in best.stored.iter_mut().zip(&pair) {
-                for (stored, &pair) in stored.iter_mut().zip(pair) {
-                    *stored = take.select(pair, *stored);
-                }
-            }
-            for (end, p) in best.p.iter_mut().enumerate() {
-                *p = take.select(U::splat(simd, u32::from(setting[end])), *p);
-            }
-            level_kept = take.select(U::splat(simd, level as u32), level_kept);
-        }
-    }
-    // Every pixel at the index kept, each as far from the value as any.
-    best.indices = [level_kept; 16];
-    let count = first.n.to_int::<I<S>>();
-    best.errors = (count * least).cast_unsigned();
-    OneValue {
-        unreached: least.simd_eq(most).to_bitmask() as u16,
-        fitted: best,
     }
 }
 
@@ -544,90 +403,6 @@ fn load<S: Simd, const N: usize>(
         w: wv,
         wi: wiv,
     }
-}
-
-/// The pins of the planes `jobs`, whose real endpoints are `targets`,
-/// stored as `shape`: nothing where no plane has any.
-#[cfg_attr(debug_assertions, inline(never))]
-#[cfg_attr(not(debug_assertions), inline(always))]
-fn pins_of<S: Simd, const N: usize>(
-    simd: S,
-    jobs: &[Job; LANES],
-    targets: &[[F<S>; N]; 2],
-    shape: Shape,
-) -> Option<Pins<S, N>> {
-    let mut any = 0;
-    for job in jobs {
-        any |= job.pins;
-    }
-    if any == 0 {
-        return None;
-    }
-    // Each plane's alpha among its channels, and whether its subset holds
-    // 255, 0, and any other alpha.
-    let mut alpha = [0u16; N];
-    let mut holds = [(false, false, false); LANES];
-    for (lane, job) in jobs.iter().enumerate() {
-        let pins = job.pins;
-        if pins == 0 {
-            continue;
-        }
-        alpha[usize::from(pins & 3) % N] |= 1 << lane;
-        holds[lane] = (pins >> 2 & 1 != 0, pins >> 3 & 1 != 0, pins >> 4 & 1 != 0);
-    }
-    // Which end is the higher in alpha, by the real endpoints.
-    let mut alpha_lanes = [M::from_bitmask(simd, 0); N];
-    let mut second_high = M::from_bitmask(simd, 0);
-    for k in 0..N {
-        alpha_lanes[k] = M::from_bitmask(simd, u64::from(alpha[k]));
-        second_high |= alpha_lanes[k] & targets[0][k].simd_le(targets[1][k]);
-    }
-    let second_high = second_high.to_bitmask() as u16;
-    // The higher end pinned to 255 where the subset holds it, the other
-    // to 0; both to the one extreme where every pixel is at it.
-    let (mut pinned, mut high) = ([0u16; 2], [0u16; 2]);
-    for (lane, &(at_high, at_low, other)) in holds.iter().enumerate() {
-        let bit = 1u16 << lane;
-        if !other && at_high != at_low {
-            pinned = [pinned[0] | bit, pinned[1] | bit];
-            if at_high {
-                high = [high[0] | bit, high[1] | bit];
-            }
-            continue;
-        }
-        let up = usize::from(second_high & bit != 0);
-        if at_high {
-            pinned[up] |= bit;
-            high[up] |= bit;
-        }
-        if at_low {
-            pinned[up ^ 1] |= bit;
-        }
-    }
-    let most = (1u32 << shape.bits) - 1;
-    let high_lanes = [
-        M::from_bitmask(simd, u64::from(high[0])),
-        M::from_bitmask(simd, u64::from(high[1])),
-    ];
-    let zero = U::splat(simd, 0);
-    Some(Pins {
-        alpha: alpha_lanes,
-        pinned: [
-            M::from_bitmask(simd, u64::from(pinned[0])),
-            M::from_bitmask(simd, u64::from(pinned[1])),
-        ],
-        high: high_lanes,
-        pinned_bits: pinned,
-        high_bits: high,
-        code: [
-            high_lanes[0].select(U::splat(simd, most), zero),
-            high_lanes[1].select(U::splat(simd, most), zero),
-        ],
-        wide: [
-            high_lanes[0].select(U::splat(simd, 255), zero),
-            high_lanes[1].select(U::splat(simd, 255), zero),
-        ],
-    })
 }
 
 /// Keeps the shares of their blocks' bits of the planes `jobs`, those at

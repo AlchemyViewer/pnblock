@@ -3,14 +3,17 @@
 //! otherwise.
 
 use fearless_simd::prelude::*;
-use fearless_simd::{i32x16, mask32x16, u32x16};
+use fearless_simd::{f32x16, i32x16, mask32x16, u32x16};
 
 use crate::block::PBits;
 use crate::tables;
 
 use super::super::lean::Shape;
-use super::{Ends, Fits, Planes, decode, level_weight, widen};
+use super::super::quick::{SETTING_COUNTS, SETTINGS};
+use super::round::beside;
+use super::{Ends, First, Fits, Planes, decode, level_weight, widen};
 
+type F<S> = f32x16<S>;
 type U<S> = u32x16<S>;
 type M<S> = mask32x16<S>;
 type I<S> = i32x16<S>;
@@ -269,4 +272,202 @@ impl<S: Simd, const N: usize> Pins<S, N> {
         }
         dead
     }
+}
+
+/// The fit of planes of one value in their channels, and the lanes where
+/// no setting and index keeps alpha as pinned, a bit each.
+pub(in crate::encode::analytic) struct OneValue<S: Simd, const N: usize> {
+    pub(in crate::encode::analytic) fitted: Fits<S, N>,
+    pub(in crate::encode::analytic) unreached: u16,
+}
+
+/// The fit of the planes `planes` whose pixels are each of one value in
+/// their channels, of the settings of the P-bits of row `KIND`, stored as
+/// `shape`, with alpha's ends as `pins` say: [`Plane::fit_along`](super::super::quick::Plane::fit_along)'s fit of
+/// a plane without an axis, a lane a plane. Each setting and each index of
+/// the lower half is tried, every pixel at that index, and each channel
+/// takes the pair of the two codes beside its value under each end's P-bit
+/// that decodes nearest it, the first of those as near, alpha only where it
+/// decodes exactly where pinned; the first of the least error is kept.
+#[cfg_attr(debug_assertions, inline(never))]
+#[cfg_attr(not(debug_assertions), inline(always))]
+pub(in crate::encode::analytic) fn one_value<S: Simd, const N: usize, const KIND: usize>(
+    simd: S,
+    planes: &Planes<S, N>,
+    first: &First<S, N>,
+    pins: Option<&Pins<S, N>>,
+    shape: Shape,
+) -> OneValue<S, N> {
+    let settings = &SETTINGS[KIND][..SETTING_COUNTS[KIND]];
+    let paired = shape.p != PBits::None;
+    let precision = shape.bits + u8::from(paired);
+    let levels = tables::weights(shape.index_bits);
+    let zero = I::splat(simd, 0);
+    let most = I::splat(simd, i32::MAX);
+    let none = M::from_bitmask(simd, 0);
+    // Each channel's one value, its sum over the count exactly; the codes
+    // beside it over each P-bit; and where alpha must decode exactly.
+    let mut value = [zero; N];
+    let mut codes = [[[U::splat(simd, 0); 4]; N]; 2];
+    let mut exact = [none; N];
+    for k in 0..N {
+        value[k] = (first.sum[k] / first.n).to_int::<I<S>>();
+        for (bit, codes) in codes.iter_mut().enumerate() {
+            codes[k] = beside(
+                value[k].cast_unsigned(),
+                precision,
+                paired,
+                U::splat(simd, bit as u32),
+            );
+        }
+        if let Some(pins) = pins {
+            exact[k] = pins.alpha[k];
+        }
+    }
+    let mut least = most;
+    let mut best = Fits {
+        stored: [[U::splat(simd, 0); N]; 2],
+        p: [U::splat(simd, 0); 2],
+        indices: [U::splat(simd, 0); 16],
+        errors: U::splat(simd, 0),
+    };
+    let mut level_kept = U::splat(simd, 0);
+    for setting in settings {
+        let (p0, p1) = (usize::from(setting[0] & 1), usize::from(setting[1] & 1));
+        for (level, &w) in levels[..levels.len() / 2].iter().enumerate() {
+            let (w0, w1) = (
+                I::splat(simd, 64 - i32::from(w)),
+                I::splat(simd, i32::from(w)),
+            );
+            let mut total = zero;
+            let mut dead = none;
+            let mut pair = [[U::splat(simd, 0); N]; 2];
+            for k in 0..N {
+                let (low, high) = (&codes[p0][k], &codes[p1][k]);
+                let mut nearest = most;
+                let (mut under, mut over) = (low[0], high[0]);
+                for (l, h) in [(0, 0), (0, 1), (1, 0), (1, 1)] {
+                    let (e0, e1) = (low[2 * l + 1].cast_signed(), high[2 * h + 1].cast_signed());
+                    let decoded = (w0 * e0 + w1 * e1 + I::splat(simd, 32)) >> 6;
+                    let difference = (decoded - value[k]).abs();
+                    let allowed = !exact[k] | difference.simd_eq(zero);
+                    let better = allowed & difference.simd_lt(nearest);
+                    nearest = better.select(difference, nearest);
+                    under = better.select(low[2 * l], under);
+                    over = better.select(high[2 * h], over);
+                }
+                dead |= nearest.simd_eq(most);
+                total += planes.wi[k] * (nearest * nearest);
+                pair[0][k] = under;
+                pair[1][k] = over;
+            }
+            let total = dead.select(most, total);
+            let take = total.simd_lt(least);
+            least = take.select(total, least);
+            for (stored, pair) in best.stored.iter_mut().zip(&pair) {
+                for (stored, &pair) in stored.iter_mut().zip(pair) {
+                    *stored = take.select(pair, *stored);
+                }
+            }
+            for (end, p) in best.p.iter_mut().enumerate() {
+                *p = take.select(U::splat(simd, u32::from(setting[end])), *p);
+            }
+            level_kept = take.select(U::splat(simd, level as u32), level_kept);
+        }
+    }
+    // Every pixel at the index kept, each as far from the value as any.
+    best.indices = [level_kept; 16];
+    let count = first.n.to_int::<I<S>>();
+    best.errors = (count * least).cast_unsigned();
+    OneValue {
+        unreached: least.simd_eq(most).to_bitmask() as u16,
+        fitted: best,
+    }
+}
+
+/// The pins of sixteen planes, a lane a plane, each lane's as its code in
+/// `codes` says ([`Keep`](super::super::quick::Keep)): alpha's place among
+/// the plane's channels in the low two bits, then whether its subset holds
+/// 255, 0 and any other alpha, nothing where it has no pins; the planes'
+/// real endpoints `targets`, stored as `shape`. Nothing where no plane has
+/// any.
+#[cfg_attr(debug_assertions, inline(never))]
+#[cfg_attr(not(debug_assertions), inline(always))]
+pub(in crate::encode::analytic) fn pins_of<S: Simd, const N: usize>(
+    simd: S,
+    codes: &[u8; 16],
+    targets: &[[F<S>; N]; 2],
+    shape: Shape,
+) -> Option<Pins<S, N>> {
+    let mut any = 0;
+    for &code in codes {
+        any |= code;
+    }
+    if any == 0 {
+        return None;
+    }
+    // Each plane's alpha among its channels, and whether its subset holds
+    // 255, 0, and any other alpha.
+    let mut alpha = [0u16; N];
+    let mut holds = [(false, false, false); 16];
+    for (lane, &pins) in codes.iter().enumerate() {
+        if pins == 0 {
+            continue;
+        }
+        alpha[usize::from(pins & 3) % N] |= 1 << lane;
+        holds[lane] = (pins >> 2 & 1 != 0, pins >> 3 & 1 != 0, pins >> 4 & 1 != 0);
+    }
+    // Which end is the higher in alpha, by the real endpoints.
+    let mut alpha_lanes = [M::from_bitmask(simd, 0); N];
+    let mut second_high = M::from_bitmask(simd, 0);
+    for k in 0..N {
+        alpha_lanes[k] = M::from_bitmask(simd, u64::from(alpha[k]));
+        second_high |= alpha_lanes[k] & targets[0][k].simd_le(targets[1][k]);
+    }
+    let second_high = second_high.to_bitmask() as u16;
+    // The higher end pinned to 255 where the subset holds it, the other
+    // to 0; both to the one extreme where every pixel is at it.
+    let (mut pinned, mut high) = ([0u16; 2], [0u16; 2]);
+    for (lane, &(at_high, at_low, other)) in holds.iter().enumerate() {
+        let bit = 1u16 << lane;
+        if !other && at_high != at_low {
+            pinned = [pinned[0] | bit, pinned[1] | bit];
+            if at_high {
+                high = [high[0] | bit, high[1] | bit];
+            }
+            continue;
+        }
+        let up = usize::from(second_high & bit != 0);
+        if at_high {
+            pinned[up] |= bit;
+            high[up] |= bit;
+        }
+        if at_low {
+            pinned[up ^ 1] |= bit;
+        }
+    }
+    let most = (1u32 << shape.bits) - 1;
+    let high_lanes = [
+        M::from_bitmask(simd, u64::from(high[0])),
+        M::from_bitmask(simd, u64::from(high[1])),
+    ];
+    let zero = U::splat(simd, 0);
+    Some(Pins {
+        alpha: alpha_lanes,
+        pinned: [
+            M::from_bitmask(simd, u64::from(pinned[0])),
+            M::from_bitmask(simd, u64::from(pinned[1])),
+        ],
+        high: high_lanes,
+        pinned_bits: pinned,
+        high_bits: high,
+        code: [
+            high_lanes[0].select(U::splat(simd, most), zero),
+            high_lanes[1].select(U::splat(simd, most), zero),
+        ],
+        wide: [
+            high_lanes[0].select(U::splat(simd, 255), zero),
+            high_lanes[1].select(U::splat(simd, 255), zero),
+        ],
+    })
 }
