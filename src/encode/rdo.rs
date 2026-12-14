@@ -40,7 +40,8 @@
 //! channel decodes further from the pixels than [`Rdo::cap`] allows, nor
 //! where a channel's error passes the budget [`Rdo::slack`] gives it, nor
 //! where the block's error passes what [`Rdo::guard`] allows. The slack is
-//! checked by decoding the candidate, only where it would be taken.
+//! checked by decoding the candidate, only where it would be taken. A row
+//! of blocks given that each decode with no error is left as it is.
 //!
 //! Each block's error is counted as the encoder counts it: by the weights
 //! of its metric at its effort, those of an opaque block where its pixels
@@ -333,11 +334,14 @@ fn rewrite_in<S: Simd>(
     let mut guard = None;
     let mut tally = Tally::default();
     let mut carry = None;
+    let mut exact = false;
     for n in 0..blocks.len() {
         // The guard's growth, and the error it allows any block of this
-        // row, from the blocks given before the row is rewritten.
+        // row, from the blocks given before the row is rewritten; and
+        // whether the encode made every block of the row exact.
         if n % across == 0 {
             let end = (n + across).min(blocks.len());
+            exact = (n..end).all(|k| given(blocks, (k, k + 1)) == 0);
             let (sum, count) = match (meant, rdo.mean_of, image) {
                 (false, ..) => (0, 1),
                 (true, MeanOf::Image, Some(sum)) => (sum, blocks.len()),
@@ -370,6 +374,14 @@ fn rewrite_in<S: Simd>(
             carry,
         };
         let given = blocks[n];
+        // A row made exact stays as given.
+        if exact {
+            let (left, above) = window.same(u128::from_le_bytes(given));
+            carry = source(size(left, above, window.carry, rdo).1);
+            tally.blocks += 1;
+            tally.kinds[KEPT] += 1;
+            continue;
+        }
         let chosen = choose(simd, &texels, &weights, (rdo, guard), given, &window);
         blocks[n] = chosen.bits.to_le_bytes();
         carry = chosen.trail;
@@ -2123,6 +2135,47 @@ mod tests {
             let from_left: u64 = left.iter().map(|&kind| tally.kinds[kind]).sum();
             assert_eq!(from_left == 0, afresh, "{tally:?}");
             assert!(tally.kinds[KEPT] < tally.blocks);
+        }
+    }
+
+    #[test]
+    fn a_row_made_exact_is_left_as_it_is() {
+        // Blocks of one colour each, a code value apart, which the encode
+        // makes exact: at a lambda that prices a byte above any error each
+        // would be a neighbour's, but not in a row all exact. A block of
+        // noise lets the pass at its row.
+        let (width, height) = (16, 8);
+        let mut data = std::vec![0u8; 4 * width * height];
+        for y in 0..height {
+            for x in 0..width {
+                let block = (x / 4 + y / 4 * 4) as u8;
+                data[4 * (y * width + x)..][..4].copy_from_slice(&[100 + block % 2, 60, 30, 255]);
+            }
+        }
+        let level = crate::decode::best();
+        let weigh = Weigh::weights([1; 4]);
+        for noisy in [false, true] {
+            if noisy {
+                for y in 4..8 {
+                    for x in 12..16 {
+                        let v = (x * 37 + y * 91) as u8;
+                        data[4 * (y * width + x)..][..3].copy_from_slice(&[
+                            v,
+                            v ^ 0x5A,
+                            v.wrapping_mul(3),
+                        ]);
+                    }
+                }
+            }
+            let pixels = Pixels::rgba8(&data, width as u32, height as u32, 4 * width);
+            let given = encoded(&pixels, Effort::Fast);
+            let mut blocks = given.clone();
+            let tally = rewrite(level, &pixels, &mut blocks, &weigh, &Rdo::new(1e9));
+            assert_eq!(tally.error_before == 0, !noisy, "{tally:?}");
+            // The first row is exact either way; the second, with the
+            // block of noise, is not.
+            assert_eq!(blocks[..4], given[..4]);
+            assert_eq!(blocks[4..] == given[4..], !noisy, "{tally:?}");
         }
     }
 

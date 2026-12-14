@@ -311,8 +311,10 @@ impl Settings {
     /// 60 dB a block; an alpha of 0 or 255 decoded exactly stays so; and
     /// with a threshold ([`Settings::with_threshold`]) no block goes past
     /// it that was within it, nor further past it than it was, in the
-    /// channels it counts. The report is of the blocks written, and counts
-    /// those the pass changed ([`Report::rewritten`]).
+    /// channels it counts. A row of blocks the encode made exact, every
+    /// block of it, is left as it is, so an image it made exact stays
+    /// exact. The report is of the blocks written, and counts those the
+    /// pass changed ([`Report::rewritten`]).
     ///
     /// On the textures the [guide](crate#a-disk-cache) gives figures for,
     /// each texture's blocks packed as one frame at Zstandard's level 3,

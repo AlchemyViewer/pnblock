@@ -1668,6 +1668,40 @@ fn a_pass_for_size_reports_the_blocks_it_writes() {
     assert_eq!(report.rewritten(), 0);
 }
 
+/// An image the encode makes exact keeps every block through the pass for
+/// size, under each metric.
+#[test]
+fn a_pass_for_size_leaves_an_image_made_exact() {
+    // Blocks of one colour, every other one with a pixel a code value
+    // off, which the two efforts here make exact: a copy of a neighbour
+    // would cost a block little error, and the pass would take sixteen.
+    let (width, height) = (32u32, 16u32);
+    let mut rgba = vec![0u8; (4 * width * height) as usize];
+    for y in 0..height {
+        for x in 0..width {
+            let block = x / 4 + y / 4 * (width / 4);
+            let off = u8::from(block % 2 == 1 && x % 4 == 1 && y % 4 == 2);
+            let at = (4 * (y * width + x)) as usize;
+            rgba[at..at + 4].copy_from_slice(&[120 + off, 64, 200, 255]);
+        }
+    }
+    let image = Image {
+        width,
+        height,
+        rgba,
+    };
+    for effort in [Effort::Fast, Effort::Default] {
+        for metric in [Metric::Uniform, Metric::Perceptual] {
+            let settings = Settings::new(effort).with_metric(metric);
+            let (plain, report) = encoded(&image, &settings);
+            assert_eq!(report.error(), 0, "{effort:?} {metric:?}");
+            let (blocks, report) = encoded(&image, &settings.with_rdo(Rdo::Capped));
+            assert_eq!(blocks, plain, "{effort:?} {metric:?}");
+            assert_eq!(report.rewritten(), 0);
+        }
+    }
+}
+
 /// The furthest any pixel of block `n` of `image` decodes from it in a
 /// channel a threshold counts under the uniform metric, colour left out
 /// of a pixel whose alpha is 0 where `clear_colour_ignored`.
@@ -1769,23 +1803,27 @@ fn banded(image: &Image, settings: &Settings, rows: usize) -> (Vec<u8>, Report) 
 /// the pass for size, under each metric, with a threshold and without.
 #[test]
 fn bands_below_one_another_write_the_whole_images_blocks() {
-    for image in mixed_images() {
-        for effort in QUICK {
-            for metric in [Metric::Uniform, Metric::Perceptual] {
-                for threshold in [None, Some(6)] {
-                    let mut settings = Settings::new(effort)
-                        .with_metric(metric)
-                        .with_rdo(Rdo::Capped);
-                    if let Some(threshold) = threshold {
-                        settings = settings.with_threshold(threshold);
-                    }
+    for effort in QUICK {
+        for metric in [Metric::Uniform, Metric::Perceptual] {
+            for threshold in [None, Some(6)] {
+                let mut settings = Settings::new(effort)
+                    .with_metric(metric)
+                    .with_rdo(Rdo::Capped);
+                if let Some(threshold) = threshold {
+                    settings = settings.with_threshold(threshold);
+                }
+                // The pass changes blocks of some image, if not of one the
+                // effort makes exact.
+                let mut changed = 0;
+                for image in mixed_images() {
                     let whole = encoded(&image, &settings);
-                    assert!(whole.1.rewritten() > 0, "{effort:?} {metric:?}");
+                    changed += whole.1.rewritten();
                     for rows in [1, 2] {
                         let bands = banded(&image, &settings, rows);
                         assert!(bands == whole, "{effort:?} {metric:?} {threshold:?} {rows}");
                     }
                 }
+                assert!(changed > 0, "{effort:?} {metric:?} {threshold:?}");
             }
         }
     }
