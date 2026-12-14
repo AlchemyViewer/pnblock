@@ -381,6 +381,7 @@ mod tests {
                 .expect("sizes that agree");
             let mut decoded = vec![0u8; 4 * (width * height) as usize];
             crate::decode(
+                crate::Format::Bc7,
                 &blocks,
                 width,
                 height,

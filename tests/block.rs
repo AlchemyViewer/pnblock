@@ -3,7 +3,7 @@
 //! and no fields at all make the packer or the decoder panic.
 
 use pnblock::block::{Block, Mode, PBits};
-use pnblock::{Decoder, PixelFormat, PixelsMut};
+use pnblock::{Decoder, Format, PixelFormat, PixelsMut};
 use proptest::prelude::*;
 
 /// Sixteen bytes that are a block of a mode drawn evenly from the eight.
@@ -95,7 +95,7 @@ fn decoded(bytes: &[u8; 16]) -> [[u8; 4]; 16] {
     {
         let out = PixelsMut::new(out, 16, PixelFormat::Rgba8);
         decoder
-            .decode(bytes, 4, 4, out)
+            .decode(Format::Bc7, bytes, 4, 4, out)
             .expect("one block is four pixels by four");
     }
     assert_eq!(

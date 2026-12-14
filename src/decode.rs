@@ -1,27 +1,34 @@
-//! Decoding an image: [`Decoder`] checks the sizes a caller gives and
-//! hands the blocks to the fast decoder or to the reference.
+//! Decoding an image: [`Decoder`] checks that the blocks' format decodes
+//! to the pixel format asked for, and the sizes a caller gives, and hands
+//! the blocks to their format's fast decoder or to its reference.
 
+#[cfg(test)]
+mod tests;
 pub(crate) mod walk;
 
 use core::fmt;
 
+use crate::bc7;
 use crate::error::Error;
+use crate::format::Format;
 #[cfg(test)]
 pub(crate) use crate::level::every_level;
 pub(crate) use crate::level::{Level, best, named};
-use crate::pixels::PixelsMut;
-use crate::{fast, reference};
+use crate::pixels::{PixelFormat, PixelsMut};
+use crate::profile::Profile;
 
-/// A BC7 decoder: which code decodes, chosen once and used for any number
-/// of images.
+/// A decoder of blocks: which code decodes, and whose arithmetic it
+/// follows, chosen once and used for any number of images.
 ///
-/// Every decoder gives the same pixels for the same blocks. A decode
-/// starts no threads and allocates nothing, and decodes of separate rows
-/// of blocks are independent, so a caller that wants threads can give
+/// Every decoder of a [`Profile`] gives the same pixels for the same
+/// blocks: the fast decoder at every instruction set, and the reference. A
+/// decode starts no threads and allocates nothing, and decodes of separate
+/// rows of blocks are independent, so a caller that wants threads can give
 /// each a band of the image.
 #[derive(Clone, Copy)]
 pub struct Decoder {
     path: Path,
+    profile: Profile,
 }
 
 #[derive(Clone, Copy)]
@@ -38,6 +45,7 @@ impl Decoder {
     pub fn new() -> Self {
         Self {
             path: Path::Fast(best()),
+            profile: Profile::Exact,
         }
     }
 
@@ -50,7 +58,10 @@ impl Decoder {
     #[must_use]
     pub fn at(level: Level) -> Option<Self> {
         let path = Path::Fast(level.within(best())?);
-        Some(Self { path })
+        Some(Self {
+            path,
+            profile: Profile::Exact,
+        })
     }
 
     /// The reference decoder: the specification's, a field at a time, and
@@ -59,7 +70,22 @@ impl Decoder {
     pub fn reference() -> Self {
         Self {
             path: Path::Reference,
+            profile: Profile::Exact,
         }
+    }
+
+    /// The decoder, following `profile`'s arithmetic in place of the one
+    /// it had: [`Profile::Exact`] unless set. Which code decodes is
+    /// unchanged.
+    #[must_use]
+    pub fn with_profile(self, profile: Profile) -> Self {
+        Self { profile, ..self }
+    }
+
+    /// Whose arithmetic the decoder follows.
+    #[must_use]
+    pub fn profile(&self) -> Profile {
+        self.profile
     }
 
     /// The instruction set the decoder's vector code runs on. The
@@ -74,21 +100,23 @@ impl Decoder {
         named(token)
     }
 
-    /// Decodes an image of `width` by `height` pixels from `blocks` into
-    /// `out`.
+    /// Decodes an image of `width` by `height` pixels from `blocks`, of
+    /// `format`, into `out`.
     ///
-    /// `blocks` holds the image's blocks in rows from the top, sixteen
-    /// bytes each: one for every four pixels across and every four down,
-    /// both rounded up. A block that reaches past the right or the bottom
-    /// edge is cut to the image.
+    /// `blocks` holds the image's blocks in rows from the top,
+    /// [`Format::block_bytes`] each: one for every four pixels across and
+    /// every four down, both rounded up. A block that reaches past the
+    /// right or the bottom edge is cut to the image.
     ///
     /// # Errors
     ///
-    /// An [`Error`] where `blocks` is not the image's size, `out`'s stride
-    /// is less than a row of pixels, or `out` is too short; nothing has
-    /// been written then.
+    /// [`Error::Format`] where blocks of `format` do not decode to `out`'s
+    /// pixel format, and another [`Error`] where `blocks` is not the
+    /// image's size, `out`'s stride is less than a row of pixels, or `out`
+    /// is too short; nothing has been written then.
     pub fn decode(
         &self,
+        format: Format,
         blocks: &[u8],
         width: u32,
         height: u32,
@@ -97,49 +125,85 @@ impl Decoder {
         let PixelsMut {
             data,
             stride,
-            format,
+            format: pixels,
         } = out;
+        if !format.decodes_to(pixels) {
+            return Err(Error::Format { format, pixels });
+        }
+        let image = Image {
+            format,
+            pixels,
+            width,
+            height,
+            stride,
+        };
+        let Some((w, h)) = image.sizes(blocks.len(), data.len())? else {
+            return Ok(());
+        };
+        let level = match self.path {
+            Path::Reference => None,
+            Path::Fast(level) => Some(level),
+        };
+        match format {
+            Format::Bc7 => bc7::image(level, blocks.as_chunks().0, w, h, data, stride, pixels),
+            _ => unreachable!("{format:?} has no decoder, and was refused"),
+        }
+        Ok(())
+    }
+}
+
+/// What a caller asks to decode, but for the buffers.
+struct Image {
+    format: Format,
+    pixels: PixelFormat,
+    width: u32,
+    height: u32,
+    stride: usize,
+}
+
+impl Image {
+    /// The image's width and height, where `blocks` bytes are its blocks
+    /// and `data` bytes at its stride hold its pixels; none where the image
+    /// has no pixels, and so takes no blocks and has none to write. The
+    /// sums are [`Format::blocks_len`], [`PixelFormat::row_bytes`] and
+    /// [`PixelFormat::len`], which a caller sizes its buffers by.
+    fn sizes(&self, blocks: usize, data: usize) -> Result<Option<(usize, usize)>, Error> {
+        let Self {
+            format,
+            pixels,
+            width,
+            height,
+            stride,
+        } = *self;
         let too_large = Error::TooLarge { width, height };
-        let (w, h) = (
-            usize::try_from(width).map_err(|_| too_large)?,
-            usize::try_from(height).map_err(|_| too_large)?,
-        );
-        let expected = w
-            .div_ceil(4)
-            .checked_mul(h.div_ceil(4))
-            .and_then(|count| count.checked_mul(16))
-            .ok_or(too_large)?;
-        if blocks.len() != expected {
+        let expected = format.blocks_len(width, height).ok_or(too_large)?;
+        if blocks != expected {
             return Err(Error::Blocks {
                 width,
                 height,
                 expected,
-                found: blocks.len(),
+                found: blocks,
             });
         }
-        if w == 0 || h == 0 {
-            return Ok(());
+        if width == 0 || height == 0 {
+            return Ok(None);
         }
-        let row = w.checked_mul(4).ok_or(too_large)?;
+        let row = pixels.row_bytes(width).ok_or(too_large)?;
         if stride < row {
             return Err(Error::Stride { width, stride });
         }
-        let expected = stride
-            .checked_mul(h - 1)
-            .and_then(|above| above.checked_add(row))
-            .ok_or(too_large)?;
-        if data.len() < expected {
+        let expected = pixels.len(width, height, stride).ok_or(too_large)?;
+        if data < expected {
             return Err(Error::Output {
                 expected,
-                found: data.len(),
+                found: data,
             });
         }
-        let (blocks, _) = blocks.as_chunks::<16>();
-        match self.path {
-            Path::Reference => reference::image(blocks, w, h, data, stride, format),
-            Path::Fast(level) => fast::image(level, blocks, w, h, data, stride, format),
-        }
-        Ok(())
+        let (w, h) = (
+            usize::try_from(width).map_err(|_| too_large)?,
+            usize::try_from(height).map_err(|_| too_large)?,
+        );
+        Ok(Some((w, h)))
     }
 }
 
@@ -156,16 +220,24 @@ impl fmt::Debug for Decoder {
             Path::Reference => decoder.field("reference", &true),
             Path::Fast(_) => decoder.field("level", &self.level()),
         };
+        decoder.field("profile", &self.profile);
         decoder.finish()
     }
 }
 
-/// Decodes an image of `width` by `height` pixels from `blocks` into `out`
-/// with the fast decoder: [`Decoder::decode`] of [`Decoder::new`].
+/// Decodes an image of `width` by `height` pixels from `blocks`, of
+/// `format`, into `out` with the fast decoder and [`Profile::Exact`]:
+/// [`Decoder::decode`] of [`Decoder::new`].
 ///
 /// # Errors
 ///
 /// As [`Decoder::decode`].
-pub fn decode(blocks: &[u8], width: u32, height: u32, out: PixelsMut<'_>) -> Result<(), Error> {
-    Decoder::new().decode(blocks, width, height, out)
+pub fn decode(
+    format: Format,
+    blocks: &[u8],
+    width: u32,
+    height: u32,
+    out: PixelsMut<'_>,
+) -> Result<(), Error> {
+    Decoder::new().decode(format, blocks, width, height, out)
 }

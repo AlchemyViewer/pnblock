@@ -20,7 +20,7 @@ not on crates.io until it encodes at speed.
 
 ```rust
 use pnblock::block::{Block, Mode};
-use pnblock::{PixelFormat, PixelsMut};
+use pnblock::{Format, PixelFormat, PixelsMut};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     // A block of mode 6 whose two endpoints are one colour: seven bits
@@ -32,18 +32,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let mut pixels = [0u8; 4 * 4 * 4];
     let out = PixelsMut::new(&mut pixels, 4 * 4, PixelFormat::Rgba8);
-    pnblock::decode(&bytes, 4, 4, out)?;
+    pnblock::decode(Format::Bc7, &bytes, 4, 4, out)?;
     assert_eq!(pixels[..4], [201, 101, 51, 255]);
     Ok(())
 }
 ```
 
-- `decode` and `Decoder` turn an image's blocks into RGBA8 or BGRA8
-  pixels at any width and height, with a stride; blocks at the right and
-  bottom edges are cut to the image. Decoding is exact by the
-  specification, and every instruction set gives the same bytes.
-  `Decoder::reference` is the specification's decoder, a field at a time,
-  which the fast one is held to.
+- `decode` and `Decoder` turn an image's blocks of a `Format` into
+  pixels of a `PixelFormat` at any width and height, with a stride;
+  blocks at the right and bottom edges are cut to the image. So far
+  BC7's blocks decode, to RGBA8 or BGRA8; BC1 to BC6H are named and
+  refused with `Error::Format` until their decoders join them. Decoding
+  BC7 is exact by the specification, and every instruction set gives the
+  same bytes. `Decoder::reference` is the specification's decoder, a
+  field at a time, which the fast one is held to.
 - `Encoder` turns RGBA8, BGRA8 or RGB8 pixels (`Pixels`) into blocks, at
   any width and height; a block at an edge is fitted to the pixels the
   image has. A `Choice` says how a block is coded (its mode, and the

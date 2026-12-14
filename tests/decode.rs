@@ -2,7 +2,7 @@
 //! and every decoder alike for any blocks, size, stride and format.
 
 use pnblock::block::Block;
-use pnblock::{Decoder, Error, Level, PixelFormat, PixelsMut};
+use pnblock::{Decoder, Error, Format, Level, PixelFormat, PixelsMut, Profile};
 use proptest::prelude::*;
 
 /// The fast decoder as it makes itself, and held to each instruction set
@@ -52,7 +52,7 @@ fn a_decoder_is_held_to_the_levels_the_machine_has_and_no_others() {
     assert!(!(available.contains(&Level::Neon) && x86.iter().any(|l| available.contains(l))));
     assert_eq!(
         format!("{:?}", Decoder::reference()),
-        "Decoder { reference: true }"
+        "Decoder { reference: true, profile: Exact }"
     );
 }
 
@@ -116,12 +116,12 @@ proptest! {
         for (name, decoder) in decoders {
             let mut out = vec![0xE7u8; len];
             let pixels = PixelsMut::new(&mut out, stride, format);
-            prop_assert_eq!(decoder.decode(&blocks, width, height, pixels), Ok(()));
+            prop_assert_eq!(decoder.decode(Format::Bc7, &blocks, width, height, pixels), Ok(()));
             prop_assert!(out == expected, "{} at {}x{}, stride {}", name, width, height, stride);
         }
         let mut out = vec![0xE7u8; len];
         let pixels = PixelsMut::new(&mut out, stride, format);
-        prop_assert_eq!(pnblock::decode(&blocks, width, height, pixels), Ok(()));
+        prop_assert_eq!(pnblock::decode(Format::Bc7, &blocks, width, height, pixels), Ok(()));
         prop_assert!(out == expected);
     }
 }
@@ -147,7 +147,10 @@ fn blocks_that_are_not_the_images_are_refused() {
                 expected: 96,
                 found,
             };
-            assert_eq!(decoder.decode(&blocks, 5, 9, pixels), Err(error));
+            assert_eq!(
+                decoder.decode(Format::Bc7, &blocks, 5, 9, pixels),
+                Err(error)
+            );
             assert!(out.iter().all(|&byte| byte == 7), "nothing is written");
         }
     }
@@ -163,7 +166,10 @@ fn an_output_too_small_for_the_image_is_refused() {
             width: 5,
             stride: 19,
         };
-        assert_eq!(decoder.decode(&blocks, 5, 9, pixels), Err(error));
+        assert_eq!(
+            decoder.decode(Format::Bc7, &blocks, 5, 9, pixels),
+            Err(error)
+        );
         // Eight strides and the last row's twenty bytes.
         for stride in [20, 33] {
             let expected = 8 * stride + 20;
@@ -173,11 +179,14 @@ fn an_output_too_small_for_the_image_is_refused() {
                 expected,
                 found: expected - 1,
             };
-            assert_eq!(decoder.decode(&blocks, 5, 9, pixels), Err(error));
+            assert_eq!(
+                decoder.decode(Format::Bc7, &blocks, 5, 9, pixels),
+                Err(error)
+            );
             assert!(out.iter().all(|&byte| byte == 7), "nothing is written");
             let mut out = vec![7u8; expected];
             let pixels = PixelsMut::new(&mut out, stride, PixelFormat::Rgba8);
-            assert_eq!(decoder.decode(&blocks, 5, 9, pixels), Ok(()));
+            assert_eq!(decoder.decode(Format::Bc7, &blocks, 5, 9, pixels), Ok(()));
         }
     }
 }
@@ -188,10 +197,13 @@ fn an_image_of_no_pixels_takes_no_blocks_and_writes_nothing() {
         for (width, height) in [(0, 0), (0, 7), (7, 0)] {
             let mut out = [7u8; 8];
             let pixels = PixelsMut::new(&mut out, 0, PixelFormat::Rgba8);
-            assert_eq!(decoder.decode(&[], width, height, pixels), Ok(()));
+            assert_eq!(
+                decoder.decode(Format::Bc7, &[], width, height, pixels),
+                Ok(())
+            );
             assert_eq!(out, [7; 8]);
             let pixels = PixelsMut::new(&mut out, 0, PixelFormat::Rgba8);
-            let error = decoder.decode(&[0; 16], width, height, pixels);
+            let error = decoder.decode(Format::Bc7, &[0; 16], width, height, pixels);
             assert!(matches!(
                 error,
                 Err(Error::Blocks {
@@ -209,7 +221,7 @@ fn an_image_past_what_can_be_addressed_is_refused() {
     for decoder in decoders() {
         let mut out = [0u8; 16];
         let pixels = PixelsMut::new(&mut out, 16, PixelFormat::Rgba8);
-        let error = decoder.decode(&[], u32::MAX, u32::MAX, pixels);
+        let error = decoder.decode(Format::Bc7, &[], u32::MAX, u32::MAX, pixels);
         // Its blocks alone are 2^64 bytes: more than a `usize` on any
         // target, so the size never reaches the comparison with the
         // blocks given.
@@ -219,5 +231,249 @@ fn an_image_past_what_can_be_addressed_is_refused() {
         };
         assert_eq!(error, Err(too_large));
         assert!(too_large.to_string().contains("4294967295"));
+    }
+}
+
+#[test]
+fn a_decoder_follows_the_exact_profile_unless_set_to_another() {
+    assert_eq!(Profile::default(), Profile::Exact);
+    for decoder in decoders() {
+        assert_eq!(decoder.profile(), Profile::Exact);
+        let set = decoder.with_profile(Profile::Exact);
+        assert_eq!(set.profile(), Profile::Exact);
+        // The profile leaves which code decodes as it was.
+        assert_eq!(set.level(), decoder.level());
+        assert_eq!(format!("{set:?}"), format!("{decoder:?}"));
+        assert!(format!("{set:?}").contains("profile: Exact"));
+    }
+}
+
+const FORMATS: [Format; 11] = [
+    Format::Bc1Rgb,
+    Format::Bc1Rgba,
+    Format::Bc2,
+    Format::Bc3,
+    Format::Bc4Unorm,
+    Format::Bc4Snorm,
+    Format::Bc5Unorm,
+    Format::Bc5Snorm,
+    Format::Bc6hUfloat,
+    Format::Bc6hSfloat,
+    Format::Bc7,
+];
+
+const PIXELS: [PixelFormat; 10] = [
+    PixelFormat::Rgba8,
+    PixelFormat::Bgra8,
+    PixelFormat::R8,
+    PixelFormat::Rg8,
+    PixelFormat::R16,
+    PixelFormat::Rg16,
+    PixelFormat::Rgba16f,
+    PixelFormat::Rgba32f,
+    PixelFormat::R32f,
+    PixelFormat::Rg32f,
+];
+
+/// Every pair of a block format and a pixel format that no decoder takes
+/// yet: all but BC7 to RGBA8 and to BGRA8.
+fn refused() -> impl Iterator<Item = (Format, PixelFormat)> {
+    FORMATS
+        .into_iter()
+        .flat_map(|format| PIXELS.map(move |pixels| (format, pixels)))
+        .filter(|&(format, pixels)| {
+            format != Format::Bc7 || !matches!(pixels, PixelFormat::Rgba8 | PixelFormat::Bgra8)
+        })
+}
+
+#[test]
+fn blocks_asked_for_a_pixel_format_they_do_not_decode_to_are_refused_first() {
+    assert_eq!(refused().count(), 11 * 10 - 2);
+    // A stride and a buffer that hold five pixels by nine of any format,
+    // and a buffer that holds none.
+    let stride = 16 * 5;
+    for (format, pixels) in refused() {
+        let error = Err(Error::Format { format, pixels });
+        let whole = 6 * format.block_bytes();
+        // The blocks of five pixels by nine, too many of them, and an
+        // image of none.
+        for (count, width, height) in [(whole, 5, 9), (whole + 1, 5, 9), (0, 0, 0)] {
+            let blocks = vec![0x40u8; count];
+            for len in [stride * 9, 0] {
+                for decoder in decoders() {
+                    let mut out = vec![7u8; len];
+                    let to = PixelsMut::new(&mut out, stride, pixels);
+                    let found = decoder.decode(format, &blocks, width, height, to);
+                    assert_eq!(found, error, "{decoder:?}");
+                    assert!(out.iter().all(|&byte| byte == 7), "nothing is written");
+                }
+                let mut out = vec![7u8; len];
+                let to = PixelsMut::new(&mut out, stride, pixels);
+                assert_eq!(pnblock::decode(format, &blocks, width, height, to), error);
+                assert!(out.iter().all(|&byte| byte == 7), "nothing is written");
+            }
+        }
+    }
+    let error = Error::Format {
+        format: Format::Bc4Unorm,
+        pixels: PixelFormat::Rgba32f,
+    };
+    assert_eq!(
+        error.to_string(),
+        "Bc4Unorm blocks do not decode to Rgba32f pixels"
+    );
+}
+
+#[test]
+fn bc7_takes_sixteen_bytes_a_block_and_four_a_pixel() {
+    assert_eq!(Format::Bc7.block_bytes(), 16);
+    for decoder in decoders() {
+        // Eight bytes a block are too few.
+        let blocks = vec![0x40u8; 48];
+        let mut out = vec![7u8; 4 * 5 * 9];
+        let pixels = PixelsMut::new(&mut out, 20, PixelFormat::Bgra8);
+        let error = Error::Blocks {
+            width: 5,
+            height: 9,
+            expected: 96,
+            found: 48,
+        };
+        assert_eq!(
+            decoder.decode(Format::Bc7, &blocks, 5, 9, pixels),
+            Err(error)
+        );
+        // Four bytes a pixel, not fewer.
+        let blocks = vec![0x40u8; 96];
+        let pixels = PixelsMut::new(&mut out, 19, PixelFormat::Bgra8);
+        let error = Error::Stride {
+            width: 5,
+            stride: 19,
+        };
+        assert_eq!(
+            decoder.decode(Format::Bc7, &blocks, 5, 9, pixels),
+            Err(error)
+        );
+        assert!(out.iter().all(|&byte| byte == 7), "nothing is written");
+    }
+}
+
+#[test]
+fn a_format_says_what_its_blocks_hold() {
+    use PixelFormat::{R16, Rg16, Rgba8, Rgba16f};
+    // Channels, alpha, signed, float, and the pixel format that keeps it
+    // all.
+    let held = FORMATS.map(|format| {
+        (
+            format.channels(),
+            format.has_alpha(),
+            format.is_signed(),
+            format.is_float(),
+            format.pixel_format(),
+        )
+    });
+    assert_eq!(
+        held,
+        [
+            (3, false, false, false, Rgba8),
+            (4, true, false, false, Rgba8),
+            (4, true, false, false, Rgba8),
+            (4, true, false, false, Rgba8),
+            (1, false, false, false, R16),
+            (1, false, true, false, R16),
+            (2, false, false, false, Rg16),
+            (2, false, true, false, Rg16),
+            (3, false, false, true, Rgba16f),
+            (3, false, true, true, Rgba16f),
+            (4, true, false, false, Rgba8),
+        ]
+    );
+    let blocks = FORMATS.map(Format::block_bytes);
+    assert_eq!(blocks, [8, 8, 16, 16, 8, 8, 16, 16, 16, 16, 16]);
+    let pixels = PIXELS.map(|pixels| (pixels.channels(), pixels.bytes_per_pixel()));
+    assert_eq!(
+        pixels,
+        [
+            (4, 4),
+            (4, 4),
+            (1, 1),
+            (2, 2),
+            (1, 2),
+            (2, 4),
+            (4, 8),
+            (4, 16),
+            (1, 4),
+            (2, 8)
+        ]
+    );
+    for format in FORMATS {
+        for pixels in PIXELS {
+            let listed = format.pixel_formats().contains(&pixels);
+            assert_eq!(
+                format.decodes_to(pixels),
+                listed,
+                "{format:?} to {pixels:?}"
+            );
+        }
+    }
+    assert_eq!(
+        Format::Bc7.pixel_formats(),
+        [PixelFormat::Rgba8, PixelFormat::Bgra8]
+    );
+}
+
+#[test]
+fn the_sizes_asked_of_an_image_past_what_can_be_addressed_are_none() {
+    // 2^30 blocks by 2^30 of sixteen bytes are 2^64 bytes.
+    assert_eq!(Format::Bc7.blocks_len(u32::MAX, u32::MAX), None);
+    assert_eq!(
+        Format::Bc7.blocks_len(u32::MAX, 4),
+        usize::try_from(1u64 << 34).ok()
+    );
+    let row = PixelFormat::Rgba32f.row_bytes(u32::MAX);
+    assert_eq!(row, usize::try_from(16 * u64::from(u32::MAX)).ok());
+    assert_eq!(PixelFormat::R8.len(7, 2, usize::MAX), None);
+    // An image of no pixels takes no bytes, whatever its stride.
+    assert_eq!(PixelFormat::Rgba8.len(0, 9, 99), Some(0));
+    assert_eq!(PixelFormat::Rgba8.len(9, 0, 99), Some(0));
+    assert_eq!(Format::Bc1Rgb.blocks_len(0, 9), Some(0));
+}
+
+proptest! {
+    #[test]
+    fn buffers_sized_by_the_queries_pass_and_a_byte_less_is_refused(
+        width in 0..=21u32,
+        height in 0..=21u32,
+        over in 0..=9usize,
+    ) {
+        for format in FORMATS {
+            for &pixels in format.pixel_formats() {
+                let count = format.blocks_len(width, height).expect("a small image");
+                let blocks = vec![0x40u8; count];
+                let row = pixels.row_bytes(width).expect("a small image");
+                let stride = row + over;
+                let len = pixels.len(width, height, stride).expect("a small image");
+                for decoder in decoders() {
+                    let mut out = vec![7u8; len];
+                    let to = PixelsMut::new(&mut out, stride, pixels);
+                    prop_assert_eq!(decoder.decode(format, &blocks, width, height, to), Ok(()));
+                    if len > 0 {
+                        let mut out = vec![7u8; len - 1];
+                        let to = PixelsMut::new(&mut out, stride, pixels);
+                        let error = Error::Output {
+                            expected: len,
+                            found: len - 1,
+                        };
+                        let found = decoder.decode(format, &blocks, width, height, to);
+                        prop_assert_eq!(found, Err(error));
+                    }
+                    let more = vec![0x40u8; count + format.block_bytes()];
+                    let mut out = vec![7u8; len];
+                    let to = PixelsMut::new(&mut out, stride, pixels);
+                    let found = decoder.decode(format, &more, width, height, to);
+                    let refused = matches!(found, Err(Error::Blocks { .. }));
+                    prop_assert!(refused);
+                }
+            }
+        }
     }
 }

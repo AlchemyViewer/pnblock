@@ -9,11 +9,18 @@
 //! right answer, and every path through this crate gives it: the same
 //! bytes at every instruction set and on every platform.
 //!
-//! - [`decode`] and [`Decoder`] turn rows of blocks into pixels, RGBA8 or
-//!   BGRA8, at any width and height: the blocks at the right and bottom
-//!   edges are cut to the image. [`Decoder::new`] is the fast decoder,
-//!   vector code through `fearless_simd` for the instruction set it finds,
-//!   and [`Decoder::reference`] the specification's, one field at a time.
+//! - [`decode`] and [`Decoder`] turn rows of blocks of a [`Format`] into
+//!   pixels of a [`PixelFormat`], at any width and height: the blocks at
+//!   the right and bottom edges are cut to the image. So far BC7's blocks
+//!   decode, to RGBA8 or BGRA8; the other formats are named, and refused
+//!   with [`Error::Format`] until their decoders join them.
+//!   [`Format::blocks_len`] and [`PixelFormat::len`] size a caller's
+//!   buffers by the sums a decode checks. [`Decoder::new`] is the fast
+//!   decoder, vector code through `fearless_simd` for the instruction set
+//!   it finds, and [`Decoder::reference`] the specification's, one field
+//!   at a time.
+//!   Where a format's specification leaves the rounding open, a decoder
+//!   follows a [`Profile`]'s arithmetic.
 //! - [`Encoder`] turns pixels into rows of blocks: RGBA8, BGRA8 or RGB8
 //!   ([`Pixels`]) at any width and height. What decides how a block is
 //!   coded makes a [`Choice`] (a mode, and its partition, or its rotation
@@ -38,7 +45,7 @@
 //!
 //! ```
 //! use pnblock::block::{Block, Mode};
-//! use pnblock::{PixelFormat, PixelsMut};
+//! use pnblock::{Format, PixelFormat, PixelsMut};
 //!
 //! // A block of mode 6 whose two endpoints are one colour: seven bits a
 //! // channel over a P-bit, here 1.
@@ -49,7 +56,7 @@
 //!
 //! let mut pixels = [0u8; 4 * 4 * 4];
 //! let out = PixelsMut::new(&mut pixels, 4 * 4, PixelFormat::Rgba8);
-//! pnblock::decode(&bytes, 4, 4, out)?;
+//! pnblock::decode(Format::Bc7, &bytes, 4, 4, out)?;
 //! assert_eq!(pixels[..4], [201, 101, 51, 255]);
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
@@ -58,7 +65,7 @@
 //! exactly, at every effort.
 //!
 //! ```
-//! use pnblock::{Effort, Encoder, PixelFormat, Pixels, PixelsMut, Settings};
+//! use pnblock::{Effort, Encoder, Format, PixelFormat, Pixels, PixelsMut, Settings};
 //!
 //! let pixels = [200u8, 100, 50, 255].repeat(16);
 //! let encoder = Encoder::new(&Settings::new(Effort::Default));
@@ -68,7 +75,7 @@
 //!
 //! let mut decoded = [0u8; 64];
 //! let out = PixelsMut::new(&mut decoded, 16, PixelFormat::Rgba8);
-//! pnblock::decode(&block, 4, 4, out)?;
+//! pnblock::decode(Format::Bc7, &block, 4, 4, out)?;
 //! assert_eq!(decoded[..], pixels[..]);
 //! # Ok::<(), pnblock::Error>(())
 //! ```
@@ -106,8 +113,10 @@ mod choice;
 mod decode;
 mod encode;
 mod error;
+mod format;
 mod level;
 mod pixels;
+mod profile;
 
 pub use bc7::block;
 pub(crate) use bc7::{fast, reference, tables};
@@ -126,9 +135,13 @@ pub use encode::{Effort, Encoder, Metric, Rdo, Report, Scratch, Settings};
 #[doc(inline)]
 pub use error::Error;
 #[doc(inline)]
+pub use format::Format;
+#[doc(inline)]
 pub use level::Level;
 #[doc(inline)]
 pub use pixels::{PixelFormat, Pixels, PixelsMut};
+#[doc(inline)]
+pub use profile::Profile;
 
 /// The example in `README.md`, compiled and run with the doctests.
 #[cfg(doctest)]

@@ -16,7 +16,7 @@ mod held;
 
 use libfuzzer_sys::fuzz_target;
 use pnblock::block::{Block, Mode};
-use pnblock::{Decoder, Level, PixelFormat, PixelsMut};
+use pnblock::{Decoder, Format, Level, PixelFormat, PixelsMut};
 
 /// The fast decoder as it makes itself, and held to each instruction set
 /// level the machine has.
@@ -50,7 +50,9 @@ fuzz_target!(|data: &[u8]| {
         let mut out = vec![0xD2u8; len];
         let pixels = PixelsMut::new(&mut out, stride, format);
         let (w, h) = (width as u32, height as u32);
-        decoder.decode(blocks, w, h, pixels).expect("sizes that agree");
+        decoder
+            .decode(Format::Bc7, blocks, w, h, pixels)
+            .expect("sizes that agree");
         out
     };
     let expected = decode(Decoder::reference());

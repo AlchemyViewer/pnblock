@@ -27,7 +27,8 @@ use std::time::Instant;
 
 use pnblock::block::{Block, Mode};
 use pnblock::{
-    Choice, Decoder, Effort, Encoder, Metric, PixelFormat, Pixels, PixelsMut, Report, Settings,
+    Choice, Decoder, Effort, Encoder, Format, Metric, PixelFormat, Pixels, PixelsMut, Report,
+    Settings,
 };
 
 /// An image as RGBA, and whether its file had an alpha channel.
@@ -122,7 +123,7 @@ fn encode_in_mode(
             .expect("sizes that agree");
         let out = PixelsMut::new(&mut decoded, stride, PixelFormat::Rgba8);
         decoder
-            .decode(&trial, image.width, image.height, out)
+            .decode(Format::Bc7, &trial, image.width, image.height, out)
             .expect("sizes that agree");
         for n in 0..count {
             let (left, top) = (4 * (n as u32 % across), 4 * (n as u32 / across));
@@ -242,7 +243,7 @@ fn main() {
         let mut decoded = vec![0; image.rgba.len()];
         let out = PixelsMut::new(&mut decoded, stride, PixelFormat::Rgba8);
         decoder
-            .decode(&blocks, width, height, out)
+            .decode(Format::Bc7, &blocks, width, height, out)
             .expect("sizes that agree");
         let (mut color, mut alpha) = (0u64, 0u64);
         for (from, to) in image

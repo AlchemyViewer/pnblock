@@ -2079,7 +2079,7 @@ fn score(image: &Image, args: &Args) -> Scored {
         4 * width as usize,
         pnblock::PixelFormat::Rgba8,
     );
-    pnblock::decode(&blocks, width, height, out).expect("sizes that agree");
+    pnblock::decode(pnblock::Format::Bc7, &blocks, width, height, out).expect("sizes that agree");
     let (mut color, mut alpha) = (0, 0);
     for (from, to) in image
         .rgba

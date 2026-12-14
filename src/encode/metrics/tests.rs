@@ -5,7 +5,7 @@ use std::vec;
 use std::vec::Vec;
 
 use super::*;
-use crate::{Decoder, Effort, Encoder, PixelFormat, PixelsMut, Settings};
+use crate::{Decoder, Effort, Encoder, Format, PixelFormat, PixelsMut, Settings};
 
 /// An image of `width` by `height` RGBA pixels: a disc of colour on clear
 /// pixels whose own colour is noise, with a soft edge, so that some blocks
@@ -41,7 +41,7 @@ fn decoded(blocks: &[u8], width: u32, height: u32) -> Vec<u8> {
     let mut out = vec![0u8; 4 * (width * height) as usize];
     let pixels = PixelsMut::new(&mut out, 4 * width as usize, PixelFormat::Rgba8);
     Decoder::reference()
-        .decode(blocks, width, height, pixels)
+        .decode(Format::Bc7, blocks, width, height, pixels)
         .unwrap_or_else(|error| unreachable!("{error}"));
     out
 }

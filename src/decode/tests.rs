@@ -1,0 +1,186 @@
+//! What holds for every format: the sizes a decode checks, by the bytes a
+//! block takes and the bytes a pixel takes.
+
+use super::Image;
+use crate::error::Error;
+use crate::format::Format;
+use crate::pixels::PixelFormat;
+
+const FORMATS: [Format; 11] = [
+    Format::Bc1Rgb,
+    Format::Bc1Rgba,
+    Format::Bc2,
+    Format::Bc3,
+    Format::Bc4Unorm,
+    Format::Bc4Snorm,
+    Format::Bc5Unorm,
+    Format::Bc5Snorm,
+    Format::Bc6hUfloat,
+    Format::Bc6hSfloat,
+    Format::Bc7,
+];
+
+const PIXELS: [PixelFormat; 10] = [
+    PixelFormat::Rgba8,
+    PixelFormat::Bgra8,
+    PixelFormat::R8,
+    PixelFormat::Rg8,
+    PixelFormat::R16,
+    PixelFormat::Rg16,
+    PixelFormat::Rgba16f,
+    PixelFormat::Rgba32f,
+    PixelFormat::R32f,
+    PixelFormat::Rg32f,
+];
+
+#[test]
+fn a_block_takes_eight_bytes_in_bc1_and_bc4_and_sixteen_in_the_others() {
+    for format in FORMATS {
+        let eight = matches!(
+            format,
+            Format::Bc1Rgb | Format::Bc1Rgba | Format::Bc4Unorm | Format::Bc4Snorm
+        );
+        assert_eq!(
+            format.block_bytes(),
+            if eight { 8 } else { 16 },
+            "{format:?}"
+        );
+    }
+}
+
+#[test]
+fn a_pixel_takes_a_byte_or_two_bytes_or_four_bytes_a_channel() {
+    let bytes = PIXELS.map(PixelFormat::bytes_per_pixel);
+    assert_eq!(bytes, [4, 4, 1, 2, 2, 4, 8, 16, 4, 8]);
+}
+
+#[test]
+fn only_bc7_decodes_and_only_to_rgba8_and_bgra8() {
+    for format in FORMATS {
+        for pixels in PIXELS {
+            let decodes =
+                format == Format::Bc7 && matches!(pixels, PixelFormat::Rgba8 | PixelFormat::Bgra8);
+            assert_eq!(
+                format.decodes_to(pixels),
+                decodes,
+                "{format:?} to {pixels:?}"
+            );
+            assert_eq!(format.pixel_formats().contains(&pixels), decodes);
+        }
+    }
+}
+
+/// Five pixels by nine, two blocks by three, at `stride`.
+fn five_by_nine(format: Format, pixels: PixelFormat, stride: usize) -> Image {
+    Image {
+        format,
+        pixels,
+        width: 5,
+        height: 9,
+        stride,
+    }
+}
+
+#[test]
+fn the_blocks_are_a_blocks_bytes_for_every_four_pixels_both_ways() {
+    for format in FORMATS {
+        for pixels in PIXELS {
+            let row = 5 * pixels.bytes_per_pixel();
+            let image = five_by_nine(format, pixels, row);
+            let expected = 6 * format.block_bytes();
+            let data = 8 * row + row;
+            for found in [0, expected - 1, expected + 1, 2 * expected] {
+                let error = Error::Blocks {
+                    width: 5,
+                    height: 9,
+                    expected,
+                    found,
+                };
+                assert_eq!(
+                    image.sizes(found, data),
+                    Err(error),
+                    "{format:?} {pixels:?}"
+                );
+            }
+            assert_eq!(image.sizes(expected, data), Ok(Some((5, 9))));
+        }
+    }
+}
+
+#[test]
+fn a_row_of_the_stride_is_a_pixels_bytes_for_every_pixel_across() {
+    for format in FORMATS {
+        for pixels in PIXELS {
+            let (row, blocks) = (5 * pixels.bytes_per_pixel(), 6 * format.block_bytes());
+            let stride = row - 1;
+            let error = Error::Stride { width: 5, stride };
+            let image = five_by_nine(format, pixels, stride);
+            assert_eq!(
+                image.sizes(blocks, 9 * row),
+                Err(error),
+                "{format:?} {pixels:?}"
+            );
+            // Eight strides and the last row's pixels.
+            for stride in [row, row + 3] {
+                let image = five_by_nine(format, pixels, stride);
+                let expected = 8 * stride + row;
+                let error = Error::Output {
+                    expected,
+                    found: expected - 1,
+                };
+                assert_eq!(image.sizes(blocks, expected - 1), Err(error));
+                assert_eq!(image.sizes(blocks, expected), Ok(Some((5, 9))));
+            }
+        }
+    }
+}
+
+#[test]
+fn an_image_of_no_pixels_takes_no_blocks_and_no_output() {
+    for format in FORMATS {
+        for pixels in PIXELS {
+            for (width, height) in [(0, 0), (0, 7), (7, 0)] {
+                let image = Image {
+                    format,
+                    pixels,
+                    width,
+                    height,
+                    stride: 0,
+                };
+                assert_eq!(image.sizes(0, 0), Ok(None));
+                let error = Error::Blocks {
+                    width,
+                    height,
+                    expected: 0,
+                    found: format.block_bytes(),
+                };
+                assert_eq!(image.sizes(format.block_bytes(), 0), Err(error));
+            }
+        }
+    }
+}
+
+#[test]
+fn an_image_past_what_can_be_addressed_is_refused() {
+    for format in FORMATS {
+        let image = Image {
+            format,
+            pixels: PixelFormat::Rgba32f,
+            width: u32::MAX,
+            height: u32::MAX,
+            stride: usize::MAX,
+        };
+        let too_large = Error::TooLarge {
+            width: u32::MAX,
+            height: u32::MAX,
+        };
+        // The image is 2^30 blocks by 2^30. Eight bytes a block are 2^63
+        // bytes, which a 64-bit `usize` holds, and then the pixels are
+        // what cannot be addressed.
+        let blocks = (1usize << 30)
+            .checked_mul(1 << 30)
+            .and_then(|count| count.checked_mul(format.block_bytes()));
+        let found = blocks.unwrap_or(0);
+        assert_eq!(image.sizes(found, usize::MAX), Err(too_large), "{format:?}");
+    }
+}

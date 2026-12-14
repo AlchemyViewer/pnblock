@@ -12,8 +12,8 @@
 
 use pnblock::block::{Block, Mode};
 use pnblock::{
-    Choice, Decoder, Effort, Encoder, Error, Level, Metric, PixelFormat, Pixels, PixelsMut, Rdo,
-    Report, Scratch, Settings,
+    Choice, Decoder, Effort, Encoder, Error, Format, Level, Metric, PixelFormat, Pixels, PixelsMut,
+    Rdo, Report, Scratch, Settings,
 };
 use proptest::prelude::*;
 
@@ -182,7 +182,7 @@ fn decode(blocks: &[u8], width: u32, height: u32) -> Vec<u8> {
     {
         let out = PixelsMut::new(out, 4 * width as usize, PixelFormat::Rgba8);
         decoder
-            .decode(blocks, width, height, out)
+            .decode(Format::Bc7, blocks, width, height, out)
             .expect("the image's own blocks");
     }
     assert_eq!(

@@ -1,14 +1,19 @@
 //! Why a decode or an encode was refused: [`Error`]. Neither blocks nor
-//! pixels are ever at fault, since any sixteen bytes decode to something
-//! and any pixels encode to something; only the sizes of what a caller
-//! passes can be wrong.
+//! pixels are ever at fault, since any block's bytes decode to something
+//! and any pixels encode to something. What can be wrong is the sizes of
+//! what a caller passes, and a pixel format asked of blocks that do not
+//! decode to it.
+
+use crate::format::Format;
+use crate::pixels::PixelFormat;
 
 /// Why a decode or an encode was refused.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum Error {
-    /// The blocks are not the image's: sixteen bytes for every four pixels
-    /// across and every four down, both rounded up.
+    /// The blocks are not the image's: a block's bytes
+    /// ([`Format::block_bytes`]) for every four pixels across and every
+    /// four down, both rounded up.
     #[error("an image of {width} by {height} takes {expected} bytes of blocks, not {found}")]
     Blocks {
         /// The image's width in pixels.
@@ -53,6 +58,15 @@ pub enum Error {
         expected: usize,
         /// The choices given.
         found: usize,
+    },
+    /// Blocks of the format given do not decode to the pixel format asked
+    /// for.
+    #[error("{format:?} blocks do not decode to {pixels:?} pixels")]
+    Format {
+        /// The blocks' format.
+        format: Format,
+        /// The pixel format asked for.
+        pixels: PixelFormat,
     },
     /// The image's size in bytes is more than this platform can address.
     #[error("an image of {width} by {height} is more than this platform can address")]
