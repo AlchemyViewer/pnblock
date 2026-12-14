@@ -14,9 +14,8 @@ use crate::pixels::PixelFormat;
 /// buffer, from the same sums a decode checks.
 ///
 /// A format's blocks decode to the pixel formats
-/// [`Format::pixel_formats`] lists, which is none for a format whose
-/// decoder has not joined the others yet. A decode of any other pair is
-/// refused with [`Error::Format`](crate::Error::Format).
+/// [`Format::pixel_formats`] lists. A decode of any other pair is refused
+/// with [`Error::Format`](crate::Error::Format).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum Format {
@@ -81,9 +80,7 @@ impl Format {
     /// The pixel format that keeps all that a decode with the default
     /// profile gives: [`PixelFormat::Rgba8`] for BC1 to BC3 and BC7,
     /// [`PixelFormat::R16`] for BC4, [`PixelFormat::Rg16`] for BC5 and
-    /// [`PixelFormat::Rgba16f`] for BC6H. A decode takes it once the
-    /// format's decoder has joined BC7's: [`Format::decodes_to`] says
-    /// which do now.
+    /// [`PixelFormat::Rgba16f`] for BC6H.
     #[must_use]
     pub const fn pixel_format(self) -> PixelFormat {
         match self {
@@ -98,7 +95,7 @@ impl Format {
     /// [`Decoder::decode`](crate::Decoder::decode) takes the pair.
     #[must_use]
     pub const fn decodes_to(self, pixels: PixelFormat) -> bool {
-        use PixelFormat::{Bgra8, R8, R16, R32f, Rg8, Rg16, Rg32f, Rgba8};
+        use PixelFormat::{Bgra8, R8, R16, R32f, Rg8, Rg16, Rg32f, Rgba8, Rgba16f, Rgba32f};
         match self {
             Self::Bc1Rgb | Self::Bc1Rgba | Self::Bc2 | Self::Bc3 | Self::Bc7 => {
                 matches!(pixels, Rgba8 | Bgra8)
@@ -107,22 +104,21 @@ impl Format {
             Self::Bc4Snorm => matches!(pixels, R8 | R16 | R32f),
             Self::Bc5Unorm => matches!(pixels, Rgba8 | Bgra8 | Rg8 | Rg16 | Rg32f),
             Self::Bc5Snorm => matches!(pixels, Rg8 | Rg16 | Rg32f),
-            _ => false,
+            Self::Bc6hUfloat | Self::Bc6hSfloat => matches!(pixels, Rgba16f | Rgba32f),
         }
     }
 
-    /// Every pixel format blocks of this format decode to: none for a
-    /// format whose decoder has not joined BC7's.
+    /// Every pixel format blocks of this format decode to.
     #[must_use]
     pub fn pixel_formats(self) -> &'static [PixelFormat] {
-        use PixelFormat::{Bgra8, R8, R16, R32f, Rg8, Rg16, Rg32f, Rgba8};
+        use PixelFormat::{Bgra8, R8, R16, R32f, Rg8, Rg16, Rg32f, Rgba8, Rgba16f, Rgba32f};
         match self {
             Self::Bc1Rgb | Self::Bc1Rgba | Self::Bc2 | Self::Bc3 | Self::Bc7 => &[Rgba8, Bgra8],
             Self::Bc4Unorm => &[Rgba8, Bgra8, R8, R16, R32f],
             Self::Bc4Snorm => &[R8, R16, R32f],
             Self::Bc5Unorm => &[Rgba8, Bgra8, Rg8, Rg16, Rg32f],
             Self::Bc5Snorm => &[Rg8, Rg16, Rg32f],
-            _ => &[],
+            Self::Bc6hUfloat | Self::Bc6hSfloat => &[Rgba16f, Rgba32f],
         }
     }
 

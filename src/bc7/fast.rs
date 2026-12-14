@@ -407,7 +407,7 @@ const fn shape_of(shape: usize) -> (u8, u8) {
 /// anchors after pixel 0, the lower first: the bits from the one the
 /// anchor's index lacks up, among the indices as they are once every
 /// earlier anchor's bit is back. An anchor the partition lacks has none.
-static HIGH: [[[u64; 2]; 256]; 4] = {
+pub(crate) static HIGH: [[[u64; 2]; 256]; 4] = {
     let mut all = [[[0; 2]; 256]; 4];
     let mut bits = 2;
     while bits <= 4 {

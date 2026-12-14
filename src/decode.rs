@@ -8,6 +8,7 @@ pub(crate) mod walk;
 
 use core::fmt;
 
+use crate::bc6h;
 use crate::bc7;
 use crate::error::Error;
 use crate::format::Format;
@@ -156,7 +157,11 @@ impl Decoder {
                 let profile = self.profile;
                 rgtc::image(level, profile, format, pixels, blocks, w, h, data, stride);
             }
-            _ => unreachable!("{format:?} has no decoder, and was refused"),
+            Format::Bc6hUfloat | Format::Bc6hSfloat => {
+                let signed = format == Format::Bc6hSfloat;
+                let blocks = blocks.as_chunks().0;
+                bc6h::image(level, blocks, w, h, data, stride, signed, pixels);
+            }
         }
         Ok(())
     }

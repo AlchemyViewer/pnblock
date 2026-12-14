@@ -329,20 +329,36 @@ const PIXELS: [PixelFormat; 10] = [
     PixelFormat::Rg32f,
 ];
 
-/// Every pair of a block format and a pixel format that no decoder takes
-/// yet: all those the queries say do not decode.
+/// Whether a decoder takes blocks of `format` to `pixels`: the table of
+/// pairs, written out apart from the queries.
+fn decodes(format: Format, pixels: PixelFormat) -> bool {
+    use PixelFormat::{Bgra8, R8, R16, R32f, Rg8, Rg16, Rg32f, Rgba8, Rgba16f, Rgba32f};
+    match format {
+        Format::Bc4Unorm => matches!(pixels, Rgba8 | Bgra8 | R8 | R16 | R32f),
+        Format::Bc4Snorm => matches!(pixels, R8 | R16 | R32f),
+        Format::Bc5Unorm => matches!(pixels, Rgba8 | Bgra8 | Rg8 | Rg16 | Rg32f),
+        Format::Bc5Snorm => matches!(pixels, Rg8 | Rg16 | Rg32f),
+        Format::Bc6hUfloat | Format::Bc6hSfloat => matches!(pixels, Rgba16f | Rgba32f),
+        Format::Bc1Rgb | Format::Bc1Rgba | Format::Bc2 | Format::Bc3 | Format::Bc7 => {
+            matches!(pixels, Rgba8 | Bgra8)
+        }
+        _ => false,
+    }
+}
+
+/// Every pair of a block format and a pixel format that no decoder takes.
 fn refused() -> impl Iterator<Item = (Format, PixelFormat)> {
     FORMATS
         .into_iter()
         .flat_map(|format| PIXELS.map(move |pixels| (format, pixels)))
-        .filter(|&(format, pixels)| !format.decodes_to(pixels))
+        .filter(|&(format, pixels)| !decodes(format, pixels))
 }
 
 #[test]
 fn blocks_asked_for_a_pixel_format_they_do_not_decode_to_are_refused_first() {
     // BC1 to BC3 and BC7 to two each, BC4 and BC5 to five unsigned and
-    // three signed.
-    assert_eq!(refused().count(), 11 * 10 - (5 * 2 + 2 * 5 + 2 * 3));
+    // three signed, BC6H to two each.
+    assert_eq!(refused().count(), 11 * 10 - (5 * 2 + 2 * 5 + 2 * 3 + 2 * 2));
     // A stride and a buffer that hold five pixels by nine of any format,
     // and a buffer that holds none.
     let stride = 16 * 5;
@@ -473,6 +489,15 @@ fn a_format_says_what_its_blocks_hold() {
         Format::Bc7.pixel_formats(),
         [PixelFormat::Rgba8, PixelFormat::Bgra8]
     );
+    for format in [Format::Bc6hUfloat, Format::Bc6hSfloat] {
+        let floats = [PixelFormat::Rgba16f, PixelFormat::Rgba32f];
+        assert_eq!(format.pixel_formats(), floats);
+    }
+    for format in FORMATS {
+        for pixels in PIXELS {
+            assert_eq!(format.decodes_to(pixels), decodes(format, pixels));
+        }
+    }
 }
 
 #[test]
