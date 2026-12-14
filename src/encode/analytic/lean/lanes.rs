@@ -39,7 +39,7 @@
 //! thread's stack.
 
 use fearless_simd::prelude::*;
-use fearless_simd::{f32x16, mask32x16, u8x16, u8x64, u32x16, u64x8};
+use fearless_simd::{u8x16, u8x64, u64x8};
 
 #[cfg(debug_assertions)]
 use crate::block::Block;
@@ -54,9 +54,11 @@ use crate::tables;
 
 use super::super::grey_kept;
 use super::super::kernel;
-use super::super::kernel::assign::{Outline, outline, scatter, sums};
+use super::super::kernel::assign::{Outline, nearest, outline, part, scatter, sums, weighed};
+use super::super::kernel::load::{gather, lanes, turn, vector};
 use super::super::kernel::round::Rounded;
 use super::super::kernel::settle::lean::Pins;
+use super::super::kernel::{BATCH, F, LANES, M, U, bit, pick};
 use super::super::model::Laid;
 use super::super::predict::Families;
 use super::super::predict::{FITTED, M0, M2, THIRD};
@@ -64,22 +66,11 @@ use super::super::stats::{SECOND, Stats, tied};
 use super::{Best, Lean, Shape, choice, floats, threes};
 use crate::encode::grey::{self, Grey};
 
-/// Blocks a vector's lanes hold.
-const LANES: usize = 16;
-
-/// Blocks a batch holds: enough that the bins of a batch fill most of
-/// their lanes.
-const BATCH: usize = 256;
-
 /// Planes a batch's choices can have: a block whose alpha is held is
 /// fitted as one choice, of at most three subsets, and one with alpha as
 /// at most three, each of at most two planes; six a block, rounded up to a
 /// power of two, which a place is held within by a mask.
 const PLANES: usize = (6 * BATCH).next_power_of_two();
-
-type F<S> = f32x16<S>;
-type U<S> = u32x16<S>;
-type M<S> = mask32x16<S>;
 
 /// A block's estimates as kept between passes: the best choice and the
 /// next two, as their bits, and their estimates.
@@ -1228,113 +1219,6 @@ fn texels_at(work: &Work, at: usize) -> Texels {
     texels
 }
 
-/// Sixteen rows of sixteen bytes turned: the `p`th of the result holds the
-/// `p`th byte of each row, in the rows' order. Four rounds, each zipping
-/// every row with the one eight on, which turns the place of a byte, as
-/// eight bits of row and column, one bit to the left.
-#[cfg_attr(not(debug_assertions), inline(always))]
-fn turn<S: Simd>(simd: S, rows: [u8x16<S>; 16]) -> [u8x16<S>; 16] {
-    let mut a = rows;
-    for _ in 0..4 {
-        let mut b = a;
-        for k in 0..8 {
-            b[2 * k] = simd.zip_low_u8x16(a[k], a[k + 8]);
-            b[2 * k + 1] = simd.zip_high_u8x16(a[k], a[k + 8]);
-        }
-        a = b;
-    }
-    a
-}
-
-/// The sixteen bytes of each of `rows`, one row a lane, as a vector a byte.
-#[cfg_attr(debug_assertions, inline(never))]
-#[cfg_attr(not(debug_assertions), inline(always))]
-fn lanes<S: Simd>(simd: S, rows: [&[u8; 16]; 16]) -> [F<S>; 16] {
-    let mut loaded = [u8x16::splat(simd, 0); 16];
-    for (loaded, row) in loaded.iter_mut().zip(rows) {
-        *loaded = u8x16::from_slice(simd, row);
-    }
-    let turned = turn(simd, loaded);
-    let mut out = [F::splat(simd, 0.0); 16];
-    for (out, bytes) in out.iter_mut().zip(turned) {
-        *out = super::floats_of(bytes);
-    }
-    out
-}
-
-/// A lane for each of `values`.
-#[cfg_attr(not(debug_assertions), inline(always))]
-fn vector<S: Simd>(simd: S, values: &[f32; LANES]) -> F<S> {
-    F::from_slice(simd, values)
-}
-
-/// Each lane's bit `bit` of `bits` set, as a mask.
-#[cfg_attr(not(debug_assertions), inline(always))]
-fn bit<S: Simd>(simd: S, bits: U<S>, bit: usize) -> M<S> {
-    (bits & U::splat(simd, 1 << bit)).simd_ne(U::splat(simd, 0))
-}
-
-/// `a` where `take`, `b` otherwise.
-#[cfg_attr(not(debug_assertions), inline(always))]
-fn pick<S: Simd>(take: M<S>, a: F<S>, b: F<S>) -> F<S> {
-    take.select(a, b)
-}
-
-/// The sixteen blocks of `group` (the first repeated past its end), as a
-/// vector a pixel of each of the first `C` channels, and each block's
-/// pixels as a mask and as their count.
-#[cfg_attr(debug_assertions, inline(never))]
-#[cfg_attr(not(debug_assertions), inline(always))]
-fn gather<S: Simd, const C: usize>(
-    simd: S,
-    work: &Work,
-    group: &[u8],
-) -> ([[F<S>; 16]; C], U<S>, F<S>) {
-    let mut ids = [group[0]; LANES];
-    ids[..group.len()].copy_from_slice(group);
-    let mut x = [[F::splat(simd, 0.0); 16]; C];
-    for (channel, x) in x.iter_mut().enumerate() {
-        let mut rows = [&work.x[0][0]; LANES];
-        for (row, &at) in rows.iter_mut().zip(&ids) {
-            *row = &work.x[usize::from(at)][channel];
-        }
-        *x = lanes(simd, rows);
-    }
-    let mut masks = [0u32; LANES];
-    let mut counts = [0f32; LANES];
-    for lane in 0..LANES {
-        let mask = work.mask[usize::from(ids[lane])];
-        masks[lane] = u32::from(mask);
-        counts[lane] = mask.count_ones() as f32;
-    }
-    (x, U::from_slice(simd, &masks), vector(simd, &counts))
-}
-
-/// The part of the matrix `s` in `channels`.
-#[cfg_attr(not(debug_assertions), inline(always))]
-fn part<S: Simd, const C: usize, const N: usize>(
-    s: &[[F<S>; C]; C],
-    channels: [usize; N],
-) -> [[F<S>; N]; N] {
-    let mut out = [[s[0][0]; N]; N];
-    for i in 0..N {
-        for j in 0..N {
-            out[i][j] = s[channels[i] % C][channels[j] % C];
-        }
-    }
-    out
-}
-
-/// The weights `wf` of `channels`, a lane each.
-#[cfg_attr(not(debug_assertions), inline(always))]
-fn weighed<S: Simd, const N: usize>(simd: S, wf: &[f32; 4], channels: [usize; N]) -> [F<S>; N] {
-    let mut w = [F::splat(simd, 0.0); N];
-    for (w, &channel) in w.iter_mut().zip(&channels) {
-        *w = F::splat(simd, wf[channel & 3]);
-    }
-    w
-}
-
 /// A count of pixels and the reciprocals of it and of its square, a lane a
 /// plane: [`super::Count`].
 #[derive(Clone, Copy)]
@@ -1594,12 +1478,12 @@ fn estimate<S: Simd, const HELD: bool, const CLEAR: bool>(
     lean: &Lean,
 ) -> u64 {
     if HELD {
-        let (x, _, n) = gather::<S, 3>(simd, work, group);
+        let (x, _, n) = gather::<S, 3>(simd, (&work.x, &work.mask), group);
         let (sum, products) = sums::<S, 3>(&x);
         let s = scatter::<S, 3>(n, &sum, &products);
         held_estimate(simd, work, group, (wf, lean, CLEAR), n, &s)
     } else {
-        let (x, _, n) = gather::<S, 4>(simd, work, group);
+        let (x, _, n) = gather::<S, 4>(simd, (&work.x, &work.mask), group);
         let (sum, products) = sums::<S, 4>(&x);
         let s = scatter::<S, 4>(n, &sum, &products);
         free_estimate(simd, work, group, wf, lean, n, &s)
@@ -1804,10 +1688,10 @@ fn partition<S: Simd, const HELD: bool, const CLEAR: bool>(
     lean: &Lean,
 ) {
     if HELD {
-        let (x, masks, n) = gather::<S, 3>(simd, work, group);
+        let (x, masks, n) = gather::<S, 3>(simd, (&work.x, &work.mask), group);
         partition_of::<S, 3>(simd, work, group, (wf, lean, CLEAR), &x, masks, n);
     } else {
-        let (x, masks, n) = gather::<S, 4>(simd, work, group);
+        let (x, masks, n) = gather::<S, 4>(simd, (&work.x, &work.mask), group);
         partition_of::<S, 4>(simd, work, group, (wf, lean, false), &x, masks, n);
     }
 }
@@ -1982,22 +1866,6 @@ impl Best {
             cost: [self.cost, self.next[0].1, self.next[1].1],
         }
     }
-}
-
-/// The first partition into two nearest the split of each lane's pixels
-/// `present` into `upper` and the rest, either way round:
-/// [`super::super::predict::nearest`] a lane a block.
-#[cfg_attr(debug_assertions, inline(never))]
-#[cfg_attr(not(debug_assertions), inline(always))]
-fn nearest<S: Simd>(simd: S, upper: U<S>, present: U<S>) -> U<S> {
-    let n = present.count_ones();
-    let mut least = U::splat(simd, u32::MAX);
-    for (partition, &second) in SECOND.iter().enumerate() {
-        let apart = ((upper ^ U::splat(simd, u32::from(second))) & present).count_ones();
-        let key = (apart.min(n - apart) << 6) | U::splat(simd, partition as u32);
-        least = least.min(key);
-    }
-    least & U::splat(simd, 63)
 }
 
 /// Fits the planes `group` of `work`, the first `count` of them, all of

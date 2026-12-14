@@ -1,19 +1,14 @@
 //! Index: each pixel's last level against a plane's rounded endpoints.
 
 use fearless_simd::prelude::*;
-use fearless_simd::{f32x16, i32x16, mask32x16, u32x16};
+
+use super::{F, I, M, U};
 
 use crate::tables;
 
 use super::super::lean::ROUND;
 use super::super::quick::WEIGHT_MAGIC;
 use super::{Ends, Planes, pick};
-
-type F<S> = f32x16<S>;
-type M<S> = mask32x16<S>;
-
-type U<S> = u32x16<S>;
-type I<S> = i32x16<S>;
 
 /// How many of the `T` whole numbers `sorted`, each at or above the one
 /// before it in every lane, lie under `x`, a lane each: by halves, each

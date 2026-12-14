@@ -3,7 +3,8 @@
 //! otherwise.
 
 use fearless_simd::prelude::*;
-use fearless_simd::{f32x16, i32x16, mask32x16, u32x16};
+
+use super::{F, I, M, U};
 
 use crate::block::PBits;
 use crate::tables;
@@ -13,12 +14,7 @@ use super::super::quick::{SETTING_COUNTS, SETTINGS};
 use super::round::beside;
 use super::{Ends, First, Fits, Planes, decode, level_weight, widen};
 
-type F<S> = f32x16<S>;
-
 pub(in crate::encode::analytic) mod lean;
-type U<S> = u32x16<S>;
-type M<S> = mask32x16<S>;
-type I<S> = i32x16<S>;
 
 /// The pixels at 0 or 255 of sixteen planes that a price is put on, a lane
 /// a plane ([`Tuning::extreme_price`](super::super::Tuning::extreme_price)): which channel of each plane is

@@ -4,12 +4,10 @@
 use core::ops::{Add, Mul, Sub};
 
 use fearless_simd::prelude::*;
-use fearless_simd::{f32x16, f64x8, i32x16, mask32x16, mask64x8, u32x16};
 
-type F<S> = f32x16<S>;
-type U<S> = u32x16<S>;
-type M<S> = mask32x16<S>;
-type I<S> = i32x16<S>;
+use super::{F, I, M, U};
+use fearless_simd::{f64x8, mask64x8};
+
 type D<S> = f64x8<S>;
 
 use crate::block::PBits;

@@ -15,8 +15,9 @@
 //! - **Settle**: what alpha's ends must keep, and the price of a pixel at 0
 //!   or 255 whose alpha decodes otherwise.
 //!
-//! Loading a bin's planes into the lanes and packing each plane's fields
-//! into its block stay with the caller, whose batches differ.
+//! Turning blocks' bytes into lanes is shared ([`load`]). Loading a bin's
+//! planes into the lanes and packing each plane's fields into its block
+//! stay with the caller, whose batches differ.
 
 use fearless_simd::prelude::*;
 use fearless_simd::{f32x16, i32x16, mask32x16, u32x16};
@@ -33,17 +34,23 @@ use settle::{Pins, Priced};
 
 pub(in crate::encode::analytic) mod assign;
 pub(in crate::encode::analytic) mod index;
+pub(in crate::encode::analytic) mod load;
 pub(in crate::encode::analytic) mod round;
 pub(in crate::encode::analytic) mod settle;
 pub(in crate::encode::analytic) mod solve;
 
-type F<S> = f32x16<S>;
-type U<S> = u32x16<S>;
-type M<S> = mask32x16<S>;
-type I<S> = i32x16<S>;
+pub(in crate::encode::analytic) type F<S> = f32x16<S>;
+pub(in crate::encode::analytic) type U<S> = u32x16<S>;
+pub(in crate::encode::analytic) type M<S> = mask32x16<S>;
+pub(in crate::encode::analytic) type I<S> = i32x16<S>;
 
 /// Planes a vector's lanes hold.
 pub(in crate::encode::analytic) const LANES: usize = 16;
+
+/// Blocks a batch holds: enough that the bins of a batch fill most of
+/// their lanes, and as many as a block's place in its batch, a byte, can
+/// number. With half as many, Fast's encode took a tenth longer.
+pub(in crate::encode::analytic) const BATCH: usize = 256;
 
 /// Each lane's bit `bit` of `bits` set, as a mask.
 #[cfg_attr(not(debug_assertions), inline(always))]

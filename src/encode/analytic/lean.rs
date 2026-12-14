@@ -43,7 +43,7 @@
 use core::hint::select_unpredictable;
 
 use fearless_simd::prelude::*;
-use fearless_simd::{Level, dispatch, f32x4, f32x16, mask32x16, u8x16, u32x4};
+use fearless_simd::{Level, dispatch, f32x16, mask32x16};
 
 use crate::block::{Block, Mode, PBits};
 use crate::choice::Choice;
@@ -57,7 +57,8 @@ use crate::encode::weigh::Weigh;
 use crate::pixels::Pixels;
 use crate::tables;
 
-use super::model::{Laid, Place, Scatter, scatter, something};
+use super::kernel::load::floats;
+use super::model::{Laid, Place, Scatter, pick, scatter, something};
 use super::predict;
 use super::quick::{BESIDE, row};
 use super::stats::{Moments, PAIR, SECOND, Stats};
@@ -300,12 +301,6 @@ fn outline_in<const N: usize>(
     let mut axis = [0f32; 4];
     axis[..N].copy_from_slice(&next);
     Outline { trace, l1, axis }
-}
-
-/// `a` where `take`, `b` otherwise, by a select.
-#[cfg_attr(not(debug_assertions), inline(always))]
-fn pick(take: bool, a: f32, b: f32) -> f32 {
-    select_unpredictable(take, a, b)
 }
 
 /// The lesser of `a` and `b`, `b` where `a` is no number.
@@ -1085,29 +1080,6 @@ struct Pass<'a, S: Simd> {
     /// stored values say: 1 and the greatest on an opaque block, 0 and 0
     /// where every pixel's alpha is 0.
     held_p: u8,
-}
-
-/// The sixteen bytes `x` as floats.
-#[cfg_attr(not(debug_assertions), inline(always))]
-fn floats<S: Simd>(simd: S, x: &[u8; 16]) -> f32x16<S> {
-    floats_of(u8x16::from_slice(simd, x))
-}
-
-/// The sixteen bytes of `bytes` as floats.
-#[cfg_attr(not(debug_assertions), inline(always))]
-fn floats_of<S: Simd>(bytes: u8x16<S>) -> f32x16<S> {
-    let (low, high) = bytes.widen();
-    let (a, b) = low.widen();
-    let (c, d) = high.widen();
-    quarter(a)
-        .combine(quarter(b))
-        .combine(quarter(c).combine(quarter(d)))
-}
-
-/// Four whole numbers under 2^31 as floats.
-#[cfg_attr(not(debug_assertions), inline(always))]
-fn quarter<S: Simd>(v: u32x4<S>) -> f32x4<S> {
-    v.cast_signed().to_float::<f32x4<S>>()
 }
 
 /// The planes of a mode of one set of indices, a subset each, fitted into

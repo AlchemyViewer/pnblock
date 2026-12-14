@@ -1,18 +1,15 @@
 //! Assign: each pixel's first level in a plane, along its axis.
 
 use fearless_simd::prelude::*;
-use fearless_simd::{f32x16, i32x16, mask32x16, u32x16};
 
-type F<S> = f32x16<S>;
-type U<S> = u32x16<S>;
-type M<S> = mask32x16<S>;
-type I<S> = i32x16<S>;
+use super::{F, I, M, U};
 
 use crate::tables;
 
 use super::super::Tuning;
 use super::super::lean::ROUND;
 use super::super::quick::WEIGHT_MAGIC;
+use super::super::stats::SECOND;
 use super::solve::clamp;
 use super::{Planes, pick};
 
@@ -495,4 +492,49 @@ pub(in crate::encode::analytic) fn even<S: Simd, const N: usize, const FULL: boo
         targets[1][k] = clamp(second);
     }
     (targets, flat)
+}
+
+/// The part of the matrix `s` in `channels`.
+#[cfg_attr(not(debug_assertions), inline(always))]
+pub(in crate::encode::analytic) fn part<S: Simd, const C: usize, const N: usize>(
+    s: &[[F<S>; C]; C],
+    channels: [usize; N],
+) -> [[F<S>; N]; N] {
+    let mut out = [[s[0][0]; N]; N];
+    for i in 0..N {
+        for j in 0..N {
+            out[i][j] = s[channels[i] % C][channels[j] % C];
+        }
+    }
+    out
+}
+
+/// The weights `wf` of `channels`, a lane each.
+#[cfg_attr(not(debug_assertions), inline(always))]
+pub(in crate::encode::analytic) fn weighed<S: Simd, const N: usize>(
+    simd: S,
+    wf: &[f32; 4],
+    channels: [usize; N],
+) -> [F<S>; N] {
+    let mut w = [F::splat(simd, 0.0); N];
+    for (w, &channel) in w.iter_mut().zip(&channels) {
+        *w = F::splat(simd, wf[channel & 3]);
+    }
+    w
+}
+
+/// The first partition into two nearest the split of each lane's pixels
+/// `present` into `upper` and the rest, either way round:
+/// `predict::nearest` a lane a block.
+#[cfg_attr(debug_assertions, inline(never))]
+#[cfg_attr(not(debug_assertions), inline(always))]
+pub(in crate::encode::analytic) fn nearest<S: Simd>(simd: S, upper: U<S>, present: U<S>) -> U<S> {
+    let n = present.count_ones();
+    let mut least = U::splat(simd, u32::MAX);
+    for (partition, &second) in SECOND.iter().enumerate() {
+        let apart = ((upper ^ U::splat(simd, u32::from(second))) & present).count_ones();
+        let key = (apart.min(n - apart) << 6) | U::splat(simd, partition as u32);
+        least = least.min(key);
+    }
+    least & U::splat(simd, 63)
 }

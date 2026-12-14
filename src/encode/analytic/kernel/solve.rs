@@ -1,10 +1,8 @@
 //! Solve: the endpoints of least squares for a plane's first levels.
 
-use fearless_simd::f32x16;
 use fearless_simd::prelude::*;
 
-type F<S> = f32x16<S>;
-
+use super::F;
 use super::assign::Assigned;
 use super::{First, Planes, pick};
 

@@ -308,13 +308,13 @@ pub(super) fn whole<S: Simd, const HELD: bool>(
     wf: &[f32; 4],
 ) -> u64 {
     if HELD {
-        let (x, _, n) = gather::<S, 3>(simd, work, group);
+        let (x, _, n) = gather::<S, 3>(simd, (&work.x, &work.mask), group);
         let (sum, products) = sums::<S, 3>(&x);
         keep_moments::<S, 3>(&mut work.moments, group, n, &sum, &products);
         let s = scatter::<S, 3>(n, &sum, &products);
         held_whole(simd, work, group, wf, n, &s)
     } else {
-        let (x, _, n) = gather::<S, 4>(simd, work, group);
+        let (x, _, n) = gather::<S, 4>(simd, (&work.x, &work.mask), group);
         let (sum, products) = sums::<S, 4>(&x);
         keep_moments::<S, 4>(&mut work.moments, group, n, &sum, &products);
         let s = scatter::<S, 4>(n, &sum, &products);
@@ -489,7 +489,7 @@ pub(super) fn partitions<S: Simd, const HELD: bool>(
     wf: &[f32; 4],
 ) {
     if HELD {
-        let (x, _, n) = gather::<S, 3>(simd, work, group);
+        let (x, _, n) = gather::<S, 3>(simd, (&work.x, &work.mask), group);
         partitions_of::<S, 3>(simd, work, group, wf, &x, n);
         let mut list = Listed::load(simd, work, group);
         // A block's partitions are offered only where nothing listed is
@@ -503,7 +503,7 @@ pub(super) fn partitions<S: Simd, const HELD: bool>(
         }
         list.store(work, group);
     } else {
-        let (x, _, n) = gather::<S, 4>(simd, work, group);
+        let (x, _, n) = gather::<S, 4>(simd, (&work.x, &work.mask), group);
         partitions_of::<S, 4>(simd, work, group, wf, &x, n);
     }
 }
