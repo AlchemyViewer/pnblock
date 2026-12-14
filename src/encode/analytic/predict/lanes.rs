@@ -549,8 +549,10 @@ fn batch<S: Simd>(
             work.listed[at][fitted % Tuning::MOST_CHECKED] = TWO_COLOURS.bits();
             work.listed_count[at] += 1;
         }
-        // A block the image has only some pixels of is fitted alone.
-        let alone = !place.in_lanes || work.mask[at] != u16::MAX;
+        // A block whose weights the lanes cannot hold is fitted alone; one
+        // the image has only some pixels of has its planes fitted over
+        // those, in the lanes with the rest.
+        let alone = !place.in_lanes;
         work.alone[at] = alone;
         if alone {
             continue;
@@ -796,7 +798,8 @@ impl Binned {
             }
             let job = self.jobs & (PLANES - 1);
             let mask = layout.masks[index];
-            let pins = Job::pins_of(layout.alpha[index], mask, high, low);
+            // Of the subset's pixels, those the image has keep alpha.
+            let pins = Job::pins_of(layout.alpha[index], mask & work.mask[at], high, low);
             work.jobs[job] = Job {
                 block: at as u8,
                 at: index as u8,
@@ -814,12 +817,13 @@ impl Binned {
 }
 
 /// The pixels of the `at`th block whose alpha is 255, and those whose
-/// alpha is 0, a bit each.
+/// alpha is 0, a bit each, of those the image has.
 #[cfg_attr(not(debug_assertions), inline(always))]
 fn extremes<S: Simd>(simd: S, work: &Work, at: usize) -> (u16, u16) {
     let alpha = u8x16::from_slice(simd, &work.x[at][3]);
-    let high = alpha.simd_eq(u8x16::splat(simd, 255)).to_bitmask() as u16;
-    let low = alpha.simd_eq(u8x16::splat(simd, 0)).to_bitmask() as u16;
+    let mask = work.mask[at];
+    let high = alpha.simd_eq(u8x16::splat(simd, 255)).to_bitmask() as u16 & mask;
+    let low = alpha.simd_eq(u8x16::splat(simd, 0)).to_bitmask() as u16 & mask;
     (high, low)
 }
 

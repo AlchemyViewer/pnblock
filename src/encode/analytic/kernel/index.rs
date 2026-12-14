@@ -137,8 +137,10 @@ pub(in crate::encode::analytic) fn corrected<S: Simd, const N: usize>(
             }
         }
         let take = error.simd_lt(least) | (error.simd_eq(least) & other.simd_lt(level));
-        let keep = planes.keep[pixel];
-        indices[pixel] = keep.select(take.select(other, level), zero).cast_unsigned();
+        let (keep, inside) = (planes.keep[pixel], planes.inside[pixel]);
+        indices[pixel] = inside
+            .select(take.select(other, level), zero)
+            .cast_unsigned();
         total += keep.select(take.select(error, least), zero);
     }
     (indices, total.cast_unsigned())

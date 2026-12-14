@@ -1,9 +1,10 @@
 //! Assign: each pixel's first level in a plane, along its axis.
 
 use fearless_simd::prelude::*;
-use fearless_simd::{f32x16, i32x16, mask32x16};
+use fearless_simd::{f32x16, i32x16, mask32x16, u32x16};
 
 type F<S> = f32x16<S>;
+type U<S> = u32x16<S>;
 type M<S> = mask32x16<S>;
 type I<S> = i32x16<S>;
 
@@ -40,7 +41,13 @@ pub(in crate::encode::analytic) fn spread<S: Simd, const N: usize>(
 ) -> Assigned<S, N> {
     let zero = F::splat(simd, 0.0);
     let (x, keep, w) = (&planes.x, &planes.keep, &planes.w);
-    let n = planes.mask.count_ones().to_float::<F<S>>();
+    // A subset of no pixel the image has is counted as one, so that its
+    // lane holds numbers: it is fitted alone ([`super::fit`]).
+    let n = planes
+        .mask
+        .count_ones()
+        .max(U::splat(simd, 1))
+        .to_float::<F<S>>();
     // The subset's sums: whole numbers under 2^24, exact in any order.
     let mut kept = *x;
     for (pixel, keep) in keep.iter().enumerate() {

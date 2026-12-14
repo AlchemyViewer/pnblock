@@ -366,14 +366,18 @@ fn load<S: Simd, const N: usize>(
         }
         *x = lanes(simd, rows);
     }
-    let mut masks = [0u32; LANES];
-    for (mask, job) in masks.iter_mut().zip(jobs) {
-        *mask = u32::from(job.mask);
+    // Each subset, and of it the pixels the image has.
+    let (mut subsets, mut masks) = ([0u32; LANES], [0u32; LANES]);
+    for ((subset, mask), job) in subsets.iter_mut().zip(&mut masks).zip(jobs) {
+        *subset = u32::from(job.mask);
+        *mask = u32::from(job.mask & work.mask[usize::from(job.block)]);
     }
-    let mask = U::from_slice(simd, &masks);
+    let (subset, mask) = (U::from_slice(simd, &subsets), U::from_slice(simd, &masks));
     let mut keep = [M::from_bitmask(simd, 0); 16];
-    for (pixel, keep) in keep.iter_mut().enumerate() {
+    let mut inside = keep;
+    for (pixel, (keep, inside)) in keep.iter_mut().zip(&mut inside).enumerate() {
         *keep = bit(simd, mask, pixel);
+        *inside = bit(simd, subset, pixel);
     }
     // Each channel's weight, a lane each, by whether the lane's block is
     // opaque: all the same where every weight is 1, as most metrics have
@@ -400,6 +404,7 @@ fn load<S: Simd, const N: usize>(
         x,
         mask,
         keep,
+        inside,
         w: wv,
         wi: wiv,
     }

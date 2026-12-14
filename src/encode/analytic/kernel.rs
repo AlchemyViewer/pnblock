@@ -139,10 +139,15 @@ pub(in crate::encode::analytic) fn decode<S: Simd>(low: I<S>, high: I<S>, w: I<S
 pub(in crate::encode::analytic) struct Planes<S: Simd, const N: usize> {
     /// Each channel's sixteen pixels, as floats.
     pub(in crate::encode::analytic) x: [[F<S>; 16]; N],
-    /// The pixels of each plane's subset, a bit each.
+    /// The pixels of each plane's subset that the image has, a bit each.
     pub(in crate::encode::analytic) mask: U<S>,
-    /// For each pixel, the lanes whose subset holds it.
+    /// For each pixel, the lanes whose subset holds it and the image has
+    /// it: those its sums and errors count.
     pub(in crate::encode::analytic) keep: [M<S>; 16],
+    /// For each pixel, the lanes whose subset holds it, whether the image
+    /// has it or not: those that write its index. A block at the image's
+    /// edge gives the pixels it lacks an index, as the quick fit does.
+    pub(in crate::encode::analytic) inside: [M<S>; 16],
     /// Each channel's weight, as a float and as a whole number.
     pub(in crate::encode::analytic) w: [F<S>; N],
     pub(in crate::encode::analytic) wi: [I<S>; N],
@@ -345,6 +350,10 @@ pub(in crate::encode::analytic) fn fit<S: Simd, const N: usize, const KIND: usiz
         _ => None,
     };
     let extremes = extremes.as_ref();
+    // At a block's edge, each pixel of a subset the image lacks is indexed
+    // at the subset's mean, as the quick fit sees it ([`filled`]).
+    let lacking = filled::<S, N>(simd, planes, &first);
+    let planes = lacking.as_ref().unwrap_or(planes);
     let mut fitted =
         finish::<S, N, KIND, R>(simd, planes, &first, pins.as_ref(), (shape, unit), extremes);
     // Pinned, and free where the pinned fit's error is over the free one's
@@ -357,10 +366,13 @@ pub(in crate::encode::analytic) fn fit<S: Simd, const N: usize, const KIND: usiz
     }
     let lanes = (1u32 << count) - 1;
     let flat = u32::from(first.flat) & lanes;
-    let mut alone = 0;
+    // A plane of no pixel the image has, a subset of a block at its edge
+    // wholly past it, is fitted alone, as the quick fit codes it: flat, at
+    // the block's own mean.
+    let mut alone = planes.mask.simd_eq(U::splat(simd, 0)).to_bitmask() as u32 & lanes;
     if flat != 0 {
         let mut one = settle::one_value::<S, N, KIND>(simd, planes, &first, pins.as_ref(), shape);
-        alone = u32::from(one.unreached) & flat;
+        alone |= u32::from(one.unreached) & flat;
         if margin != 0 && pins.is_some() {
             let free = settle::one_value::<S, N, KIND>(simd, planes, &first, None, shape);
             one.fitted.keep_free(&free.fitted, margin, extremes);
@@ -476,4 +488,44 @@ pub(in crate::encode::analytic) fn fit_lean<S: Simd, const N: usize, R: Recipe>(
         indices,
         errors,
     });
+}
+
+/// The planes `planes`, whose first assignment's counts and sums are
+/// `first`'s, as the quick fit sees them for their last indices at a
+/// block on the image's edge: each pixel of a lane's subset that the image
+/// lacks at the subset's mean in each channel, rounded as the quick fit
+/// rounds it, `(2 sum + n) / 2n` and its floor, whole numbers exact in a
+/// float. Nothing where no lane lacks one.
+#[cfg_attr(debug_assertions, inline(never))]
+#[cfg_attr(not(debug_assertions), inline(always))]
+fn filled<S: Simd, const N: usize>(
+    simd: S,
+    planes: &Planes<S, N>,
+    first: &First<S, N>,
+) -> Option<Planes<S, N>> {
+    let mut lacking = [M::from_bitmask(simd, 0); 16];
+    let mut any = M::from_bitmask(simd, 0);
+    for (pixel, lacking) in lacking.iter_mut().enumerate() {
+        *lacking = planes.inside[pixel] & !planes.keep[pixel];
+        any |= *lacking;
+    }
+    if any.to_bitmask() == 0 {
+        return None;
+    }
+    let two = F::splat(simd, 2.0);
+    let mut x = planes.x;
+    for (x, &sum) in x.iter_mut().zip(&first.sum) {
+        let mean = ((two * sum + first.n) / (two * first.n)).floor();
+        for (x, &lacking) in x.iter_mut().zip(&lacking) {
+            *x = lacking.select(mean, *x);
+        }
+    }
+    Some(Planes {
+        x,
+        mask: planes.mask,
+        keep: planes.keep,
+        inside: planes.inside,
+        w: planes.w,
+        wi: planes.wi,
+    })
 }
