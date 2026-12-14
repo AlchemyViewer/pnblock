@@ -1668,6 +1668,34 @@ fn a_pass_for_size_reports_the_blocks_it_writes() {
     assert_eq!(report.rewritten(), 0);
 }
 
+/// The pass for normal maps takes the quickest effort's trade at every
+/// effort: at that effort it writes the same blocks as the effort's own,
+/// at the others it chooses apart from it, and the reference effort has
+/// none.
+#[test]
+fn the_pass_for_normal_maps_takes_the_quickest_efforts_trade() {
+    let mut apart = 0;
+    for image in mixed_images() {
+        for effort in QUICK {
+            let settings = Settings::new(effort);
+            let capped = encoded(&image, &settings.with_rdo(Rdo::Capped));
+            let normal = encoded(&image, &settings.with_rdo(Rdo::NormalMap));
+            if effort == Effort::Fastest {
+                assert_eq!(normal, capped);
+            } else {
+                apart += usize::from(normal.0 != capped.0);
+            }
+        }
+    }
+    assert!(apart > 0);
+    let image = Image::made(8, 8, 0, 0, 1);
+    let reference = Settings::new(Effort::Reference);
+    assert_eq!(
+        encoded(&image, &reference.with_rdo(Rdo::NormalMap)),
+        encoded(&image, &reference)
+    );
+}
+
 /// An image the encode makes exact keeps every block through the pass for
 /// size, under each metric.
 #[test]
@@ -1886,22 +1914,27 @@ fn without_a_pass_the_row_above_is_not_read() {
 fn the_measuring_hook_writes_the_pass_for_sizes_blocks() {
     use pnblock::measure::{self, Guard, MeanOf};
     let cases = [
-        (Effort::Fastest, Metric::Uniform, 0.15),
-        (Effort::Faster, Metric::Uniform, 0.25),
-        (Effort::Fast, Metric::Uniform, 0.25),
-        (Effort::Default, Metric::Uniform, 0.25),
-        (Effort::Default, Metric::Perceptual, 0.25),
+        (Effort::Fastest, Metric::Uniform, Rdo::Capped, 0.15),
+        (Effort::Faster, Metric::Uniform, Rdo::Capped, 0.25),
+        (Effort::Fast, Metric::Uniform, Rdo::Capped, 0.25),
+        (Effort::Default, Metric::Uniform, Rdo::Capped, 0.25),
+        (Effort::Default, Metric::Perceptual, Rdo::Capped, 0.25),
+        (Effort::Fastest, Metric::Uniform, Rdo::NormalMap, 0.15),
+        (Effort::Faster, Metric::Uniform, Rdo::NormalMap, 0.15),
+        (Effort::Fast, Metric::Uniform, Rdo::NormalMap, 0.15),
+        (Effort::Default, Metric::Uniform, Rdo::NormalMap, 0.15),
+        (Effort::Default, Metric::Perceptual, Rdo::NormalMap, 0.15),
     ];
     let mut changed = 0;
     for image in mixed_images() {
-        for (effort, metric, lambda) in cases {
+        for (effort, metric, rdo, lambda) in cases {
             for threshold in [None, Some(12)] {
                 let mut settings = Settings::new(effort).with_metric(metric);
                 if let Some(threshold) = threshold {
                     settings = settings.with_threshold(threshold);
                 }
                 let (mut blocks, _) = encoded(&image, &settings);
-                let (written, _) = encoded(&image, &settings.with_rdo(Rdo::Capped));
+                let (written, _) = encoded(&image, &settings.with_rdo(rdo));
                 let model = measure::Rdo {
                     cap: threshold,
                     guard: Some(Guard {
@@ -1915,7 +1948,10 @@ fn the_measuring_hook_writes_the_pass_for_sizes_blocks() {
                 };
                 let tally = measure::rdo(image.pixels(), &mut blocks, metric, &model)
                     .expect("sizes that agree");
-                assert_eq!(blocks, written, "{effort:?} {metric:?} {threshold:?}");
+                assert_eq!(
+                    blocks, written,
+                    "{effort:?} {metric:?} {rdo:?} {threshold:?}"
+                );
                 changed += tally.rewritten;
             }
         }

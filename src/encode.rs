@@ -173,6 +173,12 @@ pub enum Rdo {
     /// [`Metric::Perceptual`] alike. [`Effort::Reference`] has none: it
     /// writes the same blocks with it as without.
     Capped,
+    /// For normal maps: [`Effort::Fastest`]'s trade at every effort, which
+    /// holds more of a normal map's angles than [`Rdo::Capped`] does at the
+    /// other efforts, for about half its saving (the
+    /// [guide](crate#a-disk-cache) gives figures). At [`Effort::Fastest`]
+    /// it is [`Rdo::Capped`], and [`Effort::Reference`] has none.
+    NormalMap,
 }
 
 /// How an [`Encoder`] encodes.
@@ -323,8 +329,10 @@ impl Settings {
     /// least. A few textures packed up to 17% larger instead; the guide
     /// shows how a cache can keep the smaller. Every metric takes its
     /// effort's trade, and the scores held under [`Metric::Uniform`] and
-    /// [`Metric::Perceptual`] alike. It takes about 1.3 to 2.2 µs a block
-    /// on one core, some 20 times [`Effort::Fastest`]'s encode.
+    /// [`Metric::Perceptual`] alike. [`Rdo::NormalMap`] trades less at the
+    /// efforts after [`Effort::Fastest`], holding more of a normal map's
+    /// angles. It takes about 1.3 to 2.2 µs a block on one core, some 20
+    /// times [`Effort::Fastest`]'s encode.
     ///
     /// [`Encoder::encode_below`] encodes a band of rows below the row of
     /// blocks above it, as the whole image's encode does; bands encoded so,
@@ -743,15 +751,17 @@ impl Encoder {
         above: &[[u8; 16]],
         report: &mut Report,
     ) {
-        let Some(Rdo::Capped) = self.settings.rdo else {
+        let Some(rdo) = self.settings.rdo else {
             return;
         };
         // Each effort's lambda: the higher of 0.15 and 0.25 at which its
-        // scores on a set of textures held. The reference effort has none.
-        let lambda = match self.settings.effort {
-            Effort::Fastest => 0.15,
-            Effort::Faster | Effort::Fast | Effort::Default => 0.25,
-            Effort::Reference => return,
+        // scores on a set of textures held; for normal maps the lower at
+        // every effort, which held more of their angles. The reference
+        // effort has none.
+        let lambda = match (rdo, self.settings.effort) {
+            (_, Effort::Reference) => return,
+            (Rdo::NormalMap, _) | (Rdo::Capped, Effort::Fastest) => 0.15,
+            (Rdo::Capped, Effort::Faster | Effort::Fast | Effort::Default) => 0.25,
         };
         // Each row starts afresh and its guard reads its own blocks, so a
         // band below the row above writes what the whole image does.

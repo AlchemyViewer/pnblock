@@ -88,6 +88,16 @@ of its own scores, the pass finding blocks with less error than its own
 search does. [`Reference`](crate::Effort::Reference) has no pass, and
 writes the same blocks with the setting as without.
 
+Normal maps take [`Rdo::NormalMap`](crate::Rdo::NormalMap): `Fastest`'s
+trade at every effort. On the 32 normal maps it was measured on,
+[`Rdo::Capped`](crate::Rdo::Capped) kept every score, but the margin of
+the mean angle over the encoders measured against narrowed to 0.03° at
+`Faster` and `Fast`, and steps of a code value at the edges between
+smooth blocks, which lighting shows in a normal map, grew by about half.
+At `Fastest`'s trade the margin stayed at 0.05° to 0.08° and the steps
+grew by 5 to 14%; the maps came to 0.95 to 0.96 of their size without
+the pass, against 0.92 under `Capped`. At `Fastest` the two are the same.
+
 What the encode made is guarded: no block's error grows past the most of
 twice its own, the mean error of its row's blocks and about 60 dB over
 the block, so textures and maps the encode made nearly lossless can fall
