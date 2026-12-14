@@ -14,6 +14,8 @@ use super::round::beside;
 use super::{Ends, First, Fits, Planes, decode, level_weight, widen};
 
 type F<S> = f32x16<S>;
+
+pub(in crate::encode::analytic) mod lean;
 type U<S> = u32x16<S>;
 type M<S> = mask32x16<S>;
 type I<S> = i32x16<S>;

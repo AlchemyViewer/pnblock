@@ -1580,7 +1580,7 @@ fn priced<const N: usize>(
 /// 1.5 times 2^23: a float of that size has a unit for its last bit, so a
 /// number under 2^22 added to it is rounded to a whole one, of two as near
 /// the even.
-const ROUND: f32 = 12_582_912.0;
+pub(in crate::encode::analytic) const ROUND: f32 = 12_582_912.0;
 
 /// What alpha's ends must keep in a plane of `channels` over the pixels
 /// `present`: nothing unless alpha is among them and counts.

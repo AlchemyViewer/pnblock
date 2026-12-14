@@ -37,6 +37,15 @@ type U<S> = u32x16<S>;
 type M<S> = mask32x16<S>;
 type I<S> = i32x16<S>;
 
+/// Planes a vector's lanes hold.
+pub(in crate::encode::analytic) const LANES: usize = 16;
+
+/// Each lane's bit `bit` of `bits` set, as a mask.
+#[cfg_attr(not(debug_assertions), inline(always))]
+pub(in crate::encode::analytic) fn bit<S: Simd>(simd: S, bits: U<S>, bit: usize) -> M<S> {
+    (bits & U::splat(simd, 1 << bit)).simd_ne(U::splat(simd, 0))
+}
+
 /// `a` where `take`, `b` otherwise.
 #[cfg_attr(not(debug_assertions), inline(always))]
 pub(in crate::encode::analytic) fn pick<S: Simd>(take: M<S>, a: F<S>, b: F<S>) -> F<S> {
