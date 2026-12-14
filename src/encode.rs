@@ -889,6 +889,19 @@ impl Encoder {
                 None => analytic::lean::encode_image(level, pixels, blocks, across, weigh, lean),
             });
         }
+        // A lean effort's blocks told their choices, likewise.
+        if let Some(lean) = lean
+            && let Some(choices) = choices
+        {
+            return Ok(analytic::lean::encode_told(
+                level,
+                pixels,
+                (choices, blocks),
+                across,
+                &self.weigh,
+                lean,
+            ));
+        }
         // Fast's predictor and fit, with blocks and planes in vector lanes,
         // likewise, under its own tuning.
         if self.settings.effort == Effort::Fast

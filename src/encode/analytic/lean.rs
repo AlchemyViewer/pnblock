@@ -462,6 +462,22 @@ pub(crate) fn encode_image(
     encode_image_in(level, &mut work, pixels, blocks, across, weigh, lean)
 }
 
+/// Encodes the image `pixels` into `blocks`, `across` a row, each block as
+/// its choice in `told` says, as an encode told its choices does a block at
+/// a time ([`fit_chosen`]), under `lean`, with planes in vector lanes at
+/// `level`.
+pub(crate) fn encode_told(
+    level: Level,
+    pixels: &Pixels<'_>,
+    (told, blocks): (&[Choice], &mut [[u8; 16]]),
+    across: usize,
+    weigh: &Weigh,
+    lean: &Lean,
+) -> Report {
+    let mut work = Work::new();
+    dispatch!(level, simd => lanes::told_in(simd, &mut work, pixels, (told, blocks), across, weigh, lean))
+}
+
 /// [`encode_image`] in `work`, which an earlier encode may have left as it
 /// will: each batch of blocks writes what it reads of it.
 pub(crate) fn encode_image_in(
