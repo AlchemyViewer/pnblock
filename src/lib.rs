@@ -11,7 +11,7 @@
 //!
 //! - [`decode`] and [`Decoder`] turn rows of blocks of a [`Format`] into
 //!   pixels of a [`PixelFormat`], at any width and height: the blocks at
-//!   the right and bottom edges are cut to the image. So far BC4, BC5
+//!   the right and bottom edges are cut to the image. So far BC1 to BC5
 //!   and BC7 decode, each to the pixel formats [`Format::pixel_formats`]
 //!   lists; a format not yet decoded is named, and refused with
 //!   [`Error::Format`] until its decoder joins them.
@@ -119,6 +119,7 @@ mod level;
 mod pixels;
 mod profile;
 mod rgtc;
+mod s3tc;
 
 pub use bc7::block;
 pub(crate) use bc7::{fast, reference, tables};

@@ -286,8 +286,9 @@ fn refused() -> impl Iterator<Item = (Format, PixelFormat)> {
 
 #[test]
 fn blocks_asked_for_a_pixel_format_they_do_not_decode_to_are_refused_first() {
-    // BC7 to two, BC4 and BC5 to five unsigned and three signed.
-    assert_eq!(refused().count(), 11 * 10 - (2 + 2 * 5 + 2 * 3));
+    // BC1 to BC3 and BC7 to two each, BC4 and BC5 to five unsigned and
+    // three signed.
+    assert_eq!(refused().count(), 11 * 10 - (5 * 2 + 2 * 5 + 2 * 3));
     // A stride and a buffer that hold five pixels by nine of any format,
     // and a buffer that holds none.
     let stride = 16 * 5;
@@ -479,7 +480,11 @@ proptest! {
 
 /// The formats whose decoders have joined BC7's, but BC7, whose blocks
 /// have tests of their own above.
-const NEW: [Format; 4] = [
+const NEW: [Format; 8] = [
+    Format::Bc1Rgb,
+    Format::Bc1Rgba,
+    Format::Bc2,
+    Format::Bc3,
     Format::Bc4Unorm,
     Format::Bc4Snorm,
     Format::Bc5Unorm,
@@ -542,6 +547,74 @@ fn one_block(format: Format, block: &[u8], pixels: PixelFormat) -> Vec<u8> {
         );
     }
     expected
+}
+
+#[test]
+fn bc1_has_four_colours_where_the_first_endpoint_is_greater_and_three_and_black_otherwise() {
+    // Pure red and pure blue, each row's codes 0, 1, 2 and 3.
+    let (red, blue) = (0xF800u16.to_le_bytes(), 0x001Fu16.to_le_bytes());
+    let four = [red[0], red[1], blue[0], blue[1], 0xE4, 0xE4, 0xE4, 0xE4];
+    let three = [blue[0], blue[1], red[0], red[1], 0xE4, 0xE4, 0xE4, 0xE4];
+    let row = |pixels: &[u8]| pixels[..16].to_vec();
+    // The exact thirds of 255 and 0, rounded: 170 and 85.
+    let thirds = [
+        255, 0, 0, 255, 0, 0, 255, 255, 170, 0, 85, 255, 85, 0, 170, 255,
+    ];
+    for format in [Format::Bc1Rgb, Format::Bc1Rgba] {
+        assert_eq!(row(&one_block(format, &four, PixelFormat::Rgba8)), thirds);
+    }
+    // The midpoint of 255 and 0 is 127.5, rounded up; then black, opaque
+    // or transparent.
+    let opaque = [
+        0, 0, 255, 255, 255, 0, 0, 255, 128, 0, 128, 255, 0, 0, 0, 255,
+    ];
+    assert_eq!(
+        row(&one_block(Format::Bc1Rgb, &three, PixelFormat::Rgba8)),
+        opaque
+    );
+    let mut clear = opaque;
+    clear[15] = 0;
+    assert_eq!(
+        row(&one_block(Format::Bc1Rgba, &three, PixelFormat::Rgba8)),
+        clear
+    );
+    // BGRA8 swaps red and blue.
+    let bgra = one_block(Format::Bc1Rgba, &three, PixelFormat::Bgra8);
+    assert_eq!(row(&bgra)[..8], [255, 0, 0, 255, 0, 0, 255, 255]);
+    // BC2 and BC3 have four colours whatever the endpoints' order.
+    let mut bc2 = vec![0xFF; 8];
+    bc2.extend_from_slice(&three);
+    let found = one_block(Format::Bc2, &bc2, PixelFormat::Rgba8);
+    assert_eq!(
+        row(&found),
+        [
+            0, 0, 255, 255, 255, 0, 0, 255, 85, 0, 170, 255, 170, 0, 85, 255
+        ]
+    );
+}
+
+#[test]
+fn bc2s_alpha_is_four_bits_times_17_and_bc3s_an_rgtc_channel() {
+    // BC2: alphas 0 to 15 across the block.
+    let mut bc2 = 0xFEDC_BA98_7654_3210u64.to_le_bytes().to_vec();
+    bc2.extend_from_slice(&[0, 0, 0, 0, 0, 0, 0, 0]);
+    let found = one_block(Format::Bc2, &bc2, PixelFormat::Rgba8);
+    let alpha: Vec<u8> = found.chunks(4).map(|pixel| pixel[3]).collect();
+    assert_eq!(alpha, (0..16).map(|a| 17 * a).collect::<Vec<u8>>());
+    // BC3: alpha 255 and 0, six values between, each code twice.
+    let mut codes = 0u64;
+    for pixel in 0..16 {
+        codes |= (pixel % 8) << (3 * pixel);
+    }
+    let codes = codes.to_le_bytes();
+    let mut bc3 = vec![
+        255, 0, codes[0], codes[1], codes[2], codes[3], codes[4], codes[5],
+    ];
+    bc3.extend_from_slice(&[0, 0, 0, 0, 0, 0, 0, 0]);
+    let found = one_block(Format::Bc3, &bc3, PixelFormat::Bgra8);
+    let alpha: Vec<u8> = found.chunks(4).map(|pixel| pixel[3]).take(8).collect();
+    // 255 * k / 7, rounded: 218.6, 182.1, 145.7, 109.3, 72.9, 36.4.
+    assert_eq!(alpha, [255, 0, 219, 182, 146, 109, 73, 36]);
 }
 
 #[test]

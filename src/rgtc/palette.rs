@@ -114,6 +114,14 @@ pub(crate) fn signed(profile: Profile, a: u8, b: u8) -> [Value; 8] {
     }
 }
 
+/// The palette of BC3's alpha, a channel of eight bits whose endpoints
+/// are `a` and `b`.
+pub(crate) fn alpha(profile: Profile, a: u8, b: u8) -> [u8; 8] {
+    match profile {
+        Profile::Exact => unsigned(profile, a, b).map(Value::unorm8),
+    }
+}
+
 /// [`Profile::Exact`]'s palette: each value the exact fraction the
 /// chapter's table gives, with endpoints `a` and `b` of `top`, 255 or 127.
 fn exact(a: i32, b: i32, top: i32) -> [Value; 8] {

@@ -93,6 +93,8 @@ pub(crate) trait Palette: Copy {
     fn signed16<S: Simd>(simd: S, ends: Ends) -> i32x8<S>;
     /// Signed, to a float, as its bits.
     fn signed32<S: Simd>(simd: S, ends: Ends) -> u32x8<S>;
+    /// BC3's alpha: 0 to 255.
+    fn alpha<S: Simd>(simd: S, ends: Ends) -> i32x8<S>;
 }
 
 /// `n / d` rounded down, lane by lane, for `0 <= n < 2^24` and
@@ -217,6 +219,11 @@ impl Palette for Exact {
     fn signed32<S: Simd>(simd: S, ends: Ends) -> u32x8<S> {
         let (parts, m) = Self::parts(simd, ends, true);
         quotient(parts, 127 * m)
+    }
+
+    #[inline(always)]
+    fn alpha<S: Simd>(simd: S, ends: Ends) -> i32x8<S> {
+        Self::unsigned8(simd, ends)
     }
 }
 

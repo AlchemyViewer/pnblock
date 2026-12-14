@@ -63,7 +63,9 @@ fn decodes(format: Format, pixels: PixelFormat) -> bool {
         Format::Bc4Snorm => matches!(pixels, R8 | R16 | R32f),
         Format::Bc5Unorm => matches!(pixels, Rgba8 | Bgra8 | Rg8 | Rg16 | Rg32f),
         Format::Bc5Snorm => matches!(pixels, Rg8 | Rg16 | Rg32f),
-        Format::Bc7 => matches!(pixels, Rgba8 | Bgra8),
+        Format::Bc1Rgb | Format::Bc1Rgba | Format::Bc2 | Format::Bc3 | Format::Bc7 => {
+            matches!(pixels, Rgba8 | Bgra8)
+        }
         _ => false,
     }
 }
