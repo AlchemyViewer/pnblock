@@ -927,6 +927,23 @@ impl Encoder {
                 None => analytic::predict::encode_listed(level, pixels, blocks, across, weigh),
             });
         }
+        // A quick effort's blocks told their choices, likewise, under its
+        // own tuning, where the lanes hold the weights.
+        if let Some(choices) = choices
+            && matches!(self.settings.effort, Effort::Fast | Effort::Default)
+            && (core::ptr::eq(tuning, &raw const analytic::FAST)
+                || core::ptr::eq(tuning, &raw const analytic::DEFAULT))
+            && analytic::predict::tells_in_lanes(&self.weigh)
+        {
+            return Ok(analytic::predict::encode_told(
+                level,
+                pixels,
+                (choices, blocks),
+                across,
+                &self.weigh,
+                tuning,
+            ));
+        }
         // Each block's statistics are made in the one place, and the
         // tuning's curves laid out once.
         let mut stats = analytic::stats::Stats::EMPTY;

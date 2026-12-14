@@ -93,7 +93,7 @@ use crate::pixels::Pixels;
 
 mod lanes;
 
-pub(crate) use lanes::Work;
+pub(crate) use lanes::{Work, tells_in_lanes};
 
 /// Encodes the image `pixels` into `blocks`, `across` a row, as
 /// [`Effort::Fast`](crate::Effort::Fast) encodes a block at a time, with
@@ -121,6 +121,22 @@ pub(crate) fn encode_image_in(
     weigh: &Weigh,
 ) -> Report {
     fearless_simd::dispatch!(level, simd => lanes::encode_in(simd, work, pixels, blocks, across, weigh))
+}
+
+/// Encodes the image `pixels` into `blocks`, `across` a row, each block as
+/// its choice in `told` says, as an encode told its choices does a block
+/// at a time, under `tuning`, the quick fit's, with planes in vector lanes
+/// at `level`. Under weights the lanes hold only ([`tells_in_lanes`]).
+pub(crate) fn encode_told(
+    level: fearless_simd::Level,
+    pixels: &Pixels<'_>,
+    (told, blocks): (&[Choice], &mut [[u8; 16]]),
+    across: usize,
+    weigh: &Weigh,
+    tuning: &Tuning,
+) -> Report {
+    let mut work = Work::new();
+    fearless_simd::dispatch!(level, simd => lanes::told_in(simd, &mut work, pixels, (told, blocks), across, weigh, tuning))
 }
 
 /// Encodes the image `pixels` into `blocks`, `across` a row, as
