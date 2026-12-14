@@ -31,7 +31,6 @@
 pub(super) mod rank;
 
 use fearless_simd::prelude::*;
-use fearless_simd::u8x16;
 
 use crate::block::Mode;
 use crate::encode::Report;
@@ -39,13 +38,13 @@ use crate::encode::solid;
 use crate::encode::texels::Texels;
 use crate::pixels::Pixels;
 
+use super::super::super::cut;
 use super::super::super::lean::lanes::{LAYOUTS, Layout};
 use super::super::super::quick::LANE_WEIGHT;
 use super::super::super::stats::{PAIR, Stats};
 use super::super::super::{DEFAULT, Tuning, encode_by, grey_kept};
 use super::super::Families;
-use super::{BATCH, Binned, LANES, PLANES, Work, cut, extremes, fit_planes, planes_of, tied_of};
-use crate::encode::grey::{self, Grey};
+use super::{BATCH, Binned, LANES, PLANES, Work, extremes, fit_planes};
 use crate::encode::weigh::Weigh;
 
 /// The tuning's curves, laid out once.
@@ -185,54 +184,35 @@ fn batch<S: Simd>(
     let mut held = [0u8; BATCH];
     let mut free = [0u8; BATCH];
     let (mut held_count, mut free_count) = (0, 0);
-    let mut texels = Texels {
-        rgba: [[0; 4]; 16],
-        mask: 0,
-    };
     for (at, bytes) in out.iter_mut().enumerate() {
         let n = start + at;
         let (left, top) = (4 * (n % across), 4 * (n / across));
-        let (rows, solid) = cut(simd, pixels, left, top, &mut texels);
-        work.mask[at] = texels.mask;
-        work.ruled[at] = solid.is_some();
+        let block = cut::block(simd, pixels, left, top, &mut work.x[at]);
+        let (mask, planes) = (block.mask, block.planes);
+        work.mask[at] = mask;
+        work.ruled[at] = true;
         work.grey[at] = u64::MAX;
         work.alone[at] = false;
-        let mask = work.mask[at];
-        if let Some(color) = solid {
+        if let Some(color) = block.solid {
             *bytes = solid::bytes(color);
             report.count(Mode::ALL[5], mask.count_ones(), 0);
             continue;
         }
-        let planes = planes_of(simd, &rows);
-        for (plane, x) in planes.iter().zip(work.x[at].iter_mut()) {
-            plane.store_slice(x);
-        }
+        let Some(open) = cut::rules(simd, (&planes, mask), (weigh, false), bytes, report) else {
+            continue;
+        };
+        work.ruled[at] = false;
+        work.grey[at] = open.grey;
         // Opaque, every pixel the image has at an alpha of 255; alpha
         // counts, so it is held.
-        let opaque =
-            planes[3].simd_eq(u8x16::splat(simd, 255)).to_bitmask() as u16 | !mask == u16::MAX;
-        if let Some(grey) = Grey::of_planes(simd, &planes, mask) {
-            let coded = grey::code(simd, &grey, &weigh.at(opaque).weights);
-            *bytes = coded.bytes;
-            if coded.error == 0 {
-                report.count(Mode::ALL[6], mask.count_ones(), 0);
-                work.ruled[at] = true;
-                continue;
-            }
-            if let Some(block) = grey::two(&grey) {
-                *bytes = block.bytes();
-                report.count(Mode::ALL[3], mask.count_ones(), 0);
-                work.ruled[at] = true;
-                continue;
-            }
-            work.grey[at] = coded.error;
-        }
+        let opaque = open.opaque;
         work.held[at] = opaque;
-        work.tied[at] = tied_of(&planes, mask);
+        work.tied[at] = cut::tied_of(&planes, mask);
         if mask != u16::MAX {
             // A block the image has only some pixels of is predicted a
             // block at a time, over those pixels, and its planes fitted in
             // the lanes with the rest.
+            let texels = cut::texels_of(&work.x[at], mask);
             listed_alone(stats, work, at, &texels, weigh);
             continue;
         }

@@ -49,9 +49,10 @@ use crate::encode::Report;
 use crate::encode::solid;
 use crate::encode::texels::Texels;
 use crate::encode::weigh::Weigh;
-use crate::pixels::{Order, Pixels};
+use crate::pixels::Pixels;
 use crate::tables;
 
+use super::super::cut;
 use super::super::grey_kept;
 use super::super::kernel;
 use super::super::kernel::assign::{Outline, nearest, outline, part, scatter, sums, weighed};
@@ -62,7 +63,7 @@ use super::super::kernel::{BATCH, F, LANES, M, U, bit, pick};
 use super::super::model::Laid;
 use super::super::predict::Families;
 use super::super::predict::{FITTED, M0, M2, THIRD};
-use super::super::stats::{SECOND, Stats, tied};
+use super::super::stats::{SECOND, Stats};
 use super::{Best, Lean, Shape, choice, floats, threes};
 use crate::encode::grey::{self, Grey};
 
@@ -591,7 +592,8 @@ fn told_batch<S: Simd>(
     for (at, (bytes, &choice)) in out.iter_mut().zip(told).enumerate() {
         let n = place.start + at;
         let (left, top) = (4 * (n % place.across), 4 * (n / place.across));
-        let (mask, solid) = load(simd, pixels, left, top, &mut work.x[at]);
+        let block = cut::block(simd, pixels, left, top, &mut work.x[at]);
+        let (mask, solid) = (block.mask, block.solid);
         work.mask[at] = mask;
         work.ruled[at] = true;
         // The rules, where the choice is theirs.
@@ -603,19 +605,10 @@ fn told_batch<S: Simd>(
             report.count(block.mode, mask.count_ones(), 0);
             continue;
         }
-        // A block of one colour leaves its planes unwritten ([`load`]):
-        // they are written here, the pixels the image lacks at nothing, for
-        // its told choice to be fitted.
+        // A block of one colour leaves its planes unwritten: they are
+        // written here, for its told choice to be fitted.
         if let Some(color) = solid {
-            for (channel, x) in work.x[at].iter_mut().enumerate() {
-                for (pixel, x) in x.iter_mut().enumerate() {
-                    *x = if mask >> pixel & 1 != 0 {
-                        color[channel]
-                    } else {
-                        0
-                    };
-                }
-            }
+            cut::of_one_colour(&mut work.x[at], mask, color);
         }
         let texels = texels_at(work, at);
         if let Some(grey) = Grey::of(&texels) {
@@ -804,56 +797,29 @@ fn batch<S: Simd>(
     for (at, bytes) in out.iter_mut().enumerate() {
         let n = place.start + at;
         let (left, top) = (4 * (n % place.across), 4 * (n / place.across));
-        let (mask, solid) = load(simd, pixels, left, top, &mut work.x[at]);
+        let block = cut::block(simd, pixels, left, top, &mut work.x[at]);
+        let (mask, planes) = (block.mask, block.planes);
         work.mask[at] = mask;
         work.ruled[at] = true;
         work.grey[at] = u64::MAX;
-        if let Some(color) = solid {
+        if let Some(color) = block.solid {
             *bytes = solid::bytes(color);
             report.count(Mode::ALL[5], mask.count_ones(), 0);
             continue;
         }
-        let planes = [
-            u8x16::from_slice(simd, &work.x[at][0]),
-            u8x16::from_slice(simd, &work.x[at][1]),
-            u8x16::from_slice(simd, &work.x[at][2]),
-            u8x16::from_slice(simd, &work.x[at][3]),
-        ];
+        let Some(open) = cut::rules(simd, (&planes, mask), (weigh, lean.near), bytes, report)
+        else {
+            continue;
+        };
+        work.grey[at] = open.grey;
+        work.ruled[at] = false;
         // Opaque, or every pixel's alpha 0, as the pixels the image has
         // say; where alpha counts, it is held.
-        let alpha = planes[3];
-        let opaque = alpha.simd_eq(u8x16::splat(simd, 255)).to_bitmask() as u16 | !mask == u16::MAX;
-        let nothing = alpha.simd_eq(u8x16::splat(simd, 0)).to_bitmask() as u16 | !mask == u16::MAX;
-        if let Some(grey) = Grey::of_planes(simd, &planes, mask) {
-            let coded = grey::code(simd, &grey, &weigh.at(opaque).weights);
-            *bytes = coded.bytes;
-            if coded.error == 0 {
-                report.count(Mode::ALL[6], mask.count_ones(), 0);
-                continue;
-            }
-            if let Some(block) = grey::two(&grey) {
-                *bytes = block.bytes();
-                report.count(Mode::ALL[3], mask.count_ones(), 0);
-                continue;
-            }
-            if coded.near && lean.near {
-                report.count(Mode::ALL[6], mask.count_ones(), coded.error);
-                continue;
-            }
-            work.grey[at] = coded.error;
-        }
-        work.ruled[at] = false;
-        let is_held = opaque && weights[3] != 0;
-        let is_clear = !is_held && nothing && weights[3] != 0;
+        let is_held = open.opaque && weights[3] != 0;
+        let is_clear = !is_held && open.nothing && weights[3] != 0;
         work.held[at] = is_held || is_clear;
         work.clear[at] = is_clear;
-        // No closure over vectors: it would be built without the caller's
-        // instruction set.
-        let lacking = !mask;
-        let red_green = planes[0].simd_eq(planes[1]).to_bitmask() as u16 | lacking == u16::MAX;
-        let red_blue = planes[0].simd_eq(planes[2]).to_bitmask() as u16 | lacking == u16::MAX;
-        let green_blue = planes[1].simd_eq(planes[2]).to_bitmask() as u16 | lacking == u16::MAX;
-        work.tied[at] = tied(red_green, red_blue, green_blue);
+        work.tied[at] = cut::tied_of(&planes, mask);
         if is_held {
             held[held_count] = at as u8;
             held_count += 1;
@@ -1081,142 +1047,9 @@ fn check(work: &Work, at: usize, packed: &[u8; 16], error: u64, weights: &[u32; 
     );
 }
 
-/// The block whose top left pixel is `left` across and `top` down in
-/// `pixels`, its channels as planes in `x`, the pixels the image lacks at
-/// nothing: which pixels the image has, and the block's one colour where
-/// it has one.
-#[cfg_attr(debug_assertions, inline(never))]
-#[cfg_attr(not(debug_assertions), inline(always))]
-fn load<S: Simd>(
-    simd: S,
-    pixels: &Pixels<'_>,
-    left: usize,
-    top: usize,
-    x: &mut [[u8; 16]; 4],
-) -> (u16, Option<[u8; 4]>) {
-    let (width, height) = (pixels.width as usize, pixels.height as usize);
-    // A whole block of RGBA, as most are: four rows of sixteen bytes.
-    if pixels.order == Order::Rgba && left + 4 <= width && top + 4 <= height {
-        // The rows held in vectors, as read: a block's bytes that went
-        // through memory again would be read back across the stores that
-        // put them there, which waits.
-        let mut rows = [u8x16::splat(simd, 0); 4];
-        for (y, row) in rows.iter_mut().enumerate() {
-            let from = (top + y) * pixels.stride + 4 * left;
-            *row = u8x16::from_slice(simd, &pixels.data[from..from + 16]);
-        }
-        let at = top * pixels.stride + 4 * left;
-        let first = [
-            pixels.data[at],
-            pixels.data[at + 1],
-            pixels.data[at + 2],
-            pixels.data[at + 3],
-        ];
-        let every: u8x16<S> = simd.splat_u32x4(u32::from_le_bytes(first)).bitcast();
-        let mut solid = true;
-        for row in rows {
-            solid &= row.simd_eq(every).all_true();
-        }
-        if solid {
-            return (u16::MAX, Some(first));
-        }
-        // The channels apart: the even bytes of each two rows and the odd,
-        // twice over.
-        let red_blue = [
-            simd.unzip_low_u8x16(rows[0], rows[1]),
-            simd.unzip_low_u8x16(rows[2], rows[3]),
-        ];
-        let green_alpha = [
-            simd.unzip_high_u8x16(rows[0], rows[1]),
-            simd.unzip_high_u8x16(rows[2], rows[3]),
-        ];
-        let planes = [
-            simd.unzip_low_u8x16(red_blue[0], red_blue[1]),
-            simd.unzip_low_u8x16(green_alpha[0], green_alpha[1]),
-            simd.unzip_high_u8x16(red_blue[0], red_blue[1]),
-            simd.unzip_high_u8x16(green_alpha[0], green_alpha[1]),
-        ];
-        for (plane, x) in planes.iter().zip(x.iter_mut()) {
-            plane.store_slice(x);
-        }
-        return (u16::MAX, None);
-    }
-    // A whole block of RGB: its rows spread to RGBA, and then as RGBA's.
-    if pixels.order == Order::Rgb && left + 4 <= width && top + 4 <= height {
-        let at = top * pixels.stride + 3 * left;
-        let first = [
-            pixels.data[at],
-            pixels.data[at + 1],
-            pixels.data[at + 2],
-            255,
-        ];
-        let rows = crate::encode::texels::rgb_rows(simd, pixels, left, top);
-        return whole_rows(simd, &rows, first, x);
-    }
-    let texels = Texels::cut(pixels, left, top);
-    if let Some(color) = texels.solid() {
-        return (texels.mask, Some(color));
-    }
-    let Ok(rgba) = <&[u8; 64]>::try_from(texels.rgba.as_flattened()) else {
-        unreachable!("sixteen pixels of four bytes");
-    };
-    let planes = u8x16::load_four_interleaved(simd, rgba);
-    for (plane, x) in planes.iter().zip(x.iter_mut()) {
-        plane.store_slice(x);
-    }
-    (texels.mask, None)
-}
-
-/// A whole block's four rows of RGBA `rows`, whose first pixel is
-/// `first`, as [`load`] takes a whole block of RGBA: its channels as planes
-/// in `x`, and its one colour where it has one.
-#[cfg_attr(not(debug_assertions), inline(always))]
-fn whole_rows<S: Simd>(
-    simd: S,
-    rows: &[u8x16<S>; 4],
-    first: [u8; 4],
-    x: &mut [[u8; 16]; 4],
-) -> (u16, Option<[u8; 4]>) {
-    let every: u8x16<S> = simd.splat_u32x4(u32::from_le_bytes(first)).bitcast();
-    let mut solid = true;
-    for &row in rows {
-        solid &= row.simd_eq(every).all_true();
-    }
-    if solid {
-        return (u16::MAX, Some(first));
-    }
-    let red_blue = [
-        simd.unzip_low_u8x16(rows[0], rows[1]),
-        simd.unzip_low_u8x16(rows[2], rows[3]),
-    ];
-    let green_alpha = [
-        simd.unzip_high_u8x16(rows[0], rows[1]),
-        simd.unzip_high_u8x16(rows[2], rows[3]),
-    ];
-    let planes = [
-        simd.unzip_low_u8x16(red_blue[0], red_blue[1]),
-        simd.unzip_low_u8x16(green_alpha[0], green_alpha[1]),
-        simd.unzip_high_u8x16(red_blue[0], red_blue[1]),
-        simd.unzip_high_u8x16(green_alpha[0], green_alpha[1]),
-    ];
-    for (plane, x) in planes.iter().zip(x.iter_mut()) {
-        plane.store_slice(x);
-    }
-    (u16::MAX, None)
-}
-
 /// The pixels of the `at`th block.
 fn texels_at(work: &Work, at: usize) -> Texels {
-    let mut texels = Texels {
-        rgba: [[0; 4]; 16],
-        mask: work.mask[at],
-    };
-    for (pixel, rgba) in texels.rgba.iter_mut().enumerate() {
-        for (channel, value) in rgba.iter_mut().enumerate() {
-            *value = work.x[at][channel][pixel];
-        }
-    }
-    texels
+    cut::texels_of(&work.x[at], work.mask[at])
 }
 
 /// A count of pixels and the reciprocals of it and of its square, a lane a
