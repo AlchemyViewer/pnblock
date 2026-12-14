@@ -12,8 +12,9 @@
 //! - [`decode`] and [`Decoder`] turn rows of blocks of a [`Format`] into
 //!   pixels of a [`PixelFormat`], at any width and height: the blocks at
 //!   the right and bottom edges are cut to the image. So far BC7's blocks
-//!   decode, to RGBA8 or BGRA8; the other formats are named, and refused
-//!   with [`Error::Format`] until their decoders join them.
+//!   decode, to RGBA8 or BGRA8, and BC6H's, to RGBA half or single floats;
+//!   the other formats are named, and refused with [`Error::Format`] until
+//!   their decoders join them.
 //!   [`Format::blocks_len`] and [`PixelFormat::len`] size a caller's
 //!   buffers by the sums a decode checks. [`Decoder::new`] is the fast
 //!   decoder, vector code through `fearless_simd` for the instruction set
@@ -108,6 +109,7 @@ compile_error!("pnblock builds for little-endian targets only");
 #[cfg(any(feature = "std", test))]
 extern crate std;
 
+mod bc6h;
 mod bc7;
 mod choice;
 mod decode;

@@ -8,6 +8,7 @@ pub(crate) mod walk;
 
 use core::fmt;
 
+use crate::bc6h;
 use crate::bc7;
 use crate::error::Error;
 use crate::format::Format;
@@ -146,6 +147,11 @@ impl Decoder {
         };
         match format {
             Format::Bc7 => bc7::image(level, blocks.as_chunks().0, w, h, data, stride, pixels),
+            Format::Bc6hUfloat | Format::Bc6hSfloat => {
+                let signed = format == Format::Bc6hSfloat;
+                let blocks = blocks.as_chunks().0;
+                bc6h::image(level, blocks, w, h, data, stride, signed, pixels);
+            }
             _ => unreachable!("{format:?} has no decoder, and was refused"),
         }
         Ok(())

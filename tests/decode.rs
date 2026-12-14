@@ -275,20 +275,37 @@ const PIXELS: [PixelFormat; 10] = [
     PixelFormat::Rg32f,
 ];
 
+/// Whether a decoder takes blocks of `format` to `pixels`, for the formats
+/// whose decoders there are.
+fn decodes(format: Format, pixels: PixelFormat) -> bool {
+    match format {
+        Format::Bc7 => matches!(pixels, PixelFormat::Rgba8 | PixelFormat::Bgra8),
+        Format::Bc6hUfloat | Format::Bc6hSfloat => {
+            matches!(pixels, PixelFormat::Rgba16f | PixelFormat::Rgba32f)
+        }
+        _ => false,
+    }
+}
+
 /// Every pair of a block format and a pixel format that no decoder takes
-/// yet: all but BC7 to RGBA8 and to BGRA8.
+/// yet.
 fn refused() -> impl Iterator<Item = (Format, PixelFormat)> {
     FORMATS
         .into_iter()
         .flat_map(|format| PIXELS.map(move |pixels| (format, pixels)))
-        .filter(|&(format, pixels)| {
-            format != Format::Bc7 || !matches!(pixels, PixelFormat::Rgba8 | PixelFormat::Bgra8)
-        })
+        .filter(|&(format, pixels)| !decodes(format, pixels))
 }
 
 #[test]
 fn blocks_asked_for_a_pixel_format_they_do_not_decode_to_are_refused_first() {
-    assert_eq!(refused().count(), 11 * 10 - 2);
+    assert_eq!(
+        refused().count(),
+        FORMATS.len() * PIXELS.len()
+            - FORMATS
+                .map(|f| f.pixel_formats().len())
+                .iter()
+                .sum::<usize>()
+    );
     // A stride and a buffer that hold five pixels by nine of any format,
     // and a buffer that holds none.
     let stride = 16 * 5;
@@ -419,6 +436,15 @@ fn a_format_says_what_its_blocks_hold() {
         Format::Bc7.pixel_formats(),
         [PixelFormat::Rgba8, PixelFormat::Bgra8]
     );
+    for format in [Format::Bc6hUfloat, Format::Bc6hSfloat] {
+        let floats = [PixelFormat::Rgba16f, PixelFormat::Rgba32f];
+        assert_eq!(format.pixel_formats(), floats);
+    }
+    for format in FORMATS {
+        for pixels in PIXELS {
+            assert_eq!(format.decodes_to(pixels), decodes(format, pixels));
+        }
+    }
 }
 
 #[test]

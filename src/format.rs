@@ -13,8 +13,9 @@ use crate::pixels::PixelFormat;
 /// to ([`Format::pixel_formats`]), and [`PixelFormat::len`] the pixels'
 /// buffer, from the same sums a decode checks.
 ///
-/// So far only [`Format::Bc7`]'s blocks decode: to [`PixelFormat::Rgba8`]
-/// and [`PixelFormat::Bgra8`]. A decode of any other pair is refused with
+/// So far [`Format::Bc7`]'s blocks decode, to [`PixelFormat::Rgba8`] and
+/// [`PixelFormat::Bgra8`], and BC6H's, to [`PixelFormat::Rgba16f`] and
+/// [`PixelFormat::Rgba32f`]. A decode of any other pair is refused with
 /// [`Error::Format`](crate::Error::Format).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
@@ -100,6 +101,10 @@ impl Format {
         matches!(
             (self, pixels),
             (Self::Bc7, PixelFormat::Rgba8 | PixelFormat::Bgra8)
+                | (
+                    Self::Bc6hUfloat | Self::Bc6hSfloat,
+                    PixelFormat::Rgba16f | PixelFormat::Rgba32f
+                )
         )
     }
 
@@ -109,6 +114,7 @@ impl Format {
     pub fn pixel_formats(self) -> &'static [PixelFormat] {
         match self {
             Self::Bc7 => &[PixelFormat::Rgba8, PixelFormat::Bgra8],
+            Self::Bc6hUfloat | Self::Bc6hSfloat => &[PixelFormat::Rgba16f, PixelFormat::Rgba32f],
             _ => &[],
         }
     }

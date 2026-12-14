@@ -41,10 +41,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 - `decode` and `Decoder` turn an image's blocks of a `Format` into
   pixels of a `PixelFormat` at any width and height, with a stride;
   blocks at the right and bottom edges are cut to the image. So far
-  BC7's blocks decode, to RGBA8 or BGRA8; BC1 to BC6H are named and
-  refused with `Error::Format` until their decoders join them. Decoding
-  BC7 is exact by the specification, and every instruction set gives the
-  same bytes. `Decoder::reference` is the specification's decoder, a
+  BC7's blocks decode, to RGBA8 or BGRA8, and BC6H's, to RGBA half or
+  single floats; BC1 to BC5 are named and refused with `Error::Format`
+  until their decoders join them. Decoding BC6H and BC7 is exact by the
+  specification, and every instruction set gives the same bytes. `Decoder::reference` is the specification's decoder, a
   field at a time, which the fast one is held to.
 - `Encoder` turns RGBA8, BGRA8 or RGB8 pixels (`Pixels`) into blocks, at
   any width and height; a block at an edge is fitted to the pixels the

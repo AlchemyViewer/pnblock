@@ -19,8 +19,8 @@
 //! reference. The blocks are random bytes. BC7's are random under each
 //! mode's bit, so every partition and every field value turns up: `mixed`
 //! draws the mode of each block evenly from the eight, and the other rows
-//! hold one mode each. Pin the process to a core before believing the
-//! figures.
+//! hold one mode each. BC6H's `mixed` draws each block's mode evenly from
+//! the fourteen. Pin the process to a core before believing the figures.
 
 use std::time::{Duration, Instant};
 
@@ -48,6 +48,24 @@ fn bc7_blocks(count: usize, seed: u64, mode: impl Fn(u64) -> u32) -> Vec<u8> {
         let bits = u128::from(random.next()) << 64 | u128::from(random.next());
         let bit = 1u128 << mode(random.next());
         all.extend_from_slice(&((bits & !(bit - 1)) | bit).to_le_bytes());
+    }
+    all
+}
+
+/// BC6H's mode numbers.
+const BC6H_MODES: [u8; 14] = [0, 1, 2, 6, 10, 14, 18, 22, 26, 30, 3, 7, 11, 15];
+
+/// `count` BC6H blocks of random bytes, each of a mode drawn evenly from
+/// the fourteen.
+fn bc6h_blocks(count: usize, seed: u64) -> Vec<u8> {
+    let mut random = Random(seed);
+    let mut all = Vec::with_capacity(16 * count);
+    for _ in 0..count {
+        let mut bytes = (u128::from(random.next()) << 64 | u128::from(random.next())).to_le_bytes();
+        let number = BC6H_MODES[(random.next() % 14) as usize];
+        let bits = if number < 2 { 3 } else { 31 };
+        bytes[0] = (bytes[0] & !bits) | number;
+        all.extend_from_slice(&bytes);
     }
     all
 }
@@ -161,6 +179,12 @@ fn main() {
             ));
         }
         sets
+    } else if format.is_float() {
+        // Random bytes are of modes 0 and 1 half the time.
+        vec![
+            ("random".to_string(), random_blocks(count, 16, 1)),
+            ("mixed".to_string(), bc6h_blocks(count, 2)),
+        ]
     } else {
         let blocks = random_blocks(count, format.block_bytes(), 1);
         vec![("random".to_string(), blocks)]
