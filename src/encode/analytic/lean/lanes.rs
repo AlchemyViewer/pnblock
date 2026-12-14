@@ -53,15 +53,15 @@ use crate::pixels::{Order, Pixels};
 use crate::tables;
 
 use super::super::grey_kept;
+use super::super::kernel::assign::{Outline, even, outline, scatter, sums};
 use super::super::kernel::index::along;
 use super::super::kernel::round::{Rounded, to_nearest};
 use super::super::kernel::settle::lean::{Extremes, Pins, priced, priced_alone};
-use super::super::kernel::solve::clamp;
 use super::super::model::Laid;
 use super::super::predict::Families;
 use super::super::predict::{FITTED, M0, M2, THIRD};
 use super::super::stats::{SECOND, Stats, tied};
-use super::{Best, Lean, ROUND, Shape, choice, floats, threes};
+use super::{Best, Lean, Shape, choice, floats, threes};
 use crate::encode::grey::{self, Grey};
 
 /// Blocks a vector's lanes hold.
@@ -1075,49 +1075,6 @@ fn gather<S: Simd, const C: usize>(
     (x, U::from_slice(simd, &masks), vector(simd, &counts))
 }
 
-/// The sums of `x`'s channels over its pixels, and of the products of
-/// each two: whole numbers, exact in any order.
-#[cfg_attr(debug_assertions, inline(never))]
-#[cfg_attr(not(debug_assertions), inline(always))]
-fn sums<S: Simd, const C: usize>(x: &[[F<S>; 16]; C]) -> ([F<S>; C], [[F<S>; C]; C]) {
-    let simd = x[0][0].simd;
-    let mut sum = [F::splat(simd, 0.0); C];
-    let mut products = [[F::splat(simd, 0.0); C]; C];
-    for c in 0..C {
-        let mut total = x[c][0];
-        for &x in &x[c][1..] {
-            total += x;
-        }
-        sum[c] = total;
-        for d in c..C {
-            let mut total = x[c][0] * x[d][0];
-            for p in 1..16 {
-                total += x[c][p] * x[d][p];
-            }
-            products[c][d] = total;
-            products[d][c] = total;
-        }
-    }
-    (sum, products)
-}
-
-/// The scatter matrix times the count `n` of pixels whose sums are `sum`
-/// and `products`: whole numbers under 2^24, exact.
-#[cfg_attr(not(debug_assertions), inline(always))]
-fn scatter<S: Simd, const C: usize>(
-    n: F<S>,
-    sum: &[F<S>; C],
-    products: &[[F<S>; C]; C],
-) -> [[F<S>; C]; C] {
-    let mut s = *products;
-    for c in 0..C {
-        for d in 0..C {
-            s[c][d] = n * products[c][d] - sum[c] * sum[d];
-        }
-    }
-    s
-}
-
 /// The part of the matrix `s` in `channels`.
 #[cfg_attr(not(debug_assertions), inline(always))]
 fn part<S: Simd, const C: usize, const N: usize>(
@@ -1141,133 +1098,6 @@ fn weighed<S: Simd, const N: usize>(simd: S, wf: &[f32; 4], channels: [usize; N]
         *w = F::splat(simd, wf[channel & 3]);
     }
     w
-}
-
-/// A plane's scatter matrix in outline, a lane a plane: [`super::Outline`].
-#[derive(Clone, Copy)]
-struct Outline<S: Simd> {
-    trace: F<S>,
-    l1: F<S>,
-    axis: [F<S>; 4],
-}
-
-/// The matrix `m` times the vector `v`, each of its entries first by its
-/// weight `w`, in the order [`super::outline_in`] takes them.
-#[cfg_attr(debug_assertions, inline(never))]
-#[cfg_attr(not(debug_assertions), inline(always))]
-fn times<S: Simd, const N: usize>(m: &[[F<S>; N]; N], w: &[F<S>; N], v: &[F<S>; N]) -> [F<S>; N] {
-    let mut scaled = *v;
-    for k in 0..N {
-        scaled[k] = w[k] * v[k];
-    }
-    let mut out = *v;
-    for i in 0..N {
-        let mut total = m[i][0] * scaled[0];
-        for k in 1..N {
-            total += m[i][k] * scaled[k];
-        }
-        out[i] = total;
-    }
-    out
-}
-
-/// [`super::outline_in`] of the matrix `s` of `N` channels, weighed by
-/// `w`, a lane a plane: the same operations on each lane's numbers.
-#[cfg_attr(debug_assertions, inline(never))]
-#[cfg_attr(not(debug_assertions), inline(always))]
-fn outline<S: Simd, const N: usize>(s: &[[F<S>; N]; N], w: &[F<S>; N], turns: u8) -> Outline<S> {
-    let simd = s[0][0].simd;
-    let zero = F::splat(simd, 0.0);
-    let one = F::splat(simd, 1.0);
-    if N == 1 {
-        let trace = w[0] * s[0][0];
-        let some = trace.simd_gt(zero);
-        let trace = pick(some, trace, zero);
-        return Outline {
-            trace,
-            l1: trace,
-            axis: [one, zero, zero, zero],
-        };
-    }
-    if N == 2 {
-        let (a, e) = (w[0] * s[0][0], w[1] * s[1][1]);
-        let trace = a + e;
-        let some = trace.simd_gt(zero);
-        let half = F::splat(simd, 0.5) * (a - e);
-        let root = (half * half + w[0] * w[1] * s[0][1] * s[0][1]).sqrt();
-        let sum = F::splat(simd, 0.5) * trace + root;
-        let l1 = pick(sum.simd_lt(trace), sum, trace);
-        let (x, y) = (s[0][1] * w[1], l1 - a);
-        let alone = x.simd_eq(zero) & y.simd_le(zero);
-        return Outline {
-            trace: pick(some, trace, zero),
-            l1: pick(some, l1, zero),
-            axis: [pick(alone, one, x), pick(alone, zero, y), zero, zero],
-        };
-    }
-    let mut trace = zero;
-    // The channel to begin from, as a mask a channel.
-    let mut first = [M::from_bitmask(simd, 0); N];
-    first[0] = M::from_bitmask(simd, 0xFFFF);
-    let mut most = F::splat(simd, -1.0);
-    for i in 0..N {
-        trace += w[i] * s[i][i];
-        let mut total = w[0] * s[i][0].abs();
-        for k in 1..N {
-            total += w[k] * s[i][k].abs();
-        }
-        let total = w[i] * total;
-        let more = total.simd_gt(most);
-        most = pick(more, total, most);
-        for (k, first) in first.iter_mut().enumerate() {
-            *first = if k == i {
-                *first | more
-            } else {
-                *first & !more
-            };
-        }
-    }
-    let none = trace.simd_le(zero);
-    let scale = one / trace;
-    let mut m = *s;
-    for row in &mut m {
-        for entry in row {
-            *entry *= scale;
-        }
-    }
-    let mut vector = [zero; N];
-    for i in 0..N {
-        let mut entry = m[i][0];
-        for k in 1..N {
-            entry = pick(first[k], m[i][k], entry);
-        }
-        vector[i] = entry;
-    }
-    let mut next = times(&m, w, &vector);
-    for _ in 1..turns {
-        vector = next;
-        next = times(&m, w, &vector);
-    }
-    let (mut over, mut under) = (zero, zero);
-    for k in 0..N {
-        over += w[k] * vector[k] * next[k];
-        under += w[k] * vector[k] * vector[k];
-    }
-    let estimate = trace * (over / under);
-    let l1 = pick(
-        under.simd_gt(zero),
-        pick(estimate.simd_lt(trace), estimate, trace),
-        zero,
-    );
-    let mut axis = [zero; 4];
-    for k in 0..N {
-        axis[k] = pick(none, zero, next[k]);
-    }
-    Outline {
-        trace: pick(none, zero, trace),
-        l1: pick(none, zero, l1),
-        axis,
-    }
 }
 
 /// A count of pixels and the reciprocals of it and of its square, a lane a
@@ -2026,9 +1856,9 @@ fn fit<S: Simd, const N: usize>(
     let top = f32::from((1u16 << shape.index_bits) - 1);
     let pixels = (&x, &keep);
     let (targets, flat) = if full {
-        targets::<S, N, true>(simd, pixels, (n, &sum), &wv, &axis, top)
+        even::<S, N, true>(simd, pixels, (n, &sum), &wv, &axis, top)
     } else {
-        targets::<S, N, false>(simd, pixels, (n, &sum), &wv, &axis, top)
+        even::<S, N, false>(simd, pixels, (n, &sum), &wv, &axis, top)
     };
     let rounded = to_nearest::<S, N>(simd, &pins, &targets, &wv, alpha, (shape, held_p), flat);
     let (mut indices, mut errors) = match (full, lean.corrects(&shape)) {
@@ -2100,88 +1930,6 @@ fn selects_cost<S: Simd>(simd: S) -> bool {
     }
     let _ = simd;
     true
-}
-
-/// The least-squares endpoints of a plane's first indices, a lane a
-/// plane: each pixel placed along `axis`, the `top` levels spread evenly
-/// over the span of the places of the pixels `keep` has, and the line
-/// through the pixels against their levels' weights. Also where a lane's
-/// pixels all take one level, whose ends are the mean. `FULL` where every
-/// lane's plane fits all sixteen pixels, which `keep` then marks.
-#[cfg_attr(debug_assertions, inline(never))]
-#[cfg_attr(not(debug_assertions), inline(always))]
-fn targets<S: Simd, const N: usize, const FULL: bool>(
-    simd: S,
-    (x, keep): (&[[F<S>; 16]; N], &[M<S>; 16]),
-    (n, sum): (F<S>, &[F<S>; N]),
-    wv: &[F<S>; N],
-    axis: &[F<S>; 4],
-    top: f32,
-) -> ([[F<S>; N]; 2], M<S>) {
-    let zero = F::splat(simd, 0.0);
-    let topv = F::splat(simd, top);
-    let round = F::splat(simd, ROUND);
-    let sixty_fourths = F::splat(simd, 64.0 / top);
-    // Each pixel's place along the axis, and the least and greatest of
-    // those the plane fits.
-    let mut scale = [zero; N];
-    for k in 0..N {
-        scale[k] = wv[k] * axis[k];
-    }
-    let mut at = [zero; 16];
-    let mut low = F::splat(simd, f32::INFINITY);
-    let mut high = F::splat(simd, f32::NEG_INFINITY);
-    for p in 0..16 {
-        let mut place = zero;
-        for k in 0..N {
-            place += x[k][p] * scale[k];
-        }
-        at[p] = place;
-        if FULL {
-            low = low.min(place);
-            high = high.max(place);
-        } else {
-            low = low.min(pick(keep[p], place, F::splat(simd, f32::INFINITY)));
-            high = high.max(pick(keep[p], place, F::splat(simd, f32::NEG_INFINITY)));
-        }
-    }
-    // The first indices spread evenly over the span, as weights.
-    let span = high - low;
-    let spread = pick(span.simd_gt(zero), topv / span, zero);
-    let (mut w1, mut w2) = (zero, zero);
-    let mut wx = [zero; N];
-    for p in 0..16 {
-        let t = ((at[p] - low) * spread).max(zero).min(topv);
-        let level = (t + round) - round;
-        let weight = (level * sixty_fourths + round) - round;
-        let weight = if FULL {
-            weight
-        } else {
-            pick(keep[p], weight, zero)
-        };
-        w1 += weight;
-        w2 += weight * weight;
-        for k in 0..N {
-            wx[k] += weight * x[k][p];
-        }
-    }
-    // The least-squares endpoints. Every product and difference of whole
-    // numbers here is under 2^24, exact in a float as in an integer.
-    let divisor = n * w2 - w1 * w1;
-    let flat = divisor.simd_eq(zero);
-    let each = F::splat(simd, 1.0) / n;
-    let over = pick(flat, zero, F::splat(simd, 1.0) / (n * divisor));
-    let below = F::splat(simd, 64.0) * n - w1;
-    let mut targets = [[zero; N]; 2];
-    for k in 0..N {
-        let mean = sum[k] * each;
-        let q = n * wx[k] - sum[k] * w1;
-        let first = pick(flat, mean, mean - (q * w1) * over);
-        let second = pick(flat, mean, mean + (q * below) * over);
-        targets[0][k] = clamp(first);
-        targets[1][k] = clamp(second);
-    }
-    (targets, flat)
 }
 
 /// What a batch's passes over its blocks read of a choice's plan.
