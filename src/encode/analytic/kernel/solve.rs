@@ -10,7 +10,7 @@ use super::{First, Planes, pick};
 
 /// `x` held within 0 and 255, as `f32::clamp` holds it.
 #[cfg_attr(not(debug_assertions), inline(always))]
-fn clamp<S: Simd>(x: F<S>) -> F<S> {
+pub(in crate::encode::analytic) fn clamp<S: Simd>(x: F<S>) -> F<S> {
     let simd = x.simd;
     let low = x.simd_lt(F::splat(simd, 0.0));
     let high = x.simd_gt(F::splat(simd, 255.0));

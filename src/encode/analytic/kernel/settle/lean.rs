@@ -3,7 +3,7 @@
 //! in 64 bits a lane at a time where a metric's weights pass 32.
 
 use fearless_simd::prelude::*;
-use fearless_simd::{f32x16, i32x16, mask32x16, u32x16};
+use fearless_simd::{f32x16, i32x16, mask32x16, u8x16, u32x16};
 
 type F<S> = f32x16<S>;
 type U<S> = u32x16<S>;
@@ -268,4 +268,56 @@ pub(in crate::encode::analytic) fn cost_at<S: Simd, const N: usize>(
 #[cfg_attr(not(debug_assertions), inline(always))]
 pub(in crate::encode::analytic) fn decode<S: Simd>(low: I<S>, span: I<S>, w: I<S>) -> I<S> {
     low + ((w * span + I::splat(low.simd, 32)) >> 6)
+}
+
+/// What alpha's ends must keep, a plane's worth: [`super::Pins`] for one
+/// lane, its place among the plane's channels at `at`, 4 for none.
+#[derive(Clone, Copy, Debug)]
+pub(in crate::encode::analytic) struct Pins {
+    pub(in crate::encode::analytic) at: u32,
+    pub(in crate::encode::analytic) high: bool,
+    pub(in crate::encode::analytic) low: bool,
+    pub(in crate::encode::analytic) every: bool,
+    /// The pixels at 255, and those at 0 or 255, a bit each.
+    pub(in crate::encode::analytic) at_high: u16,
+    pub(in crate::encode::analytic) extremes: u16,
+}
+
+impl Pins {
+    pub(in crate::encode::analytic) const NONE: Self = Self {
+        at: 4,
+        high: false,
+        low: false,
+        every: false,
+        at_high: 0,
+        extremes: 0,
+    };
+
+    /// The pins of a plane over the pixels `present` whose alpha is
+    /// `alpha`, alpha its `at`th channel: [`super::pins_of`].
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    pub(in crate::encode::analytic) fn of<S: Simd>(
+        simd: S,
+        alpha: &[u8; 16],
+        present: u16,
+        at: u32,
+    ) -> Self {
+        let alpha = u8x16::from_slice(simd, alpha);
+        let at_high = alpha.simd_eq(u8x16::splat(simd, 255)).to_bitmask() as u16;
+        let at_low = alpha.simd_eq(u8x16::splat(simd, 0)).to_bitmask() as u16;
+        let (at_high, at_low) = (at_high & present, at_low & present);
+        let (high, low) = (at_high != 0, at_low != 0);
+        if !high && !low {
+            return Self::NONE;
+        }
+        let other = present & !(at_high | at_low) != 0;
+        Self {
+            at,
+            high,
+            low,
+            every: !other && high != low,
+            at_high,
+            extremes: at_high | at_low,
+        }
+    }
 }

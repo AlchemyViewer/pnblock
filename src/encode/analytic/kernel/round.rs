@@ -16,8 +16,8 @@ use crate::block::PBits;
 
 use super::super::lean::Shape;
 use super::super::quick::{SETTING_COUNTS, SETTINGS};
-use super::settle::Pins;
-use super::{Ends, First, widen};
+use super::settle::{Pins, lean};
+use super::{Ends, First, LANES, bit, pick, widen};
 
 /// Sixteen numbers in 64-bit floats, eight lanes a vector, the lanes in
 /// order.
@@ -447,4 +447,187 @@ pub(in crate::encode::analytic) fn ends_of<S: Simd, const N: usize, const KIND: 
         }
     }
     Ends { stored, wide, p }
+}
+
+/// Endpoints as rounded, a lane a plane: each end's channels as stored and
+/// as they widen, and each end's P-bit.
+pub(in crate::encode::analytic) struct Rounded<S: Simd, const N: usize> {
+    pub(in crate::encode::analytic) stored: [[U<S>; N]; 2],
+    pub(in crate::encode::analytic) wide: [[F<S>; N]; 2],
+    pub(in crate::encode::analytic) p: [U<S>; 2],
+}
+
+/// The value nearest `target` of the two [`beside`] it: as stored, as it
+/// widens, and its distance. Where `forced`, the one over it where `up`,
+/// under otherwise: the lean fit's `code` a lane a plane.
+#[cfg_attr(debug_assertions, inline(never))]
+#[cfg_attr(not(debug_assertions), inline(always))]
+pub(in crate::encode::analytic) fn code<S: Simd>(
+    beside: &[U<S>; 4],
+    target: F<S>,
+    up: M<S>,
+    forced: M<S>,
+) -> (U<S>, F<S>, F<S>) {
+    let under_wide = beside[1].to_float::<F<S>>();
+    let over_wide = beside[3].to_float::<F<S>>();
+    let (under, over) = (target - under_wide, over_wide - target);
+    let up = forced.select(up, over.simd_lt(under));
+    (
+        up.select(beside[2], beside[0]),
+        pick(up, over_wide, under_wide),
+        pick(up, over, under),
+    )
+}
+
+/// The lean fit's `round_ends` a lane a plane: the endpoints nearest `targets` as
+/// `shape` stores them, each end's P-bit the one that leaves its channels
+/// nearest, alpha's ends as `pins` say, and where the shape holds the
+/// P-bits, each lane's `held_p`. `alpha` has a lane's bit `k` set where its
+/// `k`th channel is alpha.
+#[cfg_attr(debug_assertions, inline(never))]
+#[cfg_attr(not(debug_assertions), inline(always))]
+pub(in crate::encode::analytic) fn to_nearest<S: Simd, const N: usize>(
+    simd: S,
+    pins: &[lean::Pins; LANES],
+    targets: &[[F<S>; N]; 2],
+    w: &[F<S>; N],
+    alpha: U<S>,
+    (shape, held_p): (Shape, U<S>),
+    flat: M<S>,
+) -> Rounded<S, N> {
+    let zero = F::splat(simd, 0.0);
+    let paired = shape.p != PBits::None;
+    let precision = shape.bits + u8::from(paired);
+    let most = (1u32 << shape.bits) - 1;
+    // Which end is of higher alpha, from the targets: `lean::Pins::wanted`.
+    let mut second_high = M::from_bitmask(simd, 0);
+    let mut is_alpha = [M::from_bitmask(simd, 0); N];
+    for k in 0..N {
+        is_alpha[k] = bit(simd, alpha, k);
+        let second = targets[0][k].simd_le(targets[1][k]);
+        second_high |= is_alpha[k] & second;
+    }
+    let second_high = second_high.to_bitmask();
+    // Each end's pin: a lane's bit where it is pinned, and where to 255.
+    let (mut pinned, mut to_255) = ([0u64; 2], [0u64; 2]);
+    for (lane, pins) in pins.iter().enumerate() {
+        if pins.at as usize >= N {
+            continue;
+        }
+        let one = 1u64 << lane;
+        if pins.every {
+            pinned = [pinned[0] | one, pinned[1] | one];
+            if pins.high {
+                to_255 = [to_255[0] | one, to_255[1] | one];
+            }
+            continue;
+        }
+        let high = usize::from(second_high >> lane & 1 != 0);
+        if pins.high {
+            pinned[high] |= one;
+            to_255[high] |= one;
+        }
+        if pins.low {
+            pinned[high ^ 1] |= one;
+        }
+    }
+    let pinned = [
+        M::from_bitmask(simd, pinned[0]),
+        M::from_bitmask(simd, pinned[1]),
+    ];
+    let to_255 = [
+        M::from_bitmask(simd, to_255[0]),
+        M::from_bitmask(simd, to_255[1]),
+    ];
+    let pinned_code = [
+        to_255[0].select(U::splat(simd, most), U::splat(simd, 0)),
+        to_255[1].select(U::splat(simd, most), U::splat(simd, 0)),
+    ];
+    let pinned_wide = [
+        pick(to_255[0], F::splat(simd, 255.0), zero),
+        pick(to_255[1], F::splat(simd, 255.0), zero),
+    ];
+    let mut stored = [[U::splat(simd, 0); N]; 2];
+    let mut wide = [[zero; N]; 2];
+    let up = [M::from_bitmask(simd, 0), M::from_bitmask(simd, 0xFFFF)];
+    let mut values = [[U::splat(simd, 0); N]; 2];
+    for end in 0..2 {
+        for k in 0..N {
+            values[end][k] = targets[end][k].to_int::<U<S>>();
+        }
+    }
+    if !paired || shape.held {
+        // One row of values: no P-bits, or both held, at each lane's
+        // `held_p`.
+        let p_row = if paired { held_p } else { U::splat(simd, 0) };
+        for end in 0..2 {
+            for k in 0..N {
+                let near = beside(values[end][k], precision, paired, p_row);
+                let (code, value, _) = code(&near, targets[end][k], up[end], flat);
+                let pin = pinned[end] & is_alpha[k];
+                stored[end][k] = pin.select(pinned_code[end], code);
+                wide[end][k] = pick(pin, pinned_wide[end], value);
+            }
+        }
+        return Rounded {
+            stored,
+            wide,
+            p: [p_row; 2],
+        };
+    }
+    // Two rows, a P-bit each: each end under each, and its distance.
+    let mut lifts = [zero; N];
+    for k in 0..N {
+        lifts[k] = pick(is_alpha[k], F::splat(simd, 4.0), F::splat(simd, 1.0));
+    }
+    let mut codes = [[[U::splat(simd, 0); N]; 2]; 2];
+    let mut widened = [[[zero; N]; 2]; 2];
+    let mut distance = [[zero; 2]; 2];
+    for bit in 0..2 {
+        for end in 0..2 {
+            let mut far = zero;
+            for k in 0..N {
+                let near = beside(values[end][k], precision, true, U::splat(simd, bit as u32));
+                let (code, value, off) = code(&near, targets[end][k], up[end], flat);
+                codes[bit][end][k] = code;
+                widened[bit][end][k] = value;
+                far += lifts[k] * w[k] * off * off;
+            }
+            distance[bit][end] = far;
+        }
+    }
+    // 255 is the greatest value stored over a P-bit of 1, and 0 the least
+    // over 0: a pinned end reaches its value over one P-bit only, whose
+    // row takes it.
+    let mut reachable = [[M::from_bitmask(simd, 0xFFFF); 2]; 2];
+    for end in 0..2 {
+        let high = pinned[end] & to_255[end];
+        let low = pinned[end] & !to_255[end];
+        reachable[0][end] = !high;
+        reachable[1][end] = !low;
+        for k in 0..N {
+            for (bit, take) in [(0, low & is_alpha[k]), (1, high & is_alpha[k])] {
+                codes[bit][end][k] = take.select(pinned_code[end], codes[bit][end][k]);
+                widened[bit][end][k] = pick(take, pinned_wide[end], widened[bit][end][k]);
+            }
+        }
+    }
+    let ones = if shape.p == PBits::Subset {
+        let one = (distance[1][0] + distance[1][1]).simd_lt(distance[0][0] + distance[0][1]);
+        [one, one]
+    } else {
+        [
+            !reachable[0][0] | (reachable[1][0] & distance[1][0].simd_lt(distance[0][0])),
+            !reachable[0][1] | (reachable[1][1] & distance[1][1].simd_lt(distance[0][1])),
+        ]
+    };
+    let mut p = [U::splat(simd, 0); 2];
+    for end in 0..2 {
+        for k in 0..N {
+            stored[end][k] = ones[end].select(codes[1][end][k], codes[0][end][k]);
+            wide[end][k] = pick(ones[end], widened[1][end][k], widened[0][end][k]);
+        }
+        p[end] = ones[end].select(U::splat(simd, 1), U::splat(simd, 0));
+    }
+    Rounded { stored, wide, p }
 }
