@@ -24,6 +24,11 @@ use fearless_simd::{f32x16, i32x16, mask32x16, u32x16};
 use super::Tuning;
 use super::lean::Shape;
 use super::quick::WEIGHT_MAGIC;
+use crate::encode::weigh::Weigh;
+use assign::{even, outline, scatter, sums};
+use index::along;
+use round::to_nearest;
+use settle::lean::{Extremes, priced, priced_alone};
 use settle::{Pins, Priced};
 
 pub(in crate::encode::analytic) mod assign;
@@ -186,9 +191,11 @@ fn finish<S: Simd, const N: usize, const KIND: usize, R: Recipe>(
 ) -> Fits<S, N> {
     let ends = match R::ROUND {
         Round::ByForm => round::round::<S, N, KIND>(simd, first, &planes.w, pins, shape),
+        Round::Nearest => unreachable!("the lean recipe is fitted by `fit_lean`"),
     };
     let (mut indices, mut errors) = match R::INDEX {
         Index::Corrected => index::corrected::<S, N>(simd, planes, &ends, shape.index_bits, unit),
+        Index::Along => unreachable!("the lean recipe is fitted by `fit_lean`"),
     };
     if let Some(extremes) = extremes {
         settle::priced::<S, N>(simd, planes, &ends, extremes, &mut indices, &mut errors);
@@ -218,12 +225,18 @@ pub(in crate::encode::analytic) enum Assign {
     /// The levels spread evenly along each plane's axis over its pixels'
     /// span, drawn in by the tuning's insets ([`assign::spread`]).
     Spread,
+    /// The levels spread evenly along each plane's axis over its pixels'
+    /// whole span, and least squares taken in the same pass
+    /// ([`assign::even`]).
+    Even,
 }
 
 /// How a fit takes the endpoints of least squares.
 pub(in crate::encode::analytic) enum Solve {
     /// In 32-bit floats, the quotients as they round ([`solve::quick`]).
     Quick,
+    /// Taken in the assignment's own pass ([`Assign::Even`]).
+    InAssign,
 }
 
 /// Which setting of the P-bits a fit keeps in each lane.
@@ -231,6 +244,9 @@ pub(in crate::encode::analytic) enum Round {
     /// The setting of least form ([`round::least_form`]), its ends
     /// rounded by the form.
     ByForm,
+    /// Each end the nearest code its shape stores, under the P-bit that
+    /// leaves its channels nearest ([`round::to_nearest`]).
+    Nearest,
 }
 
 /// How a fit finds each pixel's last level.
@@ -239,13 +255,41 @@ pub(in crate::encode::analytic) enum Index {
     /// the side of the pixel's projection as they decode
     /// ([`index::corrected`]).
     Corrected,
+    /// The level along the line, then, in modes 6 and 1 where the effort
+    /// asks, the nearer of it and the next as they decode
+    /// ([`index::along`]).
+    Along,
 }
 
-/// Where a fit's planes go: the caller's packing of each plane's fields
-/// into its block.
-pub(in crate::encode::analytic) trait Pack<S: Simd, const N: usize> {
+/// Where a fit's planes go, `T` as fitted: the caller's packing of each
+/// plane's fields into its block.
+pub(in crate::encode::analytic) trait Pack<T> {
     /// Packs the sixteen planes `fitted`.
-    fn pack(&mut self, fitted: &Fits<S, N>);
+    fn pack(&mut self, fitted: &T);
+}
+
+/// Sixteen planes' pixels, a lane a plane: each channel's sixteen, and
+/// for each pixel the lanes whose plane fits it.
+pub(in crate::encode::analytic) type Pixels<'a, S, const N: usize> =
+    (&'a [[F<S>; 16]; N], &'a [M<S>; 16]);
+
+/// Sixteen planes as the lean recipe fits them, a lane a plane: their
+/// ends as rounded, each pixel's index, and the error, in total where
+/// every weight is 1 and by channel otherwise.
+pub(in crate::encode::analytic) struct LeanFits<S: Simd, const N: usize> {
+    pub(in crate::encode::analytic) rounded: round::Rounded<S, N>,
+    pub(in crate::encode::analytic) indices: [U<S>; 16],
+    pub(in crate::encode::analytic) errors: [F<S>; N],
+}
+
+/// The lean recipe, Fastest's and Faster's.
+pub(in crate::encode::analytic) struct Lean;
+
+impl Recipe for Lean {
+    const ASSIGN: Assign = Assign::Even;
+    const SOLVE: Solve = Solve::InAssign;
+    const ROUND: Round = Round::Nearest;
+    const INDEX: Index = Index::Along;
 }
 
 /// The quick fit's recipe, Fast's and Default's.
@@ -280,13 +324,15 @@ pub(in crate::encode::analytic) fn fit<S: Simd, const N: usize, const KIND: usiz
     shape: Shape,
     (unit, shift): (bool, u8),
     tuning: &Tuning,
-    out: &mut impl Pack<S, N>,
+    out: &mut impl Pack<Fits<S, N>>,
 ) -> u32 {
     let assigned = match R::ASSIGN {
         Assign::Spread => assign::spread::<S, N>(simd, planes, shape.index_bits, tuning),
+        Assign::Even => unreachable!("the lean recipe is fitted by `fit_lean`"),
     };
     let first = match R::SOLVE {
         Solve::Quick => solve::quick::<S, N>(simd, planes, &assigned),
+        Solve::InAssign => unreachable!("the lean recipe is fitted by `fit_lean`"),
     };
     let pins = settle::pins_of::<S, N>(simd, pins, &first.targets, shape);
     // The pixels at 0 or 255 of the planes alpha's ends are pinned in,
@@ -323,4 +369,111 @@ pub(in crate::encode::analytic) fn fit<S: Simd, const N: usize, const KIND: usiz
     }
     out.pack(&fitted);
     alone
+}
+
+/// Sixteen planes, a lane a plane, fitted as the lean recipe `R` says: the
+/// planes' pixels `x`, those each fits `keep`, and whether every lane's
+/// fits all sixteen, `full`; each subset's count `n`, each channel's weight
+/// `wv`, and `unit` where every weight is 1; what alpha's ends keep in each
+/// plane, `pins`, which channel of each is alpha, a bit each, and what the
+/// P-bits are held at where the shape holds them; under `lean` and the
+/// metric `weigh`. The subset's sums and axis, the first levels and their
+/// least squares ([`assign::even`]), the ends rounded to the nearest codes
+/// ([`round::to_nearest`]), the last indices ([`index::along`]), and at a
+/// price, the pixels at 0 or 255 moved to a level that keeps them
+/// ([`settle::lean`]); the planes go to `out`, which packs them in place.
+#[cfg_attr(debug_assertions, inline(never))]
+#[cfg_attr(not(debug_assertions), inline(always))]
+pub(in crate::encode::analytic) fn fit_lean<S: Simd, const N: usize, R: Recipe>(
+    simd: S,
+    ((x, keep), full): (Pixels<'_, S, N>, bool),
+    (n, wv, unit): (F<S>, &[F<S>; N], bool),
+    (pins, alpha, held_p): (&[settle::lean::Pins; LANES], U<S>, U<S>),
+    shape: Shape,
+    (lean, weigh): (&super::lean::Lean, &Weigh),
+    out: &mut impl Pack<LeanFits<S, N>>,
+) {
+    const {
+        assert!(
+            matches!(R::ASSIGN, Assign::Even)
+                && matches!(R::SOLVE, Solve::InAssign)
+                && matches!(R::ROUND, Round::Nearest)
+                && matches!(R::INDEX, Index::Along),
+            "the lean recipe's forms"
+        );
+    }
+    let zero = F::splat(simd, 0.0);
+    // The plane's sums, over its subset's pixels.
+    let mut kept = *x;
+    if !full {
+        for p in 0..16 {
+            for x in &mut kept {
+                x[p] = pick(keep[p], x[p], zero);
+            }
+        }
+    }
+    let (sum, products) = sums::<S, N>(&kept);
+    let s = scatter::<S, N>(n, &sum, &products);
+    let axis = outline::<S, N>(&s, wv, lean.turns).axis;
+    let top = f32::from((1u16 << shape.index_bits) - 1);
+    let pixels = (x, keep);
+    let (targets, flat) = if full {
+        even::<S, N, true>(simd, pixels, (n, &sum), wv, &axis, top)
+    } else {
+        even::<S, N, false>(simd, pixels, (n, &sum), wv, &axis, top)
+    };
+    let rounded = to_nearest::<S, N>(simd, pins, &targets, wv, alpha, (shape, held_p), flat);
+    let (mut indices, mut errors) = match (full, lean.corrects(&shape)) {
+        (true, false) => along::<S, N, true, false>(simd, pixels, &rounded.wide, wv, top, unit),
+        (false, false) => along::<S, N, false, false>(simd, pixels, &rounded.wide, wv, top, unit),
+        (true, true) => along::<S, N, true, true>(simd, pixels, &rounded.wide, wv, top, unit),
+        (false, true) => along::<S, N, false, true>(simd, pixels, &rounded.wide, wv, top, unit),
+    };
+    // Pixels at 0 or 255 moved to a level that keeps them, at a price, and
+    // each lane's error changed by what that changes.
+    let (mut extremes, mut highs) = ([0u32; LANES], [0u32; LANES]);
+    let mut any = 0;
+    for (lane, pins) in pins.iter().enumerate() {
+        extremes[lane] = u32::from(pins.extremes);
+        highs[lane] = u32::from(pins.at_high);
+        any |= pins.extremes;
+    }
+    if lean.price != 0 && any != 0 {
+        let extremes = Extremes {
+            lanes: U::from_slice(simd, &extremes),
+            high: U::from_slice(simd, &highs),
+            any,
+        };
+        // The lanes' 32 bits hold a pixel's error by weights that sum to
+        // at most 2^15; past that, a lane at a time in 64.
+        let changes = if weigh.sum() <= 1 << 15 {
+            priced::<S, N>(
+                simd,
+                (x, &extremes),
+                (&rounded.wide, wv),
+                alpha,
+                (shape.index_bits, lean.price << weigh.shift),
+                &mut indices,
+            )
+        } else {
+            priced_alone::<S, N>(
+                simd,
+                (x, &extremes),
+                (&rounded.wide, wv),
+                alpha,
+                (shape.index_bits, lean.price << weigh.shift),
+                &mut indices,
+            )
+        };
+        for (k, &changes) in changes.iter().flatten().enumerate() {
+            // Whole numbers under 2^24, exact.
+            let errors = &mut errors[if unit { 0 } else { k }];
+            *errors += changes.to_float::<F<S>>();
+        }
+    }
+    out.pack(&LeanFits {
+        rounded,
+        indices,
+        errors,
+    });
 }

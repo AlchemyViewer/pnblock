@@ -171,7 +171,7 @@ struct Packer<'a> {
     shape: Shape,
 }
 
-impl<S: Simd, const N: usize> kernel::Pack<S, N> for Packer<'_> {
+impl<S: Simd, const N: usize> kernel::Pack<Fits<S, N>> for Packer<'_> {
     #[cfg_attr(not(debug_assertions), inline(always))]
     fn pack(&mut self, fitted: &Fits<S, N>) {
         let simd = fitted.errors.simd;

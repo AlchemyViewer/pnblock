@@ -53,10 +53,10 @@ use crate::pixels::{Order, Pixels};
 use crate::tables;
 
 use super::super::grey_kept;
-use super::super::kernel::assign::{Outline, even, outline, scatter, sums};
-use super::super::kernel::index::along;
-use super::super::kernel::round::{Rounded, to_nearest};
-use super::super::kernel::settle::lean::{Extremes, Pins, priced, priced_alone};
+use super::super::kernel;
+use super::super::kernel::assign::{Outline, outline, scatter, sums};
+use super::super::kernel::round::Rounded;
+use super::super::kernel::settle::lean::Pins;
 use super::super::model::Laid;
 use super::super::predict::Families;
 use super::super::predict::{FITTED, M0, M2, THIRD};
@@ -1841,83 +1841,46 @@ fn fit<S: Simd, const N: usize>(
     for job in &jobs {
         full &= job.present == u16::MAX;
     }
-    // The plane's sums, over its subset's pixels.
-    let mut kept = x;
-    if !full {
-        for p in 0..16 {
-            for x in &mut kept {
-                x[p] = pick(keep[p], x[p], zero);
-            }
-        }
-    }
-    let (sum, products) = sums::<S, N>(&kept);
-    let s = scatter::<S, N>(n, &sum, &products);
-    let axis = outline::<S, N>(&s, &wv, lean.turns).axis;
-    let top = f32::from((1u16 << shape.index_bits) - 1);
-    let pixels = (&x, &keep);
-    let (targets, flat) = if full {
-        even::<S, N, true>(simd, pixels, (n, &sum), &wv, &axis, top)
-    } else {
-        even::<S, N, false>(simd, pixels, (n, &sum), &wv, &axis, top)
-    };
-    let rounded = to_nearest::<S, N>(simd, &pins, &targets, &wv, alpha, (shape, held_p), flat);
-    let (mut indices, mut errors) = match (full, lean.corrects(&shape)) {
-        (true, false) => along::<S, N, true, false>(simd, pixels, &rounded.wide, &wv, top, unit),
-        (false, false) => along::<S, N, false, false>(simd, pixels, &rounded.wide, &wv, top, unit),
-        (true, true) => along::<S, N, true, true>(simd, pixels, &rounded.wide, &wv, top, unit),
-        (false, true) => along::<S, N, false, true>(simd, pixels, &rounded.wide, &wv, top, unit),
-    };
-    // Pixels at 0 or 255 moved to a level that keeps them, at a price, and
-    // each lane's error changed by what that changes.
-    let (mut extremes, mut highs) = ([0u32; LANES], [0u32; LANES]);
-    let mut any = 0;
-    for (lane, pins) in pins.iter().enumerate() {
-        extremes[lane] = u32::from(pins.extremes);
-        highs[lane] = u32::from(pins.at_high);
-        any |= pins.extremes;
-    }
-    if lean.price != 0 && any != 0 {
-        let extremes = Extremes {
-            lanes: U::from_slice(simd, &extremes),
-            high: U::from_slice(simd, &highs),
-            any,
-        };
-        // The lanes' 32 bits hold a pixel's error by weights that sum to
-        // at most 2^15; past that, a lane at a time in 64.
-        let changes = if weigh.sum() <= 1 << 15 {
-            priced::<S, N>(
-                simd,
-                (&x, &extremes),
-                (&rounded.wide, &wv),
-                alpha,
-                (shape.index_bits, lean.price << weigh.shift),
-                &mut indices,
-            )
-        } else {
-            priced_alone::<S, N>(
-                simd,
-                (&x, &extremes),
-                (&rounded.wide, &wv),
-                alpha,
-                (shape.index_bits, lean.price << weigh.shift),
-                &mut indices,
-            )
-        };
-        for (k, &changes) in changes.iter().flatten().enumerate() {
-            // Whole numbers under 2^24, exact.
-            let errors = &mut errors[if unit { 0 } else { k }];
-            *errors += changes.to_float::<F<S>>();
-        }
-    }
-    shares::<S, N>(
-        simd,
+    let mut packer = LeanPacker {
         work,
-        (group, &jobs, count),
+        group: (group, &jobs, count),
         shape,
-        (&wv, unit),
-        &rounded,
-        (&indices, &errors),
+        weights: (&wv, unit),
+    };
+    kernel::fit_lean::<S, N, kernel::Lean>(
+        simd,
+        ((&x, &keep), full),
+        (n, &wv, unit),
+        (&pins, alpha, held_p),
+        shape,
+        (lean, weigh),
+        &mut packer,
     );
+}
+
+/// Where the lean fit's planes go: each plane's share of its block's bits
+/// and its error, kept in `work` ([`shares`]).
+struct LeanPacker<'a, S: Simd, const N: usize> {
+    work: &'a mut Work,
+    group: (&'a [u16; LANES], &'a [Job; LANES], usize),
+    shape: Shape,
+    weights: (&'a [F<S>; N], bool),
+}
+
+impl<S: Simd, const N: usize> kernel::Pack<kernel::LeanFits<S, N>> for LeanPacker<'_, S, N> {
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    fn pack(&mut self, fitted: &kernel::LeanFits<S, N>) {
+        let simd = fitted.errors[0].simd;
+        shares::<S, N>(
+            simd,
+            self.work,
+            self.group,
+            self.shape,
+            self.weights,
+            &fitted.rounded,
+            (&fitted.indices, &fitted.errors),
+        );
+    }
 }
 
 /// Whether a select of sixteen lanes costs more than one masked move at
