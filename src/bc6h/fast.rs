@@ -791,7 +791,12 @@ impl<const SIGNED: bool> Kernel<16, 32> for Halves<SIGNED> {
     #[inline(always)]
     fn rows<S: Simd>(self, simd: S, bytes: &[u8; 16], parsed: Parsed) -> [u8x32<S>; 4] {
         let [row0, row1, row2, row3] = texels::<S, SIGNED>(simd, bytes, parsed);
-        [row0.bitcast(), row1.bitcast(), row2.bitcast(), row3.bitcast()]
+        [
+            row0.bitcast(),
+            row1.bitcast(),
+            row2.bitcast(),
+            row3.bitcast(),
+        ]
     }
 
     #[inline(always)]
