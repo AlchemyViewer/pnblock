@@ -595,13 +595,20 @@ fn weights<S: Simd>(simd: S, parsed: Parsed) -> u8x32<S> {
 /// format, which packs exactly. The scaling by 31/64 of the unsigned or
 /// 31/32 of the signed magnitude is then the high half of a product by 31
 /// times 1024 or 2048.
+///
+/// The sign is put back only on a magnitude that scales to more than zero,
+/// as in the reference decoder: so -1, the one negative value that scales
+/// to zero, gives +0. A comparison with -1 finds the values below it beside
+/// the product rather than after it.
 #[inline(always)]
 fn finish<S: Simd, const SIGNED: bool>(simd: S, sums: i32x16<S>) -> u16x16<S> {
     let (low, high) = ((sums + 32) >> 6).split();
     let value = simd.saturating_narrow_i32x8(low, high);
     if SIGNED {
         let magnitude = value.abs().bitcast::<u16x16<S>>();
-        let sign = value.bitcast::<u16x16<S>>() & 0x8000;
+        let sign = value
+            .simd_lt(fearless_simd::i16x16::splat(simd, -1))
+            .select(u16x16::splat(simd, 0x8000), u16x16::splat(simd, 0));
         high_product(magnitude, 31 << 11) | sign
     } else {
         high_product(value.bitcast::<u16x16<S>>() ^ 0x8000, 31 << 10)

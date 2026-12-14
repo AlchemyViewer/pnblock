@@ -175,10 +175,12 @@
 //! - **A signed endpoint of -128** is read as -127, both being -1.0,
 //!   before the endpoints are compared to choose between six values
 //!   between them and four.
-//! - **BC6H and BC7** are exact by their specifications, in integer steps.
-//!   BC6H's `Rgba32f` holds each half float's exact value. A BC6H block of
-//!   a reserved mode decodes to (0, 0, 0, 1), and a BC7 block of one to
-//!   zeros in every channel.
+//! - **BC6H and BC7** are exact by their specifications, in integer steps,
+//!   but for the sign of zero: a signed BC6H value that scales to zero is
+//!   +0, as graphics hardware gives it, where the steps taken word for
+//!   word give -0. BC6H's `Rgba32f` holds each half float's exact value. A
+//!   BC6H block of a reserved mode decodes to (0, 0, 0, 1), and a BC7
+//!   block of one to zeros in every channel.
 //!
 //! The other profiles give what a vendor's graphics processors give, each
 //! at its hardware's precision: [`Profile`] says how each was checked.

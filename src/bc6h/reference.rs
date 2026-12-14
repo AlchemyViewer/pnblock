@@ -18,7 +18,9 @@
 //!    `((64 - w) * e0 + w * e1 + 32) >> 6`, where a signed value's shift
 //!    rounds toward minus infinity.
 //! 6. The final scaling to the bits of a half float: `(i * 31) >> 6`
-//!    unsigned, and `(|i| * 31) >> 5` with the sign put back signed.
+//!    unsigned, and `(|i| * 31) >> 5` with the sign put back signed, but
+//!    only on a magnitude that is not zero: -1 gives +0, as graphics
+//!    hardware gives it, where the pseudocode taken word for word gives -0.
 //!
 //! Alpha is 1.0. A block of a reserved mode decodes to (0, 0, 0, 1).
 
@@ -68,13 +70,19 @@ const fn unquantize(x: i32, epb: u8, signed: bool) -> i32 {
 
 /// The section's final unquantization of an interpolated value `i`: the
 /// bits of a half float.
+///
+/// A signed value that scales to a magnitude of zero, -1, gives +0 and not
+/// -0: the sign is put back only on a magnitude that is not zero.
 const fn finish(i: i32, signed: bool) -> u16 {
-    if !signed {
-        ((i * 31) >> 6) as u16
-    } else if i < 0 {
-        (((-i * 31) >> 5) | 0x8000) as u16
+    if signed {
+        let magnitude = ((i.abs() * 31) >> 5) as u16;
+        if i < 0 && magnitude != 0 {
+            magnitude | 0x8000
+        } else {
+            magnitude
+        }
     } else {
-        ((i * 31) >> 5) as u16
+        ((i * 31) >> 6) as u16
     }
 }
 

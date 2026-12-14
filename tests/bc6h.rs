@@ -96,6 +96,35 @@ fn mode_15_reads_e0s_high_bits_reversed_and_minus_0x8000_is_minus_infinity() {
 }
 
 #[test]
+fn a_signed_value_that_scales_to_zero_is_plus_zero() {
+    // Mode 15 again, with E0 at -1, 1 and -2 in sixteen bits and
+    // differences of 0: every pixel is E0. Signed, -1 and 1 scale to a
+    // magnitude of `31 >> 5`, 0, and are +0 whatever their sign; -2 scales
+    // to 1, with the sign.
+    let reversed = |value: u32| (value >> 10).reverse_bits() >> 26;
+    let ends: [u32; 3] = [0xFFFF, 0x0001, 0xFFFE];
+    let mut fields = vec![(0, 5, 15)];
+    for (channel, &value) in ends.iter().enumerate() {
+        let channel = channel as u32;
+        fields.push((5 + 10 * channel, 10, value & 0x3FF));
+        fields.push((39 + 10 * channel, 6, reversed(value)));
+    }
+    let bytes = block(&fields);
+    let expected = [0, 0, 0x8001, 0x3C00];
+    assert_eq!(halves(Format::Bc6hSfloat, &bytes), [expected; 16]);
+    // A block of random bytes whose interpolation gives -1 at one texel.
+    let bytes = [
+        0x0a, 0xb8, 0x01, 0x8e, 0x8d, 0x1e, 0xd1, 0xe0, 0x8a, 0xf3, 0x75, 0xd3, 0xf8, 0x58, 0xc5,
+        0x4b,
+    ];
+    let texels = halves(Format::Bc6hSfloat, &bytes);
+    assert_eq!(texels[13][1], 0);
+    for texel in texels {
+        assert!(!texel.contains(&0x8000), "{texel:04x?}");
+    }
+}
+
+#[test]
 fn a_reserved_mode_decodes_to_black_and_an_alpha_of_one() {
     for mode in [19, 23, 27, 31] {
         let mut bytes = [0xA7u8; 16];

@@ -81,9 +81,7 @@ blocks the tool makes itself: nothing from the machine's files.
 | AMD Radeon integrated graphics (RDNA 2) of a Ryzen 9 9950X3D | 32.0.21045.29003 (Vulkan 26.11.2) | Vulkan, Direct3D 12 | `Amd` on every value |
 | Microsoft Basic Render Driver (WARP, software) | 10.0.26100.9818 | Direct3D 12 | none: it truncates where the profiles round |
 
-On all of these, BC6H and BC7 equal pnblock on every value, except for
-signed BC6H, where the GPUs give +0 for 21 of the 8,388,608 values and
-pnblock gives -0.
+On all of these, BC6H and BC7 equal pnblock on every value.
 
 No Intel GPU has been measured: `Profile::Intel` is written from a public
 description of Intel's hardware.
