@@ -1837,3 +1837,50 @@ fn without_a_pass_the_row_above_is_not_read() {
     );
     assert_eq!(plain, rdo);
 }
+
+/// The measuring hook, given an encode's blocks and the pass's own
+/// settings, writes the blocks the pass for size writes: under the uniform
+/// metric at every effort with a pass, with and without a threshold, and
+/// under the perceptual metric at the effort whose weights the hook counts
+/// by.
+#[cfg(feature = "unstable-measure")]
+#[test]
+fn the_measuring_hook_writes_the_pass_for_sizes_blocks() {
+    use pnblock::measure::{self, Guard, MeanOf};
+    let cases = [
+        (Effort::Fastest, Metric::Uniform, 0.15),
+        (Effort::Faster, Metric::Uniform, 0.25),
+        (Effort::Fast, Metric::Uniform, 0.25),
+        (Effort::Default, Metric::Uniform, 0.25),
+        (Effort::Default, Metric::Perceptual, 0.25),
+    ];
+    let mut changed = 0;
+    for image in mixed_images() {
+        for (effort, metric, lambda) in cases {
+            for threshold in [None, Some(12)] {
+                let mut settings = Settings::new(effort).with_metric(metric);
+                if let Some(threshold) = threshold {
+                    settings = settings.with_threshold(threshold);
+                }
+                let (mut blocks, _) = encoded(&image, &settings);
+                let (written, _) = encoded(&image, &settings.with_rdo(Rdo::Capped));
+                let model = measure::Rdo {
+                    cap: threshold,
+                    guard: Some(Guard {
+                        growth: 1.0,
+                        floor: 4,
+                        mean: 1.0,
+                    }),
+                    afresh: true,
+                    mean_of: MeanOf::Row,
+                    ..measure::Rdo::new(lambda)
+                };
+                let tally = measure::rdo(image.pixels(), &mut blocks, metric, &model)
+                    .expect("sizes that agree");
+                assert_eq!(blocks, written, "{effort:?} {metric:?} {threshold:?}");
+                changed += tally.rewritten;
+            }
+        }
+    }
+    assert!(changed > 0, "the pass changed no block");
+}
