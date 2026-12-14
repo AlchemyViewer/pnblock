@@ -42,10 +42,10 @@
 //! mode and so decodes to zeros.
 //!
 //! The scalar part of the work (the rows a block reads, and its indices
-//! as two numbers of 64 bits) waits on one load after another, and is done
-//! a block ahead of the vector part: a block's vector part then starts on
-//! what is already there, and the processor has the next block's chain of
-//! loads to work on meanwhile.
+//! as two numbers of 64 bits) waits on one load after another, and
+//! [the walk](crate::decode::walk) does it a block ahead of the vector
+//! part: a block's vector part then starts on what is already there, and
+//! the processor has the next block's chain of loads to work on meanwhile.
 //!
 //! Where vectors are 128 bits (SSE4.2, NEON and WebAssembly's SIMD), a
 //! block of one subset (modes 4 to 6, most of the blocks of most textures)
@@ -68,6 +68,7 @@ mod tests;
 use fearless_simd::prelude::*;
 use fearless_simd::{Level, dispatch, u8x16, u8x32, u8x64, u16x8, u16x16, u16x32, u64x8};
 
+use crate::decode::walk::{self, Kernel};
 use crate::pixels::PixelFormat;
 use crate::reference;
 use crate::tables::{self, LAYOUTS, MODES};
@@ -562,7 +563,7 @@ struct Parsed {
 
 /// The scalar part of decoding the block `bytes`. It waits on loads one
 /// after another (the block, its first byte's [`Head`], then the rows of
-/// [`HIGH`] for its partition), so [`decode`] does it a block ahead of the
+/// [`HIGH`] for its partition), so the walk does it a block ahead of the
 /// vector part, which then finds it done.
 #[inline(always)]
 fn parse(bytes: &[u8; 16]) -> Parsed {
@@ -868,6 +869,39 @@ mod x86 {
     }
 }
 
+/// BC7's kernel for [the walk](walk::image): a block's scalar part is
+/// [`parse`], and its vector part [`texels`].
+#[derive(Clone, Copy)]
+struct Bc7 {
+    /// The rows of [`ORDER`] for the output's format.
+    order: &'static [[u8; 16]; 4],
+}
+
+impl Kernel<16, 16> for Bc7 {
+    type Parsed = Parsed;
+    type Row<S: Simd> = u8x16<S>;
+
+    #[inline(always)]
+    fn parse(self, bytes: &[u8; 16]) -> Parsed {
+        parse(bytes)
+    }
+
+    #[inline(always)]
+    fn rows<S: Simd>(self, simd: S, bytes: &[u8; 16], parsed: Parsed) -> [u8x16<S>; 4] {
+        texels(simd, bytes, parsed, self.order)
+    }
+
+    #[inline(always)]
+    fn store<S: Simd>(row: u8x16<S>, out: &mut [u8; 16]) {
+        row.store_array(out);
+    }
+
+    #[inline(always)]
+    fn bytes<S: Simd>(row: &u8x16<S>) -> &[u8; 16] {
+        row.as_array()
+    }
+}
+
 /// Decodes the rows of blocks `blocks` into `out`, as
 /// [`reference::image`] does.
 #[inline(always)]
@@ -880,85 +914,10 @@ fn decode<S: Simd>(
     stride: usize,
     format: PixelFormat,
 ) {
-    let order = order(format);
-    // The blocks across the image, and those of them wholly inside it.
-    let (across, whole) = (width.div_ceil(4), width / 4);
-    for (band, blocks) in blocks.chunks_exact(across).enumerate() {
-        let top = 4 * band;
-        let lines = (height - top).min(4);
-        let out = &mut out[top * stride..];
-        if lines < 4 {
-            // The bottom edge: every block is cut.
-            for (n, bytes) in blocks.iter().enumerate() {
-                let pixels = (width - 4 * n).min(4);
-                cut(simd, bytes, order, out, stride, 16 * n, pixels, lines);
-            }
-            continue;
-        }
-        let (line0, rest) = out.split_at_mut(stride);
-        let (line1, rest) = rest.split_at_mut(stride);
-        let (line2, line3) = rest.split_at_mut(stride);
-        let (out0, _) = line0[..16 * whole].as_chunks_mut::<16>();
-        let (out1, _) = line1[..16 * whole].as_chunks_mut::<16>();
-        let (out2, _) = line2[..16 * whole].as_chunks_mut::<16>();
-        let (out3, _) = line3[..16 * whole].as_chunks_mut::<16>();
-        // Each block's scalar part is done a block ahead: the next block's
-        // goes before this one's vector part, which then waits on none of
-        // its own loads. The last block of a band parses itself again.
-        let mut next = parse(&blocks[0]);
-        for (n, ((((bytes, out0), out1), out2), out3)) in blocks
-            .iter()
-            .zip(out0)
-            .zip(out1)
-            .zip(out2)
-            .zip(out3)
-            .enumerate()
-        {
-            let parsed = next;
-            next = parse(blocks.get(n + 1).unwrap_or(bytes));
-            let [row0, row1, row2, row3] = texels(simd, bytes, parsed, order);
-            row0.store_array(out0);
-            row1.store_array(out1);
-            row2.store_array(out2);
-            row3.store_array(out3);
-        }
-        if whole < across {
-            // The right edge.
-            let pixels = width - 4 * whole;
-            cut(
-                simd,
-                &blocks[whole],
-                order,
-                out,
-                stride,
-                16 * whole,
-                pixels,
-                4,
-            );
-        }
-    }
-}
-
-/// Decodes one block that reaches past the image's edge: the first
-/// `pixels` of its first `lines` rows, to `at` bytes into each of `out`'s
-/// rows.
-#[inline(always)]
-#[expect(clippy::too_many_arguments, reason = "one block's place in an image")]
-fn cut<S: Simd>(
-    simd: S,
-    bytes: &[u8; 16],
-    order: &[[u8; 16]; 4],
-    out: &mut [u8],
-    stride: usize,
-    at: usize,
-    pixels: usize,
-    lines: usize,
-) {
-    let rows = texels(simd, bytes, parse(bytes), order);
-    for (line, row) in rows.iter().enumerate().take(lines) {
-        let from = line * stride + at;
-        out[from..from + 4 * pixels].copy_from_slice(&row.as_array()[..4 * pixels]);
-    }
+    let kernel = Bc7 {
+        order: order(format),
+    };
+    walk::image(simd, kernel, blocks, width, height, out, stride);
 }
 
 /// Decodes `blocks`, rows of them from the top, into the `width` by

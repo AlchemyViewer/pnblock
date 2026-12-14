@@ -11,6 +11,7 @@
 //! this decoder gives 0.
 
 use crate::block::Block;
+use crate::decode::walk;
 use crate::pixels::PixelFormat;
 
 /// The sixteen pixels of the block `bytes` as RGBA, in rows from the top
@@ -30,21 +31,8 @@ pub(crate) fn image(
     stride: usize,
     format: PixelFormat,
 ) {
-    let across = width.div_ceil(4);
-    for (n, bytes) in blocks.iter().enumerate() {
-        let (left, top) = (4 * (n % across), 4 * (n / across));
-        let texels = texels(bytes);
-        // The pixels of an edge block that lie outside the image are not
-        // written.
-        for y in top..height.min(top + 4) {
-            for x in left..width.min(left + 4) {
-                let [r, g, b, a] = texels[4 * (y - top) + (x - left)];
-                let at = y * stride + 4 * x;
-                out[at..at + 4].copy_from_slice(&match format {
-                    PixelFormat::Rgba8 => [r, g, b, a],
-                    PixelFormat::Bgra8 => [b, g, r, a],
-                });
-            }
-        }
-    }
+    let bgra = format == PixelFormat::Bgra8;
+    walk::reference(blocks, width, height, out, stride, |bytes| {
+        texels(bytes).map(|[r, g, b, a]| if bgra { [b, g, r, a] } else { [r, g, b, a] })
+    });
 }

@@ -1,6 +1,8 @@
 //! Decoding an image: [`Decoder`] checks the sizes a caller gives and
 //! hands the blocks to the fast decoder or to the reference.
 
+pub(crate) mod walk;
+
 use core::fmt;
 
 use crate::error::Error;
