@@ -253,7 +253,36 @@ pub fn encode(
     metric: Metric,
     tuning: &Tuning,
 ) -> Result<Report, Error> {
-    let encoder = Encoder::new(&Settings::new(Effort::Default).with_metric(metric));
+    encode_at(pixels, blocks, metric, Effort::Default, tuning)
+}
+
+/// [`encode`], each block counted as `effort` counts it under `metric`.
+///
+/// Under [`Metric::Perceptual`] each effort weighs an opaque block's
+/// colours its own way. The encode is made a block at a time, the code the
+/// vector lanes are held to. `effort` is [`Effort::Fast`] or
+/// [`Effort::Default`]: the others do not run the analytical encoder's
+/// predictor.
+///
+/// # Errors
+///
+/// As [`Encoder::encode`].
+///
+/// # Panics
+///
+/// Where `effort` is neither [`Effort::Fast`] nor [`Effort::Default`].
+pub fn encode_at(
+    pixels: Pixels<'_>,
+    blocks: &mut [u8],
+    metric: Metric,
+    effort: Effort,
+    tuning: &Tuning,
+) -> Result<Report, Error> {
+    assert!(
+        matches!(effort, Effort::Fast | Effort::Default),
+        "the analytical encoder's predictor runs at Fast and Default"
+    );
+    let encoder = Encoder::new(&Settings::new(effort).with_metric(metric));
     encoder.run(&pixels, None, blocks, tuning, None, &[])
 }
 

@@ -27,7 +27,10 @@
 //!
 //! For the opaque blocks left open, the partitions into three are found by
 //! splitting each block's pixels twice and matching partitions to the
-//! parts, and predicted, sixteen blocks at a time again.
+//! parts, and predicted, sixteen blocks at a time again. A tuning that
+//! does not split the block has every partition into three predicted, one
+//! partition at a time for all sixteen blocks ([`threes_every`]), as
+//! Fast's does.
 //!
 use fearless_simd::prelude::*;
 
@@ -492,14 +495,12 @@ pub(super) fn partitions<S: Simd, const HELD: bool>(
         // A block's partitions are offered only where nothing listed is
         // predicted under the setting.
         let wanted = list.cost[0].simd_ge(F::splat(simd, Tuning::DEFAULT.settle_three));
-        threes(
-            simd,
-            work,
-            group,
-            (wf, &x),
-            (Tuning::DEFAULT.model_turns, wanted),
-            &mut list,
-        );
+        let asked = (Tuning::DEFAULT.model_turns, wanted);
+        if Tuning::DEFAULT.split {
+            threes(simd, work, group, (wf, &x), asked, &mut list);
+        } else {
+            threes_every(simd, (wf, &x), asked, &mut list);
+        }
         list.store(work, group);
     } else {
         let (x, _, n) = gather::<S, 4>(simd, work, group);
@@ -1016,6 +1017,122 @@ fn three_cost<S: Simd>(simd: S, whole: &Whole<'_, S>, partition: U<S>, kind: usi
         let (outline, _) = turned::<S, 3>(&s, whole.w, whole.turns);
         let reading = read(&outline, count, whole.mean);
         total += costs(&THREE, count, &reading, whole.mean, kinds)[kind];
+    }
+    total
+}
+
+/// Every partition into three of the opaque blocks of `group`, whose pixels
+/// are `x`, offered to their lists in the predictor's order: each partition
+/// in turn, in mode 0 where it is of the first sixteen and then in mode 2,
+/// as `threes` offers them where the tuning does not split the block, a
+/// lane a block. A partition is the same in every lane, so each subset's
+/// sums are its own pixels' and its outlines serve both modes.
+#[cfg_attr(debug_assertions, inline(never))]
+#[cfg_attr(not(debug_assertions), inline(always))]
+pub(in super::super) fn threes_every<S: Simd>(
+    simd: S,
+    (wf, x): (&[f32; 4], &[[F<S>; 16]; 3]),
+    (turns, wanted): (u8, M<S>),
+    list: &mut impl Offered<S>,
+) {
+    let (sum, products) = sums::<S, 3>(x);
+    let w = weighed(simd, wf, [0, 1, 2]);
+    let mean = mean_of(wf, &[0, 1, 2]);
+    let mut pairs = [[F::splat(simd, 0.0); 16]; 6];
+    let mut pair = 0;
+    for c in 0..3 {
+        for d in c..3 {
+            for pixel in 0..16 {
+                pairs[pair][pixel] = x[c][pixel] * x[d][pixel];
+            }
+            pair += 1;
+        }
+    }
+    let whole = Whole {
+        x,
+        pairs: &pairs,
+        sum: &sum,
+        products: &products,
+        w: &w,
+        mean,
+        turns,
+    };
+    // A choice predicted at infinity is not taken.
+    let infinity = F::splat(simd, f32::INFINITY);
+    for partition in 0..THIRD.len() {
+        let both = partition < 16;
+        let [zero_cost, two_cost] = three_costs_at(simd, &whole, partition, both);
+        let bits = U::splat(simd, (partition as u32) << 3);
+        if both {
+            list.offer(bits, pick(wanted, zero_cost, infinity));
+        }
+        list.offer(bits | U::splat(simd, 2), pick(wanted, two_cost, infinity));
+    }
+}
+
+/// What the predictor predicts for the partition into three `partition`,
+/// the same in every lane, of the blocks `whole` is of: as [`three_cost`]
+/// reckons it, each subset's moments its own pixels' sums, the first's the
+/// block's less the others', whole numbers under 2^24, exact; each subset
+/// outlined and read once, and costed as mode 2 and, where `both`, as mode
+/// 0, each mode's three costs summed in order.
+#[cfg_attr(debug_assertions, inline(never))]
+#[cfg_attr(not(debug_assertions), inline(always))]
+fn three_costs_at<S: Simd>(
+    simd: S,
+    whole: &Whole<'_, S>,
+    partition: usize,
+    both: bool,
+) -> [F<S>; 2] {
+    let zero = F::splat(simd, 0.0);
+    let masks = THIRD[partition];
+    let mut counts = [zero; 2];
+    let mut subset_sums = [[zero; 3]; 2];
+    let mut subset_products = [[[zero; 3]; 3]; 2];
+    for (at, &mask) in masks.iter().enumerate() {
+        counts[at] = F::splat(simd, mask.count_ones() as f32);
+        let mut rest = mask;
+        while rest != 0 {
+            let pixel = rest.trailing_zeros() as usize;
+            rest &= rest - 1;
+            let mut pair = 0;
+            for c in 0..3 {
+                subset_sums[at][c] += whole.x[c][pixel];
+                for product in &mut subset_products[at][c][c..] {
+                    *product += whole.pairs[pair][pixel];
+                    pair += 1;
+                }
+            }
+        }
+        for c in 0..3 {
+            for d in 0..c {
+                subset_products[at][c][d] = subset_products[at][d][c];
+            }
+        }
+    }
+    let first_n = F::splat(simd, 16.0) - counts[0] - counts[1];
+    let mut first_sum = *whole.sum;
+    let mut first_products = *whole.products;
+    for c in 0..3 {
+        first_sum[c] = whole.sum[c] - subset_sums[0][c] - subset_sums[1][c];
+        for d in 0..3 {
+            first_products[c][d] =
+                whole.products[c][d] - subset_products[0][c][d] - subset_products[1][c][d];
+        }
+    }
+    let kinds = [both, true, false, false];
+    let mut total = [zero; 2];
+    for (count, sum, products) in [
+        (first_n, &first_sum, &first_products),
+        (counts[0], &subset_sums[0], &subset_products[0]),
+        (counts[1], &subset_sums[1], &subset_products[1]),
+    ] {
+        let s = scatter::<S, 3>(count, sum, products);
+        let (outline, _) = turned::<S, 3>(&s, whole.w, whole.turns);
+        let reading = read(&outline, count, whole.mean);
+        let cost = costs(&THREE, count, &reading, whole.mean, kinds);
+        total[0] += cost[0];
+        total[1] += cost[1];
     }
     total
 }
