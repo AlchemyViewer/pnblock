@@ -92,3 +92,102 @@ fn a_channel_of_one_value_decodes_to_its_widened_value_at_every_code() {
         }
     }
 }
+
+/// A vendor's colour `code` of a channel whose stored endpoints are `a`
+/// and `b` of `bits`, by the rules as the published description of each
+/// vendor's hardware gives them, corrected where the hardware measured
+/// differs, written out again.
+fn vendor(profile: Profile, a: u32, b: u32, bits: u32, four: bool, code: usize) -> u32 {
+    let (ea, eb) = (widened(a, bits), widened(b, bits));
+    if code < 2 {
+        return [ea, eb][code];
+    }
+    if !four && code == 3 {
+        return 0;
+    }
+    // The near end and the far one.
+    let (x, y, ex, ey) = if code == 2 {
+        (a, b, ea, eb)
+    } else {
+        (b, a, eb, ea)
+    };
+    match (profile, four) {
+        (Profile::Intel, true) => (ex * 171 + ey * 85 + 128) >> 8,
+        (Profile::Amd, true) => (ex * 43 + ey * 21 + 32) >> 6,
+        (Profile::Intel | Profile::Amd, false) => (ea + eb + 1) >> 1,
+        (Profile::Nvidia, _) if bits == 5 => {
+            if four {
+                ((2 * x + y) * 22) >> 3
+            } else {
+                ((a + b) * 33) >> 3
+            }
+        }
+        (Profile::Nvidia, _) => {
+            let (ea, eb) = (ea as i32, eb as i32);
+            let diff = eb - ea;
+            // Truncated toward zero, where the description shifts.
+            let quarter = diff / 4;
+            let value = if !four {
+                ea + ((128 + 128 * diff + quarter) >> 8)
+            } else if code == 2 {
+                ea + ((128 + 80 * diff + quarter) >> 8)
+            } else {
+                eb + ((128 - 80 * diff - quarter) >> 8)
+            };
+            value as u32
+        }
+        (_, _) => exact(a, b, bits, four)[code],
+    }
+}
+
+const VENDORS: [Profile; 3] = [Profile::Intel, Profile::Amd, Profile::Nvidia];
+
+#[test]
+fn the_vendors_colours_are_their_rules_as_described() {
+    for profile in VENDORS {
+        for (a, b, bits, channel, color0, color1) in every_pair() {
+            for four in [true, false] {
+                let found = colours(profile, color0, color1, four);
+                for (code, colour) in found.iter().enumerate() {
+                    assert_eq!(
+                        u32::from(colour[channel]),
+                        vendor(profile, a, b, bits, four, code),
+                        "{profile:?} {bits}-bit {a}/{b}, four {four}, code {code}"
+                    );
+                }
+                let alpha = found.map(|colour| colour[3]);
+                assert_eq!(alpha, [255, 255, 255, if four { 255 } else { 0 }]);
+            }
+        }
+    }
+}
+
+#[test]
+fn every_profiles_colours_lie_within_the_tolerance_of_the_exact_values() {
+    // Less than a level plus 3% of the larger difference of the endpoints,
+    // as stored or widened, from the exact value of the widened ones.
+    for profile in VENDORS {
+        for (a, b, bits, channel, color0, color1) in every_pair() {
+            let top = f64::from((1 << bits) - 1);
+            let (ea, eb) = (f64::from(widened(a, bits)), f64::from(widened(b, bits)));
+            let spread = (f64::from(a) / top - f64::from(b) / top)
+                .abs()
+                .max((ea - eb).abs() / 255.0);
+            for four in [true, false] {
+                let found = colours(profile, color0, color1, four);
+                let exact = if four {
+                    [ea, eb, (2.0 * ea + eb) / 3.0, (ea + 2.0 * eb) / 3.0]
+                } else {
+                    [ea, eb, f64::midpoint(ea, eb), 0.0]
+                };
+                for code in 0..4 {
+                    let distance = (f64::from(found[code][channel]) - exact[code]).abs() / 255.0;
+                    assert!(
+                        distance < 1.0 / 255.0 + 0.03 * spread,
+                        "{profile:?} {bits}-bit {a}/{b}, four {four}, code {code}"
+                    );
+                }
+            }
+        }
+    }
+}

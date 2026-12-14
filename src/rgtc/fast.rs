@@ -18,12 +18,18 @@
 //!    ones. A float's four bytes are its low and its high sixteen bits,
 //!    looked up apart and zipped.
 //!
-//! The palettes divide in floats where they divide at all. A numerator and
-//! a denominator below 2^24 are exact as floats, and their quotient,
-//! rounded to nearest, lies within one part in 2^24 of the true one, which
-//! is less than the true one's distance from any integer it is not: so the
+//! The palettes divide in floats where they divide at all. A numerator `n`
+//! and a denominator `d` below 2^24 are exact as floats, and their
+//! quotient, rounded to nearest, lies within one part in 2^24 of the true
+//! one: within `1/d`, the quotient being below `2^24/d`, which is no more
+//! than the true quotient's distance from any integer it is not. So the
 //! float quotient truncated is the integer quotient. Every level divides
 //! alike, so every level gives the same bytes.
+//!
+//! Each profile's palettes are a type of their own: [`Exact`], [`Intel`],
+//! [`Amd`] and [`Nvidia`], their weights in tables made from the chapter's
+//! when the crate is compiled. AMD's floats are a unit in the last place
+//! lower for thirteen sums, which each lane compares itself against.
 //!
 //! The levels that run the reference instead are BC7's: the scalar
 //! fallback and x86 below SSE4.2.
@@ -38,7 +44,7 @@ use fearless_simd::{
     Level, dispatch, f32x8, i32x8, u8x16, u8x32, u8x64, u16x16, u16x32, u32x4, u32x8, u64x2,
 };
 
-use super::palette::{Place, place, signed_end};
+use super::palette::{AMD_LOW, Place, place, signed_end};
 use crate::decode::walk::{self, Kernel};
 use crate::format::Format;
 use crate::pixels::PixelFormat;
@@ -227,6 +233,364 @@ impl Palette for Exact {
     }
 }
 
+/// A palette's eight lanes as `a * first + b * second + c` of a block's
+/// endpoints, for one profile and one shape of block, and per lane two
+/// more numbers a profile may need.
+#[repr(C, align(32))]
+struct Mix {
+    a: [i32; 8],
+    b: [i32; 8],
+    c: [i32; 8],
+    x: [i32; 8],
+    y: [i32; 8],
+}
+
+const NO_MIX: Mix = Mix {
+    a: [0; 8],
+    b: [0; 8],
+    c: [0; 8],
+    x: [0; 8],
+    y: [0; 8],
+};
+
+/// `a * first + b * second + c` by `rows`' row for the block's shape.
+#[inline(always)]
+fn mix<S: Simd>(simd: S, ends: Ends, rows: &[Mix; 2]) -> i32x8<S> {
+    let row = &rows[ends.five & 1];
+    i32x8::splat(simd, ends.a) * i32x8::load_array_ref(simd, &row.a)
+        + i32x8::splat(simd, ends.b) * i32x8::load_array_ref(simd, &row.b)
+        + i32x8::load_array_ref(simd, &row.c)
+}
+
+/// Lanes of `sign` times `magnitude`, where `sign` is negative.
+#[inline(always)]
+fn signed_as<S: Simd>(sign: i32x8<S>, magnitude: i32x8<S>) -> i32x8<S> {
+    let simd = sign.simd;
+    sign.simd_lt(i32x8::splat(simd, 0))
+        .select(-magnitude, magnitude)
+}
+
+/// Sixteen-bit signed values to eight bits: `v * 127 / 32767` rounded to
+/// nearest, away from zero, where no value lies halfway.
+#[inline(always)]
+fn signed8_of16<S: Simd>(value: i32x8<S>) -> i32x8<S> {
+    signed_as(value, div(value.abs() * 127 + 16_383, 32_767))
+}
+
+/// [`Profile::Intel`]'s rows: weights of `k` in `m` of `one`, rounded,
+/// with half of 256 to round the shift by 8 that follows, and the least
+/// and the greatest as the sums that shift to them.
+const fn intel(seven: bool, one: i32, least: i32, most: i32) -> Mix {
+    let mut row = NO_MIX;
+    let mut code = 0;
+    while code < 8 {
+        match place(code, seven) {
+            Place::Mix { k, m } => {
+                let w = (2 * k * one + m) / (2 * m);
+                row.a[code] = one - w;
+                row.b[code] = w;
+                row.c[code] = 128;
+            }
+            Place::Least => row.c[code] = least,
+            Place::Most => row.c[code] = most,
+        }
+        code += 1;
+    }
+    row
+}
+
+static INTEL_UNSIGNED: [Mix; 2] = [
+    intel(true, 65_536, 0, 65_280 << 8),
+    intel(false, 65_536, 0, 65_280 << 8),
+];
+static INTEL_SIGNED: [Mix; 2] = [
+    intel(true, 65_536, -32_512 << 8, 32_512 << 8),
+    intel(false, 65_536, -32_512 << 8, 32_512 << 8),
+];
+static INTEL_ALPHA: [Mix; 2] = [
+    intel(true, 256, 0, 255 << 8),
+    intel(false, 256, 0, 255 << 8),
+];
+
+/// The palette of [`Profile::Intel`].
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Intel;
+
+impl Intel {
+    /// The sixteen-bit values: unsigned, the mix over 256, `t`, widened
+    /// to `t + (t >> 8)`.
+    #[inline(always)]
+    fn unsigned<S: Simd>(simd: S, ends: Ends) -> i32x8<S> {
+        let t = mix(simd, ends, &INTEL_UNSIGNED) >> 8;
+        t + (t >> 8)
+    }
+
+    /// Signed: the mix over 256, rounded down, `t`, its magnitude widened
+    /// to `|t| + (|t| >> 7) + (|t| >> 14)`, and the sign put back.
+    #[inline(always)]
+    fn signed<S: Simd>(simd: S, ends: Ends) -> i32x8<S> {
+        let t = mix(simd, ends, &INTEL_SIGNED) >> 8;
+        let magnitude = t.abs();
+        signed_as(t, magnitude + (magnitude >> 7) + (magnitude >> 14))
+    }
+}
+
+impl Palette for Intel {
+    #[inline(always)]
+    fn unsigned8<S: Simd>(simd: S, ends: Ends) -> i32x8<S> {
+        // v * 255 / 65535 is v / 257, which no value has halfway.
+        div(Self::unsigned(simd, ends) + 128, 257)
+    }
+
+    #[inline(always)]
+    fn unsigned16<S: Simd>(simd: S, ends: Ends) -> i32x8<S> {
+        Self::unsigned(simd, ends)
+    }
+
+    #[inline(always)]
+    fn unsigned32<S: Simd>(simd: S, ends: Ends) -> u32x8<S> {
+        quotient(Self::unsigned(simd, ends), 65_535)
+    }
+
+    #[inline(always)]
+    fn signed8<S: Simd>(simd: S, ends: Ends) -> i32x8<S> {
+        signed8_of16(Self::signed(simd, ends))
+    }
+
+    #[inline(always)]
+    fn signed16<S: Simd>(simd: S, ends: Ends) -> i32x8<S> {
+        Self::signed(simd, ends)
+    }
+
+    #[inline(always)]
+    fn signed32<S: Simd>(simd: S, ends: Ends) -> u32x8<S> {
+        quotient(Self::signed(simd, ends), 32_767)
+    }
+
+    #[inline(always)]
+    fn alpha<S: Simd>(simd: S, ends: Ends) -> i32x8<S> {
+        mix(simd, ends, &INTEL_ALPHA) >> 8
+    }
+}
+
+/// [`Profile::Amd`]'s rows: weights of `k` in `m` of 64, rounded, and the
+/// least and the greatest as sums of 64 parts.
+const fn amd(seven: bool, signed: bool) -> Mix {
+    let mut row = NO_MIX;
+    let (least, most) = if signed { (-8_128, 8_128) } else { (0, 16_320) };
+    let mut code = 0;
+    while code < 8 {
+        match place(code, seven) {
+            Place::Mix { k, m } => {
+                let w = (2 * k * 64 + m) / (2 * m);
+                row.a[code] = 64 - w;
+                row.b[code] = w;
+            }
+            Place::Least => row.c[code] = least,
+            Place::Most => row.c[code] = most,
+        }
+        code += 1;
+    }
+    row
+}
+
+static AMD_UNSIGNED: [Mix; 2] = [amd(true, false), amd(false, false)];
+static AMD_SIGNED: [Mix; 2] = [amd(true, true), amd(false, true)];
+
+/// The palette of [`Profile::Amd`]: sums of 64 parts of 255 (or 127),
+/// each rounded from its fraction of 16,320 (or 8,128).
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Amd;
+
+impl Palette for Amd {
+    #[inline(always)]
+    fn unsigned8<S: Simd>(simd: S, ends: Ends) -> i32x8<S> {
+        // t * 255 / 16320 is t / 64.
+        (mix(simd, ends, &AMD_UNSIGNED) + 32) >> 6
+    }
+
+    #[inline(always)]
+    fn unsigned16<S: Simd>(simd: S, ends: Ends) -> i32x8<S> {
+        // t * 65535 / 16320 is t * 257 / 64.
+        (mix(simd, ends, &AMD_UNSIGNED) * 257 + 32) >> 6
+    }
+
+    #[inline(always)]
+    fn unsigned32<S: Simd>(simd: S, ends: Ends) -> u32x8<S> {
+        let t = mix(simd, ends, &AMD_UNSIGNED);
+        let mut low = t.simd_eq(i32x8::splat(simd, AMD_LOW[0]));
+        for &sum in &AMD_LOW[1..] {
+            low |= t.simd_eq(i32x8::splat(simd, sum));
+        }
+        let below: u32x8<S> = low
+            .select(i32x8::splat(simd, 1), i32x8::splat(simd, 0))
+            .bitcast();
+        quotient(t, 16_320) - below
+    }
+
+    #[inline(always)]
+    fn signed8<S: Simd>(simd: S, ends: Ends) -> i32x8<S> {
+        // t * 127 / 8128 is t / 64, away from zero where halfway.
+        let t = mix(simd, ends, &AMD_SIGNED);
+        signed_as(t, (t.abs() + 32) >> 6)
+    }
+
+    #[inline(always)]
+    fn signed16<S: Simd>(simd: S, ends: Ends) -> i32x8<S> {
+        // t * 32767 / 8128 is 4t + 255t / 8128, the second rounded away
+        // from zero where halfway.
+        let t = mix(simd, ends, &AMD_SIGNED);
+        let magnitude = t.abs();
+        signed_as(t, magnitude * 4 + div(magnitude * 255 + 4_064, 8_128))
+    }
+
+    #[inline(always)]
+    fn signed32<S: Simd>(simd: S, ends: Ends) -> u32x8<S> {
+        quotient(mix(simd, ends, &AMD_SIGNED), 8_128)
+    }
+
+    #[inline(always)]
+    fn alpha<S: Simd>(simd: S, ends: Ends) -> i32x8<S> {
+        Self::unsigned8(simd, ends)
+    }
+}
+
+/// [`Profile::Nvidia`]'s rows for `k` in `m`: from which endpoint a value
+/// steps, and by how many times the difference.
+const fn nvidia_steps(k: i32, m: i32) -> (bool, i32) {
+    match (m, k) {
+        (7, 1 | 2 | 4) | (5, 1 | 2) => (false, k),
+        _ => (true, m - k),
+    }
+}
+
+/// [`Profile::Nvidia`]'s rows. Unsigned (`kind` 0): the endpoints times
+/// 257 and steps of 36 (48 for four between) a level of difference, as
+/// weights of the endpoints. Signed (1): those steps as weights, and `x`
+/// and `y` the weights of the endpoints widened. BC3's alpha (2): `x` and
+/// `y` the weights of the endpoints, `a` how many times the difference a
+/// value steps, and `b` the step.
+const fn nvidia(seven: bool, kind: usize) -> Mix {
+    let mut row = NO_MIX;
+    let mut code = 0;
+    while code < 8 {
+        match place(code, seven) {
+            Place::Mix { k, m } => {
+                let (from_b, times) = nvidia_steps(k, m);
+                let step = if m == 7 { 36 } else { 48 };
+                let (times, first, second) = if k == 0 {
+                    (0, 1, 0)
+                } else if k == m {
+                    (0, 0, 1)
+                } else if from_b {
+                    (-times, 0, 1)
+                } else {
+                    (times, 1, 0)
+                };
+                match kind {
+                    0 => {
+                        row.a[code] = 257 * first - step * times;
+                        row.b[code] = 257 * second + step * times;
+                    }
+                    1 => {
+                        row.a[code] = -step * times;
+                        row.b[code] = step * times;
+                        row.x[code] = first;
+                        row.y[code] = second;
+                    }
+                    _ => {
+                        row.x[code] = first;
+                        row.y[code] = second;
+                        row.a[code] = times;
+                        row.b[code] = step;
+                    }
+                }
+            }
+            Place::Least => {
+                row.c[code] = match kind {
+                    1 => -32_767,
+                    _ => 0,
+                };
+            }
+            Place::Most => {
+                row.c[code] = match kind {
+                    0 => 65_535,
+                    1 => 32_767,
+                    _ => 255,
+                };
+            }
+        }
+        code += 1;
+    }
+    row
+}
+
+static NVIDIA_UNSIGNED: [Mix; 2] = [nvidia(true, 0), nvidia(false, 0)];
+static NVIDIA_SIGNED: [Mix; 2] = [nvidia(true, 1), nvidia(false, 1)];
+static NVIDIA_ALPHA: [Mix; 2] = [nvidia(true, 2), nvidia(false, 2)];
+
+/// The palette of [`Profile::Nvidia`].
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Nvidia;
+
+impl Nvidia {
+    /// The sixteen-bit signed values: the endpoints widened to
+    /// `(|x| * 16513) >> 6` with the sign put back, and steps from them.
+    #[inline(always)]
+    fn signed<S: Simd>(simd: S, ends: Ends) -> i32x8<S> {
+        let widen = |x: i32| x.signum() * ((x.abs() * 16_513) >> 6);
+        let row = &NVIDIA_SIGNED[ends.five & 1];
+        mix(simd, ends, &NVIDIA_SIGNED)
+            + i32x8::splat(simd, widen(ends.a)) * i32x8::load_array_ref(simd, &row.x)
+            + i32x8::splat(simd, widen(ends.b)) * i32x8::load_array_ref(simd, &row.y)
+    }
+}
+
+impl Palette for Nvidia {
+    #[inline(always)]
+    fn unsigned8<S: Simd>(simd: S, ends: Ends) -> i32x8<S> {
+        div(mix(simd, ends, &NVIDIA_UNSIGNED) + 128, 257)
+    }
+
+    #[inline(always)]
+    fn unsigned16<S: Simd>(simd: S, ends: Ends) -> i32x8<S> {
+        mix(simd, ends, &NVIDIA_UNSIGNED)
+    }
+
+    #[inline(always)]
+    fn unsigned32<S: Simd>(simd: S, ends: Ends) -> u32x8<S> {
+        quotient(mix(simd, ends, &NVIDIA_UNSIGNED), 65_535)
+    }
+
+    #[inline(always)]
+    fn signed8<S: Simd>(simd: S, ends: Ends) -> i32x8<S> {
+        signed8_of16(Self::signed(simd, ends))
+    }
+
+    #[inline(always)]
+    fn signed16<S: Simd>(simd: S, ends: Ends) -> i32x8<S> {
+        Self::signed(simd, ends)
+    }
+
+    #[inline(always)]
+    fn signed32<S: Simd>(simd: S, ends: Ends) -> u32x8<S> {
+        quotient(Self::signed(simd, ends), 32_767)
+    }
+
+    #[inline(always)]
+    fn alpha<S: Simd>(simd: S, ends: Ends) -> i32x8<S> {
+        // An endpoint, and a step of `times` the difference `d`:
+        // `(step * d + (d >> 3) + 128) >> 8`, which is 0 where `times` is.
+        let row = &NVIDIA_ALPHA[ends.five & 1];
+        let d = i32x8::splat(simd, ends.b - ends.a) * i32x8::load_array_ref(simd, &row.a);
+        let step = (d * i32x8::load_array_ref(simd, &row.b) + (d >> 3) + 128) >> 8;
+        i32x8::splat(simd, ends.a) * i32x8::load_array_ref(simd, &row.x)
+            + i32x8::splat(simd, ends.b) * i32x8::load_array_ref(simd, &row.y)
+            + i32x8::load_array_ref(simd, &row.c)
+            + step
+    }
+}
+
 /// Where each pixel's code lies in a channel's block: for its 16-bit lane,
 /// the two bytes of the block it lies within, and the power of two that
 /// lifts it from there to the lane's high byte.
@@ -366,7 +730,7 @@ fn look32<S: Simd>(simd: S, palette: u32x8<S>, codes: u16x16<S>) -> [u32x4<S>; 4
 
 /// What makes RGBA8 or BGRA8 rows from a block's values at eight bits:
 /// for each byte of the four rows, the value it takes, and whether it
-/// keeps it; the bytes kept not are 0, but alpha, which is 255.
+/// keeps it; the bytes it does not keep are 0, and alpha's then 255.
 #[repr(C, align(64))]
 struct Fill {
     at: [u8; 64],
@@ -843,6 +1207,13 @@ pub(crate) fn image(
     match profile {
         Profile::Exact => {
             image_by::<Exact>(level, format, pixels, blocks, width, height, out, stride);
+        }
+        Profile::Intel => {
+            image_by::<Intel>(level, format, pixels, blocks, width, height, out, stride);
+        }
+        Profile::Amd => image_by::<Amd>(level, format, pixels, blocks, width, height, out, stride),
+        Profile::Nvidia => {
+            image_by::<Nvidia>(level, format, pixels, blocks, width, height, out, stride);
         }
     }
 }

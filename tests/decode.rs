@@ -248,6 +248,60 @@ fn a_decoder_follows_the_exact_profile_unless_set_to_another() {
     }
 }
 
+const PROFILES: [Profile; 4] = [
+    Profile::Exact,
+    Profile::Intel,
+    Profile::Amd,
+    Profile::Nvidia,
+];
+
+#[test]
+fn a_decoder_keeps_the_profile_it_is_set_to() {
+    for decoder in decoders() {
+        for profile in PROFILES {
+            let set = decoder.with_profile(profile);
+            assert_eq!(set.profile(), profile);
+            assert_eq!(set.level(), decoder.level());
+            assert!(format!("{set:?}").contains(&format!("profile: {profile:?}")));
+        }
+    }
+}
+
+#[test]
+fn bc7_decodes_alike_under_every_profile() {
+    // Random bytes under each mode's bit: every mode, and the reserved
+    // first byte.
+    let mut blocks = Vec::new();
+    let mut state = 0x9E37_79B9_7F4A_7C15u64;
+    for n in 0..36 {
+        state = state
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1);
+        let mut bytes = (u128::from(state) << 64 | u128::from(state.rotate_left(17))).to_le_bytes();
+        bytes[0] = if n % 9 == 8 {
+            0
+        } else {
+            (bytes[0] | 1) << (n % 9)
+        };
+        blocks.extend_from_slice(&bytes);
+    }
+    for decoder in decoders() {
+        let decode = |profile: Profile| {
+            let mut out = vec![0u8; 4 * 24 * 24];
+            let to = PixelsMut::new(&mut out, 4 * 24, PixelFormat::Rgba8);
+            decoder
+                .with_profile(profile)
+                .decode(Format::Bc7, &blocks, 24, 24, to)
+                .expect("sizes that agree");
+            out
+        };
+        let exact = decode(Profile::Exact);
+        for profile in PROFILES {
+            assert!(decode(profile) == exact, "{decoder:?} by {profile:?}");
+        }
+    }
+}
+
 const FORMATS: [Format; 11] = [
     Format::Bc1Rgb,
     Format::Bc1Rgba,
@@ -500,7 +554,7 @@ proptest! {
         tail in 0..=9usize,
         bytes in prop::collection::vec(any::<u8>(), 16 * 16),
     ) {
-        for format in NEW {
+        for (format, profile) in NEW.into_iter().flat_map(|format| PROFILES.map(|profile| (format, profile))) {
             let count = format.blocks_len(width, height).expect("a small image");
             let blocks = &bytes[..count];
             for &pixels in format.pixel_formats() {
@@ -510,17 +564,18 @@ proptest! {
                 let decode = |decoder: Decoder| {
                     let mut out = vec![0xE7u8; len];
                     let to = PixelsMut::new(&mut out, stride, pixels);
+                    let decoder = decoder.with_profile(profile);
                     decoder.decode(format, blocks, width, height, to).map(|()| out)
                 };
                 let expected = decode(Decoder::reference()).expect("sizes that agree");
                 // Nothing but each row's pixels is written.
                 for (n, &byte) in expected.iter().enumerate() {
                     let inside = row > 0 && n / stride < height as usize && n % stride < row;
-                    prop_assert!(inside || byte == 0xE7, "{:?} to {:?}: byte {}", format, pixels, n);
+                    prop_assert!(inside || byte == 0xE7, "{:?} to {:?} by {:?}: byte {}", format, pixels, profile, n);
                 }
                 for (name, decoder) in fast_decoders() {
                     let found = decode(decoder).expect("sizes that agree");
-                    prop_assert!(found == expected, "{:?} to {:?} by {}", format, pixels, name);
+                    prop_assert!(found == expected, "{:?} to {:?} by {:?} at {}", format, pixels, profile, name);
                 }
             }
         }

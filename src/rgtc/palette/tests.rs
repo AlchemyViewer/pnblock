@@ -1,7 +1,7 @@
 //! The palettes against a second statement of their rules, over every
 //! pair of endpoints and every code.
 
-use super::{Value, signed, unsigned};
+use super::{Value, alpha, signed, unsigned};
 use crate::profile::Profile;
 
 /// What the RGTC chapter's table gives for `code` of a block whose stored
@@ -133,5 +133,224 @@ fn a_signed_block_of_minus_127_and_minus_128_has_four_values_between() {
                 -32_767, -32_767, -32_767, -32_767, -32_767, -32_767, -32_767, 32_767
             ]
         );
+    }
+}
+
+/// The value of code `code` of a block with endpoints `a` and `b`, read
+/// (-128 as -127), by `profile`'s rules as the published description of
+/// each vendor's hardware gives them, corrected where the hardware
+/// measured differs, written out again: as a fraction `(num, den)`.
+fn vendor(profile: Profile, a: i64, b: i64, signed: bool, code: usize) -> (i64, i64) {
+    let greater = a > b;
+    // The codes between the ends, as k parts in m.
+    let (k, m) = match code {
+        0 => (0, 1),
+        1 => (1, 1),
+        _ if greater => (code as i64 - 1, 7),
+        2..=5 => (code as i64 - 1, 5),
+        6 => return (if signed { -1 } else { 0 }, 1),
+        _ => return (1, 1),
+    };
+    // round(k * one / m), as the description writes the weights.
+    let weight = |one: i64| ((k * one) as f64 / m as f64).round() as i64;
+    match profile {
+        Profile::Intel => {
+            let w = weight(65_536);
+            let t = ((65_536 - w) * a + w * b + 128).div_euclid(256);
+            if signed {
+                let r = t.abs() + t.abs() / 128 + t.abs() / 16_384;
+                (t.signum() * r, 32_767)
+            } else {
+                (t + t / 256, 65_535)
+            }
+        }
+        Profile::Amd => {
+            let w = weight(64);
+            ((64 - w) * a + w * b, if signed { 8_128 } else { 16_320 })
+        }
+        Profile::Nvidia => {
+            let expand = |x: i64| {
+                if signed {
+                    x.signum() * (x.abs() * ((1 << 14) + (1 << 7) + 1) / 64)
+                } else {
+                    (x << 8) | x
+                }
+            };
+            let (ea, eb, d) = (expand(a), expand(b), b - a);
+            let step = if m == 7 { 36 } else { 48 };
+            // The description's columns, from the near end by one, two
+            // or four times the difference.
+            let value = match (m, k) {
+                (_, 0) => ea,
+                (1, 1) => eb,
+                // Six or four between: one and two steps from the first.
+                (_, 1) => ea + step * d,
+                (_, 2) => ea + step * 2 * d,
+                (7, 3) => eb - step * 4 * d,
+                (7, 4) => ea + step * 4 * d,
+                (7, 5) | (5, 3) => eb - step * 2 * d,
+                // (7, 6) and (5, 4): one step from the second.
+                _ => eb - step * d,
+            };
+            (value, if signed { 32_767 } else { 65_535 })
+        }
+        Profile::Exact => ((m - k) * a + k * b, m * if signed { 127 } else { 255 }),
+    }
+}
+
+/// BC3's alpha by `profile`'s rules as described, written out again.
+fn vendor_alpha(profile: Profile, a: i64, b: i64, code: usize) -> i64 {
+    let greater = a > b;
+    let (k, m) = match code {
+        0 => (0, 1),
+        1 => (1, 1),
+        _ if greater => (code as i64 - 1, 7),
+        2..=5 => (code as i64 - 1, 5),
+        6 => return 0,
+        _ => return 255,
+    };
+    let weight = |one: i64| ((k * one) as f64 / m as f64).round() as i64;
+    match profile {
+        Profile::Exact => nearest((m - k) * a + k * b, m, 1).0,
+        Profile::Intel => {
+            let w = weight(256);
+            ((256 - w) * a + w * b + 128) >> 8
+        }
+        Profile::Amd => {
+            let w = weight(64);
+            ((64 - w) * a + w * b + 32) >> 6
+        }
+        Profile::Nvidia => {
+            let scale_and_round = |k: i64, d: i64| (k * d + (d >> 3) + 128) >> 8;
+            let (step, d) = (if m == 7 { 36 } else { 48 }, b - a);
+            match (m, k) {
+                (_, 0) => a,
+                (1, 1) => b,
+                (_, 1) => a + scale_and_round(step, d),
+                (_, 2) => a + scale_and_round(step, d * 2),
+                (7, 3) => b + scale_and_round(step, -d * 4),
+                (7, 4) => a + scale_and_round(step, d * 4),
+                (7, 5) | (5, 3) => b + scale_and_round(step, -d * 2),
+                _ => b + scale_and_round(step, -d),
+            }
+        }
+    }
+}
+
+const VENDORS: [Profile; 3] = [Profile::Intel, Profile::Amd, Profile::Nvidia];
+
+#[test]
+fn the_vendors_palettes_are_their_rules_as_described_in_every_output() {
+    for profile in VENDORS {
+        for red0 in 0..=255u8 {
+            for red1 in 0..=255u8 {
+                let found = unsigned(profile, red0, red1);
+                let (a, b) = (i64::from(red0), i64::from(red1));
+                for (code, &value) in found.iter().enumerate() {
+                    let expected = vendor(profile, a, b, false, code);
+                    let what = (a, b, code);
+                    // The float, a unit below where the hardware reads it
+                    // so; the rest from the fraction.
+                    let low = profile == Profile::Amd
+                        && [
+                            9, 13, 767, 1279, 1534, 1789, 2303, 2558, 2813, 3068, 3323, 3578, 3833,
+                        ]
+                        .contains(&expected.0)
+                        && expected.1 == 16_320;
+                    assert_eq!(value.low, low, "{profile:?} {what:?}");
+                    holds(
+                        Value {
+                            low: false,
+                            ..value
+                        },
+                        expected,
+                        false,
+                        what,
+                    );
+                }
+                let found = alpha(profile, red0, red1);
+                for (code, &value) in found.iter().enumerate() {
+                    let expected = vendor_alpha(profile, a, b, code);
+                    assert_eq!(
+                        i64::from(value),
+                        expected,
+                        "{profile:?} alpha {a}/{b} code {code}"
+                    );
+                }
+                let found = signed(profile, red0, red1);
+                let read = |x: u8| i64::from(x as i8).max(-127);
+                let (a, b) = (read(red0), read(red1));
+                for (code, &value) in found.iter().enumerate() {
+                    let expected = vendor(profile, a, b, true, code);
+                    assert!(!value.low);
+                    holds(value, expected, true, (a, b, code));
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn the_exact_alpha_is_the_unsigned_channel_at_eight_bits() {
+    for a in 0..=255u8 {
+        for b in 0..=255u8 {
+            let from_channel = unsigned(Profile::Exact, a, b).map(Value::unorm8);
+            assert_eq!(alpha(Profile::Exact, a, b), from_channel);
+            for (code, &value) in from_channel.iter().enumerate() {
+                let expected = vendor_alpha(Profile::Exact, i64::from(a), i64::from(b), code);
+                assert_eq!(i64::from(value), expected);
+            }
+        }
+    }
+}
+
+/// Whether `found`, a value of code `code`, lies within the tolerance a
+/// graphics API allows a decoder of `exact`, both fractions of the range:
+/// less than `absolute` plus 3% of the endpoints' difference, and exact
+/// where `exact` is 0, 1 or -1 at an endpoint or the least or the
+/// greatest. A value between the endpoints that is exactly 0 need not be:
+/// AMD's hardware gives 1/8128 for the signed endpoints 1 and -6.
+fn within(found: f64, exact: (i64, i64), ends: (f64, f64), absolute: f64, code: usize) -> bool {
+    let exact_value = exact.0 as f64 / exact.1 as f64;
+    let stored = code < 2 || exact.1 == 1;
+    if stored && (exact.0 == 0 || exact.0.abs() == exact.1) {
+        return (found - exact_value).abs() < f64::MIN_POSITIVE;
+    }
+    (found - exact_value).abs() < absolute + 0.03 * (ends.0 - ends.1).abs()
+}
+
+#[test]
+fn every_profile_lies_within_the_tolerance_of_the_exact_values() {
+    for profile in VENDORS {
+        for red0 in 0..=255u8 {
+            for red1 in 0..=255u8 {
+                let (a, b) = (i64::from(red0), i64::from(red1));
+                let ends = (a as f64 / 255.0, b as f64 / 255.0);
+                for (code, value) in unsigned(profile, red0, red1).iter().enumerate() {
+                    let exact = table(a, b, 255, code);
+                    let found = f64::from(value.float());
+                    let ok = within(found, exact, ends, 1.0 / 65_535.0, code);
+                    assert!(
+                        ok,
+                        "{profile:?} {a}/{b} code {code}: {found} against {exact:?}"
+                    );
+                    let found = f64::from(alpha(profile, red0, red1)[code]) / 255.0;
+                    let ok = within(found, exact, ends, 1.0 / 255.0, code);
+                    assert!(ok, "{profile:?} alpha {a}/{b} code {code}");
+                }
+                let (a, b) = (i64::from(red0 as i8), i64::from(red1 as i8));
+                let read = |x: i64| x.max(-127) as f64 / 127.0;
+                let ends = (read(a), read(b));
+                for (code, value) in signed(profile, red0, red1).iter().enumerate() {
+                    let exact = table(a, b, 127, code);
+                    let found = f64::from(value.float());
+                    let ok = within(found, exact, ends, 1.0 / 32_767.0, code);
+                    assert!(
+                        ok,
+                        "{profile:?} {a}/{b} code {code}: {found} against {exact:?}"
+                    );
+                }
+            }
+        }
     }
 }

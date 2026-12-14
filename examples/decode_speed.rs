@@ -3,7 +3,7 @@
 //! instruction set named.
 //!
 //! ```text
-//! cargo run --release -p pnblock --example decode_speed -- [--format F] [--pixels P] [--size N] [--seconds S] [LEVEL...]
+//! cargo run --release -p pnblock --example decode_speed -- [--format F] [--pixels P] [--profile R] [--size N] [--seconds S] [LEVEL...]
 //! ```
 //!
 //! A format is `bc1rgb`, `bc1rgba`, `bc2`, `bc3`, `bc4unorm`, `bc4snorm`,
@@ -12,7 +12,7 @@
 //! `rg16`, `rgba16f`, `rgba32f`, `r32f` or `rg32f`; the default is the one
 //! that keeps all a format's blocks hold ([`Format::pixel_format`]). A
 //! format that does not decode to the pixel format is reported and not
-//! timed.
+//! timed. A profile is `exact`, the default, `intel`, `amd` or `nvidia`.
 //!
 //! A level is `best`, `avx512`, `avx2`, `sse4.2`, `neon`, `wasm` or
 //! `reference`; with none named, every one the machine has and the
@@ -24,7 +24,7 @@
 
 use std::time::{Duration, Instant};
 
-use pnblock::{Decoder, Format, Level, PixelFormat, PixelsMut};
+use pnblock::{Decoder, Format, Level, PixelFormat, PixelsMut, Profile};
 
 /// SplitMix64.
 struct Random(u64);
@@ -92,6 +92,14 @@ const PIXELS: [(&str, PixelFormat); 10] = [
     ("rg32f", PixelFormat::Rg32f),
 ];
 
+/// The profiles by the names the command line takes.
+const PROFILES: [(&str, Profile); 4] = [
+    ("exact", Profile::Exact),
+    ("intel", Profile::Intel),
+    ("amd", Profile::Amd),
+    ("nvidia", Profile::Nvidia),
+];
+
 /// The levels by the names the command line takes.
 const LEVELS: [(&str, Level); 5] = [
     ("avx512", Level::Avx512),
@@ -117,6 +125,7 @@ fn main() {
     let mut size = 1024u32;
     let mut seconds = 1.0f64;
     let (mut format, mut pixels) = ("bc7".to_string(), None);
+    let mut profile = "exact".to_string();
     let mut names = Vec::new();
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
@@ -125,6 +134,7 @@ fn main() {
             "--seconds" => seconds = args.next().and_then(|v| v.parse().ok()).expect("seconds"),
             "--format" => format = args.next().expect("a format"),
             "--pixels" => pixels = Some(args.next().expect("a pixel format")),
+            "--profile" => profile = args.next().expect("a profile"),
             _ => names.push(arg),
         }
     }
@@ -132,6 +142,10 @@ fn main() {
         .iter()
         .find(|(name, _)| *name == format)
         .expect("a format of those named");
+    let (_, profile) = *PROFILES
+        .iter()
+        .find(|(name, _)| *name == profile)
+        .expect("a profile of those named");
     let pixels = pixels.map_or(format.pixel_format(), |pixels| {
         let (_, pixels) = PIXELS
             .iter()
@@ -177,7 +191,7 @@ fn main() {
     }
     let megapixels = f64::from(size) * f64::from(size) / 1e6;
     println!(
-        "{size} x {size} pixels, {format:?} to {pixels:?}; megapixels a second, least of the decodes in {seconds} s"
+        "{size} x {size} pixels, {format:?} to {pixels:?} by {profile:?}; megapixels a second, least of the decodes in {seconds} s"
     );
     print!("{:<10}", "");
     for (name, _) in &sets {
@@ -185,7 +199,7 @@ fn main() {
     }
     println!();
     for name in &names {
-        let Some(decoder) = decoder(name) else {
+        let Some(decoder) = decoder(name).map(|decoder| decoder.with_profile(profile)) else {
             println!("{name:<10} not on this machine");
             continue;
         };

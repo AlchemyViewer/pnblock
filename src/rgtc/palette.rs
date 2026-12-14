@@ -17,6 +17,9 @@ use crate::profile::Profile;
 pub(crate) struct Value {
     pub(crate) num: i32,
     pub(crate) den: i32,
+    /// Whether the hardware a profile follows reads this value back as
+    /// the float a unit in the last place below the quotient rounded.
+    pub(crate) low: bool,
 }
 
 impl Value {
@@ -44,11 +47,13 @@ impl Value {
         half_away(i64::from(self.num) * 32_767, i64::from(self.den)) as i16
     }
 
-    /// To a float: the fraction rounded to nearest. The numerator and the
-    /// denominator are below 2^24, and so exact as floats, and a float
-    /// division rounds its quotient to nearest.
+    /// To a float: the fraction rounded to nearest, or the float below
+    /// that where [`Value::low`]. The numerator and the denominator are
+    /// below 2^24, and so exact as floats, and a float division rounds its
+    /// quotient to nearest.
     pub(crate) fn float(self) -> f32 {
-        self.num as f32 / self.den as f32
+        let quotient = self.num as f32 / self.den as f32;
+        f32::from_bits(quotient.to_bits() - u32::from(self.low))
     }
 }
 
@@ -102,6 +107,9 @@ pub(crate) fn unsigned(profile: Profile, a: u8, b: u8) -> [Value; 8] {
     let (a, b) = (i32::from(a), i32::from(b));
     match profile {
         Profile::Exact => exact(a, b, 255),
+        Profile::Intel => intel(a, b, false),
+        Profile::Amd => amd(a, b, false),
+        Profile::Nvidia => nvidia(a, b, false),
     }
 }
 
@@ -111,15 +119,50 @@ pub(crate) fn signed(profile: Profile, a: u8, b: u8) -> [Value; 8] {
     let (a, b) = (signed_end(a), signed_end(b));
     match profile {
         Profile::Exact => exact(a, b, 127),
+        Profile::Intel => intel(a, b, true),
+        Profile::Amd => amd(a, b, true),
+        Profile::Nvidia => nvidia(a, b, true),
     }
 }
 
 /// The palette of BC3's alpha, a channel of eight bits whose endpoints
 /// are `a` and `b`.
 pub(crate) fn alpha(profile: Profile, a: u8, b: u8) -> [u8; 8] {
-    match profile {
-        Profile::Exact => unsigned(profile, a, b).map(Value::unorm8),
-    }
+    let (a, b) = (i32::from(a), i32::from(b));
+    let seven = a > b;
+    core::array::from_fn(|code| {
+        let value = match (profile, place(code, seven)) {
+            (_, Place::Least) => 0,
+            (_, Place::Most) => 255,
+            (Profile::Exact, Place::Mix { k, m }) => ((m - k) * a + k * b + m / 2) / m,
+            (Profile::Intel, Place::Mix { k, m }) => {
+                let w = weight(k, m, 256);
+                ((256 - w) * a + w * b + 128) >> 8
+            }
+            (Profile::Amd, Place::Mix { k, m }) => {
+                let w = weight(k, m, 64);
+                ((64 - w) * a + w * b + 32) >> 6
+            }
+            (Profile::Nvidia, Place::Mix { k: 0, .. }) => a,
+            (Profile::Nvidia, Place::Mix { k, m }) if k == m => b,
+            (Profile::Nvidia, Place::Mix { k, m }) => {
+                // Steps of a 256th of the difference, rounded, with an
+                // eighth of the difference beside them.
+                let (from_b, steps) = nvidia_steps(k, m);
+                let step = if m == 7 { 36 } else { 48 };
+                let (base, d) = if from_b { (b, -(b - a)) } else { (a, b - a) };
+                let d = d * steps;
+                base + ((step * d + (d >> 3) + 128) >> 8)
+            }
+        };
+        value as u8
+    })
+}
+
+/// A weight of `k` in `m`, of `one`, rounded to nearest: no weight lies
+/// halfway, `m` being odd.
+const fn weight(k: i32, m: i32, one: i32) -> i32 {
+    (2 * k * one + m) / (2 * m)
 }
 
 /// [`Profile::Exact`]'s palette: each value the exact fraction the
@@ -130,11 +173,136 @@ fn exact(a: i32, b: i32, top: i32) -> [Value; 8] {
         Place::Mix { k, m } => Value {
             num: (m - k) * a + k * b,
             den: m * top,
+            low: false,
         },
-        Place::Least => Value {
-            num: if top == 255 { 0 } else { -1 },
-            den: 1,
-        },
-        Place::Most => Value { num: 1, den: 1 },
+        Place::Least => least(top == 127),
+        Place::Most => most(),
+    })
+}
+
+/// The least value: 0, or -1 signed.
+const fn least(signed: bool) -> Value {
+    Value {
+        num: if signed { -1 } else { 0 },
+        den: 1,
+        low: false,
+    }
+}
+
+/// The greatest value: 1.
+const fn most() -> Value {
+    Value {
+        num: 1,
+        den: 1,
+        low: false,
+    }
+}
+
+/// [`Profile::Intel`]'s palette: weights of `k` in `m` of 65,536, rounded,
+/// mixing the endpoints in eight bits of fraction, rounded, and the
+/// result widened to sixteen bits: unsigned, `t + (t >> 8)`; signed, the
+/// magnitude `|t| + (|t| >> 7) + (|t| >> 14)`.
+fn intel(a: i32, b: i32, signed: bool) -> [Value; 8] {
+    let seven = a > b;
+    core::array::from_fn(|code| match place(code, seven) {
+        Place::Mix { k, m } => {
+            let w = weight(k, m, 65_536);
+            // An arithmetic shift: rounded down where negative.
+            let t = ((65_536 - w) * a + w * b + 128) >> 8;
+            if signed {
+                let magnitude = t.abs() + (t.abs() >> 7) + (t.abs() >> 14);
+                Value {
+                    num: t.signum() * magnitude,
+                    den: 32_767,
+                    low: false,
+                }
+            } else {
+                Value {
+                    num: t + (t >> 8),
+                    den: 65_535,
+                    low: false,
+                }
+            }
+        }
+        Place::Least => least(signed),
+        Place::Most => most(),
+    })
+}
+
+/// The unsigned sums for which [`Profile::Amd`]'s hardware reads back the
+/// float below the quotient over 16,320 rounded: found by measuring every
+/// value, and none signed.
+pub(crate) const AMD_LOW: [i32; 13] = [
+    9, 13, 767, 1279, 1534, 1789, 2303, 2558, 2813, 3068, 3323, 3578, 3833,
+];
+
+/// [`Profile::Amd`]'s palette: weights of `k` in `m` of 64, rounded, and
+/// the sums of the endpoints by them over 16,320, or 8,128 signed: 64 times
+/// 255 and 127.
+fn amd(a: i32, b: i32, signed: bool) -> [Value; 8] {
+    let seven = a > b;
+    let den = if signed { 8_128 } else { 16_320 };
+    core::array::from_fn(|code| match place(code, seven) {
+        Place::Mix { k, m } => {
+            let w = weight(k, m, 64);
+            let num = (64 - w) * a + w * b;
+            Value {
+                num,
+                den,
+                low: !signed && AMD_LOW.contains(&num),
+            }
+        }
+        Place::Least => least(signed),
+        Place::Most => most(),
+    })
+}
+
+/// For [`Profile::Nvidia`]'s value `k` in `m` of the way between the
+/// endpoints: whether it steps from the second endpoint (or the first),
+/// and how many times the difference, one, two or four.
+const fn nvidia_steps(k: i32, m: i32) -> (bool, i32) {
+    match (m, k) {
+        (7, 1 | 2 | 4) | (5, 1 | 2) => (false, k),
+        _ => (true, m - k),
+    }
+}
+
+/// [`Profile::Nvidia`]'s palette: the endpoints widened to sixteen bits,
+/// unsigned `x * 257`, signed `(|x| * 16513) >> 6` with the sign put back,
+/// and the values between them steps of 36 (or of 48, four between) a
+/// level of difference from one endpoint.
+fn nvidia(a: i32, b: i32, signed: bool) -> [Value; 8] {
+    let seven = a > b;
+    let widen = |x: i32| {
+        if signed {
+            x.signum() * ((x.abs() * 16_513) >> 6)
+        } else {
+            x * 257
+        }
+    };
+    let den = if signed { 32_767 } else { 65_535 };
+    core::array::from_fn(|code| match place(code, seven) {
+        Place::Mix { k, m } => {
+            let num = if k == 0 {
+                widen(a)
+            } else if k == m {
+                widen(b)
+            } else {
+                let (from_b, steps) = nvidia_steps(k, m);
+                let step = if m == 7 { 36 } else { 48 };
+                if from_b {
+                    widen(b) - step * steps * (b - a)
+                } else {
+                    widen(a) + step * steps * (b - a)
+                }
+            };
+            Value {
+                num,
+                den,
+                low: false,
+            }
+        }
+        Place::Least => least(signed),
+        Place::Most => most(),
     })
 }

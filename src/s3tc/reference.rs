@@ -3,10 +3,9 @@
 //! is held to, and what a target without SIMD runs.
 //!
 //! The colour block is two RGB565 endpoints and sixteen two-bit codes,
-//! each of which picks one of four colours from the
-//! [palette](super::palette) the endpoints make. BC2 and BC3 put an alpha
-//! block before it: BC2's sixteen alphas of four bits, BC3's an RGTC
-//! channel.
+//! each of which picks one of four colours from the [palette] the
+//! endpoints make. BC2 and BC3 put an alpha block before it: BC2's
+//! sixteen alphas of four bits, BC3's an RGTC channel.
 
 use super::palette;
 use crate::decode::walk;

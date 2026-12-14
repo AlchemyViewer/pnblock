@@ -20,6 +20,13 @@
 //! 3. **The lookup.** One byte shuffle picks every byte of the block's
 //!    sixteen pixels from the palette's sixteen.
 //!
+//! Each profile's palette is a type of its own. [`Exact`], [`Intel`] and
+//! [`Amd`] share one form, an affine sum of the endpoints rounded by a
+//! multiplication and a shift, whose weights each fills its tables with.
+//! [`Nvidia`]'s takes red's and blue's colours between the ends from the
+//! fields as stored, which the scalar part keeps beside the widened ones,
+//! and green's from the widened endpoints' difference.
+//!
 //! BC2's alphas are spread to the alpha bytes as the codes are, and
 //! multiplied by 17 by a shift and an or. BC3's alpha is an RGTC channel,
 //! decoded as [RGTC's fast decoder](crate::rgtc::fast) decodes one.
@@ -35,7 +42,7 @@ use core::marker::PhantomData;
 use fearless_simd::prelude::*;
 use fearless_simd::{Level, i32x16, u8x16, u8x64, u16x16, u16x32, u32x16, u64x2};
 
-use super::palette::wide;
+use super::palette::{fields, wide};
 use crate::decode::walk::Kernel;
 use crate::format::Format;
 use crate::pixels::PixelFormat;
@@ -49,6 +56,9 @@ pub(crate) struct Ends {
     /// Both endpoints widened to eight bits a channel, red, green, blue,
     /// and an alpha of 255: the first endpoint's in the low 32 bits.
     pub(crate) wide: u64,
+    /// Both endpoints' fields as they are stored, a byte each: red, green,
+    /// blue, and 0.
+    pub(crate) stored: u64,
     /// 0 for four colours; 1 for three and opaque black; 2 for three and
     /// transparent black.
     pub(crate) shape: usize,
@@ -68,8 +78,11 @@ impl Ends {
             1 + usize::from(transparent)
         };
         let pack = |[r, g, b, a]: [u32; 4]| u64::from(r | g << 8 | b << 16 | a << 24);
+        let [r0, g0, b0] = fields(color0);
+        let [r1, g1, b1] = fields(color1);
         Self {
             wide: pack(wide(color0)) | pack(wide(color1)) << 32,
+            stored: pack([r0, g0, b0, 0]) | pack([r1, g1, b1, 0]) << 32,
             shape,
         }
     }
@@ -214,6 +227,149 @@ impl Colours for Exact {
     #[inline(always)]
     fn colours<S: Simd>(simd: S, ends: Ends) -> i32x16<S> {
         affine_colours(simd, ends, &EXACT)
+    }
+}
+
+static INTEL: [Affine; 3] = shapes([85, 171], 128, 8);
+
+/// The palette of [`Profile::Intel`]: the endpoints widened, and mixed in
+/// eight bits of fixed point, rounded.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Intel;
+
+impl Colours for Intel {
+    #[inline(always)]
+    fn colours<S: Simd>(simd: S, ends: Ends) -> i32x16<S> {
+        affine_colours(simd, ends, &INTEL)
+    }
+}
+
+static AMD: [Affine; 3] = shapes([21, 43], 32, 6);
+
+/// The palette of [`Profile::Amd`]: the endpoints widened, and mixed in
+/// six bits of fixed point, rounded.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Amd;
+
+impl Colours for Amd {
+    #[inline(always)]
+    fn colours<S: Simd>(simd: S, ends: Ends) -> i32x16<S> {
+        affine_colours(simd, ends, &AMD)
+    }
+}
+
+/// [`Profile::Nvidia`]'s palette's sixteen lanes, for one shape of block,
+/// as the sum of three parts of a lane's channel. The first is
+/// `a * first + b * second + c` of the widened endpoints. The second,
+/// red's and blue's colours between the ends, is
+/// `((s * first + t * second) * k) >> 3` of the stored ones. The third,
+/// green's, is `(128 + g * d + q * (d / 4)) >> 8` of the widened ones'
+/// difference `d`, the quarter truncated toward zero. A part a lane has
+/// not is 0.
+#[repr(C, align(64))]
+struct Nv {
+    a: [i32; 16],
+    b: [i32; 16],
+    c: [i32; 16],
+    s: [i32; 16],
+    t: [i32; 16],
+    k: [i32; 16],
+    g: [i32; 16],
+    q: [i32; 16],
+}
+
+const fn nv(shape: usize) -> Nv {
+    let mut f = Nv {
+        a: [0; 16],
+        b: [0; 16],
+        c: [0; 16],
+        s: [0; 16],
+        t: [0; 16],
+        k: [0; 16],
+        g: [0; 16],
+        q: [0; 16],
+    };
+    let mut lane = 0;
+    while lane < 16 {
+        let (code, channel) = (lane / 4, lane % 4);
+        let (green, alpha) = (channel == 1, channel == 3);
+        match (code, shape) {
+            (0, _) => f.a[lane] = 1,
+            (1, _) => f.b[lane] = 1,
+            (2 | 3, 0) => {
+                let near = code == 2;
+                if alpha {
+                    f.c[lane] = 255;
+                } else if green {
+                    // From the near end, toward the far one.
+                    if near {
+                        f.a[lane] = 1;
+                        f.g[lane] = 80;
+                        f.q[lane] = 1;
+                    } else {
+                        f.b[lane] = 1;
+                        f.g[lane] = -80;
+                        f.q[lane] = -1;
+                    }
+                } else {
+                    f.s[lane] = if near { 2 } else { 1 };
+                    f.t[lane] = if near { 1 } else { 2 };
+                    f.k[lane] = 22;
+                }
+            }
+            (2, _) => {
+                if alpha {
+                    f.c[lane] = 255;
+                } else if green {
+                    f.a[lane] = 1;
+                    f.g[lane] = 128;
+                    f.q[lane] = 1;
+                } else {
+                    f.s[lane] = 1;
+                    f.t[lane] = 1;
+                    f.k[lane] = 33;
+                }
+            }
+            _ => {
+                // Black, opaque in the shape that has it so.
+                if alpha && shape == 1 {
+                    f.c[lane] = 255;
+                }
+            }
+        }
+        lane += 1;
+    }
+    f
+}
+
+static NVIDIA: [Nv; 3] = [nv(0), nv(1), nv(2)];
+
+/// The palette of [`Profile::Nvidia`].
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Nvidia;
+
+impl Colours for Nvidia {
+    #[inline(always)]
+    fn colours<S: Simd>(simd: S, ends: Ends) -> i32x16<S> {
+        let f = &NVIDIA[ends.shape % 3];
+        let (first, second) = endpoints(simd, ends.wide);
+        let (stored0, stored1) = endpoints(simd, ends.stored);
+        let d = second - first;
+        // The quarter truncated toward zero: a negative difference's
+        // remainder carried up first.
+        let quarter = (d + ((d >> 31) & 3)) >> 2;
+        let ends = first * i32x16::load_array_ref(simd, &f.a)
+            + second * i32x16::load_array_ref(simd, &f.b)
+            + i32x16::load_array_ref(simd, &f.c);
+        let stored = ((stored0 * i32x16::load_array_ref(simd, &f.s)
+            + stored1 * i32x16::load_array_ref(simd, &f.t))
+            * i32x16::load_array_ref(simd, &f.k))
+            >> 3;
+        let green = (d * i32x16::load_array_ref(simd, &f.g)
+            + quarter * i32x16::load_array_ref(simd, &f.q)
+            + 128)
+            >> 8;
+        ends + stored + green
     }
 }
 
@@ -518,6 +674,9 @@ pub(crate) fn image(
     let at = (level, format, pixels, blocks, width, height, out, stride);
     match profile {
         Profile::Exact => image_by::<Exact, channel::Exact>(at),
+        Profile::Intel => image_by::<Intel, channel::Intel>(at),
+        Profile::Amd => image_by::<Amd, channel::Amd>(at),
+        Profile::Nvidia => image_by::<Nvidia, channel::Nvidia>(at),
     }
 }
 

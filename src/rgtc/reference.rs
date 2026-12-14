@@ -3,10 +3,10 @@
 //! held to, and what a target without SIMD runs.
 //!
 //! A channel's block is two endpoints and sixteen three-bit codes, each of
-//! which picks one of eight values from the [palette](super::palette) the
-//! endpoints make. BC5 is two such blocks, red then green. Where the
-//! output has channels the format lacks, red is alone in BC4's and red and
-//! green in BC5's, the chapter's `(R, 0, 0, 1)` and `(R, G, 0, 1)`.
+//! which picks one of eight values from the [palette] the endpoints make.
+//! BC5 is two such blocks, red then green. Where the output has channels
+//! the format lacks, red is alone in BC4's and red and green in BC5's, the
+//! chapter's `(R, 0, 0, 1)` and `(R, G, 0, 1)`.
 
 use super::palette::{self, Value};
 use crate::decode::walk;

@@ -22,7 +22,12 @@ const FORMATS: [Format; 4] = [Format::Bc1Rgb, Format::Bc1Rgba, Format::Bc2, Form
 
 const PIXELS: [PixelFormat; 2] = [PixelFormat::Rgba8, PixelFormat::Bgra8];
 
-const PROFILES: [Profile; 1] = [Profile::Exact];
+const PROFILES: [Profile; 4] = [
+    Profile::Exact,
+    Profile::Intel,
+    Profile::Amd,
+    Profile::Nvidia,
+];
 
 /// Every instruction set level this host can run, best first, down to the
 /// scalar fallback, which a target without SIMD runs.
