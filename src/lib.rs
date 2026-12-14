@@ -101,20 +101,20 @@ compile_error!("pnblock builds for little-endian targets only");
 #[cfg(any(feature = "std", test))]
 extern crate std;
 
-pub mod block;
+mod bc7;
 mod choice;
 mod decode;
 mod encode;
 mod error;
-mod fast;
+mod level;
 mod pixels;
-mod reference;
-mod tables;
 
+pub use bc7::block;
+pub(crate) use bc7::{fast, reference, tables};
 #[doc(inline)]
 pub use choice::Choice;
 #[doc(inline)]
-pub use decode::{Decoder, Level, decode};
+pub use decode::{Decoder, decode};
 #[cfg(feature = "unstable-measure")]
 #[cfg_attr(docsrs, doc(cfg(feature = "unstable-measure")))]
 pub use encode::measure;
@@ -125,6 +125,8 @@ pub use encode::metrics;
 pub use encode::{Effort, Encoder, Metric, Rdo, Report, Scratch, Settings};
 #[doc(inline)]
 pub use error::Error;
+#[doc(inline)]
+pub use level::Level;
 #[doc(inline)]
 pub use pixels::{PixelFormat, Pixels, PixelsMut};
 
