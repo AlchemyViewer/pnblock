@@ -279,11 +279,12 @@ pub(in crate::encode::analytic) type Pixels<'a, S, const N: usize> =
 
 /// Sixteen planes as the lean recipe fits them, a lane a plane: their
 /// ends as rounded, each pixel's index, and the error, in total where
-/// every weight is 1 and by channel otherwise.
-pub(in crate::encode::analytic) struct LeanFits<S: Simd, const N: usize> {
-    pub(in crate::encode::analytic) rounded: round::Rounded<S, N>,
-    pub(in crate::encode::analytic) indices: [U<S>; 16],
-    pub(in crate::encode::analytic) errors: [F<S>; N],
+/// every weight is 1 and by channel otherwise. Held where the fit made
+/// them: moved into a value of their own, they were copied, every bin.
+pub(in crate::encode::analytic) struct LeanFits<'a, S: Simd, const N: usize> {
+    pub(in crate::encode::analytic) rounded: &'a round::Rounded<S, N>,
+    pub(in crate::encode::analytic) indices: &'a [U<S>; 16],
+    pub(in crate::encode::analytic) errors: &'a [F<S>; N],
 }
 
 /// The lean recipe, Fastest's and Faster's.
@@ -429,7 +430,7 @@ pub(in crate::encode::analytic) fn fit_lean<S: Simd, const N: usize, R: Recipe>(
     (pins, alpha, held_p): (&[settle::lean::Pins; LANES], U<S>, U<S>),
     shape: Shape,
     (lean, weigh): (&super::lean::Lean, &Weigh),
-    out: &mut impl Pack<LeanFits<S, N>>,
+    out: &mut impl for<'a> Pack<LeanFits<'a, S, N>>,
 ) {
     const {
         assert!(
@@ -440,17 +441,20 @@ pub(in crate::encode::analytic) fn fit_lean<S: Simd, const N: usize, R: Recipe>(
             "the lean recipe's forms"
         );
     }
-    let zero = F::splat(simd, 0.0);
-    // The plane's sums, over its subset's pixels.
-    let mut kept = *x;
-    if !full {
+    // The plane's sums, over its subset's pixels: where every plane is
+    // whole, its pixels as they are, read in place.
+    let (sum, products) = if full {
+        sums::<S, N>(x)
+    } else {
+        let zero = F::splat(simd, 0.0);
+        let mut kept = *x;
         for p in 0..16 {
             for x in &mut kept {
                 x[p] = pick(keep[p], x[p], zero);
             }
         }
-    }
-    let (sum, products) = sums::<S, N>(&kept);
+        sums::<S, N>(&kept)
+    };
     let s = scatter::<S, N>(n, &sum, &products);
     let axis = outline::<S, N>(&s, wv, lean.turns).axis;
     let top = f32::from((1u16 << shape.index_bits) - 1);
@@ -510,9 +514,9 @@ pub(in crate::encode::analytic) fn fit_lean<S: Simd, const N: usize, R: Recipe>(
         }
     }
     out.pack(&LeanFits {
-        rounded,
-        indices,
-        errors,
+        rounded: &rounded,
+        indices: &indices,
+        errors: &errors,
     });
 }
 

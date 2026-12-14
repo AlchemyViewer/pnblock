@@ -2102,9 +2102,11 @@ struct LeanPacker<'a, S: Simd, const N: usize> {
     weights: (&'a [F<S>; N], bool),
 }
 
-impl<S: Simd, const N: usize> kernel::Pack<kernel::LeanFits<S, N>> for LeanPacker<'_, S, N> {
+impl<'f, S: Simd, const N: usize> kernel::Pack<kernel::LeanFits<'f, S, N>>
+    for LeanPacker<'_, S, N>
+{
     #[cfg_attr(not(debug_assertions), inline(always))]
-    fn pack(&mut self, fitted: &kernel::LeanFits<S, N>) {
+    fn pack(&mut self, fitted: &kernel::LeanFits<'f, S, N>) {
         let simd = fitted.errors[0].simd;
         shares::<S, N>(
             simd,
@@ -2112,8 +2114,8 @@ impl<S: Simd, const N: usize> kernel::Pack<kernel::LeanFits<S, N>> for LeanPacke
             self.group,
             self.shape,
             self.weights,
-            &fitted.rounded,
-            (&fitted.indices, &fitted.errors),
+            fitted.rounded,
+            (fitted.indices, fitted.errors),
         );
     }
 }
