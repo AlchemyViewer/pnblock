@@ -38,16 +38,20 @@ pub(in crate::encode::analytic) fn spread<S: Simd, const N: usize>(
     planes: &Planes<S, N>,
     index_bits: u8,
     tuning: &Tuning,
+    edge: bool,
 ) -> Assigned<S, N> {
     let zero = F::splat(simd, 0.0);
     let (x, keep, w) = (&planes.x, &planes.keep, &planes.w);
-    // A subset of no pixel the image has is counted as one, so that its
-    // lane holds numbers: it is fitted alone ([`super::fit`]).
-    let n = planes
-        .mask
-        .count_ones()
-        .max(U::splat(simd, 1))
-        .to_float::<F<S>>();
+    // At the image's edge, a subset of no pixel the image has is counted as
+    // one, so that its lane holds numbers: it is fitted alone
+    // ([`super::fit`]).
+    let count = planes.mask.count_ones();
+    let n = if edge {
+        count.max(U::splat(simd, 1))
+    } else {
+        count
+    }
+    .to_float::<F<S>>();
     // The subset's sums: whole numbers under 2^24, exact in any order.
     let mut kept = *x;
     for (pixel, keep) in keep.iter().enumerate() {

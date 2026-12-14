@@ -144,10 +144,6 @@ pub(in crate::encode::analytic) struct Planes<S: Simd, const N: usize> {
     /// For each pixel, the lanes whose subset holds it and the image has
     /// it: those its sums and errors count.
     pub(in crate::encode::analytic) keep: [M<S>; 16],
-    /// For each pixel, the lanes whose subset holds it, whether the image
-    /// has it or not: those that write its index. A block at the image's
-    /// edge gives the pixels it lacks an index, as the quick fit does.
-    pub(in crate::encode::analytic) inside: [M<S>; 16],
     /// Each channel's weight, as a float and as a whole number.
     pub(in crate::encode::analytic) w: [F<S>; N],
     pub(in crate::encode::analytic) wi: [I<S>; N],
@@ -184,11 +180,12 @@ pub(in crate::encode::analytic) struct First<S: Simd, const N: usize> {
 /// The endpoints of the planes `planes`, whose first assignment is `first`,
 /// rounded with alpha's ends as `pins` say, stored as `shape`, and their
 /// last indices and error, `unit` where every weight is 1, as `R` rounds
-/// and indexes them, and at a price on `extremes`, [`settle::priced`].
+/// and indexes them, and at a price on `extremes`, [`settle::priced`]. A
+/// pixel's index is written in the lanes `inside` holds for it.
 #[cfg_attr(not(debug_assertions), inline(always))]
 fn finish<S: Simd, const N: usize, const KIND: usize, R: Recipe>(
     simd: S,
-    planes: &Planes<S, N>,
+    (planes, inside): (&Planes<S, N>, &[M<S>; 16]),
     first: &First<S, N>,
     pins: Option<&Pins<S, N>>,
     (shape, unit): (Shape, bool),
@@ -199,7 +196,9 @@ fn finish<S: Simd, const N: usize, const KIND: usize, R: Recipe>(
         Round::Nearest => unreachable!("the lean recipe is fitted by `fit_lean`"),
     };
     let (mut indices, mut errors) = match R::INDEX {
-        Index::Corrected => index::corrected::<S, N>(simd, planes, &ends, shape.index_bits, unit),
+        Index::Corrected => {
+            index::corrected::<S, N>(simd, (planes, inside), &ends, shape.index_bits, unit)
+        }
         Index::Along => unreachable!("the lean recipe is fitted by `fit_lean`"),
     };
     if let Some(extremes) = extremes {
@@ -320,11 +319,16 @@ impl Recipe for Quick {
 /// to hand back without a copy. The lanes whose plane is of one value and
 /// which no setting and index fit as pinned, a bit each, to be fitted
 /// alone.
+///
+/// `edge` is for a bin holding a block at the image's edge: for each
+/// pixel, the lanes whose subset holds it, whether the image has it or
+/// not. Such a plane is fitted as the quick fit fits it ([`filled`]). A bin
+/// of whole blocks has none and pays nothing for edges.
 #[cfg_attr(debug_assertions, inline(never))]
 #[cfg_attr(not(debug_assertions), inline(always))]
 pub(in crate::encode::analytic) fn fit<S: Simd, const N: usize, const KIND: usize, R: Recipe>(
     simd: S,
-    planes: &Planes<S, N>,
+    (planes, edge): (&Planes<S, N>, Option<&[M<S>; 16]>),
     (pins, count): (&[u8; 16], usize),
     shape: Shape,
     (unit, shift): (bool, u8),
@@ -332,7 +336,9 @@ pub(in crate::encode::analytic) fn fit<S: Simd, const N: usize, const KIND: usiz
     out: &mut impl Pack<Fits<S, N>>,
 ) -> u32 {
     let assigned = match R::ASSIGN {
-        Assign::Spread => assign::spread::<S, N>(simd, planes, shape.index_bits, tuning),
+        Assign::Spread => {
+            assign::spread::<S, N>(simd, planes, shape.index_bits, tuning, edge.is_some())
+        }
         Assign::Even => unreachable!("the lean recipe is fitted by `fit_lean`"),
     };
     let first = match R::SOLVE {
@@ -352,16 +358,33 @@ pub(in crate::encode::analytic) fn fit<S: Simd, const N: usize, const KIND: usiz
     let extremes = extremes.as_ref();
     // At a block's edge, each pixel of a subset the image lacks is indexed
     // at the subset's mean, as the quick fit sees it ([`filled`]).
-    let lacking = filled::<S, N>(simd, planes, &first);
+    let lacking = match edge {
+        Some(inside) => filled::<S, N>(simd, planes, inside, &first),
+        None => None,
+    };
     let planes = lacking.as_ref().unwrap_or(planes);
-    let mut fitted =
-        finish::<S, N, KIND, R>(simd, planes, &first, pins.as_ref(), (shape, unit), extremes);
+    let inside = edge.unwrap_or(&planes.keep);
+    let mut fitted = finish::<S, N, KIND, R>(
+        simd,
+        (planes, inside),
+        &first,
+        pins.as_ref(),
+        (shape, unit),
+        extremes,
+    );
     // Pinned, and free where the pinned fit's error is over the free one's
     // by more than the margin, or at a price, its error and the price of
     // what it loses over the free one's.
     let margin = tuning.pin_margin;
     if margin != 0 && pins.is_some() {
-        let free = finish::<S, N, KIND, R>(simd, planes, &first, None, (shape, unit), extremes);
+        let free = finish::<S, N, KIND, R>(
+            simd,
+            (planes, inside),
+            &first,
+            None,
+            (shape, unit),
+            extremes,
+        );
         fitted.keep_free(&free, margin, extremes);
     }
     let lanes = (1u32 << count) - 1;
@@ -369,7 +392,10 @@ pub(in crate::encode::analytic) fn fit<S: Simd, const N: usize, const KIND: usiz
     // A plane of no pixel the image has, a subset of a block at its edge
     // wholly past it, is fitted alone, as the quick fit codes it: flat, at
     // the block's own mean.
-    let mut alone = planes.mask.simd_eq(U::splat(simd, 0)).to_bitmask() as u32 & lanes;
+    let mut alone = match edge {
+        Some(_) => planes.mask.simd_eq(U::splat(simd, 0)).to_bitmask() as u32 & lanes,
+        None => 0,
+    };
     if flat != 0 {
         let mut one = settle::one_value::<S, N, KIND>(simd, planes, &first, pins.as_ref(), shape);
         alone |= u32::from(one.unreached) & flat;
@@ -501,12 +527,13 @@ pub(in crate::encode::analytic) fn fit_lean<S: Simd, const N: usize, R: Recipe>(
 fn filled<S: Simd, const N: usize>(
     simd: S,
     planes: &Planes<S, N>,
+    inside: &[M<S>; 16],
     first: &First<S, N>,
 ) -> Option<Planes<S, N>> {
     let mut lacking = [M::from_bitmask(simd, 0); 16];
     let mut any = M::from_bitmask(simd, 0);
     for (pixel, lacking) in lacking.iter_mut().enumerate() {
-        *lacking = planes.inside[pixel] & !planes.keep[pixel];
+        *lacking = inside[pixel] & !planes.keep[pixel];
         any |= *lacking;
     }
     if any.to_bitmask() == 0 {
@@ -524,7 +551,6 @@ fn filled<S: Simd, const N: usize>(
         x,
         mask: planes.mask,
         keep: planes.keep,
-        inside: planes.inside,
         w: planes.w,
         wi: planes.wi,
     })

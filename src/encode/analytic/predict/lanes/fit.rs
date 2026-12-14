@@ -189,7 +189,7 @@ impl<S: Simd, const N: usize> kernel::Pack<Fits<S, N>> for Packer<'_> {
     reason = "the planes, where they are kept, and how they are stored, weighed and fitted"
 )]
 #[inline(never)]
-pub(super) fn group<S: Simd, const N: usize, const KIND: usize>(
+pub(super) fn group<S: Simd, const N: usize, const KIND: usize, const EDGE: bool>(
     simd: S,
     work: &mut Work,
     stats: &mut Stats,
@@ -201,7 +201,7 @@ pub(super) fn group<S: Simd, const N: usize, const KIND: usize>(
 ) {
     simd.vectorize(
         #[inline(always)]
-        || fit::<S, N, KIND>(simd, work, stats, at, count, shape, weigh, tuning),
+        || fit::<S, N, KIND, EDGE>(simd, work, stats, at, count, shape, weigh, tuning),
     );
 }
 
@@ -210,13 +210,15 @@ pub(super) fn group<S: Simd, const N: usize, const KIND: usize>(
 /// `KIND`, under `tuning`: [`Plane::fit_along`] in every lane. Each plane's
 /// share of its block and its error are kept in `work` in the same order;
 /// a plane fitted alone has its block's statistics made in `stats`.
+/// `EDGE` where a plane's block is at the image's edge, which only then
+/// costs its work.
 #[expect(
     clippy::too_many_arguments,
     reason = "the planes, where they are kept, and how they are stored, weighed and fitted"
 )]
 #[cfg_attr(debug_assertions, inline(never))]
 #[cfg_attr(not(debug_assertions), inline(always))]
-fn fit<S: Simd, const N: usize, const KIND: usize>(
+fn fit<S: Simd, const N: usize, const KIND: usize, const EDGE: bool>(
     simd: S,
     work: &mut Work,
     stats: &mut Stats,
@@ -238,7 +240,17 @@ fn fit<S: Simd, const N: usize, const KIND: usize>(
         *job = work.jobs[usize::from(plane)];
     }
     let unit = weigh.unit();
-    let planes = load::<S, N>(simd, work, &jobs, weigh);
+    let planes = load::<S, N, EDGE>(simd, work, &jobs, weigh);
+    // For each pixel, the subsets' lanes, where a block is at the edge.
+    #[expect(
+        clippy::if_then_some_else_none,
+        reason = "a closure's vector operations lose the instruction set"
+    )]
+    let inside = if EDGE {
+        Some(inside_of(simd, &jobs))
+    } else {
+        None
+    };
     let mut codes = [0u8; LANES];
     for (code, job) in codes.iter_mut().zip(&jobs) {
         *code = job.pins;
@@ -251,7 +263,7 @@ fn fit<S: Simd, const N: usize, const KIND: usize>(
     };
     let mut alone = kernel::fit::<S, N, KIND, Quick>(
         simd,
-        &planes,
+        (&planes, inside.as_ref()),
         (&codes, count),
         shape,
         (unit, weigh.shift),
@@ -349,10 +361,27 @@ fn check(work: &Work, job: &Job, at: usize, shape: Shape, weigh: &Weigh, tuning:
     );
 }
 
-/// The pixels and weights of the planes `jobs`.
+/// For each pixel, the lanes of `jobs` whose subset holds it, whether the
+/// image has it or not.
+#[cfg_attr(not(debug_assertions), inline(always))]
+fn inside_of<S: Simd>(simd: S, jobs: &[Job; LANES]) -> [M<S>; 16] {
+    let mut subsets = [0u32; LANES];
+    for (subset, job) in subsets.iter_mut().zip(jobs) {
+        *subset = u32::from(job.mask);
+    }
+    let subset = U::from_slice(simd, &subsets);
+    let mut inside = [M::from_bitmask(simd, 0); 16];
+    for (pixel, inside) in inside.iter_mut().enumerate() {
+        *inside = bit(simd, subset, pixel);
+    }
+    inside
+}
+
+/// The pixels and weights of the planes `jobs`: of each plane's subset,
+/// the pixels the image has where `EDGE`, and all of them otherwise.
 #[cfg_attr(debug_assertions, inline(never))]
 #[cfg_attr(not(debug_assertions), inline(always))]
-fn load<S: Simd, const N: usize>(
+fn load<S: Simd, const N: usize, const EDGE: bool>(
     simd: S,
     work: &Work,
     jobs: &[Job; LANES],
@@ -366,18 +395,19 @@ fn load<S: Simd, const N: usize>(
         }
         *x = lanes(simd, rows);
     }
-    // Each subset, and of it the pixels the image has.
-    let (mut subsets, mut masks) = ([0u32; LANES], [0u32; LANES]);
-    for ((subset, mask), job) in subsets.iter_mut().zip(&mut masks).zip(jobs) {
-        *subset = u32::from(job.mask);
-        *mask = u32::from(job.mask & work.mask[usize::from(job.block)]);
+    // Of each subset, the pixels the image has.
+    let mut masks = [0u32; LANES];
+    for (mask, job) in masks.iter_mut().zip(jobs) {
+        *mask = if EDGE {
+            u32::from(job.mask & work.mask[usize::from(job.block)])
+        } else {
+            u32::from(job.mask)
+        };
     }
-    let (subset, mask) = (U::from_slice(simd, &subsets), U::from_slice(simd, &masks));
+    let mask = U::from_slice(simd, &masks);
     let mut keep = [M::from_bitmask(simd, 0); 16];
-    let mut inside = keep;
-    for (pixel, (keep, inside)) in keep.iter_mut().zip(&mut inside).enumerate() {
+    for (pixel, keep) in keep.iter_mut().enumerate() {
         *keep = bit(simd, mask, pixel);
-        *inside = bit(simd, subset, pixel);
     }
     // Each channel's weight, a lane each, by whether the lane's block is
     // opaque: all the same where every weight is 1, as most metrics have
@@ -404,7 +434,6 @@ fn load<S: Simd, const N: usize>(
         x,
         mask,
         keep,
-        inside,
         w: wv,
         wi: wiv,
     }

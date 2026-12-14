@@ -51,7 +51,7 @@ fn under_whole<S: Simd, const T: usize>(simd: S, x: I<S>, sorted: &[I<S>; 15]) -
 #[cfg_attr(not(debug_assertions), inline(always))]
 pub(in crate::encode::analytic) fn corrected<S: Simd, const N: usize>(
     simd: S,
-    planes: &Planes<S, N>,
+    (planes, inside): (&Planes<S, N>, &[M<S>; 16]),
     ends: &Ends<S, N>,
     index_bits: u8,
     unit: bool,
@@ -137,7 +137,7 @@ pub(in crate::encode::analytic) fn corrected<S: Simd, const N: usize>(
             }
         }
         let take = error.simd_lt(least) | (error.simd_eq(least) & other.simd_lt(level));
-        let (keep, inside) = (planes.keep[pixel], planes.inside[pixel]);
+        let (keep, inside) = (planes.keep[pixel], inside[pixel]);
         indices[pixel] = inside
             .select(take.select(other, level), zero)
             .cast_unsigned();

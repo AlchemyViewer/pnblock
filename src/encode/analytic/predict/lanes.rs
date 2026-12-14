@@ -57,6 +57,7 @@ use crate::encode::solid;
 use crate::encode::texels::Texels;
 use crate::pixels::{Order, Pixels};
 
+use super::super::lean::Shape;
 use super::super::lean::lanes::{KIND_LIST, KINDS};
 use super::super::model::{KNOTS, Principal};
 use super::super::quick::LANE_WEIGHT;
@@ -1016,19 +1017,42 @@ fn fit_planes<S: Simd>(
         let mut at = from;
         while at < to {
             let count = (to - at).min(LANES);
-            let shape = kind.shape;
-            let (w, t) = (weigh, tuning);
-            match (kind.n, fit::settings_of(&shape)) {
-                (1, _) => fit::group::<S, 1, 2>(simd, work, stats, at, count, shape, w, t),
-                (2, _) => fit::group::<S, 2, 2>(simd, work, stats, at, count, shape, w, t),
-                (3, 0) => fit::group::<S, 3, 0>(simd, work, stats, at, count, shape, w, t),
-                (3, 1) => fit::group::<S, 3, 1>(simd, work, stats, at, count, shape, w, t),
-                (3, 3) => fit::group::<S, 3, 3>(simd, work, stats, at, count, shape, w, t),
-                (3, _) => fit::group::<S, 3, 2>(simd, work, stats, at, count, shape, w, t),
-                _ => fit::group::<S, 4, 0>(simd, work, stats, at, count, shape, w, t),
+            // A bin of whole blocks is fitted without the work a block at
+            // the image's edge takes.
+            let mut whole = true;
+            for &plane in &work.order[at..at + count] {
+                let block = work.jobs[usize::from(plane)].block;
+                whole &= work.mask[usize::from(block)] == u16::MAX;
+            }
+            let (planes, kind) = ((at, count), (kind.n, kind.shape));
+            if whole {
+                group_of::<S, false>(simd, (work, stats), planes, kind, (weigh, tuning));
+            } else {
+                group_of::<S, true>(simd, (work, stats), planes, kind, (weigh, tuning));
             }
             at += count;
         }
+    }
+}
+
+/// [`fit::group`] for the `count` planes at `at` of `n` channels stored
+/// as `shape`, `EDGE` where a block of them is at the image's edge.
+#[cfg_attr(not(debug_assertions), inline(always))]
+fn group_of<S: Simd, const EDGE: bool>(
+    simd: S,
+    (work, stats): (&mut Work, &mut Stats),
+    (at, count): (usize, usize),
+    (n, shape): (u8, Shape),
+    (w, t): (&Weigh, &Tuning),
+) {
+    match (n, fit::settings_of(&shape)) {
+        (1, _) => fit::group::<S, 1, 2, EDGE>(simd, work, stats, at, count, shape, w, t),
+        (2, _) => fit::group::<S, 2, 2, EDGE>(simd, work, stats, at, count, shape, w, t),
+        (3, 0) => fit::group::<S, 3, 0, EDGE>(simd, work, stats, at, count, shape, w, t),
+        (3, 1) => fit::group::<S, 3, 1, EDGE>(simd, work, stats, at, count, shape, w, t),
+        (3, 3) => fit::group::<S, 3, 3, EDGE>(simd, work, stats, at, count, shape, w, t),
+        (3, _) => fit::group::<S, 3, 2, EDGE>(simd, work, stats, at, count, shape, w, t),
+        _ => fit::group::<S, 4, 0, EDGE>(simd, work, stats, at, count, shape, w, t),
     }
 }
 
