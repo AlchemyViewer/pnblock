@@ -24,14 +24,22 @@ use fearless_simd::{f32x16, i32x16, mask32x16, u32x16};
 use super::quick::WEIGHT_MAGIC;
 use settle::Priced;
 
+pub(in crate::encode::analytic) mod assign;
 pub(in crate::encode::analytic) mod index;
 pub(in crate::encode::analytic) mod round;
 pub(in crate::encode::analytic) mod settle;
+pub(in crate::encode::analytic) mod solve;
 
 type F<S> = f32x16<S>;
 type U<S> = u32x16<S>;
 type M<S> = mask32x16<S>;
 type I<S> = i32x16<S>;
+
+/// `a` where `take`, `b` otherwise.
+#[cfg_attr(not(debug_assertions), inline(always))]
+pub(in crate::encode::analytic) fn pick<S: Simd>(take: M<S>, a: F<S>, b: F<S>) -> F<S> {
+    take.select(a, b)
+}
 
 /// The planes as fitted, a lane a plane: each end's channels as stored and
 /// each end's P-bit, each pixel's index, and the error.
