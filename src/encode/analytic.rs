@@ -28,6 +28,7 @@
 //! The regret tool (`examples/regret.rs`) holds the predictions and the
 //! fits to the reference encoder's through the measuring hooks.
 
+pub(crate) mod kernel;
 pub(crate) mod lean;
 pub(crate) mod model;
 pub(crate) mod predict;
