@@ -25,6 +25,7 @@ use super::quick::WEIGHT_MAGIC;
 use settle::Priced;
 
 pub(in crate::encode::analytic) mod index;
+pub(in crate::encode::analytic) mod round;
 pub(in crate::encode::analytic) mod settle;
 
 type F<S> = f32x16<S>;
@@ -135,4 +136,18 @@ pub(in crate::encode::analytic) struct Ends<S: Simd, const N: usize> {
 #[cfg_attr(not(debug_assertions), inline(always))]
 pub(in crate::encode::analytic) fn widen<S: Simd>(code: U<S>, precision: u32) -> U<S> {
     (code << (8 - precision)) | (code >> (2 * precision - 8))
+}
+
+/// What the first assignment gives sixteen planes, a lane a plane: the
+/// count of each subset's pixels, each channel's sum over them, the sums of
+/// the assignment's weights and of their squares, each channel's `Q`, and
+/// the real endpoints; and the lanes whose plane has no axis, a bit each.
+pub(in crate::encode::analytic) struct First<S: Simd, const N: usize> {
+    pub(in crate::encode::analytic) n: F<S>,
+    pub(in crate::encode::analytic) sum: [F<S>; N],
+    pub(in crate::encode::analytic) w1: F<S>,
+    pub(in crate::encode::analytic) w2: F<S>,
+    pub(in crate::encode::analytic) q: [F<S>; N],
+    pub(in crate::encode::analytic) targets: [[F<S>; N]; 2],
+    pub(in crate::encode::analytic) flat: u16,
 }
