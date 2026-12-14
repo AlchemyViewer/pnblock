@@ -1,13 +1,13 @@
 [package]
 name = "pnblock"
-description = "BC7 (BPTC) texture blocks: the format's tables, a block's fields, an exact decoder in safe SIMD, and an encoder"
+description = "BCn texture blocks: decoders for BC1 to BC7 in safe SIMD, exact or as GPU vendors' hardware decodes, and a BC7 encoder"
 version = "0.1.0"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 readme = "README.md"
-keywords = ["bc7", "bptc", "texture", "compression", "simd"]
+keywords = ["bcn", "bc7", "bc6h", "dxt", "texture"]
 categories = ["graphics", "compression", "no-std"]
 # Not for crates.io until it encodes at speed: the release is a later
 # phase.
