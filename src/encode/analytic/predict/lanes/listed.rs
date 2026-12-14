@@ -71,6 +71,39 @@ const _: () = assert!(
     "the best of the choices listed is the block"
 );
 
+/// The predictor's list for the `at`th block, one the image has only some
+/// pixels of, `texels`: its statistics made in `stats` and its moments
+/// kept, and its choices listed a block at a time over the pixels it has,
+/// as [`super::super::super::encode_by`] lists them. Mode 6 where nothing
+/// is listed, as that fits it.
+fn listed_alone(stats: &mut Stats, work: &mut Work, at: usize, texels: &Texels, weigh: &Weigh) {
+    stats.fill(texels);
+    work.moments[at] = stats.whole;
+    let weigh = &weigh.at(work.held[at]);
+    let opaque = super::super::super::opaque(stats);
+    let size = DEFAULT.checked_for(opaque);
+    let mut out = [super::super::Candidate::NONE; Tuning::MOST_CHECKED];
+    let mut axes = super::super::Axes::NONE;
+    let count = super::super::rank_by(
+        stats,
+        opaque,
+        (&weigh.weights, &weigh.floats()),
+        &DEFAULT,
+        &FAMILIES,
+        &mut out[..size],
+        &mut axes,
+    );
+    for (place, candidate) in out[..count].iter().enumerate() {
+        work.listed[at][place] = candidate.choice.bits();
+        work.listed_cost[at][place] = candidate.predicted;
+    }
+    work.listed_count[at] = count as u8;
+    if count == 0 {
+        work.listed[at][0] = super::super::super::mode_6().bits();
+        work.listed_count[at] = 1;
+    }
+}
+
 /// Encodes the image `pixels` into `blocks`, `across` a row, as
 /// [`Effort::Default`](crate::Effort::Default) does a block at a time,
 /// with its predictor's blocks and the planes of its choices in the lanes
@@ -170,40 +203,25 @@ fn batch<S: Simd>(
             report.count(Mode::ALL[5], mask.count_ones(), 0);
             continue;
         }
-        if mask != u16::MAX {
-            let fitted = encode_by(stats, &texels, weigh, &DEFAULT, &FAMILIES);
-            let packed = fitted.block.bytes();
-            debug_assert_eq!(
-                crate::encode::fit::pack(
-                    &texels,
-                    &fitted.block,
-                    &weigh.at(texels.opaque()).weights
-                ),
-                (packed, fitted.error),
-                "the fit's account against the decoder's"
-            );
-            *bytes = packed;
-            report.count(fitted.block.mode, mask.count_ones(), fitted.error);
-            work.alone[at] = true;
-            continue;
-        }
         let planes = planes_of(simd, &rows);
         for (plane, x) in planes.iter().zip(work.x[at].iter_mut()) {
             plane.store_slice(x);
         }
-        // Opaque, every pixel's alpha 255; alpha counts, so it is held.
-        let opaque = planes[3].simd_eq(u8x16::splat(simd, 255)).to_bitmask() as u16 == u16::MAX;
+        // Opaque, every pixel the image has at an alpha of 255; alpha
+        // counts, so it is held.
+        let opaque =
+            planes[3].simd_eq(u8x16::splat(simd, 255)).to_bitmask() as u16 | !mask == u16::MAX;
         if let Some(grey) = Grey::of_planes(simd, &planes, mask) {
             let coded = grey::code(simd, &grey, &weigh.at(opaque).weights);
             *bytes = coded.bytes;
             if coded.error == 0 {
-                report.count(Mode::ALL[6], 16, 0);
+                report.count(Mode::ALL[6], mask.count_ones(), 0);
                 work.ruled[at] = true;
                 continue;
             }
             if let Some(block) = grey::two(&grey) {
                 *bytes = block.bytes();
-                report.count(Mode::ALL[3], 16, 0);
+                report.count(Mode::ALL[3], mask.count_ones(), 0);
                 work.ruled[at] = true;
                 continue;
             }
@@ -211,6 +229,13 @@ fn batch<S: Simd>(
         }
         work.held[at] = opaque;
         work.tied[at] = tied_of(&planes, mask);
+        if mask != u16::MAX {
+            // A block the image has only some pixels of is predicted a
+            // block at a time, over those pixels, and its planes fitted in
+            // the lanes with the rest.
+            listed_alone(stats, work, at, &texels, weigh);
+            continue;
+        }
         if opaque {
             held[held_count] = at as u8;
             held_count += 1;
@@ -390,7 +415,7 @@ fn batch<S: Simd>(
             };
             #[cfg(debug_assertions)]
             check(work, at, weigh, (*bytes, error));
-            report.count(Mode::ALL[mode], 16, error);
+            report.count(Mode::ALL[mode], work.mask[at].count_ones(), error);
         }
         debug_assert_eq!(
             (job, later),
