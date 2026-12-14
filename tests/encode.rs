@@ -12,8 +12,8 @@
 
 use pnblock::block::{Block, Mode};
 use pnblock::{
-    Choice, Decoder, Effort, Encoder, Error, Level, Metric, PixelFormat, Pixels, PixelsMut, Report,
-    Scratch, Settings,
+    Choice, Decoder, Effort, Encoder, Error, Level, Metric, PixelFormat, Pixels, PixelsMut, Rdo,
+    Report, Scratch, Settings,
 };
 use proptest::prelude::*;
 
@@ -1348,7 +1348,7 @@ fn every_machine_makes_the_same_blocks() {
 /// has within half the stack of a Windows program's main thread, as a
 /// program links the library: the efforts that take their blocks in
 /// batches hold large arrays of them, and the vector code a level compiles
-/// is inlined deep.
+/// is inlined deep. The pass for size runs after, as deep.
 #[test]
 fn quick_efforts_fit_half_a_main_threads_stack() {
     const HALF_MAIN_STACK: usize = 512 * 1024;
@@ -1357,14 +1357,16 @@ fn quick_efforts_fit_half_a_main_threads_stack() {
         .spawn(|| {
             for image in mixed_images() {
                 for effort in QUICK {
-                    let settings = Settings::new(effort);
-                    for level in Level::available() {
-                        let encoder =
-                            Encoder::at(&settings, level).expect("a level the machine has");
-                        let mut blocks = vec![0u8; 16 * image.blocks()];
-                        encoder
-                            .encode(image.pixels(), &mut blocks)
-                            .expect("sizes that agree");
+                    let plain = Settings::new(effort);
+                    for settings in [plain, plain.with_rdo(Rdo::Capped)] {
+                        for level in Level::available() {
+                            let encoder =
+                                Encoder::at(&settings, level).expect("a level the machine has");
+                            let mut blocks = vec![0u8; 16 * image.blocks()];
+                            encoder
+                                .encode(image.pixels(), &mut blocks)
+                                .expect("sizes that agree");
+                        }
                     }
                 }
             }
@@ -1595,4 +1597,243 @@ fn a_choice_holds_only_what_its_mode_has() {
     let choice = Choice::new(mode(6), 0, 0, false).expect("a choice");
     assert_eq!(format!("{choice:?}"), "Choice { mode: 6 }");
     assert_eq!(choice.bits(), 6);
+}
+
+/// The blocks of `image` encoded with `settings`, and the report.
+fn encoded(image: &Image, settings: &Settings) -> (Vec<u8>, Report) {
+    let mut blocks = vec![0u8; 16 * image.blocks()];
+    let report = Encoder::new(settings)
+        .encode(image.pixels(), &mut blocks)
+        .expect("sizes that agree");
+    (blocks, report)
+}
+
+/// Blocks chosen again for their size are reported as they decode, under
+/// each metric, and the report counts those that differ from the effort's
+/// own; every level writes the same blocks and report.
+#[test]
+fn a_pass_for_size_reports_the_blocks_it_writes() {
+    for image in mixed_images() {
+        for effort in QUICK {
+            for metric in [
+                Metric::Uniform,
+                Metric::Weights([3, 5, 1, 2]),
+                Metric::Perceptual,
+            ] {
+                let settings = Settings::new(effort).with_metric(metric);
+                let rdo = settings.with_rdo(Rdo::Capped);
+                let (plain, _) = encoded(&image, &settings);
+                let (blocks, report) = encoded(&image, &rdo);
+                match metric {
+                    Metric::Perceptual => {
+                        let decoded = decode(&blocks, image.width, image.height);
+                        let (opaque, other) = (
+                            errors(&image, &decoded, perceptual(effort)),
+                            errors(&image, &decoded, [32; 4]),
+                        );
+                        let each: Vec<u64> = (0..image.blocks())
+                            .map(|n| if image.opaque(n) { opaque[n] } else { other[n] })
+                            .collect();
+                        assert_eq!(report.error(), each.iter().sum::<u64>(), "{effort:?}");
+                        assert_eq!(report.worst(), each.iter().copied().max().unwrap_or(0));
+                    }
+                    Metric::Weights(w) => check(&image, &blocks, &report, w.map(u64::from)),
+                    _ => check(&image, &blocks, &report, [1; 4]),
+                }
+                let changed = plain
+                    .as_chunks::<16>()
+                    .0
+                    .iter()
+                    .zip(blocks.as_chunks::<16>().0)
+                    .filter(|(a, b)| a != b)
+                    .count();
+                assert_eq!(report.rewritten(), changed as u64, "{effort:?} {metric:?}");
+                for level in Level::available() {
+                    let encoder = Encoder::at(&rdo, level).expect("a level it has");
+                    let mut at = vec![0u8; blocks.len()];
+                    let again = encoder
+                        .encode(image.pixels(), &mut at)
+                        .expect("sizes that agree");
+                    assert!(at == blocks && again == report, "{effort:?} at {level:?}");
+                }
+            }
+        }
+    }
+    // Noise with a price on size: some blocks change.
+    let image = Image::made(64, 64, 2, 4, 11);
+    let (_, report) = encoded(&image, &Settings::new(Effort::Fast).with_rdo(Rdo::Capped));
+    assert!(report.rewritten() > 0);
+    // Without the pass nothing is counted.
+    let (_, report) = encoded(&image, &Settings::new(Effort::Fast));
+    assert_eq!(report.rewritten(), 0);
+}
+
+/// The furthest any pixel of block `n` of `image` decodes from it in a
+/// channel a threshold counts under the uniform metric, colour left out
+/// of a pixel whose alpha is 0 where `clear_colour_ignored`.
+fn furthest(image: &Image, decoded: &[u8], n: usize, clear_colour_ignored: bool) -> u8 {
+    let mut furthest = 0;
+    for (_, at) in image.block(n) {
+        let clear = clear_colour_ignored && image.rgba[at + 3] == 0;
+        for channel in (0..4).filter(|&c| c == 3 || !clear) {
+            furthest = furthest.max(image.rgba[at + channel].abs_diff(decoded[at + channel]));
+        }
+    }
+    furthest
+}
+
+/// With a threshold, the pass puts no block over it that the effort left
+/// within it, and takes none further past it; the blocks over are
+/// counted after the pass, an escalation's too.
+#[test]
+fn a_threshold_caps_the_pass_for_size() {
+    for image in mixed_images() {
+        for clear_colour_ignored in [false, true] {
+            for escalation in [None, Some(Effort::Default)] {
+                let mut settings = Settings::new(Effort::Fastest).with_threshold(6);
+                if clear_colour_ignored {
+                    settings = settings.with_clear_colour_ignored();
+                }
+                if let Some(effort) = escalation {
+                    settings = settings.with_escalation(effort);
+                }
+                let (plain, before) = encoded(&image, &settings);
+                let (blocks, after) = encoded(&image, &settings.with_rdo(Rdo::Capped));
+                let (plain, decoded) = (
+                    decode(&plain, image.width, image.height),
+                    decode(&blocks, image.width, image.height),
+                );
+                let mut over = 0;
+                for n in 0..image.blocks() {
+                    let was = furthest(&image, &plain, n, clear_colour_ignored);
+                    let is = furthest(&image, &decoded, n, clear_colour_ignored);
+                    assert!(is <= was.max(6), "block {n}: {was} to {is}");
+                    over += u64::from(is > 6);
+                }
+                assert_eq!(after.over(), over);
+                assert!(after.over() <= before.over());
+            }
+        }
+    }
+}
+
+/// An encode told its choices obeys them and chooses no block again.
+#[test]
+fn an_encode_told_its_choices_chooses_none_again() {
+    let image = Image::made(40, 36, 0, 5, 12);
+    let settings = Settings::new(Effort::Fast);
+    let (plain, _) = encoded(&image, &settings);
+    let mut blocks = vec![0u8; plain.len()];
+    let report = Encoder::new(&settings.with_rdo(Rdo::Capped))
+        .encode_as(image.pixels(), &choices(&plain), &mut blocks)
+        .expect("sizes that agree");
+    assert_eq!(blocks, plain);
+    assert_eq!(report.rewritten(), 0);
+}
+
+/// `image` encoded with `settings` a band of `rows` block rows at a time,
+/// each below the last: its blocks and the bands' reports merged.
+fn banded(image: &Image, settings: &Settings, rows: usize) -> (Vec<u8>, Report) {
+    const NEW: Scratch = Scratch::new();
+    let mut scratch = Box::new(NEW);
+    let encoder = Encoder::new(settings);
+    let (width, across) = (image.width as usize, image.across());
+    let mut blocks = vec![0u8; 16 * image.blocks()];
+    let mut merged = Report::default();
+    let mut top = 0;
+    while top < image.height as usize {
+        let height = (4 * rows).min(image.height as usize - top);
+        let pixels = Pixels::rgba8(
+            &image.rgba[4 * width * top..],
+            image.width,
+            height as u32,
+            4 * width,
+        );
+        let (done, band) = blocks.split_at_mut(16 * across * (top / 4));
+        let above = done
+            .len()
+            .checked_sub(16 * across)
+            .map_or(&[][..], |at| &done[at..]);
+        let band = &mut band[..16 * across * height.div_ceil(4)];
+        let report = encoder
+            .encode_below(&mut scratch, pixels, above, band)
+            .expect("sizes that agree");
+        merged.merge(&report);
+        top += height;
+    }
+    (blocks, merged)
+}
+
+/// Bands encoded each below the last, a block row or two at a time, write
+/// the blocks of an encode of the whole image and, merged, its report: with
+/// the pass for size, under each metric, with a threshold and without.
+#[test]
+fn bands_below_one_another_write_the_whole_images_blocks() {
+    for image in mixed_images() {
+        for effort in QUICK {
+            for metric in [Metric::Uniform, Metric::Perceptual] {
+                for threshold in [None, Some(6)] {
+                    let mut settings = Settings::new(effort)
+                        .with_metric(metric)
+                        .with_rdo(Rdo::Capped);
+                    if let Some(threshold) = threshold {
+                        settings = settings.with_threshold(threshold);
+                    }
+                    let whole = encoded(&image, &settings);
+                    assert!(whole.1.rewritten() > 0, "{effort:?} {metric:?}");
+                    for rows in [1, 2] {
+                        let bands = banded(&image, &settings, rows);
+                        assert!(bands == whole, "{effort:?} {metric:?} {threshold:?} {rows}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// A row above of another width is refused, and nothing is written.
+#[test]
+fn a_row_above_of_another_width_is_refused() {
+    const NEW: Scratch = Scratch::new();
+    let mut scratch = Box::new(NEW);
+    let image = Image::made(10, 8, 0, 4, 13);
+    let encoder = Encoder::new(&Settings::new(Effort::Fast).with_rdo(Rdo::Capped));
+    let mut blocks = vec![7u8; 16 * image.blocks()];
+    let result = encoder.encode_below(&mut scratch, image.pixels(), &[0; 32], &mut blocks);
+    assert_eq!(
+        result,
+        Err(Error::Blocks {
+            width: 10,
+            height: 4,
+            expected: 48,
+            found: 32,
+        })
+    );
+    assert!(blocks.iter().all(|&b| b == 7));
+}
+
+/// Without the pass for size a band encodes as it does alone, whatever lies
+/// above it; and the reference effort has no pass, so with it the blocks
+/// are those without.
+#[test]
+fn without_a_pass_the_row_above_is_not_read() {
+    const NEW: Scratch = Scratch::new();
+    let mut scratch = Box::new(NEW);
+    let image = Image::made(20, 8, 2, 5, 14);
+    for effort in QUICK {
+        let settings = Settings::new(effort);
+        let alone = encoded(&image, &settings);
+        let mut blocks = vec![0u8; alone.0.len()];
+        let report = Encoder::new(&settings)
+            .encode_below(&mut scratch, image.pixels(), &[0x55; 80], &mut blocks)
+            .expect("sizes that agree");
+        assert!(blocks == alone.0 && report == alone.1, "{effort:?}");
+    }
+    let image = Image::made(8, 4, 2, 4, 15);
+    let plain = encoded(&image, &Settings::new(Effort::Reference));
+    let rdo = encoded(
+        &image,
+        &Settings::new(Effort::Reference).with_rdo(Rdo::Capped),
+    );
+    assert_eq!(plain, rdo);
 }

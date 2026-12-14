@@ -32,6 +32,7 @@ pub mod measure;
 #[cfg_attr(docsrs, doc(cfg(feature = "unstable-measure")))]
 pub mod metrics;
 mod plane;
+mod rdo;
 mod solid;
 #[cfg(test)]
 mod tests;
@@ -159,6 +160,19 @@ pub enum Metric {
     Perceptual,
 }
 
+/// How an encode trades error for a smaller size after a compressor
+/// ([`Settings::with_rdo`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum Rdo {
+    /// Each effort's own trade: as much error for size as left its scores
+    /// on a set of textures at or above those of the encoders it is
+    /// measured against, under [`Metric::Uniform`] and
+    /// [`Metric::Perceptual`] alike. [`Effort::Reference`] has none: it
+    /// writes the same blocks with it as without.
+    Capped,
+}
+
 /// How an [`Encoder`] encodes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
@@ -179,6 +193,9 @@ pub struct Settings {
     /// Whether an encode counts the pixels' alpha by class
     /// ([`Report::alpha`]).
     pub alpha_counts: bool,
+    /// Where set, an encode chooses its blocks again for their size after
+    /// a compressor ([`Settings::with_rdo`]).
+    pub rdo: Option<Rdo>,
 }
 
 impl Settings {
@@ -193,6 +210,7 @@ impl Settings {
             escalation: None,
             clear_colour_ignored: false,
             alpha_counts: false,
+            rdo: None,
         }
     }
 
@@ -274,6 +292,50 @@ impl Settings {
         self.alpha_counts = true;
         self
     }
+
+    /// These settings with each block, once encoded, chosen again for its
+    /// size after a general compressor (Zstandard, Deflate, LZ4) as well as
+    /// its error: for blocks kept in a cache that compresses them. Blocks
+    /// that go straight to the GPU gain nothing by it.
+    ///
+    /// In rows from the top, each block is chosen among itself and blocks
+    /// made from the blocks before and above it, already final, for its
+    /// error plus a price on its size in a model of such a compressor; each
+    /// row starts afresh, with no block before its first. What the encode
+    /// made is guarded: a block's error grows at most to twice its own, to
+    /// the mean error of its row's blocks or to 4 in [`Metric::Uniform`]'s
+    /// units (about 60 dB over a block), whichever is the most, so a
+    /// texture or map the encode made nearly lossless can fall towards
+    /// 60 dB a block; an alpha of 0 or 255 decoded exactly stays so; and
+    /// with a threshold ([`Settings::with_threshold`]) no block goes past
+    /// it that was within it, nor further past it than it was, in the
+    /// channels it counts. The report is of the blocks written, and counts
+    /// those the pass changed ([`Report::rewritten`]).
+    ///
+    /// On the textures the [guide](crate#a-disk-cache) gives figures for,
+    /// each texture's blocks packed as one frame at Zstandard's level 3,
+    /// the blocks came to 0.86 to 0.96 of their size without it, by set,
+    /// effort and metric; [`Effort::Fastest`], which trades least, saves
+    /// least. A few textures packed up to 17% larger instead; the guide
+    /// shows how a cache can keep the smaller. Every metric takes its
+    /// effort's trade, and the scores held under [`Metric::Uniform`] and
+    /// [`Metric::Perceptual`] alike. It takes about 1.3 to 2.2 µs a block
+    /// on one core, some 20 times [`Effort::Fastest`]'s encode.
+    ///
+    /// [`Encoder::encode_below`] encodes a band of rows below the row of
+    /// blocks above it, as the whole image's encode does; bands encoded so,
+    /// one below another, write the whole image's blocks.
+    /// [`Encoder::encode_with`] on a band reads no row above it.
+    /// [`Encoder::encode_as`] obeys its choices and changes no block after,
+    /// and [`Effort::Reference`] has no pass: it writes the same blocks with
+    /// the setting as without. Weights that sum past 255
+    /// ([`Metric::Weights`]) leave the blocks as the effort made them. Every
+    /// level writes the same blocks.
+    #[must_use]
+    pub const fn with_rdo(mut self, rdo: Rdo) -> Self {
+        self.rdo = Some(rdo);
+        self
+    }
 }
 
 /// What an encode did: the error of its blocks as they decode, and how
@@ -294,6 +356,8 @@ pub struct Report {
     over: u64,
     /// The pixels with alpha 0, 255 and between.
     alpha: [u64; 3],
+    /// The blocks the settings' pass for size changed.
+    rewritten: u64,
 }
 
 impl Report {
@@ -341,6 +405,14 @@ impl Report {
         self.alpha
     }
 
+    /// The blocks that choosing them again for their size changed
+    /// ([`Settings::with_rdo`]): those written other than the effort made
+    /// them. 0 where the settings do not ask for it.
+    #[must_use]
+    pub const fn rewritten(&self) -> u64 {
+        self.rewritten
+    }
+
     /// The blocks coded in `mode`.
     #[must_use]
     pub const fn blocks_of(&self, mode: Mode) -> u64 {
@@ -360,6 +432,7 @@ impl Report {
         for (count, other) in self.alpha.iter_mut().zip(other.alpha) {
             *count += other;
         }
+        self.rewritten += other.rewritten;
     }
 
     /// Counts one block of `mode` with `pixels` of the image's pixels and
@@ -511,7 +584,7 @@ impl Encoder {
     /// stride is less than a row of its pixels, or its buffer is too
     /// short; nothing has been written then.
     pub fn encode(&self, pixels: Pixels<'_>, blocks: &mut [u8]) -> Result<Report, Error> {
-        self.run(&pixels, None, blocks, self.tuning, None)
+        self.run(&pixels, None, blocks, self.tuning, None, &[])
     }
 
     /// Encodes the image `pixels` into `blocks` as [`Encoder::encode`]
@@ -528,7 +601,48 @@ impl Encoder {
         pixels: Pixels<'_>,
         blocks: &mut [u8],
     ) -> Result<Report, Error> {
-        self.run(&pixels, None, blocks, self.tuning, Some(scratch))
+        self.run(&pixels, None, blocks, self.tuning, Some(scratch), &[])
+    }
+
+    /// Encodes the band of rows `pixels` into `blocks` as
+    /// [`Encoder::encode_with`] does, the band lying just below `above`:
+    /// the last row of blocks an earlier call wrote, or nothing at an
+    /// image's top. With [`Settings::with_rdo`] the band's first row is
+    /// chosen beside the row above as an encode of the whole image chooses
+    /// it, so bands encoded one after another, each below the last, write
+    /// the blocks and, [merged](Report::merge), the report of the whole
+    /// image; without it, `above` is not read.
+    ///
+    /// # Errors
+    ///
+    /// As [`Encoder::encode`], and [`Error::Blocks`] where `above` is
+    /// neither empty nor a row of the band's blocks: those of an image as
+    /// wide as the band and four pixels high.
+    pub fn encode_below(
+        &self,
+        scratch: &mut Scratch,
+        pixels: Pixels<'_>,
+        above: &[u8],
+        blocks: &mut [u8],
+    ) -> Result<Report, Error> {
+        let width = pixels.width;
+        let row = usize::try_from(width.div_ceil(4))
+            .ok()
+            .and_then(|across| across.checked_mul(16))
+            .ok_or(Error::TooLarge {
+                width,
+                height: pixels.height,
+            })?;
+        if !above.is_empty() && above.len() != row {
+            return Err(Error::Blocks {
+                width,
+                height: 4,
+                expected: row,
+                found: above.len(),
+            });
+        }
+        let (above, _) = above.as_chunks::<16>();
+        self.run(&pixels, None, blocks, self.tuning, Some(scratch), above)
     }
 
     /// Encodes the image `pixels` into `blocks` as [`Encoder::encode`]
@@ -553,13 +667,14 @@ impl Encoder {
         choices: &[Choice],
         blocks: &mut [u8],
     ) -> Result<Report, Error> {
-        self.run(&pixels, Some(choices), blocks, self.tuning, None)
+        self.run(&pixels, Some(choices), blocks, self.tuning, None, &[])
     }
 
     /// Encodes as [`Encoder::encode`] or, given `choices`,
     /// [`Encoder::encode_as`] do, with `tuning` for the analytical
-    /// efforts, in `scratch` where it is given, and counts what the
-    /// settings ask beside the error ([`check`]).
+    /// efforts, in `scratch` where it is given, below the row of blocks
+    /// `above` where it is not empty, and counts what the settings ask
+    /// beside the error ([`check`]).
     fn run(
         &self,
         pixels: &Pixels<'_>,
@@ -567,6 +682,7 @@ impl Encoder {
         blocks: &mut [u8],
         tuning: &analytic::Tuning,
         mut scratch: Option<&mut Scratch>,
+        above: &[[u8; 16]],
     ) -> Result<Report, Error> {
         let mut report =
             self.encode_blocks(pixels, choices, blocks, tuning, scratch.as_deref_mut())?;
@@ -581,8 +697,18 @@ impl Encoder {
             let (blocks, _) = blocks.as_chunks_mut::<16>();
             self.escalate(pixels, blocks, limit, scratch, &mut report);
         }
+        // The blocks kept, chosen again for their size; those over are
+        // counted again after.
+        let rewrite = choices.is_none()
+            && self.settings.rdo.is_some()
+            && self.settings.effort != Effort::Reference;
+        if rewrite {
+            let (blocks, _) = blocks.as_chunks_mut::<16>();
+            self.rewrite(pixels, blocks, above, &mut report);
+            report.over = 0;
+        }
         let checks = check::Checks {
-            limit: limit.filter(|_| !again),
+            limit: limit.filter(|_| !again || rewrite),
             alpha: self.settings.alpha_counts,
         };
         if checks.limit.is_some() || checks.alpha {
@@ -600,6 +726,52 @@ impl Encoder {
             );
         }
         Ok(report)
+    }
+
+    /// Chooses `blocks`, an encode of `pixels` below the row of blocks
+    /// `above`, again for their size after a compressor as the settings'
+    /// [`Rdo`] says, and makes `report` of the blocks written but for those
+    /// over the threshold.
+    fn rewrite(
+        &self,
+        pixels: &Pixels<'_>,
+        blocks: &mut [[u8; 16]],
+        above: &[[u8; 16]],
+        report: &mut Report,
+    ) {
+        let Some(Rdo::Capped) = self.settings.rdo else {
+            return;
+        };
+        // Each effort's lambda: the higher of 0.15 and 0.25 at which its
+        // scores on a set of textures held. The reference effort has none.
+        let lambda = match self.settings.effort {
+            Effort::Fastest => 0.15,
+            Effort::Faster | Effort::Fast | Effort::Default => 0.25,
+            Effort::Reference => return,
+        };
+        // Each row starts afresh and its guard reads its own blocks, so a
+        // band below the row above writes what the whole image does.
+        let pass = rdo::Rdo {
+            cap: self.settings.threshold,
+            clear_colour_ignored: self.settings.clear_colour_ignored,
+            guard: Some(rdo::Guard {
+                growth: 1.0,
+                floor: 4,
+                mean: 1.0,
+            }),
+            afresh: true,
+            mean_of: rdo::MeanOf::Row,
+            ..rdo::Rdo::new(lambda)
+        };
+        let level = self.level.unwrap_or_else(crate::decode::best);
+        let tally = rdo::rewrite_below(level, pixels, blocks, above, &self.weigh, &pass);
+        report.error = tally.error_after;
+        report.worst = tally.worst_after;
+        report.rewritten = tally.rewritten;
+        report.modes = [0; 8];
+        for block in blocks.iter() {
+            report.modes[block[0].trailing_zeros() as usize] += 1;
+        }
     }
 
     /// Encodes as [`run`](Self::run) does, but for the checks.
