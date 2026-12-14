@@ -13,9 +13,10 @@ use crate::pixels::PixelFormat;
 /// to ([`Format::pixel_formats`]), and [`PixelFormat::len`] the pixels'
 /// buffer, from the same sums a decode checks.
 ///
-/// So far only [`Format::Bc7`]'s blocks decode: to [`PixelFormat::Rgba8`]
-/// and [`PixelFormat::Bgra8`]. A decode of any other pair is refused with
-/// [`Error::Format`](crate::Error::Format).
+/// A format's blocks decode to the pixel formats
+/// [`Format::pixel_formats`] lists, which is none for a format whose
+/// decoder has not joined the others yet. A decode of any other pair is
+/// refused with [`Error::Format`](crate::Error::Format).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum Format {
@@ -97,18 +98,28 @@ impl Format {
     /// [`Decoder::decode`](crate::Decoder::decode) takes the pair.
     #[must_use]
     pub const fn decodes_to(self, pixels: PixelFormat) -> bool {
-        matches!(
-            (self, pixels),
-            (Self::Bc7, PixelFormat::Rgba8 | PixelFormat::Bgra8)
-        )
+        use PixelFormat::{Bgra8, R8, R16, R32f, Rg8, Rg16, Rg32f, Rgba8};
+        match self {
+            Self::Bc4Unorm => matches!(pixels, Rgba8 | Bgra8 | R8 | R16 | R32f),
+            Self::Bc4Snorm => matches!(pixels, R8 | R16 | R32f),
+            Self::Bc5Unorm => matches!(pixels, Rgba8 | Bgra8 | Rg8 | Rg16 | Rg32f),
+            Self::Bc5Snorm => matches!(pixels, Rg8 | Rg16 | Rg32f),
+            Self::Bc7 => matches!(pixels, Rgba8 | Bgra8),
+            _ => false,
+        }
     }
 
     /// Every pixel format blocks of this format decode to: none for a
     /// format whose decoder has not joined BC7's.
     #[must_use]
     pub fn pixel_formats(self) -> &'static [PixelFormat] {
+        use PixelFormat::{Bgra8, R8, R16, R32f, Rg8, Rg16, Rg32f, Rgba8};
         match self {
-            Self::Bc7 => &[PixelFormat::Rgba8, PixelFormat::Bgra8],
+            Self::Bc4Unorm => &[Rgba8, Bgra8, R8, R16, R32f],
+            Self::Bc4Snorm => &[R8, R16, R32f],
+            Self::Bc5Unorm => &[Rgba8, Bgra8, Rg8, Rg16, Rg32f],
+            Self::Bc5Snorm => &[Rg8, Rg16, Rg32f],
+            Self::Bc7 => &[Rgba8, Bgra8],
             _ => &[],
         }
     }

@@ -11,9 +11,10 @@
 //!
 //! - [`decode`] and [`Decoder`] turn rows of blocks of a [`Format`] into
 //!   pixels of a [`PixelFormat`], at any width and height: the blocks at
-//!   the right and bottom edges are cut to the image. So far BC7's blocks
-//!   decode, to RGBA8 or BGRA8; the other formats are named, and refused
-//!   with [`Error::Format`] until their decoders join them.
+//!   the right and bottom edges are cut to the image. So far BC4, BC5
+//!   and BC7 decode, each to the pixel formats [`Format::pixel_formats`]
+//!   lists; a format not yet decoded is named, and refused with
+//!   [`Error::Format`] until its decoder joins them.
 //!   [`Format::blocks_len`] and [`PixelFormat::len`] size a caller's
 //!   buffers by the sums a decode checks. [`Decoder::new`] is the fast
 //!   decoder, vector code through `fearless_simd` for the instruction set
@@ -117,6 +118,7 @@ mod format;
 mod level;
 mod pixels;
 mod profile;
+mod rgtc;
 
 pub use bc7::block;
 pub(crate) use bc7::{fast, reference, tables};

@@ -16,6 +16,7 @@ pub(crate) use crate::level::every_level;
 pub(crate) use crate::level::{Level, best, named};
 use crate::pixels::{PixelFormat, PixelsMut};
 use crate::profile::Profile;
+use crate::rgtc;
 
 /// A decoder of blocks: which code decodes, and whose arithmetic it
 /// follows, chosen once and used for any number of images.
@@ -146,6 +147,10 @@ impl Decoder {
         };
         match format {
             Format::Bc7 => bc7::image(level, blocks.as_chunks().0, w, h, data, stride, pixels),
+            Format::Bc4Unorm | Format::Bc4Snorm | Format::Bc5Unorm | Format::Bc5Snorm => {
+                let profile = self.profile;
+                rgtc::image(level, profile, format, pixels, blocks, w, h, data, stride);
+            }
             _ => unreachable!("{format:?} has no decoder, and was refused"),
         }
         Ok(())

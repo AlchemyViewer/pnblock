@@ -276,19 +276,18 @@ const PIXELS: [PixelFormat; 10] = [
 ];
 
 /// Every pair of a block format and a pixel format that no decoder takes
-/// yet: all but BC7 to RGBA8 and to BGRA8.
+/// yet: all those the queries say do not decode.
 fn refused() -> impl Iterator<Item = (Format, PixelFormat)> {
     FORMATS
         .into_iter()
         .flat_map(|format| PIXELS.map(move |pixels| (format, pixels)))
-        .filter(|&(format, pixels)| {
-            format != Format::Bc7 || !matches!(pixels, PixelFormat::Rgba8 | PixelFormat::Bgra8)
-        })
+        .filter(|&(format, pixels)| !format.decodes_to(pixels))
 }
 
 #[test]
 fn blocks_asked_for_a_pixel_format_they_do_not_decode_to_are_refused_first() {
-    assert_eq!(refused().count(), 11 * 10 - 2);
+    // BC7 to two, BC4 and BC5 to five unsigned and three signed.
+    assert_eq!(refused().count(), 11 * 10 - (2 + 2 * 5 + 2 * 3));
     // A stride and a buffer that hold five pixels by nine of any format,
     // and a buffer that holds none.
     let stride = 16 * 5;
@@ -476,4 +475,135 @@ proptest! {
             }
         }
     }
+}
+
+/// The formats whose decoders have joined BC7's, but BC7, whose blocks
+/// have tests of their own above.
+const NEW: [Format; 4] = [
+    Format::Bc4Unorm,
+    Format::Bc4Snorm,
+    Format::Bc5Unorm,
+    Format::Bc5Snorm,
+];
+
+proptest! {
+    #[test]
+    fn every_decoder_of_every_format_gives_the_same_pixels_and_writes_no_others(
+        width in 0..=13u32,
+        height in 0..=13u32,
+        over in 0..=9usize,
+        tail in 0..=9usize,
+        bytes in prop::collection::vec(any::<u8>(), 16 * 16),
+    ) {
+        for format in NEW {
+            let count = format.blocks_len(width, height).expect("a small image");
+            let blocks = &bytes[..count];
+            for &pixels in format.pixel_formats() {
+                let row = pixels.row_bytes(width).expect("a small image");
+                let stride = row + over;
+                let len = pixels.len(width, height, stride).expect("a small image") + tail;
+                let decode = |decoder: Decoder| {
+                    let mut out = vec![0xE7u8; len];
+                    let to = PixelsMut::new(&mut out, stride, pixels);
+                    decoder.decode(format, blocks, width, height, to).map(|()| out)
+                };
+                let expected = decode(Decoder::reference()).expect("sizes that agree");
+                // Nothing but each row's pixels is written.
+                for (n, &byte) in expected.iter().enumerate() {
+                    let inside = row > 0 && n / stride < height as usize && n % stride < row;
+                    prop_assert!(inside || byte == 0xE7, "{:?} to {:?}: byte {}", format, pixels, n);
+                }
+                for (name, decoder) in fast_decoders() {
+                    let found = decode(decoder).expect("sizes that agree");
+                    prop_assert!(found == expected, "{:?} to {:?} by {}", format, pixels, name);
+                }
+            }
+        }
+    }
+}
+
+/// Decodes one block of `format` to `pixels` with every decoder, and
+/// holds them alike.
+fn one_block(format: Format, block: &[u8], pixels: PixelFormat) -> Vec<u8> {
+    let decode = |decoder: Decoder| {
+        let mut out = vec![0; 16 * pixels.bytes_per_pixel()];
+        let to = PixelsMut::new(&mut out, 4 * pixels.bytes_per_pixel(), pixels);
+        decoder
+            .decode(format, block, 4, 4, to)
+            .expect("a block of four pixels by four");
+        out
+    };
+    let expected = decode(Decoder::reference());
+    for (name, decoder) in fast_decoders() {
+        assert_eq!(
+            decode(decoder),
+            expected,
+            "{format:?} to {pixels:?} by {name}"
+        );
+    }
+    expected
+}
+
+#[test]
+fn bc4_and_bc5_give_exact_sevenths_and_fifths_and_fill_the_channels_they_lack() {
+    let mut codes = 0u64;
+    for pixel in 0..16 {
+        codes |= (pixel % 8) << (3 * pixel);
+    }
+    let codes = codes.to_le_bytes();
+    let channel = |a: u8, b: u8| {
+        [
+            a, b, codes[0], codes[1], codes[2], codes[3], codes[4], codes[5],
+        ]
+    };
+    // Sevenths of 65535, rounded: 56173.3 is 6/7.
+    let found = one_block(Format::Bc4Unorm, &channel(255, 0), PixelFormat::R16);
+    let words: Vec<u16> = found
+        .chunks(2)
+        .map(|w| u16::from_le_bytes([w[0], w[1]]))
+        .take(8)
+        .collect();
+    let sevenths: Vec<u16> = [7, 0, 6, 5, 4, 3, 2, 1]
+        .iter()
+        .map(|k| ((k * 65_535 + 3) / 7) as u16)
+        .collect();
+    assert_eq!(words, sevenths);
+    // Fifths, then 0 and 1.
+    let found = one_block(Format::Bc4Unorm, &channel(0, 255), PixelFormat::R8);
+    assert_eq!(found[..8], [0, 255, 51, 102, 153, 204, 0, 255]);
+    // A float is the fraction rounded.
+    let found = one_block(Format::Bc4Unorm, &channel(255, 0), PixelFormat::R32f);
+    let third: Vec<f32> = found
+        .chunks(4)
+        .map(|f| f32::from_le_bytes(f.try_into().unwrap()))
+        .collect();
+    assert_eq!(third[2], 6.0 / 7.0);
+    // Signed: -128 is -127, compared after it is read so.
+    let minus = |a: i8, b: i8| channel(a as u8, b as u8);
+    let found = one_block(Format::Bc4Snorm, &minus(-127, -128), PixelFormat::R16);
+    let words: Vec<i16> = found
+        .chunks(2)
+        .map(|w| i16::from_le_bytes([w[0], w[1]]))
+        .take(8)
+        .collect();
+    assert_eq!(
+        words,
+        [
+            -32_767, -32_767, -32_767, -32_767, -32_767, -32_767, -32_767, 32_767
+        ]
+    );
+    let found = one_block(Format::Bc4Snorm, &minus(-128, 127), PixelFormat::R8);
+    // -127 and 127 have four values between: -76.2, -25.4, 25.4, 76.2.
+    assert_eq!(found[..8], [0x81, 0x7F, 0xB4, 0xE7, 0x19, 0x4C, 0x81, 0x7F]);
+    // RGBA8: BC4's red, then 0, 0, 255; BC5's red and green, then 0, 255.
+    let found = one_block(Format::Bc4Unorm, &channel(200, 200), PixelFormat::Rgba8);
+    assert_eq!(found[..4], [200, 0, 0, 255]);
+    let mut two = channel(200, 200).to_vec();
+    two.extend_from_slice(&channel(100, 100));
+    let found = one_block(Format::Bc5Unorm, &two, PixelFormat::Rgba8);
+    assert_eq!(found[..4], [200, 100, 0, 255]);
+    let found = one_block(Format::Bc5Unorm, &two, PixelFormat::Bgra8);
+    assert_eq!(found[..4], [0, 100, 200, 255]);
+    let found = one_block(Format::Bc5Unorm, &two, PixelFormat::Rg16);
+    assert_eq!(found[..4], [200, 200, 100, 100]);
 }

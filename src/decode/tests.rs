@@ -54,12 +54,25 @@ fn a_pixel_takes_a_byte_or_two_bytes_or_four_bytes_a_channel() {
     assert_eq!(bytes, [4, 4, 1, 2, 2, 4, 8, 16, 4, 8]);
 }
 
+/// Whether blocks of `format` decode to `pixels`: the plan's table of
+/// pairs, for the formats whose decoders have joined BC7's.
+fn decodes(format: Format, pixels: PixelFormat) -> bool {
+    use PixelFormat::{Bgra8, R8, R16, R32f, Rg8, Rg16, Rg32f, Rgba8};
+    match format {
+        Format::Bc4Unorm => matches!(pixels, Rgba8 | Bgra8 | R8 | R16 | R32f),
+        Format::Bc4Snorm => matches!(pixels, R8 | R16 | R32f),
+        Format::Bc5Unorm => matches!(pixels, Rgba8 | Bgra8 | Rg8 | Rg16 | Rg32f),
+        Format::Bc5Snorm => matches!(pixels, Rg8 | Rg16 | Rg32f),
+        Format::Bc7 => matches!(pixels, Rgba8 | Bgra8),
+        _ => false,
+    }
+}
+
 #[test]
-fn only_bc7_decodes_and_only_to_rgba8_and_bgra8() {
+fn each_format_decodes_to_the_pixel_formats_of_the_table() {
     for format in FORMATS {
         for pixels in PIXELS {
-            let decodes =
-                format == Format::Bc7 && matches!(pixels, PixelFormat::Rgba8 | PixelFormat::Bgra8);
+            let decodes = decodes(format, pixels);
             assert_eq!(
                 format.decodes_to(pixels),
                 decodes,

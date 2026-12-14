@@ -1,0 +1,983 @@
+//! The fast decoder of BC4 and BC5: a block's sixteen pixels in vector
+//! code, through [`fearless_simd`], with no branch on what the block holds.
+//!
+//! A channel's block is decoded in three steps, each of which gives what
+//! [the reference](super::reference) gives:
+//!
+//! 1. **The palette.** Its eight values are made in eight 32-bit lanes,
+//!    one a code, by the profile's arithmetic: a [`Palette`], which the
+//!    kernels take as a type parameter. Whether the block has six values
+//!    between its endpoints or four is read by the scalar part, a block
+//!    ahead, and picks a row of the profile's weights.
+//! 2. **The codes.** Each pixel's three bits lie within two neighbouring
+//!    bytes of the block. A shuffle brings the two to a 16-bit lane, and a
+//!    multiplication by a power of two lifts the code to the lane's high
+//!    byte, as BC7's indices are spread.
+//! 3. **The lookup.** One byte shuffle picks each pixel's value from the
+//!    palette: a byte a code for eight-bit outputs, two for sixteen-bit
+//!    ones. A float's four bytes are its low and its high sixteen bits,
+//!    looked up apart and zipped.
+//!
+//! The palettes divide in floats where they divide at all. A numerator and
+//! a denominator below 2^24 are exact as floats, and their quotient,
+//! rounded to nearest, lies within one part in 2^24 of the true one, which
+//! is less than the true one's distance from any integer it is not: so the
+//! float quotient truncated is the integer quotient. Every level divides
+//! alike, so every level gives the same bytes.
+//!
+//! The levels that run the reference instead are BC7's: the scalar
+//! fallback and x86 below SSE4.2.
+
+#[cfg(test)]
+mod tests;
+
+use core::marker::PhantomData;
+
+use fearless_simd::prelude::*;
+use fearless_simd::{
+    Level, dispatch, f32x8, i32x8, u8x16, u8x32, u8x64, u16x16, u16x32, u32x4, u32x8, u64x2,
+};
+
+use super::palette::{Place, place, signed_end};
+use crate::decode::walk::{self, Kernel};
+use crate::format::Format;
+use crate::pixels::PixelFormat;
+use crate::profile::Profile;
+
+/// A channel's endpoints as a palette reads them, and its shape, as the
+/// scalar part of a block's decode reads them.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Ends {
+    /// The first endpoint: 0 to 255, or -127 to 127 signed, with -128
+    /// read as -127.
+    pub(crate) a: i32,
+    /// The second.
+    pub(crate) b: i32,
+    /// 0 where the first endpoint is the greater, six values lying
+    /// between them; 1 where four do, then the least and the greatest.
+    pub(crate) five: usize,
+}
+
+impl Ends {
+    /// The endpoints of the channel whose block begins with `a` and `b`,
+    /// signed or not.
+    #[inline(always)]
+    pub(crate) fn read(a: u8, b: u8, signed: bool) -> Self {
+        let (a, b) = if signed {
+            (signed_end(a), signed_end(b))
+        } else {
+            (i32::from(a), i32::from(b))
+        };
+        Self {
+            a,
+            b,
+            five: usize::from(a <= b),
+        }
+    }
+}
+
+/// A profile's palettes of a channel, in eight 32-bit lanes, a code a
+/// lane: each is what [`palette`](super::palette) gives for the profile,
+/// in an output's precision. The fast kernels take one as a type
+/// parameter, and each profile is compiled on its own.
+pub(crate) trait Palette: Copy {
+    /// Unsigned, to eight bits: 0 to 255.
+    fn unsigned8<S: Simd>(simd: S, ends: Ends) -> i32x8<S>;
+    /// Unsigned, to sixteen bits: 0 to 65,535.
+    fn unsigned16<S: Simd>(simd: S, ends: Ends) -> i32x8<S>;
+    /// Unsigned, to a float, as its bits.
+    fn unsigned32<S: Simd>(simd: S, ends: Ends) -> u32x8<S>;
+    /// Signed, to eight bits: -127 to 127.
+    fn signed8<S: Simd>(simd: S, ends: Ends) -> i32x8<S>;
+    /// Signed, to sixteen bits: -32,767 to 32,767.
+    fn signed16<S: Simd>(simd: S, ends: Ends) -> i32x8<S>;
+    /// Signed, to a float, as its bits.
+    fn signed32<S: Simd>(simd: S, ends: Ends) -> u32x8<S>;
+}
+
+/// `n / d` rounded down, lane by lane, for `0 <= n < 2^24` and
+/// `0 < d < 2^24`: in floats, as the module's documentation shows.
+#[inline(always)]
+fn div<S: Simd>(n: i32x8<S>, d: i32) -> i32x8<S> {
+    let simd = n.simd;
+    (n.to_float::<f32x8<S>>() / f32x8::splat(simd, d as f32)).to_int::<i32x8<S>>()
+}
+
+/// `n / d` rounded to nearest, as a float's bits.
+#[inline(always)]
+fn quotient<S: Simd>(n: i32x8<S>, d: i32) -> u32x8<S> {
+    let simd = n.simd;
+    (n.to_float::<f32x8<S>>() / f32x8::splat(simd, d as f32)).bitcast()
+}
+
+/// [`Profile::Exact`]'s weights for a shape of block: for each code, the
+/// parts of `m` it takes of each endpoint, and a constant for the least
+/// and the greatest, unsigned and signed.
+#[repr(C, align(32))]
+struct Weights {
+    a: [i32; 8],
+    b: [i32; 8],
+    unsigned: [i32; 8],
+    signed: [i32; 8],
+    /// The parts: 7 or 5.
+    m: i32,
+}
+
+const fn weights(seven: bool) -> Weights {
+    let mut w = Weights {
+        a: [0; 8],
+        b: [0; 8],
+        unsigned: [0; 8],
+        signed: [0; 8],
+        m: if seven { 7 } else { 5 },
+    };
+    let mut code = 0;
+    while code < 8 {
+        match place(code, seven) {
+            Place::Mix { k, m } => {
+                w.a[code] = m - k;
+                w.b[code] = k;
+            }
+            Place::Least => w.signed[code] = -127 * w.m,
+            Place::Most => {
+                w.unsigned[code] = 255 * w.m;
+                w.signed[code] = 127 * w.m;
+            }
+        }
+        code += 1;
+    }
+    w
+}
+
+/// [`Weights`] for six values between the endpoints, then four.
+static EXACT: [Weights; 2] = [weights(true), weights(false)];
+
+/// The palette of [`Profile::Exact`]: the chapter's fractions, rounded to
+/// each output's precision.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Exact;
+
+impl Exact {
+    /// Each code's value in parts of `m` (of 255 or 127), and `m`.
+    #[inline(always)]
+    fn parts<S: Simd>(simd: S, ends: Ends, signed: bool) -> (i32x8<S>, i32) {
+        let w = &EXACT[ends.five & 1];
+        let constant = if signed { &w.signed } else { &w.unsigned };
+        let parts = i32x8::splat(simd, ends.a) * i32x8::load_array_ref(simd, &w.a)
+            + i32x8::splat(simd, ends.b) * i32x8::load_array_ref(simd, &w.b)
+            + i32x8::load_array_ref(simd, constant);
+        (parts, w.m)
+    }
+}
+
+impl Palette for Exact {
+    #[inline(always)]
+    fn unsigned8<S: Simd>(simd: S, ends: Ends) -> i32x8<S> {
+        // Nearest, from parts of 255m: no value lies halfway, m being odd.
+        let (parts, m) = Self::parts(simd, ends, false);
+        div(parts + (m - 1) / 2, m)
+    }
+
+    #[inline(always)]
+    fn unsigned16<S: Simd>(simd: S, ends: Ends) -> i32x8<S> {
+        // 65535 / 255 is 257. At most 257 * 1785 + 3.
+        let (parts, m) = Self::parts(simd, ends, false);
+        div(parts * 257 + (m - 1) / 2, m)
+    }
+
+    #[inline(always)]
+    fn unsigned32<S: Simd>(simd: S, ends: Ends) -> u32x8<S> {
+        let (parts, m) = Self::parts(simd, ends, false);
+        quotient(parts, 255 * m)
+    }
+
+    #[inline(always)]
+    fn signed8<S: Simd>(simd: S, ends: Ends) -> i32x8<S> {
+        // Lifted by 127m to be whole, then lowered by 127 again: with no
+        // value halfway, the direction of rounding does not matter.
+        let (parts, m) = Self::parts(simd, ends, true);
+        div(parts + 127 * m + (m - 1) / 2, m) - 127
+    }
+
+    #[inline(always)]
+    fn signed16<S: Simd>(simd: S, ends: Ends) -> i32x8<S> {
+        // z = parts + 127m is 0 to 254m, and the value, lifted by 32767,
+        // is z * 32767 / 127m. With z = qm + r and 32767 = 258 * 127 + 1,
+        // that is 258q + (z + 32766r) / 127m, whose second numerator is at
+        // most 1778 + 6 * 32766. No value lies halfway: 127m is odd.
+        let (parts, m) = Self::parts(simd, ends, true);
+        let z = parts + 127 * m;
+        let q = div(z, m);
+        let r = z - q * m;
+        let rest = div(z + r * 32_766 + (127 * m - 1) / 2, 127 * m);
+        q * 258 + rest - 32_767
+    }
+
+    #[inline(always)]
+    fn signed32<S: Simd>(simd: S, ends: Ends) -> u32x8<S> {
+        let (parts, m) = Self::parts(simd, ends, true);
+        quotient(parts, 127 * m)
+    }
+}
+
+/// Where each pixel's code lies in a channel's block: for its 16-bit lane,
+/// the two bytes of the block it lies within, and the power of two that
+/// lifts it from there to the lane's high byte.
+#[repr(C, align(32))]
+pub(crate) struct Spread {
+    from: [u8; 32],
+    lift: [u16; 16],
+}
+
+/// A [`Spread`] for the channel whose block begins `at` bytes into a
+/// vector of sixteen.
+const fn spread(at: usize) -> Spread {
+    let mut s = Spread {
+        from: [0; 32],
+        lift: [0; 16],
+    };
+    let mut pixel = 0;
+    while pixel < 16 {
+        // The codes begin after the two endpoints, at bit 16.
+        let first = 16 + 3 * pixel;
+        let (byte, shift) = (first / 8, first % 8);
+        s.from[2 * pixel] = (at + byte) as u8;
+        // A code that ends its block's last byte has no next to read.
+        s.from[2 * pixel + 1] = (at + if byte < 7 { byte + 1 } else { 7 }) as u8;
+        s.lift[pixel] = 1 << (8 - shift);
+        pixel += 1;
+    }
+    s
+}
+
+/// [`Spread`]s for a block at the start of a vector of sixteen bytes and
+/// for one halfway: BC5's red and green.
+pub(crate) static SPREADS: [Spread; 2] = [spread(0), spread(8)];
+
+/// The sixteen codes of the channel `spread` finds in `block`, a 16-bit
+/// lane each, 0 to 7.
+#[inline(always)]
+pub(crate) fn codes<S: Simd>(simd: S, block: u8x16<S>, spread: &Spread) -> u16x16<S> {
+    let pairs: u16x16<S> = u8x32::block_splat(block)
+        .swizzle_dyn_within_blocks(u8x32::load_array_ref(simd, &spread.from))
+        .bitcast();
+    ((pairs * u16x16::load_array_ref(simd, &spread.lift)) & u16x16::splat(simd, 0x0700)) >> 8
+}
+
+/// A block of eight bytes in the low half of a vector of sixteen, and
+/// again in the high half.
+#[inline(always)]
+pub(crate) fn block8<S: Simd>(simd: S, bytes: &[u8; 8]) -> u8x16<S> {
+    u64x2::splat(simd, u64::from_le_bytes(*bytes)).bitcast()
+}
+
+/// Eight lanes' low 16 bits: sixteen bytes.
+#[inline(always)]
+fn words<S: Simd>(palette: i32x8<S>) -> u8x16<S> {
+    let (low, high) = palette.split();
+    low.narrow(high).bitcast()
+}
+
+/// Two palettes' eight lanes' low bytes, one palette's after the other's.
+#[inline(always)]
+pub(crate) fn low_bytes<S: Simd>(first: i32x8<S>, second: i32x8<S>) -> u8x16<S> {
+    let (first, second) = (words(first), words(second));
+    let first: u16x16<S> = first.combine(second).bitcast();
+    let (first, second) = first.split();
+    first.narrow(second)
+}
+
+/// The codes to bytes: sixteen of 0 to 7.
+#[inline(always)]
+fn code_bytes<S: Simd>(codes: u16x16<S>) -> u8x16<S> {
+    let (low, high) = codes.split();
+    low.narrow(high)
+}
+
+/// Each pixel's value at eight bits, from a palette of eight bytes at
+/// the start of `palette`.
+#[inline(always)]
+pub(crate) fn look8<S: Simd>(palette: u8x16<S>, codes: u16x16<S>) -> u8x16<S> {
+    palette.swizzle_dyn_within_blocks(code_bytes(codes))
+}
+
+/// Each pixel's value at eight bits for two channels: `palette` the first
+/// channel's eight bytes then the second's.
+#[inline(always)]
+fn look8_two<S: Simd>(
+    simd: S,
+    palette: u8x16<S>,
+    first: u16x16<S>,
+    second: u16x16<S>,
+) -> (u8x16<S>, u8x16<S>) {
+    let at = code_bytes(first).combine(code_bytes(second) + u8x16::splat(simd, 8));
+    u8x32::block_splat(palette)
+        .swizzle_dyn_within_blocks(at)
+        .split()
+}
+
+/// The two bytes of each pixel's 16-bit entry of a palette of eight.
+#[inline(always)]
+fn at16<S: Simd>(simd: S, codes: u16x16<S>) -> u8x32<S> {
+    (codes * u16x16::splat(simd, 0x0202) + u16x16::splat(simd, 0x0100)).bitcast()
+}
+
+/// Each pixel's value from two palettes of eight 16-bit entries, by the
+/// codes of each: sixteen lanes from `first` by `codes0`, then sixteen
+/// from `second` by `codes1`.
+#[inline(always)]
+fn look16_two<S: Simd>(
+    simd: S,
+    first: u8x16<S>,
+    second: u8x16<S>,
+    codes0: u16x16<S>,
+    codes1: u16x16<S>,
+) -> u16x32<S> {
+    let table = first.combine(first).combine(second.combine(second));
+    let at = at16(simd, codes0).combine(at16(simd, codes1));
+    table.swizzle_dyn_within_blocks(at).bitcast()
+}
+
+/// Each pixel's float, from a palette of eight floats' bits: four rows of
+/// four pixels.
+#[inline(always)]
+fn look32<S: Simd>(simd: S, palette: u32x8<S>, codes: u16x16<S>) -> [u32x4<S>; 4] {
+    let low = palette & u32x8::splat(simd, 0xFFFF);
+    let high = palette >> 16;
+    let halves: u8x32<S> = low.narrow(high).bitcast();
+    let (low, high) = halves.split();
+    let both = look16_two(simd, low, high, codes, codes);
+    let (low, high): (u16x16<S>, u16x16<S>) = both.split();
+    let ((low0, low1), (high0, high1)) = (low.split(), high.split());
+    [
+        low0.zip_low(high0).bitcast(),
+        low0.zip_high(high0).bitcast(),
+        low1.zip_low(high1).bitcast(),
+        low1.zip_high(high1).bitcast(),
+    ]
+}
+
+/// What makes RGBA8 or BGRA8 rows from a block's values at eight bits:
+/// for each byte of the four rows, the value it takes, and whether it
+/// keeps it; the bytes kept not are 0, but alpha, which is 255.
+#[repr(C, align(64))]
+struct Fill {
+    at: [u8; 64],
+    keep: [u8; 64],
+}
+
+/// A [`Fill`] for one channel's values, a byte a pixel (`two` false), or
+/// for two channels' as pairs, eight pixels' to sixteen bytes; RGBA8, or
+/// BGRA8 (`bgra`).
+const fn fill(two: bool, bgra: bool) -> Fill {
+    let mut f = Fill {
+        at: [0; 64],
+        keep: [0; 64],
+    };
+    let mut byte = 0;
+    while byte < 64 {
+        let (row, pixel, channel) = (byte / 16, byte / 4 % 4, byte % 4);
+        // Red's place and green's: BGRA8 has red third.
+        let red = if bgra { 2 } else { 0 };
+        let at = if two {
+            // Each sixteen bytes of pairs are two rows.
+            let pair = 2 * (4 * (row % 2) + pixel);
+            if channel == 1 {
+                f.keep[byte] = 0xFF;
+                pair + 1
+            } else {
+                if channel == red {
+                    f.keep[byte] = 0xFF;
+                }
+                pair
+            }
+        } else {
+            if channel == red {
+                f.keep[byte] = 0xFF;
+            }
+            4 * row + pixel
+        };
+        f.at[byte] = at as u8;
+        byte += 1;
+    }
+    f
+}
+
+/// Alpha's bytes of four rows of RGBA8 or BGRA8: 255, and 0 for the rest.
+#[repr(C, align(64))]
+struct Alpha([u8; 64]);
+
+static ALPHA: Alpha = {
+    let mut alpha = [0; 64];
+    let mut byte = 3;
+    while byte < 64 {
+        alpha[byte] = 0xFF;
+        byte += 4;
+    }
+    Alpha(alpha)
+};
+
+/// [`Fill`]s: one channel to RGBA8 and to BGRA8, then two channels.
+static FILLS: [[Fill; 2]; 2] = [
+    [fill(false, false), fill(false, true)],
+    [fill(true, false), fill(true, true)],
+];
+
+/// The four rows of RGBA8 or BGRA8 pixels from `values`, as `fill` reads
+/// them: each sixteen bytes of `values` for the row `fill` takes it to.
+#[inline(always)]
+fn rgba<S: Simd>(simd: S, values: u8x64<S>, fill: &Fill) -> [u8x16<S>; 4] {
+    let rows = (values.swizzle_dyn_within_blocks(u8x64::load_array_ref(simd, &fill.at))
+        & u8x64::load_array_ref(simd, &fill.keep))
+        | u8x64::load_array_ref(simd, &ALPHA.0);
+    let (top, bottom) = rows.split();
+    let ((row0, row1), (row2, row3)) = (top.split(), bottom.split());
+    [row0, row1, row2, row3]
+}
+
+/// A block's sixteen bytes as four rows of four.
+#[inline(always)]
+fn fours(all: &[u8; 16]) -> [[u8; 4]; 4] {
+    let ([row0, row1, row2, row3], []) = all.as_chunks::<4>() else {
+        unreachable!("sixteen bytes are four fours");
+    };
+    [*row0, *row1, *row2, *row3]
+}
+
+/// Thirty-two bytes as four rows of eight.
+#[inline(always)]
+fn eights(all: &[u8; 32]) -> [[u8; 8]; 4] {
+    let ([row0, row1, row2, row3], []) = all.as_chunks::<8>() else {
+        unreachable!("thirty-two bytes are four eights");
+    };
+    [*row0, *row1, *row2, *row3]
+}
+
+/// BC4 to R8: a byte a pixel, signed or not.
+#[derive(Clone, Copy)]
+struct Red8<P, const SIGNED: bool>(PhantomData<P>);
+
+impl<P: Palette, const SIGNED: bool> Kernel<8, 4> for Red8<P, SIGNED> {
+    type Parsed = Ends;
+    type Row<S: Simd> = [u8; 4];
+
+    #[inline(always)]
+    fn parse(self, bytes: &[u8; 8]) -> Ends {
+        Ends::read(bytes[0], bytes[1], SIGNED)
+    }
+
+    #[inline(always)]
+    fn rows<S: Simd>(self, simd: S, bytes: &[u8; 8], parsed: Ends) -> [[u8; 4]; 4] {
+        let palette = if SIGNED {
+            P::signed8(simd, parsed)
+        } else {
+            P::unsigned8(simd, parsed)
+        };
+        let codes = codes(simd, block8(simd, bytes), &SPREADS[0]);
+        let values = look8(low_bytes(palette, palette), codes);
+        fours(values.as_array())
+    }
+
+    #[inline(always)]
+    fn store<S: Simd>(row: [u8; 4], out: &mut [u8; 4]) {
+        *out = row;
+    }
+
+    #[inline(always)]
+    fn bytes<S: Simd>(row: &[u8; 4]) -> &[u8; 4] {
+        row
+    }
+}
+
+/// BC4 to R16: two bytes a pixel, signed or not.
+#[derive(Clone, Copy)]
+struct Red16<P, const SIGNED: bool>(PhantomData<P>);
+
+impl<P: Palette, const SIGNED: bool> Kernel<8, 8> for Red16<P, SIGNED> {
+    type Parsed = Ends;
+    type Row<S: Simd> = [u8; 8];
+
+    #[inline(always)]
+    fn parse(self, bytes: &[u8; 8]) -> Ends {
+        Ends::read(bytes[0], bytes[1], SIGNED)
+    }
+
+    #[inline(always)]
+    fn rows<S: Simd>(self, simd: S, bytes: &[u8; 8], parsed: Ends) -> [[u8; 8]; 4] {
+        let palette = words(if SIGNED {
+            P::signed16(simd, parsed)
+        } else {
+            P::unsigned16(simd, parsed)
+        });
+        let codes = codes(simd, block8(simd, bytes), &SPREADS[0]);
+        let values = u8x32::block_splat(palette).swizzle_dyn_within_blocks(at16(simd, codes));
+        eights(values.as_array())
+    }
+
+    #[inline(always)]
+    fn store<S: Simd>(row: [u8; 8], out: &mut [u8; 8]) {
+        *out = row;
+    }
+
+    #[inline(always)]
+    fn bytes<S: Simd>(row: &[u8; 8]) -> &[u8; 8] {
+        row
+    }
+}
+
+/// BC4 to R32f: a float a pixel, signed or not.
+#[derive(Clone, Copy)]
+struct Red32<P, const SIGNED: bool>(PhantomData<P>);
+
+impl<P: Palette, const SIGNED: bool> Kernel<8, 16> for Red32<P, SIGNED> {
+    type Parsed = Ends;
+    type Row<S: Simd> = u8x16<S>;
+
+    #[inline(always)]
+    fn parse(self, bytes: &[u8; 8]) -> Ends {
+        Ends::read(bytes[0], bytes[1], SIGNED)
+    }
+
+    #[inline(always)]
+    fn rows<S: Simd>(self, simd: S, bytes: &[u8; 8], parsed: Ends) -> [u8x16<S>; 4] {
+        let palette = if SIGNED {
+            P::signed32(simd, parsed)
+        } else {
+            P::unsigned32(simd, parsed)
+        };
+        let codes = codes(simd, block8(simd, bytes), &SPREADS[0]);
+        let [row0, row1, row2, row3] = look32(simd, palette, codes);
+        [
+            row0.bitcast(),
+            row1.bitcast(),
+            row2.bitcast(),
+            row3.bitcast(),
+        ]
+    }
+
+    #[inline(always)]
+    fn store<S: Simd>(row: u8x16<S>, out: &mut [u8; 16]) {
+        row.store_array(out);
+    }
+
+    #[inline(always)]
+    fn bytes<S: Simd>(row: &u8x16<S>) -> &[u8; 16] {
+        row.as_array()
+    }
+}
+
+/// BC4, unsigned, to RGBA8 or BGRA8: red, then 0, 0 and 255.
+#[derive(Clone, Copy)]
+struct RedRgba<P> {
+    fill: &'static Fill,
+    palette: PhantomData<P>,
+}
+
+impl<P: Palette> Kernel<8, 16> for RedRgba<P> {
+    type Parsed = Ends;
+    type Row<S: Simd> = u8x16<S>;
+
+    #[inline(always)]
+    fn parse(self, bytes: &[u8; 8]) -> Ends {
+        Ends::read(bytes[0], bytes[1], false)
+    }
+
+    #[inline(always)]
+    fn rows<S: Simd>(self, simd: S, bytes: &[u8; 8], parsed: Ends) -> [u8x16<S>; 4] {
+        let palette = P::unsigned8(simd, parsed);
+        let codes = codes(simd, block8(simd, bytes), &SPREADS[0]);
+        let values = look8(low_bytes(palette, palette), codes);
+        rgba(simd, u8x64::block_splat(values), self.fill)
+    }
+
+    #[inline(always)]
+    fn store<S: Simd>(row: u8x16<S>, out: &mut [u8; 16]) {
+        row.store_array(out);
+    }
+
+    #[inline(always)]
+    fn bytes<S: Simd>(row: &u8x16<S>) -> &[u8; 16] {
+        row.as_array()
+    }
+}
+
+/// A BC5 block's two channels, red's and green's, as the scalar part
+/// reads them.
+#[inline(always)]
+fn ends_two(bytes: &[u8; 16], signed: bool) -> [Ends; 2] {
+    [
+        Ends::read(bytes[0], bytes[1], signed),
+        Ends::read(bytes[8], bytes[9], signed),
+    ]
+}
+
+/// A BC5 block's codes, red's and green's.
+#[inline(always)]
+fn codes_two<S: Simd>(simd: S, bytes: &[u8; 16]) -> (u16x16<S>, u16x16<S>) {
+    let block = u8x16::load_array_ref(simd, bytes);
+    (
+        codes(simd, block, &SPREADS[0]),
+        codes(simd, block, &SPREADS[1]),
+    )
+}
+
+/// A BC5 block's values at eight bits, red's and green's, in pairs: eight
+/// pixels' in each sixteen bytes.
+#[inline(always)]
+fn pairs8<P: Palette, S: Simd, const SIGNED: bool>(
+    simd: S,
+    bytes: &[u8; 16],
+    [red, green]: [Ends; 2],
+) -> (u8x16<S>, u8x16<S>) {
+    let (red, green) = if SIGNED {
+        (P::signed8(simd, red), P::signed8(simd, green))
+    } else {
+        (P::unsigned8(simd, red), P::unsigned8(simd, green))
+    };
+    let (red_codes, green_codes) = codes_two(simd, bytes);
+    let (red, green) = look8_two(simd, low_bytes(red, green), red_codes, green_codes);
+    (red.zip_low(green), red.zip_high(green))
+}
+
+/// BC5 to RG8: two bytes a pixel, signed or not.
+#[derive(Clone, Copy)]
+struct Pair8<P, const SIGNED: bool>(PhantomData<P>);
+
+impl<P: Palette, const SIGNED: bool> Kernel<16, 8> for Pair8<P, SIGNED> {
+    type Parsed = [Ends; 2];
+    type Row<S: Simd> = [u8; 8];
+
+    #[inline(always)]
+    fn parse(self, bytes: &[u8; 16]) -> [Ends; 2] {
+        ends_two(bytes, SIGNED)
+    }
+
+    #[inline(always)]
+    fn rows<S: Simd>(self, simd: S, bytes: &[u8; 16], parsed: [Ends; 2]) -> [[u8; 8]; 4] {
+        let (top, bottom) = pairs8::<P, S, SIGNED>(simd, bytes, parsed);
+        eights(top.combine(bottom).as_array())
+    }
+
+    #[inline(always)]
+    fn store<S: Simd>(row: [u8; 8], out: &mut [u8; 8]) {
+        *out = row;
+    }
+
+    #[inline(always)]
+    fn bytes<S: Simd>(row: &[u8; 8]) -> &[u8; 8] {
+        row
+    }
+}
+
+/// BC5 to RG16: four bytes a pixel, signed or not.
+#[derive(Clone, Copy)]
+struct Pair16<P, const SIGNED: bool>(PhantomData<P>);
+
+impl<P: Palette, const SIGNED: bool> Kernel<16, 16> for Pair16<P, SIGNED> {
+    type Parsed = [Ends; 2];
+    type Row<S: Simd> = u8x16<S>;
+
+    #[inline(always)]
+    fn parse(self, bytes: &[u8; 16]) -> [Ends; 2] {
+        ends_two(bytes, SIGNED)
+    }
+
+    #[inline(always)]
+    fn rows<S: Simd>(self, simd: S, bytes: &[u8; 16], [red, green]: [Ends; 2]) -> [u8x16<S>; 4] {
+        let (red, green) = if SIGNED {
+            (P::signed16(simd, red), P::signed16(simd, green))
+        } else {
+            (P::unsigned16(simd, red), P::unsigned16(simd, green))
+        };
+        let (red_codes, green_codes) = codes_two(simd, bytes);
+        let both = look16_two(simd, words(red), words(green), red_codes, green_codes);
+        let (red, green): (u16x16<S>, u16x16<S>) = both.split();
+        let ((red0, red1), (green0, green1)) = (red.split(), green.split());
+        [
+            red0.zip_low(green0).bitcast(),
+            red0.zip_high(green0).bitcast(),
+            red1.zip_low(green1).bitcast(),
+            red1.zip_high(green1).bitcast(),
+        ]
+    }
+
+    #[inline(always)]
+    fn store<S: Simd>(row: u8x16<S>, out: &mut [u8; 16]) {
+        row.store_array(out);
+    }
+
+    #[inline(always)]
+    fn bytes<S: Simd>(row: &u8x16<S>) -> &[u8; 16] {
+        row.as_array()
+    }
+}
+
+/// BC5 to RG32f: eight bytes a pixel, signed or not.
+#[derive(Clone, Copy)]
+struct Pair32<P, const SIGNED: bool>(PhantomData<P>);
+
+impl<P: Palette, const SIGNED: bool> Kernel<16, 32> for Pair32<P, SIGNED> {
+    type Parsed = [Ends; 2];
+    type Row<S: Simd> = u8x32<S>;
+
+    #[inline(always)]
+    fn parse(self, bytes: &[u8; 16]) -> [Ends; 2] {
+        ends_two(bytes, SIGNED)
+    }
+
+    #[inline(always)]
+    fn rows<S: Simd>(self, simd: S, bytes: &[u8; 16], [red, green]: [Ends; 2]) -> [u8x32<S>; 4] {
+        let (red, green) = if SIGNED {
+            (P::signed32(simd, red), P::signed32(simd, green))
+        } else {
+            (P::unsigned32(simd, red), P::unsigned32(simd, green))
+        };
+        let (red_codes, green_codes) = codes_two(simd, bytes);
+        let [red0, red1, red2, red3] = look32(simd, red, red_codes);
+        let [green0, green1, green2, green3] = look32(simd, green, green_codes);
+        [
+            red0.zip_low(green0)
+                .combine(red0.zip_high(green0))
+                .bitcast(),
+            red1.zip_low(green1)
+                .combine(red1.zip_high(green1))
+                .bitcast(),
+            red2.zip_low(green2)
+                .combine(red2.zip_high(green2))
+                .bitcast(),
+            red3.zip_low(green3)
+                .combine(red3.zip_high(green3))
+                .bitcast(),
+        ]
+    }
+
+    #[inline(always)]
+    fn store<S: Simd>(row: u8x32<S>, out: &mut [u8; 32]) {
+        row.store_array(out);
+    }
+
+    #[inline(always)]
+    fn bytes<S: Simd>(row: &u8x32<S>) -> &[u8; 32] {
+        row.as_array()
+    }
+}
+
+/// BC5, unsigned, to RGBA8 or BGRA8: red, green, then 0 and 255.
+#[derive(Clone, Copy)]
+struct PairRgba<P> {
+    fill: &'static Fill,
+    palette: PhantomData<P>,
+}
+
+impl<P: Palette> Kernel<16, 16> for PairRgba<P> {
+    type Parsed = [Ends; 2];
+    type Row<S: Simd> = u8x16<S>;
+
+    #[inline(always)]
+    fn parse(self, bytes: &[u8; 16]) -> [Ends; 2] {
+        ends_two(bytes, false)
+    }
+
+    #[inline(always)]
+    fn rows<S: Simd>(self, simd: S, bytes: &[u8; 16], parsed: [Ends; 2]) -> [u8x16<S>; 4] {
+        let (top, bottom) = pairs8::<P, S, false>(simd, bytes, parsed);
+        rgba(
+            simd,
+            top.combine(top).combine(bottom.combine(bottom)),
+            self.fill,
+        )
+    }
+
+    #[inline(always)]
+    fn store<S: Simd>(row: u8x16<S>, out: &mut [u8; 16]) {
+        row.store_array(out);
+    }
+
+    #[inline(always)]
+    fn bytes<S: Simd>(row: &u8x16<S>) -> &[u8; 16] {
+        row.as_array()
+    }
+}
+
+/// Decodes `blocks`, rows of them from the top, into the `width` by
+/// `height` pixels of `out`, whose rows are `stride` bytes apart, with
+/// `kernel` at `level`'s instruction set: each kernel is dispatched on its
+/// own, so that an unoptimised build's frame holds one kernel's values.
+pub(crate) fn run<K: Kernel<BLOCK, ROW>, const BLOCK: usize, const ROW: usize>(
+    level: Level,
+    kernel: K,
+    blocks: &[u8],
+    width: usize,
+    height: usize,
+    out: &mut [u8],
+    stride: usize,
+) {
+    let (blocks, _) = blocks.as_chunks::<BLOCK>();
+    dispatch!(level, simd => walk::image(simd, kernel, blocks, width, height, out, stride));
+}
+
+/// Decodes `blocks` of `format`, BC4 or BC5, rows of them from the top,
+/// into the `width` by `height` pixels of `out`, whose rows are `stride`
+/// bytes apart, as `pixels`, by `profile`'s palettes at `level`'s
+/// instruction set. The caller has checked the sizes and the pair, and
+/// that `level` has the shuffle of bytes the code is built on.
+#[expect(clippy::too_many_arguments, reason = "an image, and how to read it")]
+pub(crate) fn image(
+    level: Level,
+    profile: Profile,
+    format: Format,
+    pixels: PixelFormat,
+    blocks: &[u8],
+    width: usize,
+    height: usize,
+    out: &mut [u8],
+    stride: usize,
+) {
+    match profile {
+        Profile::Exact => {
+            image_by::<Exact>(level, format, pixels, blocks, width, height, out, stride);
+        }
+    }
+}
+
+/// [`image`] by the palettes `P`.
+#[expect(clippy::too_many_arguments, reason = "an image, and how to read it")]
+fn image_by<P: Palette>(
+    level: Level,
+    format: Format,
+    pixels: PixelFormat,
+    blocks: &[u8],
+    width: usize,
+    height: usize,
+    out: &mut [u8],
+    stride: usize,
+) {
+    use Format::{Bc4Snorm, Bc4Unorm, Bc5Snorm, Bc5Unorm};
+    use PixelFormat::{Bgra8, R8, R16, R32f, Rg8, Rg16, Rg32f, Rgba8};
+    let fill = usize::from(pixels == Bgra8);
+    match (format, pixels) {
+        (Bc4Unorm, R8) => run(
+            level,
+            Red8::<P, false>(PhantomData),
+            blocks,
+            width,
+            height,
+            out,
+            stride,
+        ),
+        (Bc4Snorm, R8) => run(
+            level,
+            Red8::<P, true>(PhantomData),
+            blocks,
+            width,
+            height,
+            out,
+            stride,
+        ),
+        (Bc4Unorm, R16) => run(
+            level,
+            Red16::<P, false>(PhantomData),
+            blocks,
+            width,
+            height,
+            out,
+            stride,
+        ),
+        (Bc4Snorm, R16) => run(
+            level,
+            Red16::<P, true>(PhantomData),
+            blocks,
+            width,
+            height,
+            out,
+            stride,
+        ),
+        (Bc4Unorm, R32f) => run(
+            level,
+            Red32::<P, false>(PhantomData),
+            blocks,
+            width,
+            height,
+            out,
+            stride,
+        ),
+        (Bc4Snorm, R32f) => run(
+            level,
+            Red32::<P, true>(PhantomData),
+            blocks,
+            width,
+            height,
+            out,
+            stride,
+        ),
+        (Bc4Unorm, Rgba8 | Bgra8) => {
+            let kernel = RedRgba::<P> {
+                fill: &FILLS[0][fill],
+                palette: PhantomData,
+            };
+            run(level, kernel, blocks, width, height, out, stride);
+        }
+        (Bc5Unorm, Rg8) => run(
+            level,
+            Pair8::<P, false>(PhantomData),
+            blocks,
+            width,
+            height,
+            out,
+            stride,
+        ),
+        (Bc5Snorm, Rg8) => run(
+            level,
+            Pair8::<P, true>(PhantomData),
+            blocks,
+            width,
+            height,
+            out,
+            stride,
+        ),
+        (Bc5Unorm, Rg16) => run(
+            level,
+            Pair16::<P, false>(PhantomData),
+            blocks,
+            width,
+            height,
+            out,
+            stride,
+        ),
+        (Bc5Snorm, Rg16) => run(
+            level,
+            Pair16::<P, true>(PhantomData),
+            blocks,
+            width,
+            height,
+            out,
+            stride,
+        ),
+        (Bc5Unorm, Rg32f) => run(
+            level,
+            Pair32::<P, false>(PhantomData),
+            blocks,
+            width,
+            height,
+            out,
+            stride,
+        ),
+        (Bc5Snorm, Rg32f) => run(
+            level,
+            Pair32::<P, true>(PhantomData),
+            blocks,
+            width,
+            height,
+            out,
+            stride,
+        ),
+        (Bc5Unorm, Rgba8 | Bgra8) => {
+            let kernel = PairRgba::<P> {
+                fill: &FILLS[1][fill],
+                palette: PhantomData,
+            };
+            run(level, kernel, blocks, width, height, out, stride);
+        }
+        _ => unreachable!("{format:?} does not decode to {pixels:?}, and was refused"),
+    }
+}
