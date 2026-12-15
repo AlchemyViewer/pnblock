@@ -374,9 +374,10 @@ pub enum Visibility {
 /// It runs at the instruction set `level` where it is given and the
 /// machine has it, and at the machine's best otherwise.
 ///
-/// A whole block with alpha whose pixels do not all show in full, and some
-/// of whose colour shows, is fitted with each pixel's scales; every other
-/// block as under the metric, so an opaque image is coded as under it. A
+/// A whole block with alpha whose pixels do not all show in full is fitted
+/// with each pixel's scales: where none of its colour shows, only its alpha
+/// counts. Every other block is fitted as under the metric, so an opaque
+/// image is coded as under it. A
 /// block's choices are predicted as under the metric. The report's error is
 /// in 32nds of the metric's units, a block fitted as under the metric
 /// counted so.

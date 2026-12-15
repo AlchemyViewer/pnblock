@@ -280,8 +280,8 @@ fn every_level_alike() {
                 unreachable!("some level");
             };
             // Each block's error by its decode: by the scales where some
-            // pixel shows less than in full and some colour shows, and by
-            // the metric in 32nds otherwise.
+            // pixel shows less than in full, and by the metric in 32nds
+            // otherwise.
             let mut error = 0;
             let mut scaled = 0;
             for (n, bytes) in blocks.iter().enumerate() {
@@ -289,7 +289,7 @@ fn every_level_alike() {
                 let texels = Texels::cut(&pixels, left, top);
                 let decoded = crate::bc7::reference::texels(bytes);
                 let scales = visible.scales(&pixels, left, top);
-                let counted = !texels.opaque() && !scales.full() && !scales.hidden();
+                let counted = !texels.opaque() && !scales.full();
                 scaled += usize::from(counted);
                 let weights = weigh.at(texels.opaque()).weights;
                 for (pixel, decoded) in decoded.iter().enumerate() {

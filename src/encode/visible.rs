@@ -55,11 +55,6 @@ impl Scales {
     pub(crate) fn full(&self) -> bool {
         *self == Self::FULL
     }
-
-    /// Whether no pixel's colour counts.
-    pub(crate) fn hidden(&self) -> bool {
-        self.colour == [0; 16]
-    }
 }
 
 /// `32 v / 255`, rounded, for each `v`.

@@ -246,8 +246,8 @@ pub(crate) struct Work {
     /// How colour counts by what shows, where it does: an encode's own.
     pub(crate) visible: Option<Visible>,
     /// Whether each block's planes are fitted with its pixels' scales,
-    /// some pixel showing less than in full and some colour showing: the
-    /// scales are kept apart ([`Shown`]).
+    /// some pixel showing less than in full: the scales are kept apart
+    /// ([`Shown`]).
     scaled: [bool; BATCH],
     /// The axes the fit would find again for each block, as the predictor
     /// keeps them ([`Axes`]): mode 6's, the colours' of the rotation of
@@ -464,8 +464,8 @@ fn batch<S: Simd, const LISTED: bool>(
         let opaque = open.opaque;
         work.held[at] = opaque;
         // Under colour by what shows, a whole block with alpha whose pixels
-        // do not all show in full, and some of whose colour shows, is
-        // fitted with its pixels' scales; the rest as under the metric.
+        // do not all show in full is fitted with its pixels' scales, one
+        // whose colour never shows included; the rest as under the metric.
         work.scaled[at] = false;
         if let Some(visible) = work.visible
             && let Some(shown) = shown.as_deref_mut()
@@ -473,7 +473,7 @@ fn batch<S: Simd, const LISTED: bool>(
             && mask == u16::MAX
         {
             let scales = visible.scales(pixels, left, top);
-            if !scales.full() && !scales.hidden() {
+            if !scales.full() {
                 shown[at] = scales;
                 work.scaled[at] = true;
                 // A grey block's bytes as one channel, written already, are
