@@ -68,7 +68,7 @@ use super::super::model::{KNOTS, Principal};
 use super::super::quick::LANE_WEIGHT;
 use super::super::stats::{Moments, PAIR, SECOND, Stats};
 use super::super::{
-    FAST, FAST_EXACT, IN_ORDER, TWO_COLOURS, Tuning, encode_by, fit_under, grey_kept,
+    FAST, FAST_EXACT, IN_ORDER, TWO_COLOURS, Tuning, encode_by, exact_offers, fit_under, grey_kept,
 };
 use super::{
     Axes, Best, Candidate, Families, List, M1, M3, M4_COLOR_2, M4_COLOR_3, M4_LONE_2, M4_LONE_3,
@@ -580,6 +580,9 @@ fn blocks<S: Simd>(
             work.listed[at][fitted % Tuning::MOST_CHECKED] = TWO_COLOURS.bits();
             work.listed_count[at] += 1;
         }
+        // Under exact extremes, a block with alpha at 0 or 255 offered
+        // modes 5 and 4 with alpha alone, likewise.
+        offer_exact(simd, work, at, work.fast());
         // A block whose weights the lanes cannot hold is fitted alone; one
         // the image has only some pixels of has its planes fitted over
         // those, in the lanes with the rest.
@@ -813,6 +816,22 @@ fn threes_of(stats: &Stats, model: &Model<'_>, work: &mut Work, at: usize) {
         work.listed[at][place] = out.choice.bits();
         work.listed_cost[at][place] = out.predicted;
     }
+}
+
+/// Adds to the `at`th block's choices those [`exact_offers`] gives under
+/// `tuning` where its alpha, not all opaque, is 0 or 255 somewhere: as the
+/// encode a block at a time adds them.
+#[cfg_attr(not(debug_assertions), inline(always))]
+fn offer_exact<S: Simd>(simd: S, work: &mut Work, at: usize, tuning: &Tuning) {
+    if !work.exact || work.held[at] || extremes(simd, work, at) == (0, 0) {
+        return;
+    }
+    let count = usize::from(work.listed_count[at]);
+    let (offers, offered) = exact_offers(tuning, &work.listed[at][..count]);
+    for (place, choice) in offers[..offered].iter().enumerate() {
+        work.listed[at][(count + place) % Tuning::MOST_CHECKED] = choice.bits();
+    }
+    work.listed_count[at] += offered as u8;
 }
 
 /// The choice whose bits are `bits`, which the predictor offered.

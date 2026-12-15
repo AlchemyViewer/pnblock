@@ -313,7 +313,13 @@ impl Settings {
     /// Without it, an effort may let such a pixel decode a little off where
     /// that serves the block better; an opaque block's alpha is held at 255
     /// either way. Each effort pins alpha's ends to the 0 and 255 a subset
-    /// holds and takes for each such pixel only the levels that keep it.
+    /// holds and takes for each such pixel only the levels that keep it;
+    /// [`Effort::Fast`] and [`Effort::Default`] also try such a block in
+    /// modes 5 and 4, whose alpha has indices of its own, so that the
+    /// colours lose little. On a set of textures with alpha, colour PSNR
+    /// fell by at most 0.03 dB at the median by effort, and by 5.4 dB at
+    /// most on any one texture, and alpha PSNR held or rose; the encodes
+    /// took no longer in sum.
     ///
     /// Where the metric gives alpha no weight ([`Metric::Weights`] with
     /// alpha 0) alpha is not looked at, and the setting does nothing.

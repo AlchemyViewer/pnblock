@@ -200,6 +200,45 @@ pub(crate) const TWO_COLOURS: Choice = {
     choice
 };
 
+/// What a block with alpha at 0 or 255 is offered beside its choices
+/// under exact extremes ([`Extremes::Exact`]), where they are not listed:
+/// mode 5, then mode 4 with the index selector clear, both with no
+/// rotation. Their alpha has indices of its own, so keeping its 0s and
+/// 255s leaves the colours' free, where in modes 6 and 7 the colours share
+/// alpha's indices and move with them.
+pub(crate) const EXACT_CHOICES: [Choice; 2] = {
+    let Some(mode) = Mode::new(5) else {
+        unreachable!()
+    };
+    let Some(five) = Choice::new(mode, 0, 0, false) else {
+        unreachable!()
+    };
+    [five, TWO_COLOURS]
+};
+
+/// The choices of [`EXACT_CHOICES`] that `tuning` adds, in order, to the
+/// `count` choices `listed` of a block whose extremes it keeps: those not
+/// listed, while the list holds fewer than the choices fitted for a block
+/// with alpha and two more, or one more where a block of two colours may
+/// have taken it ([`Tuning::two_colours`]): Fast's lanes hold three
+/// choices of a block with alpha, of two planes each. Nothing where the
+/// tuning does not keep extremes exactly.
+pub(crate) fn exact_offers(tuning: &Tuning, listed: &[u16]) -> ([Choice; 2], usize) {
+    let mut offers = EXACT_CHOICES;
+    if tuning.extremes != Extremes::Exact {
+        return (offers, 0);
+    }
+    let room = tuning.checked_for(false) + if tuning.two_colours { 1 } else { 2 };
+    let mut count = 0;
+    for choice in EXACT_CHOICES {
+        if listed.len() + count < room && !listed.contains(&choice.bits()) {
+            offers[count] = choice;
+            count += 1;
+        }
+    }
+    (offers, count)
+}
+
 /// What the fit does for pixels whose alpha is exactly 0 or 255, in a
 /// block with alpha where alpha has some weight: an opaque block's alpha
 /// is held at 255 already, and alpha of no weight is free.
@@ -1247,16 +1286,17 @@ fn encode_filled(
         return plain_by(texels, stats, weigh, fitted.error).unwrap_or(fitted);
     }
     let size = tuning.checked_for(opaque(stats));
-    // A list of one, or as many as are fitted and one more, filled only
+    // A list of one, or as many as are fitted and two more, filled only
     // where it is.
     let mut one = [Candidate::NONE];
     let mut many;
-    let out: &mut [Candidate] = if size == 1 && !tuning.two_colours {
-        &mut one
-    } else {
-        many = [Candidate::NONE; Tuning::MOST_CHECKED + 1];
-        &mut many[..=size]
-    };
+    let out: &mut [Candidate] =
+        if size == 1 && !tuning.two_colours && tuning.extremes != Extremes::Exact {
+            &mut one
+        } else {
+            many = [Candidate::NONE; Tuning::MOST_CHECKED + 2];
+            &mut many[..size + 2]
+        };
     // The axes the predictor finds on the way, for the fit not to find
     // them again.
     let mut axes = Axes::NONE;
@@ -1272,6 +1312,19 @@ fn encode_filled(
     if also_two_colours(texels, stats, tuning, out[..count].iter().map(|c| c.choice)) {
         out[count].choice = TWO_COLOURS;
         count += 1;
+    }
+    // Under exact extremes, a block with alpha at 0 or 255 is offered
+    // modes 5 and 4 with alpha alone.
+    if tuning.extremes == Extremes::Exact && kept(stats, weights) {
+        let mut listed = [0u16; Tuning::MOST_CHECKED + 2];
+        for (bits, candidate) in listed.iter_mut().zip(&out[..count]) {
+            *bits = candidate.choice.bits();
+        }
+        let (offers, offered) = exact_offers(tuning, &listed[..count]);
+        for &choice in &offers[..offered] {
+            out[count].choice = choice;
+            count += 1;
+        }
     }
     if count == 1 && !floor {
         // One choice and no floor: its fit is the block, made where it is

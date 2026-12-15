@@ -227,6 +227,15 @@ pub(super) fn blocks<S: Simd>(
             check_list(stats, work, at, weigh);
         }
     }
+    // Under exact extremes, each block with alpha at 0 or 255 offered
+    // modes 5 and 4 with alpha alone.
+    if work.exact {
+        for at in 0..count {
+            if !work.ruled[at] && !work.alone[at] {
+                super::offer_exact(simd, work, at, default_of(work));
+            }
+        }
+    }
 
     // The planes of the blocks' choices, fitted as many blocks at a time as
     // their places hold: first every plane of each block's first choice and
