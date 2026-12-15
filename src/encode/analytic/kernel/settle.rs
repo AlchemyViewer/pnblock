@@ -128,8 +128,8 @@ pub(in crate::encode::analytic) fn priced<S: Simd, const N: usize>(
     let (mut low, mut span) = ([zero; N], [zero; N]);
     let (mut alpha_low, mut alpha_high) = (zero, zero);
     for k in 0..N {
-        low[k] = ends.wide[0][k].cast_signed();
-        let high = ends.wide[1][k].cast_signed();
+        low[k] = ends.wide[0][k].to_int::<I<S>>();
+        let high = ends.wide[1][k].to_int::<I<S>>();
         span[k] = high - low[k];
         alpha_low = extremes.alpha[k].select(low[k], alpha_low);
         alpha_high = extremes.alpha[k].select(high, alpha_high);

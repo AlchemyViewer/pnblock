@@ -166,10 +166,10 @@ pub(in crate::encode::analytic) struct Planes<S: Simd, const N: usize> {
 }
 
 /// Endpoints as rounded, a lane a plane: each end's channels as stored and
-/// as they widen, and each end's P-bit.
+/// as they widen, whole numbers in floats, and each end's P-bit.
 pub(in crate::encode::analytic) struct Ends<S: Simd, const N: usize> {
     pub(in crate::encode::analytic) stored: [[U<S>; N]; 2],
-    pub(in crate::encode::analytic) wide: [[U<S>; N]; 2],
+    pub(in crate::encode::analytic) wide: [[F<S>; N]; 2],
     pub(in crate::encode::analytic) p: [U<S>; 2],
 }
 
@@ -298,7 +298,7 @@ pub(in crate::encode::analytic) type Pixels<'a, S, const N: usize> =
 /// every weight is 1 and by channel otherwise. Held where the fit made
 /// them: moved into a value of their own, they were copied, every bin.
 pub(in crate::encode::analytic) struct LeanFits<'a, S: Simd, const N: usize> {
-    pub(in crate::encode::analytic) rounded: &'a round::Rounded<S, N>,
+    pub(in crate::encode::analytic) rounded: &'a Ends<S, N>,
     pub(in crate::encode::analytic) indices: &'a [U<S>; 16],
     pub(in crate::encode::analytic) errors: &'a [F<S>; N],
 }

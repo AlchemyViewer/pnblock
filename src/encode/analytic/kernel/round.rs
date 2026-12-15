@@ -306,7 +306,7 @@ pub(in crate::encode::analytic) fn ends_of<S: Simd, const N: usize, const KIND: 
     ];
     // Each end's values under its P-bit as kept, and the pair kept.
     let mut stored = [[U::splat(simd, 0); N]; 2];
-    let mut wide = [[U::splat(simd, 0); N]; 2];
+    let mut wide = [[F::splat(simd, 0.0); N]; 2];
     for k in 0..N {
         for end in 0..2 {
             let mut upper = 0;
@@ -324,18 +324,10 @@ pub(in crate::encode::analytic) fn ends_of<S: Simd, const N: usize, const KIND: 
             };
             let upper = M::from_bitmask(simd, u64::from(upper));
             stored[end][k] = upper.select(near[2], near[0]);
-            wide[end][k] = upper.select(near[3], near[1]);
+            wide[end][k] = upper.select(near[3], near[1]).to_float::<F<S>>();
         }
     }
     Ends { stored, wide, p }
-}
-
-/// Endpoints as rounded, a lane a plane: each end's channels as stored and
-/// as they widen, and each end's P-bit.
-pub(in crate::encode::analytic) struct Rounded<S: Simd, const N: usize> {
-    pub(in crate::encode::analytic) stored: [[U<S>; N]; 2],
-    pub(in crate::encode::analytic) wide: [[F<S>; N]; 2],
-    pub(in crate::encode::analytic) p: [U<S>; 2],
 }
 
 /// The value nearest `target` of the two [`beside`] it: as stored, as it
@@ -375,7 +367,7 @@ pub(in crate::encode::analytic) fn to_nearest<S: Simd, const N: usize>(
     alpha: U<S>,
     (shape, held_p): (Shape, U<S>),
     flat: M<S>,
-) -> Rounded<S, N> {
+) -> Ends<S, N> {
     let zero = F::splat(simd, 0.0);
     let paired = shape.p != PBits::None;
     let precision = shape.bits + u8::from(paired);
@@ -450,7 +442,7 @@ pub(in crate::encode::analytic) fn to_nearest<S: Simd, const N: usize>(
                 wide[end][k] = pick(pin, pinned_wide[end], value);
             }
         }
-        return Rounded {
+        return Ends {
             stored,
             wide,
             p: [p_row; 2],
@@ -510,5 +502,5 @@ pub(in crate::encode::analytic) fn to_nearest<S: Simd, const N: usize>(
         }
         p[end] = ones[end].select(U::splat(simd, 1), U::splat(simd, 0));
     }
-    Rounded { stored, wide, p }
+    Ends { stored, wide, p }
 }

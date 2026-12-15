@@ -62,8 +62,8 @@ pub(in crate::encode::analytic) fn corrected<S: Simd, const N: usize>(
     let mut span = [zero; N];
     let mut length = zero;
     for k in 0..N {
-        from[k] = ends.wide[0][k].cast_signed();
-        span[k] = ends.wide[1][k].cast_signed() - from[k];
+        from[k] = ends.wide[0][k].to_int::<I<S>>();
+        span[k] = ends.wide[1][k].to_int::<I<S>>() - from[k];
         let square = span[k] * span[k];
         length += if unit { square } else { planes.wi[k] * square };
     }

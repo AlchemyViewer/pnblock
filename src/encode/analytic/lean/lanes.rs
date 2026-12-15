@@ -59,7 +59,6 @@ use super::super::kernel;
 use super::super::kernel::assign::{Outline, nearest, outline, part, scatter, sums, weighed};
 use super::super::kernel::load::{gather, lanes, turn, vector};
 use super::super::kernel::place::fields;
-use super::super::kernel::round::Rounded;
 use super::super::kernel::settle::lean::Pins;
 use super::super::kernel::{BATCH, F, LANES, M, U, bit, pick};
 use super::super::model::Laid;
@@ -1936,7 +1935,7 @@ fn shares<S: Simd, const N: usize>(
     (group, jobs, count): (&[u16; LANES], &[Job; LANES], usize),
     shape: Shape,
     weights: (&[F<S>; N], bool, bool),
-    rounded: &Rounded<S, N>,
+    rounded: &kernel::Ends<S, N>,
     (indices, errors): (&[U<S>; 16], &[F<S>; N]),
 ) {
     let zero = U::splat(simd, 0);
