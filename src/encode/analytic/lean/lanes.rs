@@ -52,6 +52,7 @@ use crate::encode::weigh::Weigh;
 use crate::pixels::Pixels;
 use crate::tables;
 
+use super::super::bins::{self, Bin, Bins, Estimates};
 use super::super::cut;
 use super::super::grey_kept;
 use super::super::kernel;
@@ -790,10 +791,7 @@ fn batch<S: Simd>(
 ) {
     let weights = &weigh.weights;
     let count = out.len();
-    let mut held = [0u8; BATCH];
-    let mut free = [0u8; BATCH];
-    let mut clear = [0u8; BATCH];
-    let (mut held_count, mut clear_count, mut free_count) = (0, 0, 0);
+    let mut bins = Bins::NONE;
     for (at, bytes) in out.iter_mut().enumerate() {
         let n = place.start + at;
         let (left, top) = (4 * (n % place.across), 4 * (n / place.across));
@@ -820,62 +818,21 @@ fn batch<S: Simd>(
         work.held[at] = is_held || is_clear;
         work.clear[at] = is_clear;
         work.tied[at] = cut::tied_of(&planes, mask);
-        if is_held {
-            held[held_count] = at as u8;
-            held_count += 1;
+        let bin = if is_held {
+            Bin::Held
         } else if is_clear {
-            clear[clear_count] = at as u8;
-            clear_count += 1;
+            Bin::Clear
         } else {
-            free[free_count] = at as u8;
-            free_count += 1;
-        }
+            Bin::Free
+        };
+        bins.add(bin, at);
     }
     // In the uniform metric's units, which the estimates' thresholds are
     // in: of the opaque blocks, and of the others.
     let (held_wf, wf) = (weigh.at(true).floats(), weigh.at(false).floats());
 
     // The estimates, then the partitions of the blocks they leave open.
-    let mut open = [0u8; BATCH];
-    let mut open_count = 0;
-    for group in held[..held_count].chunks(LANES) {
-        let settled = estimate::<S, true, false>(simd, work, group, &held_wf, lean);
-        for (lane, &at) in group.iter().enumerate() {
-            if settled >> lane & 1 == 0 {
-                open[open_count] = at;
-                open_count += 1;
-            }
-        }
-    }
-    for group in open[..open_count].chunks(LANES) {
-        partition::<S, true, false>(simd, work, group, &held_wf, lean);
-    }
-    open_count = 0;
-    for group in clear[..clear_count].chunks(LANES) {
-        let settled = estimate::<S, true, true>(simd, work, group, &wf, lean);
-        for (lane, &at) in group.iter().enumerate() {
-            if settled >> lane & 1 == 0 {
-                open[open_count] = at;
-                open_count += 1;
-            }
-        }
-    }
-    for group in open[..open_count].chunks(LANES) {
-        partition::<S, true, true>(simd, work, group, &wf, lean);
-    }
-    open_count = 0;
-    for group in free[..free_count].chunks(LANES) {
-        let settled = estimate::<S, false, false>(simd, work, group, &wf, lean);
-        for (lane, &at) in group.iter().enumerate() {
-            if settled >> lane & 1 == 0 {
-                open[open_count] = at;
-                open_count += 1;
-            }
-        }
-    }
-    for group in open[..open_count].chunks(LANES) {
-        partition::<S, false, false>(simd, work, group, &wf, lean);
-    }
+    bins::estimate(simd, lean, work, &bins, (&held_wf, &wf));
 
     // The planes of each choice to fit, counted by kind.
     let mut jobs = 0;
@@ -1320,6 +1277,35 @@ fn estimate<S: Simd, const HELD: bool, const CLEAR: bool>(
         let (sum, products) = sums::<S, 4>(&x);
         let s = scatter::<S, 4>(n, &sum, &products);
         free_estimate(simd, work, group, wf, lean, n, &s)
+    }
+}
+
+/// The lean efforts' estimates, as [`estimate`] and [`partition`] make
+/// them for each bin, as the effort asks.
+impl Estimates for Lean {
+    type Work = Work;
+    const CLEARS: bool = true;
+
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    fn whole<S: Simd, const HELD: bool, const CLEAR: bool>(
+        &self,
+        simd: S,
+        work: &mut Work,
+        group: &[u8],
+        wf: &[f32; 4],
+    ) -> u64 {
+        estimate::<S, HELD, CLEAR>(simd, work, group, wf, self)
+    }
+
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    fn partitions<S: Simd, const HELD: bool, const CLEAR: bool>(
+        &self,
+        simd: S,
+        work: &mut Work,
+        group: &[u8],
+        wf: &[f32; 4],
+    ) {
+        partition::<S, HELD, CLEAR>(simd, work, group, wf, self);
     }
 }
 
