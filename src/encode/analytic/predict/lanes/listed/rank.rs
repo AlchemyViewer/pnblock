@@ -1226,9 +1226,9 @@ fn spread<S: Simd>(simd: S, x: &[[F<S>; 16]; 3], wf: &[f32; 4], mask: U<S>) -> F
         for (pixel, &x) in x[c].iter().enumerate() {
             let value = pick(bit(simd, mask, pixel), x, zero);
             sum += value;
-            squares += value * value;
+            squares = value.mul_add(value, squares);
         }
-        total += F::splat(simd, wf[c]) * (count * squares - sum * sum);
+        total += F::splat(simd, wf[c]) * count.mul_sub(squares, sum * sum);
     }
     total / count
 }

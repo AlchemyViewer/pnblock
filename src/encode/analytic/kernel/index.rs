@@ -206,7 +206,7 @@ pub(in crate::encode::analytic) fn along<
         // it decodes to, whole numbers under 2^9, exact in any order.
         let mut squares_of = [zero; N];
         for k in 0..N {
-            let down = ((weight * step[k] + half) * sixty_fourth).floor();
+            let down = (weight.mul_add(step[k], half) * sixty_fourth).floor();
             let off = down - apart[k];
             squares_of[k] = off * off;
         }
@@ -218,7 +218,7 @@ pub(in crate::encode::analytic) fn along<
             let next_weight = (next * sixty_fourths + round) - round;
             let mut there = [zero; N];
             for k in 0..N {
-                let down = ((next_weight * step[k] + half) * sixty_fourth).floor();
+                let down = (next_weight.mul_add(step[k], half) * sixty_fourth).floor();
                 let off = down - apart[k];
                 there[k] = off * off;
             }

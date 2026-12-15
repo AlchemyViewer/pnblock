@@ -42,22 +42,22 @@ pub(in crate::encode::analytic) fn quick<S: Simd, const N: usize>(
     for (pixel, &weight) in weight.iter().enumerate() {
         let weight = pick(keep[pixel], weight, zero);
         w1 += weight;
-        w2 += weight * weight;
+        w2 = weight.mul_add(weight, w2);
         for k in 0..N {
-            wx[k] += weight * x[k][pixel];
+            wx[k] = weight.mul_add(x[k][pixel], wx[k]);
         }
     }
     // Each channel's `Q`, `n * wx - s * W1`, and the real endpoints: the
     // mean, and a step from it along the line where the assignment has
     // more than one level.
     let mut q = [zero; N];
-    let divisor = n * w2 - w1 * w1;
+    let divisor = n.mul_sub(w2, w1 * w1);
     let one_level = divisor.simd_eq(zero);
     let over = F::splat(simd, 1.0) / (n * divisor);
-    let rest = F::splat(simd, 64.0) * n - w1;
+    let rest = F::splat(simd, 64.0).mul_sub(n, w1);
     let mut targets = [[zero; N]; 2];
     for k in 0..N {
-        q[k] = n * wx[k] - sum[k] * w1;
+        q[k] = n.mul_sub(wx[k], sum[k] * w1);
         let mean = sum[k] / n;
         let low = mean - (q[k] * w1) * over;
         let high = mean + (q[k] * rest) * over;

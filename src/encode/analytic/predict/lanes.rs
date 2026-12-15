@@ -1236,7 +1236,7 @@ fn sums<S: Simd, const C: usize>(x: &[[F<S>; 16]; C]) -> ([F<S>; C], [[F<S>; C];
         for d in c..C {
             let mut total = x[c][0] * x[d][0];
             for p in 1..16 {
-                total += x[c][p] * x[d][p];
+                total = x[c][p].mul_add(x[d][p], total);
             }
             products[c][d] = total;
             products[d][c] = total;
@@ -1257,7 +1257,7 @@ fn scatter<S: Simd, const C: usize>(
     let mut s = *products;
     for c in 0..C {
         for d in 0..C {
-            s[c][d] = n * products[c][d] - sum[c] * sum[d];
+            s[c][d] = n.mul_sub(products[c][d], sum[c] * sum[d]);
         }
     }
     s

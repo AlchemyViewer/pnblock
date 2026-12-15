@@ -67,7 +67,7 @@ pub(in crate::encode::analytic) fn spread<S: Simd, const N: usize>(
         for d in c..N {
             let mut total = kept[c][0] * kept[d][0];
             for pixel in 1..16 {
-                total += kept[c][pixel] * kept[d][pixel];
+                total = kept[c][pixel].mul_add(kept[d][pixel], total);
             }
             products[c][d] = total;
             products[d][c] = total;
@@ -77,7 +77,7 @@ pub(in crate::encode::analytic) fn spread<S: Simd, const N: usize>(
     let mut s = products;
     for c in 0..N {
         for d in 0..N {
-            s[c][d] = n * products[c][d] - sum[c] * sum[d];
+            s[c][d] = n.mul_sub(products[c][d], sum[c] * sum[d]);
         }
     }
     let (axis, flat) = axis::<S, N>(&s, w, tuning.fit_turns);
@@ -251,7 +251,7 @@ pub(in crate::encode::analytic) fn sums<S: Simd, const C: usize>(
         for d in c..C {
             let mut total = x[c][0] * x[d][0];
             for p in 1..16 {
-                total += x[c][p] * x[d][p];
+                total = x[c][p].mul_add(x[d][p], total);
             }
             products[c][d] = total;
             products[d][c] = total;
@@ -271,7 +271,7 @@ pub(in crate::encode::analytic) fn scatter<S: Simd, const C: usize>(
     let mut s = *products;
     for c in 0..C {
         for d in 0..C {
-            s[c][d] = n * products[c][d] - sum[c] * sum[d];
+            s[c][d] = n.mul_sub(products[c][d], sum[c] * sum[d]);
         }
     }
     s
@@ -470,22 +470,22 @@ pub(in crate::encode::analytic) fn even<S: Simd, const N: usize, const FULL: boo
             pick(keep[p], weight, zero)
         };
         w1 += weight;
-        w2 += weight * weight;
+        w2 = weight.mul_add(weight, w2);
         for k in 0..N {
-            wx[k] += weight * x[k][p];
+            wx[k] = weight.mul_add(x[k][p], wx[k]);
         }
     }
     // The least-squares endpoints. Every product and difference of whole
     // numbers here is under 2^24, exact in a float as in an integer.
-    let divisor = n * w2 - w1 * w1;
+    let divisor = n.mul_sub(w2, w1 * w1);
     let flat = divisor.simd_eq(zero);
     let each = F::splat(simd, 1.0) / n;
     let over = pick(flat, zero, F::splat(simd, 1.0) / (n * divisor));
-    let below = F::splat(simd, 64.0) * n - w1;
+    let below = F::splat(simd, 64.0).mul_sub(n, w1);
     let mut targets = [[zero; N]; 2];
     for k in 0..N {
         let mean = sum[k] * each;
-        let q = n * wx[k] - sum[k] * w1;
+        let q = n.mul_sub(wx[k], sum[k] * w1);
         let first = pick(flat, mean, mean - (q * w1) * over);
         let second = pick(flat, mean, mean + (q * below) * over);
         targets[0][k] = clamp(first);

@@ -15,9 +15,16 @@
 //! - **Settle**: what alpha's ends must keep, and the price of a pixel at 0
 //!   or 255 whose alpha decodes otherwise.
 //!
-//! Turning blocks' bytes into lanes is shared ([`load`]). Loading a bin's
-//! planes into the lanes and packing each plane's fields into its block
-//! stay with the caller, whose batches differ.
+//! Turning blocks' bytes into lanes ([`load`]) and placing a plane's fields
+//! in its block's bits ([`place`]) are shared. Loading a bin's planes into
+//! the lanes and storing the blocks stay with the caller, whose batches
+//! differ.
+//!
+//! A product added to a sum where both are whole numbers under 2^24 for
+//! every input is one fused multiply-add, where the instruction set has
+//! one: exact either way, it is the same number at every level. Nothing
+//! else is fused, since a product that rounds would round once fused and
+//! twice not.
 
 use fearless_simd::prelude::*;
 use fearless_simd::{f32x16, i32x16, mask32x16, u32x16};
