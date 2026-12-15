@@ -11,14 +11,16 @@
 //!    ahead, and picks a row of the profile's weights.
 //! 2. **The codes.** Each pixel's three bits lie within two neighbouring
 //!    bytes of the block. A shuffle brings the two to a 16-bit lane, and a
-//!    multiplication by a power of two lifts the code to the lane's high
-//!    byte, as BC7's indices are spread.
+//!    multiplication by a power of two lifts the code to the lane's top
+//!    three bits.
 //! 3. **The lookup.** One byte shuffle picks each pixel's value from the
 //!    palette: a byte a code for eight-bit outputs, two for sixteen-bit
 //!    ones. A float's four bytes are its low and its high sixteen bits,
-//!    looked up apart and zipped; where a level shuffles bytes across 64
-//!    (AVX-512), a float's four bytes are looked up together, a block's
-//!    four rows of a channel at once.
+//!    looked up apart from tables in every block of 16 bytes and paired
+//!    within those blocks, so that only the tables' making shuffles across
+//!    them; where a level shuffles bytes across 64 (AVX-512), a float's
+//!    four bytes are looked up together, a block's four rows of a channel
+//!    at once.
 //!
 //! The palettes divide in floats where they divide at all. A numerator `n`
 //! and a denominator `d` below 2^24 are exact as floats, and their
@@ -46,7 +48,7 @@ use core::marker::PhantomData;
 
 use fearless_simd::prelude::*;
 use fearless_simd::{
-    Level, dispatch, f32x8, i32x8, u8x16, u8x32, u8x64, u16x16, u16x32, u32x4, u32x8, u64x2,
+    Level, dispatch, f32x8, i32x8, u8x16, u8x32, u8x64, u16x16, u16x32, u32x8, u64x2,
 };
 
 use super::palette::{AMD_LOW, Place, place, signed_end};
@@ -806,6 +808,66 @@ pub(crate) fn codes<S: Simd>(simd: S, block: u8x16<S>, spread: &Spread) -> u16x1
     ((pairs * u16x16::load_array_ref(simd, &spread.lift)) & u16x16::splat(simd, 0x0700)) >> 8
 }
 
+/// The pixels in their order: lane `n` holds pixel `n`.
+const IN_ORDER: [usize; 16] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15];
+
+/// The pixels in the order BC5's floats are made in without a shuffle
+/// across blocks of 16 bytes (see [`Pair32`]): the first two of each row
+/// in the first eight lanes, the last two in the second eight.
+const PAIRED: [usize; 16] = [0, 1, 4, 5, 8, 9, 12, 13, 2, 3, 6, 7, 10, 11, 14, 15];
+
+/// A [`Spread`] for this module's own decodes (see [`codes_at_top`]), for
+/// the channel whose block begins `at` bytes into a vector of sixteen,
+/// lane `n` holding the code of the pixel `order[n]`: two bytes that hold
+/// the code at their bit 1 to 8, never at bit 0, and the power of two that
+/// lifts it from there to the lane's top three bits.
+const fn top_spread(at: usize, order: &[usize; 16]) -> Spread {
+    let mut s = Spread {
+        from: [0; 32],
+        lift: [0; 16],
+    };
+    let mut lane = 0;
+    while lane < 16 {
+        // The codes begin after the two endpoints, at bit 16. A code at a
+        // byte's bit 0 is read from the byte before, at bit 8.
+        let first = 16 + 3 * order[lane];
+        let (mut byte, mut shift) = (first / 8, first % 8);
+        if shift == 0 {
+            byte -= 1;
+            shift = 8;
+        }
+        s.from[2 * lane] = (at + byte) as u8;
+        // A code that ends its block's last byte has no next to read.
+        s.from[2 * lane + 1] = (at + if byte < 7 { byte + 1 } else { 7 }) as u8;
+        s.lift[lane] = 1 << (13 - shift);
+        lane += 1;
+    }
+    s
+}
+
+/// [`top_spread`]s with the pixels in their order, for a block at the
+/// start of a vector of sixteen bytes and for one halfway: BC5's red and
+/// green.
+static TOP: [Spread; 2] = [top_spread(0, &IN_ORDER), top_spread(8, &IN_ORDER)];
+
+/// [`TOP`] with the pixels in the order of [`PAIRED`].
+static PAIRED_TOP: [Spread; 2] = [top_spread(0, &PAIRED), top_spread(8, &PAIRED)];
+
+/// The sixteen codes of the channel `spread`, a [`top_spread`], finds in
+/// `block`, a 16-bit lane each, 0 to 7: each lane's two bytes lifted to
+/// put its code in the lane's top three bits, and shifted down. With no
+/// lift of 256 or more by which a lane's bytes would be shifted out whole
+/// (a code at bit 0 lifted to bit 8, as [`codes`] has it), LLVM keeps the
+/// multiplication one, where [`codes`] takes a high multiplication, a
+/// blend for those lanes and two masks.
+#[inline(always)]
+fn codes_at_top<S: Simd>(simd: S, block: u8x16<S>, spread: &Spread) -> u16x16<S> {
+    let pairs: u16x16<S> = u8x32::block_splat(block)
+        .swizzle_dyn_within_blocks(u8x32::load_array_ref(simd, &spread.from))
+        .bitcast();
+    (pairs * u16x16::load_array_ref(simd, &spread.lift)) >> 13
+}
+
 /// A block of eight bytes in the low half of a vector of sixteen, and
 /// again in the high half.
 #[inline(always)]
@@ -880,23 +942,66 @@ fn look16_two<S: Simd>(
     table.swizzle_dyn_within_blocks(at).bitcast()
 }
 
-/// Each pixel's float, from a palette of eight floats' bits: four rows of
-/// four pixels.
+/// A palette of eight floats' bits as two tables of eight 16-bit entries,
+/// each in every block of 16 bytes: the floats' low halves, then their
+/// high halves. (Written as masks, shifts and a narrowing, which LLVM
+/// lowers at AVX2 to one byte shuffle and two permutes of 64-bit lanes;
+/// a table of bytes for the shuffle comes out longer.)
 #[inline(always)]
-fn look32<S: Simd>(simd: S, palette: u32x8<S>, codes: u16x16<S>) -> [u32x4<S>; 4] {
+fn halves<S: Simd>(simd: S, palette: u32x8<S>) -> (u8x32<S>, u8x32<S>) {
     let low = palette & u32x8::splat(simd, 0xFFFF);
     let high = palette >> 16;
     let halves: u8x32<S> = low.narrow(high).bitcast();
     let (low, high) = halves.split();
-    let both = look16_two(simd, low, high, codes, codes);
-    let (low, high): (u16x16<S>, u16x16<S>) = both.split();
-    let ((low0, low1), (high0, high1)) = (low.split(), high.split());
-    [
-        low0.zip_low(high0).bitcast(),
-        low0.zip_high(high0).bitcast(),
-        low1.zip_low(high1).bitcast(),
-        low1.zip_high(high1).bitcast(),
-    ]
+    (low.combine(low), high.combine(high))
+}
+
+/// The lanes of `first` and `second` in pairs within each block of 16
+/// bytes: those of each block's first half, then of its second.
+#[inline(always)]
+fn unpack16<S: Simd>(first: u16x16<S>, second: u16x16<S>) -> (u32x8<S>, u32x8<S>) {
+    let ((first0, first1), (second0, second1)) = (first.split(), second.split());
+    (
+        first0
+            .zip_low(second0)
+            .combine(first1.zip_low(second1))
+            .bitcast(),
+        first0
+            .zip_high(second0)
+            .combine(first1.zip_high(second1))
+            .bitcast(),
+    )
+}
+
+/// [`unpack16`] for 32-bit lanes.
+#[inline(always)]
+fn unpack32<S: Simd>(first: u32x8<S>, second: u32x8<S>) -> (u8x32<S>, u8x32<S>) {
+    let ((first0, first1), (second0, second1)) = (first.split(), second.split());
+    (
+        first0
+            .zip_low(second0)
+            .combine(first1.zip_low(second1))
+            .bitcast(),
+        first0
+            .zip_high(second0)
+            .combine(first1.zip_high(second1))
+            .bitcast(),
+    )
+}
+
+/// Each pixel's float, from a palette of eight floats' bits, by codes in
+/// 16-bit lanes: in each block of 16 bytes, the floats of the block's
+/// first four codes, then of its last four. Each float's halves are
+/// looked up apart, and paired within blocks of 16 bytes, so no shuffle
+/// crosses them but the tables' making.
+#[inline(always)]
+fn look32<S: Simd>(simd: S, palette: u32x8<S>, codes: u16x16<S>) -> (u32x8<S>, u32x8<S>) {
+    let (low, high) = halves(simd, palette);
+    let at = at16(simd, codes);
+    unpack16(
+        low.swizzle_dyn_within_blocks(at).bitcast(),
+        high.swizzle_dyn_within_blocks(at).bitcast(),
+    )
 }
 
 /// Whether `simd` shuffles the bytes of 64 across all of them in one
@@ -1097,7 +1202,7 @@ impl<P: Palette, const SIGNED: bool> Kernel<8, 4> for Red8<P, SIGNED> {
         } else {
             P::unsigned8(simd, parsed)
         };
-        let codes = codes(simd, block8(simd, bytes), &SPREADS[0]);
+        let codes = codes_at_top(simd, block8(simd, bytes), &TOP[0]);
         let values = look8(low_bytes(palette, palette), codes);
         fours(values.as_array())
     }
@@ -1133,7 +1238,7 @@ impl<P: Palette, const SIGNED: bool> Kernel<8, 8> for Red16<P, SIGNED> {
         } else {
             P::unsigned16(simd, parsed)
         });
-        let codes = codes(simd, block8(simd, bytes), &SPREADS[0]);
+        let codes = codes_at_top(simd, block8(simd, bytes), &TOP[0]);
         let values = u8x32::block_splat(palette).swizzle_dyn_within_blocks(at16(simd, codes));
         eights(values.as_array())
     }
@@ -1169,13 +1274,15 @@ impl<P: Palette, const SIGNED: bool> Kernel<8, 16> for Red32<P, SIGNED> {
         } else {
             P::unsigned32(simd, parsed)
         };
-        let codes = codes(simd, block8(simd, bytes), &SPREADS[0]);
+        let codes = codes_at_top(simd, block8(simd, bytes), &TOP[0]);
         if across(simd) {
             let (top, bottom) = look32_across(simd, palette, codes).split();
             let ((row0, row1), (row2, row3)) = (top.split(), bottom.split());
             return [row0, row1, row2, row3];
         }
-        let [row0, row1, row2, row3] = look32(simd, palette, codes);
+        // Rows 0 and 2, then 1 and 3.
+        let (even, odd) = look32(simd, palette, codes);
+        let ((row0, row2), (row1, row3)) = (even.split(), odd.split());
         [
             row0.bitcast(),
             row1.bitcast(),
@@ -1214,7 +1321,7 @@ impl<P: Palette> Kernel<8, 16> for RedRgba<P> {
     #[inline(always)]
     fn rows<S: Simd>(self, simd: S, bytes: &[u8; 8], parsed: Ends) -> [u8x16<S>; 4] {
         let palette = P::unsigned8(simd, parsed);
-        let codes = codes(simd, block8(simd, bytes), &SPREADS[0]);
+        let codes = codes_at_top(simd, block8(simd, bytes), &TOP[0]);
         let values = look8(low_bytes(palette, palette), codes);
         rgba(simd, u8x64::block_splat(values), self.fill)
     }
@@ -1240,13 +1347,26 @@ fn ends_two(bytes: &[u8; 16], signed: bool) -> [Ends; 2] {
     ]
 }
 
-/// A BC5 block's codes, red's and green's.
+/// A BC5 block's codes, red's and green's, as `spreads` spread them.
+/// Where a level shuffles bytes across 64 (see [`across`]), one load of
+/// the sixteen bytes serves both channels; elsewhere each channel's eight
+/// are loaded apart, to every 64-bit lane at once, so that no shuffle
+/// across halves of a vector spreads them first.
 #[inline(always)]
-fn codes_two<S: Simd>(simd: S, bytes: &[u8; 16]) -> (u16x16<S>, u16x16<S>) {
-    let block = u8x16::load_array_ref(simd, bytes);
+fn codes_two<S: Simd>(simd: S, bytes: &[u8; 16], spreads: &[Spread; 2]) -> (u16x16<S>, u16x16<S>) {
+    if across(simd) {
+        let block = u8x16::load_array_ref(simd, bytes);
+        return (
+            codes_at_top(simd, block, &spreads[0]),
+            codes_at_top(simd, block, &spreads[1]),
+        );
+    }
+    let ([red, green], []) = bytes.as_chunks::<8>() else {
+        unreachable!("sixteen bytes are two eights");
+    };
     (
-        codes(simd, block, &SPREADS[0]),
-        codes(simd, block, &SPREADS[1]),
+        codes_at_top(simd, block8(simd, red), &spreads[0]),
+        codes_at_top(simd, block8(simd, green), &spreads[0]),
     )
 }
 
@@ -1263,7 +1383,7 @@ fn pairs8<P: Palette, S: Simd, const SIGNED: bool>(
     } else {
         (P::unsigned8(simd, red), P::unsigned8(simd, green))
     };
-    let (red_codes, green_codes) = codes_two(simd, bytes);
+    let (red_codes, green_codes) = codes_two(simd, bytes, &TOP);
     let (red, green) = look8_two(simd, low_bytes(red, green), red_codes, green_codes);
     (red.zip_low(green), red.zip_high(green))
 }
@@ -1318,7 +1438,7 @@ impl<P: Palette, const SIGNED: bool> Kernel<16, 16> for Pair16<P, SIGNED> {
         } else {
             (P::unsigned16(simd, red), P::unsigned16(simd, green))
         };
-        let (red_codes, green_codes) = codes_two(simd, bytes);
+        let (red_codes, green_codes) = codes_two(simd, bytes, &TOP);
         let both = look16_two(simd, words(red), words(green), red_codes, green_codes);
         let (red, green): (u16x16<S>, u16x16<S>) = both.split();
         let ((red0, red1), (green0, green1)) = (red.split(), green.split());
@@ -1361,28 +1481,21 @@ impl<P: Palette, const SIGNED: bool> Kernel<16, 32> for Pair32<P, SIGNED> {
         } else {
             (P::unsigned32(simd, red), P::unsigned32(simd, green))
         };
-        let (red_codes, green_codes) = codes_two(simd, bytes);
         if across(simd) {
+            let (red_codes, green_codes) = codes_two(simd, bytes, &TOP);
             let (top, bottom) = look32_two_across(simd, red, green, red_codes, green_codes);
             let ((row0, row1), (row2, row3)) = (top.split(), bottom.split());
             return [row0, row1, row2, row3];
         }
-        let [red0, red1, red2, red3] = look32(simd, red, red_codes);
-        let [green0, green1, green2, green3] = look32(simd, green, green_codes);
-        [
-            red0.zip_low(green0)
-                .combine(red0.zip_high(green0))
-                .bitcast(),
-            red1.zip_low(green1)
-                .combine(red1.zip_high(green1))
-                .bitcast(),
-            red2.zip_low(green2)
-                .combine(red2.zip_high(green2))
-                .bitcast(),
-            red3.zip_low(green3)
-                .combine(red3.zip_high(green3))
-                .bitcast(),
-        ]
+        // In the order of PAIRED, each block of 16 bytes of floats holds
+        // the two pixels of two rows that the same half of each row's
+        // pairs of floats holds: no shuffle crosses blocks.
+        let (red_codes, green_codes) = codes_two(simd, bytes, &PAIRED_TOP);
+        let (red_top, red_bottom) = look32(simd, red, red_codes);
+        let (green_top, green_bottom) = look32(simd, green, green_codes);
+        let (row0, row1) = unpack32(red_top, green_top);
+        let (row2, row3) = unpack32(red_bottom, green_bottom);
+        [row0, row1, row2, row3]
     }
 
     #[inline(always)]
