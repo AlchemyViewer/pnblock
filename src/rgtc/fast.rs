@@ -16,7 +16,9 @@
 //! 3. **The lookup.** One byte shuffle picks each pixel's value from the
 //!    palette: a byte a code for eight-bit outputs, two for sixteen-bit
 //!    ones. A float's four bytes are its low and its high sixteen bits,
-//!    looked up apart and zipped.
+//!    looked up apart and zipped; where a level shuffles bytes across 64
+//!    (AVX-512), a float's four bytes are looked up together, a block's
+//!    four rows of a channel at once.
 //!
 //! The palettes divide in floats where they divide at all. A numerator `n`
 //! and a denominator `d` below 2^24 are exact as floats, and their
@@ -29,7 +31,8 @@
 //! Each profile's palettes are a type of their own: [`Exact`], [`Intel`],
 //! [`Amd`] and [`Nvidia`], their weights in tables made from the chapter's
 //! when the crate is compiled. AMD's floats are a unit in the last place
-//! lower for thirteen sums, which each lane compares itself against.
+//! lower for thirteen sums. Lifted by a constant, each lies in a bucket of
+//! 256 of its own, and a lane compares its sum with its bucket's.
 //!
 //! The levels that run the reference instead are BC7's: the scalar
 //! fallback and x86 below SSE4.2.
@@ -397,6 +400,56 @@ const fn amd(seven: bool, signed: bool) -> Mix {
 static AMD_UNSIGNED: [Mix; 2] = [amd(true, false), amd(false, false)];
 static AMD_SIGNED: [Mix; 2] = [amd(true, true), amd(false, true)];
 
+/// What [`AMD_LOW`]'s sums are lifted by: each then lies in a bucket of
+/// 256 of its own, the sixteen buckets below 4096.
+const AMD_LIFT: i32 = 246;
+
+/// For each bucket of 256 sums lifted by [`AMD_LIFT`], the low byte of the
+/// one of [`AMD_LOW`] it holds, and its high byte, the bucket's number; a
+/// bucket that holds none has a high byte no sum's is.
+#[repr(C, align(16))]
+struct Buckets {
+    low: [u8; 16],
+    high: [u8; 16],
+}
+
+static AMD_BUCKETS: Buckets = {
+    let mut b = Buckets {
+        low: [0; 16],
+        high: [0x80; 16],
+    };
+    let mut n = 0;
+    while n < AMD_LOW.len() {
+        let lifted = AMD_LOW[n] + AMD_LIFT;
+        let bucket = (lifted >> 8) as usize;
+        assert!(bucket < 16 && b.high[bucket] == 0x80, "a bucket each");
+        b.low[bucket] = lifted as u8;
+        b.high[bucket] = bucket as u8;
+        n += 1;
+    }
+    b
+};
+
+/// All ones in the lanes whose sums are among [`AMD_LOW`]'s, and zeros
+/// elsewhere: each lane looks up the bucket its lifted sum lies in, and
+/// compares the sum with the bucket's. A sum of 4096 and up, lifted, has a
+/// high byte no bucket's is.
+#[inline(always)]
+fn amd_low<S: Simd>(simd: S, t: i32x8<S>) -> i32x8<S> {
+    let lifted = t + AMD_LIFT;
+    let at: u8x32<S> = ((lifted >> 8) & 15).bitcast();
+    let low: i32x8<S> = u8x32::block_splat(u8x16::load_array_ref(simd, &AMD_BUCKETS.low))
+        .swizzle_dyn_within_blocks(at)
+        .bitcast();
+    let high: i32x8<S> = u8x32::block_splat(u8x16::load_array_ref(simd, &AMD_BUCKETS.high))
+        .swizzle_dyn_within_blocks(at)
+        .bitcast();
+    let sum = (low & 0xFF) | ((high & 0xFF) << 8);
+    lifted
+        .simd_eq(sum)
+        .select(i32x8::splat(simd, -1), i32x8::splat(simd, 0))
+}
+
 /// The palette of [`Profile::Amd`]: sums of 64 parts of 255 (or 127),
 /// each rounded from its fraction of 16,320 (or 8,128).
 #[derive(Clone, Copy, Debug)]
@@ -417,15 +470,10 @@ impl Palette for Amd {
 
     #[inline(always)]
     fn unsigned32<S: Simd>(simd: S, ends: Ends) -> u32x8<S> {
+        // The float below the quotient: its bits less one, or plus all
+        // ones.
         let t = mix(simd, ends, &AMD_UNSIGNED);
-        let mut low = t.simd_eq(i32x8::splat(simd, AMD_LOW[0]));
-        for &sum in &AMD_LOW[1..] {
-            low |= t.simd_eq(i32x8::splat(simd, sum));
-        }
-        let below: u32x8<S> = low
-            .select(i32x8::splat(simd, 1), i32x8::splat(simd, 0))
-            .bitcast();
-        quotient(t, 16_320) - below
+        quotient(t, 16_320) + amd_low(simd, t).bitcast::<u32x8<S>>()
     }
 
     #[inline(always)]
@@ -728,6 +776,88 @@ fn look32<S: Simd>(simd: S, palette: u32x8<S>, codes: u16x16<S>) -> [u32x4<S>; 4
     ]
 }
 
+/// Whether `simd` shuffles the bytes of 64 across all of them in one
+/// instruction, as AVX-512's permutes of bytes do: where it does, a
+/// block's floats are looked up whole, four rows at a time.
+#[inline(always)]
+fn across<S: Simd>(simd: S) -> bool {
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    if simd.level().as_avx512().is_some() {
+        return true;
+    }
+    let _ = simd;
+    false
+}
+
+/// What looks up a block's floats whole, by bytes, from a table of 64: for
+/// each byte of a row of pixels, the byte of the pixels' codes, times four
+/// and in 16-bit lanes, that holds its pixel's code, and its place in its
+/// float. One channel's four rows, then two channels' first two rows and
+/// their last two.
+#[repr(C, align(64))]
+struct Across {
+    one: [u8; 64],
+    two: [[u8; 64]; 2],
+    place: [u8; 64],
+}
+
+static ACROSS: Across = {
+    let mut a = Across {
+        one: [0; 64],
+        two: [[0; 64]; 2],
+        place: [0; 64],
+    };
+    let mut byte = 0;
+    while byte < 64 {
+        a.one[byte] = (2 * (byte / 4)) as u8;
+        // Eight bytes a pixel, red's float then green's; green's codes are
+        // the second 32 bytes.
+        let (pixel, channel) = (byte / 8, byte / 4 % 2);
+        a.two[0][byte] = (32 * channel + 2 * pixel) as u8;
+        a.two[1][byte] = (32 * channel + 2 * (pixel + 8)) as u8;
+        a.place[byte] = (byte % 4) as u8;
+        byte += 1;
+    }
+    a
+};
+
+/// Each pixel's float, from a palette of eight floats' bits, by bytes
+/// across 64 (see [`across`]): the block's four rows.
+#[inline(always)]
+fn look32_across<S: Simd>(simd: S, palette: u32x8<S>, codes: u16x16<S>) -> u8x64<S> {
+    let table: u8x32<S> = palette.bitcast();
+    let fours: u8x32<S> = (codes << 2).bitcast();
+    let at = fours
+        .combine(fours)
+        .swizzle_dyn(u8x64::load_array_ref(simd, &ACROSS.one))
+        | u8x64::load_array_ref(simd, &ACROSS.place);
+    table.combine(table).swizzle_dyn(at)
+}
+
+/// Each pixel's pair of floats, red's and green's, from their palettes of
+/// eight floats' bits, by bytes across 64 (see [`across`]): the block's
+/// first two rows, then its last two.
+#[inline(always)]
+fn look32_two_across<S: Simd>(
+    simd: S,
+    red: u32x8<S>,
+    green: u32x8<S>,
+    red_codes: u16x16<S>,
+    green_codes: u16x16<S>,
+) -> (u8x64<S>, u8x64<S>) {
+    let table = red
+        .bitcast::<u8x32<S>>()
+        .combine(green.bitcast::<u8x32<S>>());
+    // Green's floats are the table's second 32 bytes.
+    let fours: u8x32<S> = (red_codes << 2).bitcast();
+    let fours_green: u8x32<S> = ((green_codes << 2) + 32).bitcast();
+    let fours = fours.combine(fours_green);
+    let place = u8x64::load_array_ref(simd, &ACROSS.place);
+    let top = fours.swizzle_dyn(u8x64::load_array_ref(simd, &ACROSS.two[0])) | place;
+    let bottom = fours.swizzle_dyn(u8x64::load_array_ref(simd, &ACROSS.two[1])) | place;
+    (table.swizzle_dyn(top), table.swizzle_dyn(bottom))
+}
+
 /// What makes RGBA8 or BGRA8 rows from a block's values at eight bits:
 /// for each byte of the four rows, the value it takes, and whether it
 /// keeps it; the bytes it does not keep are 0, and alpha's then 255.
@@ -917,6 +1047,11 @@ impl<P: Palette, const SIGNED: bool> Kernel<8, 16> for Red32<P, SIGNED> {
             P::unsigned32(simd, parsed)
         };
         let codes = codes(simd, block8(simd, bytes), &SPREADS[0]);
+        if across(simd) {
+            let (top, bottom) = look32_across(simd, palette, codes).split();
+            let ((row0, row1), (row2, row3)) = (top.split(), bottom.split());
+            return [row0, row1, row2, row3];
+        }
         let [row0, row1, row2, row3] = look32(simd, palette, codes);
         [
             row0.bitcast(),
@@ -1104,6 +1239,11 @@ impl<P: Palette, const SIGNED: bool> Kernel<16, 32> for Pair32<P, SIGNED> {
             (P::unsigned32(simd, red), P::unsigned32(simd, green))
         };
         let (red_codes, green_codes) = codes_two(simd, bytes);
+        if across(simd) {
+            let (top, bottom) = look32_two_across(simd, red, green, red_codes, green_codes);
+            let ((row0, row1), (row2, row3)) = (top.split(), bottom.split());
+            return [row0, row1, row2, row3];
+        }
         let [red0, red1, red2, red3] = look32(simd, red, red_codes);
         let [green0, green1, green2, green3] = look32(simd, green, green_codes);
         [

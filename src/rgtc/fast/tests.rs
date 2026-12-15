@@ -4,13 +4,15 @@
 use std::vec;
 use std::vec::Vec;
 
-use fearless_simd::Level;
+use fearless_simd::prelude::*;
+use fearless_simd::{Level, dispatch, i32x8};
 
-use super::image;
+use super::{Amd, Ends, Exact, Intel, Nvidia, Palette, image};
 use crate::block::tests::Random;
 use crate::format::Format;
 use crate::pixels::PixelFormat;
 use crate::profile::Profile;
+use crate::rgtc::palette::{self, AMD_LOW};
 use crate::rgtc::reference;
 
 /// Half the stack of a Windows program's main thread, the least a main
@@ -147,6 +149,105 @@ fn every_pair(format: Format, step: usize) -> Vec<u8> {
         }
     }
     blocks
+}
+
+/// The outputs a palette goes to, in the order of [`expected`] and
+/// [`in_lanes`].
+const OUTPUTS: [&str; 7] = [
+    "unsigned to 8 bits",
+    "unsigned to 16 bits",
+    "unsigned to floats",
+    "BC3's alpha",
+    "signed to 8 bits",
+    "signed to 16 bits",
+    "signed to floats",
+];
+
+/// What each output takes from the reference palettes of `profile` for the
+/// endpoints `a` and `b`, as the bits of each code's value.
+fn expected(profile: Profile, a: u8, b: u8) -> [[u32; 8]; 7] {
+    let unsigned = palette::unsigned(profile, a, b);
+    let signed = palette::signed(profile, a, b);
+    [
+        unsigned.map(|value| u32::from(value.unorm8())),
+        unsigned.map(|value| u32::from(value.unorm16())),
+        unsigned.map(|value| value.float().to_bits()),
+        palette::alpha(profile, a, b).map(u32::from),
+        signed.map(|value| u32::from(value.snorm8() as u8)),
+        signed.map(|value| u32::from(value.snorm16() as u16)),
+        signed.map(|value| value.float().to_bits()),
+    ]
+}
+
+/// What each output takes from the palettes of `P` in lanes for the
+/// endpoints `a` and `b`: each lane's bytes as the output keeps them.
+fn in_lanes<P: Palette, S: Simd>(simd: S, a: u8, b: u8) -> [[u32; 8]; 7] {
+    let (unsigned, signed) = (Ends::read(a, b, false), Ends::read(a, b, true));
+    let low8 = |lanes: i32x8<S>| lanes.as_array().map(|lane| u32::from(lane as u8));
+    let low16 = |lanes: i32x8<S>| lanes.as_array().map(|lane| u32::from(lane as u16));
+    [
+        low8(P::unsigned8(simd, unsigned)),
+        low16(P::unsigned16(simd, unsigned)),
+        *P::unsigned32(simd, unsigned).as_array(),
+        low8(P::alpha(simd, unsigned)),
+        low8(P::signed8(simd, signed)),
+        low16(P::signed16(simd, signed)),
+        *P::signed32(simd, signed).as_array(),
+    ]
+}
+
+/// Holds every palette of `P` in lanes, to every output, for every pair of
+/// endpoints, signed and not, to the reference palettes of `profile`, at
+/// every level the host has. The reference's are made outside the vector
+/// code's instruction set.
+fn palettes_in_lanes<P: Palette>(profile: Profile) {
+    for level in host_levels() {
+        for a in 0..=255u8 {
+            for b in 0..=255u8 {
+                let found = dispatch!(level, simd => in_lanes::<P, _>(simd, a, b));
+                let expected = expected(profile, a, b);
+                for (output, (found, expected)) in found.iter().zip(&expected).enumerate() {
+                    assert_eq!(
+                        found, expected,
+                        "{profile:?} at {level:?}, endpoints {a} and {b}: {}",
+                        OUTPUTS[output]
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn every_palette_in_lanes_is_the_references_for_every_pair_of_endpoints() {
+    palettes_in_lanes::<Exact>(Profile::Exact);
+    palettes_in_lanes::<Intel>(Profile::Intel);
+    palettes_in_lanes::<Amd>(Profile::Amd);
+    palettes_in_lanes::<Nvidia>(Profile::Nvidia);
+}
+
+/// Whether each of the sums `first` to `first + 7` is among AMD's low ones,
+/// as the lanes find it.
+fn amd_low_in_lanes<S: Simd>(simd: S, first: i32) -> [bool; 8] {
+    let sums: [i32; 8] = core::array::from_fn(|lane| first + lane as i32);
+    let low = super::amd_low(simd, i32x8::load_array_ref(simd, &sums));
+    low.as_array().map(|lane| {
+        assert!(lane == 0 || lane == -1, "{lane}: all ones or none");
+        lane == -1
+    })
+}
+
+#[test]
+fn amd_low_sums_are_found_by_their_buckets() {
+    for level in host_levels() {
+        for first in (0..16_384).step_by(8) {
+            let found = dispatch!(level, simd => amd_low_in_lanes(simd, first));
+            for (lane, found) in found.into_iter().enumerate() {
+                let sum = first + lane as i32;
+                assert_eq!(found, AMD_LOW.contains(&sum), "{sum} at {level:?}");
+            }
+        }
+    }
 }
 
 #[test]
