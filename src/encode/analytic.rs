@@ -202,33 +202,43 @@ pub(crate) const TWO_COLOURS: Choice = {
 
 /// What a block with alpha at 0 or 255 is offered beside its choices
 /// under exact extremes ([`Extremes::Exact`]), where they are not listed:
-/// mode 5, then mode 4 with the index selector clear, both with no
-/// rotation. Their alpha has indices of its own, so keeping its 0s and
-/// 255s leaves the colours' free, where in modes 6 and 7 the colours share
-/// alpha's indices and move with them.
-pub(crate) const EXACT_CHOICES: [Choice; 2] = {
-    let Some(mode) = Mode::new(5) else {
+/// mode 4 with the index selector set, which gives the colours three bits
+/// of index; mode 5; and mode 4 with it clear, all with no rotation. Their
+/// alpha has indices of its own, so keeping its 0s and 255s leaves the
+/// colours' free, where in modes 6 and 7 the colours share alpha's indices
+/// and a pixel at 255 takes the colour of the level that keeps it.
+pub(crate) const EXACT_CHOICES: [Choice; 3] = {
+    let (Some(four), Some(five)) = (Mode::new(4), Mode::new(5)) else {
         unreachable!()
     };
-    let Some(five) = Choice::new(mode, 0, 0, false) else {
+    let (Some(wide), Some(five)) = (
+        Choice::new(four, 0, 0, true),
+        Choice::new(five, 0, 0, false),
+    ) else {
         unreachable!()
     };
-    [five, TWO_COLOURS]
+    [wide, five, TWO_COLOURS]
 };
 
 /// The choices of [`EXACT_CHOICES`] that `tuning` adds, in order, to the
-/// `count` choices `listed` of a block whose extremes it keeps: those not
-/// listed, while the list holds fewer than the choices fitted for a block
-/// with alpha and two more, or one more where a block of two colours may
+/// choices `listed` of a block whose extremes it keeps: those not listed,
+/// while the list holds fewer than the choices fitted for a block with
+/// alpha and three more, or one more where a block of two colours may
 /// have taken it ([`Tuning::two_colours`]): Fast's lanes hold three
 /// choices of a block with alpha, of two planes each. Nothing where the
 /// tuning does not keep extremes exactly.
-pub(crate) fn exact_offers(tuning: &Tuning, listed: &[u16]) -> ([Choice; 2], usize) {
-    let mut offers = EXACT_CHOICES;
+pub(crate) fn exact_offers(tuning: &Tuning, listed: &[u16]) -> ([Choice; 3], usize) {
     if tuning.extremes != Extremes::Exact {
-        return (offers, 0);
+        return (EXACT_CHOICES, 0);
     }
-    let room = tuning.checked_for(false) + if tuning.two_colours { 1 } else { 2 };
+    let room = tuning.checked_for(false) + if tuning.two_colours { 1 } else { 3 };
+    offers_within(room, listed)
+}
+
+/// The choices of [`EXACT_CHOICES`] not in `listed`, in order, while the
+/// list with them holds fewer than `room`.
+pub(crate) fn offers_within(room: usize, listed: &[u16]) -> ([Choice; 3], usize) {
+    let mut offers = EXACT_CHOICES;
     let mut count = 0;
     for choice in EXACT_CHOICES {
         if listed.len() + count < room && !listed.contains(&choice.bits()) {
@@ -1286,7 +1296,7 @@ fn encode_filled(
         return plain_by(texels, stats, weigh, fitted.error).unwrap_or(fitted);
     }
     let size = tuning.checked_for(opaque(stats));
-    // A list of one, or as many as are fitted and two more, filled only
+    // A list of one, or as many as are fitted and three more, filled only
     // where it is.
     let mut one = [Candidate::NONE];
     let mut many;
@@ -1294,8 +1304,8 @@ fn encode_filled(
         if size == 1 && !tuning.two_colours && tuning.extremes != Extremes::Exact {
             &mut one
         } else {
-            many = [Candidate::NONE; Tuning::MOST_CHECKED + 2];
-            &mut many[..size + 2]
+            many = [Candidate::NONE; Tuning::MOST_CHECKED + 3];
+            &mut many[..size + 3]
         };
     // The axes the predictor finds on the way, for the fit not to find
     // them again.
@@ -1316,7 +1326,7 @@ fn encode_filled(
     // Under exact extremes, a block with alpha at 0 or 255 is offered
     // modes 5 and 4 with alpha alone.
     if tuning.extremes == Extremes::Exact && kept(stats, weights) {
-        let mut listed = [0u16; Tuning::MOST_CHECKED + 2];
+        let mut listed = [0u16; Tuning::MOST_CHECKED + 3];
         for (bits, candidate) in listed.iter_mut().zip(&out[..count]) {
             *bits = candidate.choice.bits();
         }

@@ -54,7 +54,6 @@ use crate::tables;
 
 use super::super::bins::{self, Bin, Bins, Estimates};
 use super::super::cut;
-use super::super::grey_kept;
 use super::super::kernel;
 use super::super::kernel::assign::{Outline, nearest, outline, part, scatter, sums, weighed};
 use super::super::kernel::load::{gather, lanes, turn, vector};
@@ -65,20 +64,25 @@ use super::super::model::Laid;
 use super::super::predict::Families;
 use super::super::predict::{FITTED, M0, M2, THIRD};
 use super::super::stats::{SECOND, Stats};
+use super::super::{UNLIMITED, grey_kept, offers_within};
 use super::{Best, Lean, Shape, choice, floats, threes};
 use crate::encode::grey::{self, Grey};
 
 /// Planes a batch's choices can have: a block whose alpha is held is
 /// fitted as one choice, of at most three subsets, and one with alpha as
-/// at most three, each of at most two planes; six a block, rounded up to a
-/// power of two, which a place is held within by a mask.
+/// at most three, each of at most two planes, or four under exact extremes
+/// ([`offers_within`]); eight a block, which a place is held within by a
+/// mask.
 const PLANES: usize = (6 * BATCH).next_power_of_two();
 
+const _: () = assert!(PLANES >= 8 * BATCH, "four choices of two planes a block");
+
 /// A block's estimates as kept between passes: the best choice and the
-/// next two, as their bits, and their estimates.
+/// next two, as their bits, and their estimates; and a fourth choice to
+/// fit where exact extremes offer one ([`offers_within`]).
 #[derive(Clone, Copy, Debug, Default)]
 struct Kept {
-    choice: [u16; 3],
+    choice: [u16; 4],
     cost: [f32; 3],
 }
 
@@ -494,7 +498,7 @@ impl Work {
             clear: [false; BATCH],
             tied: [0; BATCH],
             kept: [Kept {
-                choice: [0; 3],
+                choice: [0; 4],
                 cost: [0.0; 3],
             }; BATCH],
             axis: [[0.0; 4]; BATCH],
@@ -872,6 +876,21 @@ fn batch<S: Simd>(
             work.kept[at].choice[choices] = six;
             choices += 1;
         }
+        // Under exact extremes, a block with alpha at 0 or 255 offered modes
+        // 4 and 5 with alpha alone, as many as four choices hold, as the
+        // block a time is.
+        if lean.price == UNLIMITED && !block_held && weights[3] != 0 {
+            let alpha = u8x16::from_slice(simd, &work.x[at][3]);
+            let extreme =
+                alpha.simd_eq(u8x16::splat(simd, 0)) | alpha.simd_eq(u8x16::splat(simd, 255));
+            if extreme.to_bitmask() as u16 & work.mask[at] != 0 {
+                let (offers, offered) = offers_within(4, &work.kept[at].choice[..choices]);
+                for &offer in &offers[..offered] {
+                    work.kept[at].choice[choices] = offer.bits();
+                    choices += 1;
+                }
+            }
+        }
         let kept = &work.kept[at];
         work.choices[at] = choices as u8;
         let mask = work.mask[at];
@@ -893,7 +912,7 @@ fn batch<S: Simd>(
             }
         }
     }
-    debug_assert!(jobs <= PLANES, "at most six planes a block");
+    debug_assert!(jobs <= PLANES, "at most eight planes a block");
     // The planes in order of kind: counted, then placed, and each kind's
     // fitted sixteen at a time.
     for kind in 0..KINDS {
@@ -1681,6 +1700,7 @@ impl Best {
                 self.choice.bits(),
                 self.next[0].0.bits(),
                 self.next[1].0.bits(),
+                0,
             ],
             cost: [self.cost, self.next[0].1, self.next[1].1],
         }

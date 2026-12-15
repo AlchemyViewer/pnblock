@@ -646,10 +646,28 @@ fn block_own<S: Simd>(
     {
         *room = Some(six);
     }
+    // Under exact extremes, a block with alpha at 0 or 255 offered modes 4
+    // and 5 with alpha alone, as many as four choices hold.
+    let mut listed = [choice.bits(); 4];
+    let mut count = 1;
+    for more in more.into_iter().flatten() {
+        listed[count] = more.bits();
+        count += 1;
+    }
+    let kept = !held && !clear && weights[3] != 0 && super::extreme(stats);
+    let (offers, offered) = if lean.price == UNLIMITED && kept {
+        super::offers_within(4, &listed[..count])
+    } else {
+        (super::EXACT_CHOICES, 0)
+    };
     let mut fitted = fit_in(simd, stats, &xf, choice, weigh, lean, &known);
     // On a block with alpha, where asked, the next best too, and the one
     // whose error is the least kept, the first of those as good.
-    for choice in more.into_iter().flatten() {
+    for choice in more
+        .into_iter()
+        .flatten()
+        .chain(offers[..offered].iter().copied())
+    {
         let other = fit_in(simd, stats, &xf, choice, weigh, lean, &known);
         if other.error < fitted.error {
             fitted = other;
