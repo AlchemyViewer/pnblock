@@ -26,7 +26,9 @@
 //! one: within `1/d`, the quotient being below `2^24/d`, which is no more
 //! than the true quotient's distance from any integer it is not. So the
 //! float quotient truncated is the integer quotient. Every level divides
-//! alike, so every level gives the same bytes.
+//! alike, so every level gives the same bytes. [`Exact`]'s values of eight
+//! and sixteen bits multiply and add in floats instead, which every level
+//! also does alike.
 //!
 //! Each profile's palettes are a type of their own: [`Exact`], [`Intel`],
 //! [`Amd`] and [`Nvidia`], their weights in tables made from the chapter's
@@ -163,8 +165,127 @@ const fn weights(seven: bool) -> Weights {
 /// [`Weights`] for six values between the endpoints, then four.
 static EXACT: [Weights; 2] = [weights(true), weights(false)];
 
+/// [`Profile::Exact`]'s palette to one output for a shape of block, in
+/// floats: each code's value in the output's units as
+/// `a * first + b * second + c` of the block's endpoints.
+#[repr(C, align(32))]
+struct Units {
+    a: [f32; 8],
+    b: [f32; 8],
+    c: [f32; 8],
+}
+
+/// [`Units`] for each output but floats, for a shape of block.
+#[repr(C, align(32))]
+struct ExactUnits {
+    /// Unsigned to eight bits, with half a unit in `c`: truncated, the sum
+    /// is rounded to nearest.
+    unsigned8: Units,
+    /// Unsigned to sixteen bits, likewise.
+    unsigned16: Units,
+    /// Signed to eight bits, likewise, and lifted by 127.
+    signed8: Units,
+    /// Signed to sixteen bits: each weight's whole 256ths, whose sums are
+    /// exact.
+    signed16_high: Units,
+    /// The rest of each weight, with half a unit in `c`.
+    signed16_low: Units,
+}
+
+/// `num / den` rounded to nearest, halves away from zero.
+const fn nearest(num: i64, den: i64) -> i64 {
+    let up = (2 * num.abs() + den) / (2 * den);
+    if num < 0 { -up } else { up }
+}
+
+const fn exact_units(seven: bool) -> ExactUnits {
+    const NONE: Units = Units {
+        a: [0.0; 8],
+        b: [0.0; 8],
+        c: [0.0; 8],
+    };
+    let mut u = ExactUnits {
+        unsigned8: NONE,
+        unsigned16: NONE,
+        signed8: NONE,
+        signed16_high: NONE,
+        signed16_low: NONE,
+    };
+    let mut code = 0;
+    while code < 8 {
+        match place(code, seven) {
+            Place::Mix { k, m } => {
+                let (k, m) = (k as i64, m as i64);
+                // The endpoints' weights, (m - k) / m and k / m, of 255 or
+                // 127, then of 65535 (times 257).
+                u.unsigned8.a[code] = (m - k) as f32 / m as f32;
+                u.unsigned8.b[code] = k as f32 / m as f32;
+                u.unsigned8.c[code] = 0.5;
+                u.unsigned16.a[code] = (257 * (m - k)) as f32 / m as f32;
+                u.unsigned16.b[code] = (257 * k) as f32 / m as f32;
+                u.unsigned16.c[code] = 0.5;
+                u.signed8.a[code] = u.unsigned8.a[code];
+                u.signed8.b[code] = u.unsigned8.b[code];
+                u.signed8.c[code] = 127.5;
+                // Signed to sixteen bits, a weight `w` of `m - k` and `k`
+                // is `w * 32767 / 127m`: its whole 256ths, and the rest.
+                let den = 127 * m;
+                let mut end = 0;
+                while end < 2 {
+                    let w = if end == 0 { m - k } else { k };
+                    let high = nearest(w * 32_767 * 256, den);
+                    let low = w * 32_767 * 256 - high * den;
+                    let high = high as f32 / 256.0;
+                    let low = low as f32 / (256 * den) as f32;
+                    if end == 0 {
+                        u.signed16_high.a[code] = high;
+                        u.signed16_low.a[code] = low;
+                    } else {
+                        u.signed16_high.b[code] = high;
+                        u.signed16_low.b[code] = low;
+                    }
+                    end += 1;
+                }
+                u.signed16_low.c[code] = 0.5;
+            }
+            Place::Least => {
+                u.unsigned8.c[code] = 0.5;
+                u.unsigned16.c[code] = 0.5;
+                u.signed8.c[code] = 0.5;
+                u.signed16_high.c[code] = -32_767.0;
+                u.signed16_low.c[code] = 0.5;
+            }
+            Place::Most => {
+                u.unsigned8.c[code] = 255.5;
+                u.unsigned16.c[code] = 65_535.5;
+                u.signed8.c[code] = 254.5;
+                u.signed16_high.c[code] = 32_767.0;
+                u.signed16_low.c[code] = 0.5;
+            }
+        }
+        code += 1;
+    }
+    u
+}
+
+/// [`ExactUnits`] for six values between the endpoints, then four.
+static EXACT_UNITS: [ExactUnits; 2] = [exact_units(true), exact_units(false)];
+
 /// The palette of [`Profile::Exact`]: the chapter's fractions, rounded to
 /// each output's precision.
+///
+/// The outputs of eight and sixteen bits weigh the endpoints in floats,
+/// in the output's units, and round by truncating a sum with half a unit
+/// in it, where a division by 7 or 5 would do. The weights and the sums
+/// round, by a fiftieth of a unit at most, while every value is a whole
+/// number of sevenths or fifths of a unit, none within a fourteenth of a
+/// half: the test of every pair of endpoints holds each to the exact
+/// fraction. Signed to sixteen bits, the values are whole numbers of
+/// 889ths or 635ths of a unit, which floats of 24 bits do not resolve
+/// near 32767: there each weight is split into its whole 256ths, whose
+/// products and sums are exact, and the rest, whose sum is small, and the
+/// first sum's whole part is set aside before its fraction is added to the
+/// second.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Exact;
 
@@ -179,21 +300,27 @@ impl Exact {
             + i32x8::load_array_ref(simd, constant);
         (parts, w.m)
     }
+
+    /// Each code's value in `units`: `a * first + b * second + c`.
+    #[inline(always)]
+    fn units<S: Simd>(simd: S, ends: Ends, units: &Units) -> f32x8<S> {
+        f32x8::splat(simd, ends.a as f32) * f32x8::load_array_ref(simd, &units.a)
+            + f32x8::splat(simd, ends.b as f32) * f32x8::load_array_ref(simd, &units.b)
+            + f32x8::load_array_ref(simd, &units.c)
+    }
 }
 
 impl Palette for Exact {
     #[inline(always)]
     fn unsigned8<S: Simd>(simd: S, ends: Ends) -> i32x8<S> {
-        // Nearest, from parts of 255m: no value lies halfway, m being odd.
-        let (parts, m) = Self::parts(simd, ends, false);
-        div(parts + (m - 1) / 2, m)
+        let units = &EXACT_UNITS[ends.five & 1].unsigned8;
+        Self::units(simd, ends, units).to_int::<i32x8<S>>()
     }
 
     #[inline(always)]
     fn unsigned16<S: Simd>(simd: S, ends: Ends) -> i32x8<S> {
-        // 65535 / 255 is 257. At most 257 * 1785 + 3.
-        let (parts, m) = Self::parts(simd, ends, false);
-        div(parts * 257 + (m - 1) / 2, m)
+        let units = &EXACT_UNITS[ends.five & 1].unsigned16;
+        Self::units(simd, ends, units).to_int::<i32x8<S>>()
     }
 
     #[inline(always)]
@@ -204,24 +331,20 @@ impl Palette for Exact {
 
     #[inline(always)]
     fn signed8<S: Simd>(simd: S, ends: Ends) -> i32x8<S> {
-        // Lifted by 127m to be whole, then lowered by 127 again: with no
-        // value halfway, the direction of rounding does not matter.
-        let (parts, m) = Self::parts(simd, ends, true);
-        div(parts + 127 * m + (m - 1) / 2, m) - 127
+        // Lifted by 127 to be truncated as nearest, then lowered again.
+        let units = &EXACT_UNITS[ends.five & 1].signed8;
+        Self::units(simd, ends, units).to_int::<i32x8<S>>() - 127
     }
 
     #[inline(always)]
     fn signed16<S: Simd>(simd: S, ends: Ends) -> i32x8<S> {
-        // z = parts + 127m is 0 to 254m, and the value, lifted by 32767,
-        // is z * 32767 / 127m. With z = qm + r and 32767 = 258 * 127 + 1,
-        // that is 258q + (z + 32766r) / 127m, whose second numerator is at
-        // most 1778 + 6 * 32766. No value lies halfway: 127m is odd.
-        let (parts, m) = Self::parts(simd, ends, true);
-        let z = parts + 127 * m;
-        let q = div(z, m);
-        let r = z - q * m;
-        let rest = div(z + r * 32_766 + (127 * m - 1) / 2, 127 * m);
-        q * 258 + rest - 32_767
+        let row = &EXACT_UNITS[ends.five & 1];
+        let high = Self::units(simd, ends, &row.signed16_high);
+        let low = Self::units(simd, ends, &row.signed16_low);
+        // The sum of high and low with half a unit, rounded down: low is
+        // above 0 and below 1.
+        let whole = high.floor();
+        (whole + ((high - whole) + low).floor()).to_int::<i32x8<S>>()
     }
 
     #[inline(always)]
