@@ -95,22 +95,6 @@ impl Job {
         pins: 0,
     };
 
-    /// What alpha's ends must keep in a plane whose alpha is its `at`th
-    /// channel (4 for none), over the pixels `mask`, of a block whose alpha
-    /// is 255 at the pixels `high` and 0 at those `low`: [`Job::pins`].
-    #[cfg_attr(not(debug_assertions), inline(always))]
-    pub(super) const fn pins_of(at: u8, mask: u16, high: u16, low: u16) -> u8 {
-        if at > 3 {
-            return 0;
-        }
-        let (high, low) = (high & mask, low & mask);
-        if high == 0 && low == 0 {
-            return 0;
-        }
-        let other = mask & !(high | low) != 0;
-        0x80 | at | ((high != 0) as u8) << 2 | ((low != 0) as u8) << 3 | (other as u8) << 4
-    }
-
     /// The block's channel the plane's `k`th channel is.
     #[cfg_attr(not(debug_assertions), inline(always))]
     const fn channel(&self, k: usize) -> usize {

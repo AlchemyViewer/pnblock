@@ -36,8 +36,8 @@ use crate::encode::weigh::Weigh;
 use assign::{even, outline, scatter, sums};
 use index::along;
 use round::to_nearest;
-use settle::lean::{Extremes, priced, priced_alone};
-use settle::{Pins, Priced};
+use settle::lean::priced_alone;
+use settle::{Pins, Priced, priced};
 
 pub(in crate::encode::analytic) mod assign;
 pub(in crate::encode::analytic) mod index;
@@ -217,8 +217,15 @@ fn finish<S: Simd, const N: usize, const KIND: usize, R: Recipe>(
         }
         Index::Along => unreachable!("the lean recipe is fitted by `fit_lean`"),
     };
-    if let Some(extremes) = extremes {
-        settle::priced::<S, N>(simd, planes, &ends, extremes, &mut indices, &mut errors);
+    if let Some(extremes) = extremes
+        && let Some(changes) =
+            priced::<S, N>(simd, (&planes.x, &planes.wi), &ends, extremes, &mut indices)
+    {
+        let mut total = errors.cast_signed();
+        for (&wi, &changes) in planes.wi.iter().zip(&changes) {
+            total += wi * changes;
+        }
+        errors = total.cast_unsigned();
     }
     Fits {
         stored: ends.stored,
@@ -368,7 +375,11 @@ pub(in crate::encode::analytic) fn fit<S: Simd, const N: usize, const KIND: usiz
     let price = tuning.extreme_price << shift;
     let extremes = match &pins {
         Some(pins) if price != 0 => Some(settle::extremes_of::<S, N>(
-            simd, planes, pins, shape, price,
+            simd,
+            (&planes.x, &planes.keep),
+            pins,
+            shape,
+            price,
         )),
         _ => None,
     };
@@ -443,7 +454,7 @@ pub(in crate::encode::analytic) fn fit_lean<S: Simd, const N: usize, R: Recipe>(
     simd: S,
     ((x, keep), full): (Pixels<'_, S, N>, bool),
     (n, wv, unit): (F<S>, &[F<S>; N], bool),
-    (pins, alpha, held_p): (&[settle::lean::Pins; LANES], U<S>, U<S>),
+    (codes, alpha, held_p): (&[u8; LANES], U<S>, U<S>),
     shape: Shape,
     (lean, weigh): (&super::lean::Lean, &Weigh),
     out: &mut impl for<'a> Pack<LeanFits<'a, S, N>>,
@@ -480,7 +491,16 @@ pub(in crate::encode::analytic) fn fit_lean<S: Simd, const N: usize, R: Recipe>(
     } else {
         even::<S, N, false>(simd, pixels, (n, &sum), wv, &axis, top)
     };
-    let rounded = to_nearest::<S, N>(simd, pins, &targets, wv, alpha, (shape, held_p), flat);
+    let pins = settle::pins_of::<S, N>(simd, codes, &targets, shape);
+    let rounded = to_nearest::<S, N>(
+        simd,
+        pins.as_ref(),
+        &targets,
+        wv,
+        alpha,
+        (shape, held_p),
+        flat,
+    );
     let (mut indices, mut errors) = match (full, lean.corrects(&shape)) {
         (true, false) => along::<S, N, true, false>(simd, pixels, &rounded.wide, wv, top, unit),
         (false, false) => along::<S, N, false, false>(simd, pixels, &rounded.wide, wv, top, unit),
@@ -489,44 +509,28 @@ pub(in crate::encode::analytic) fn fit_lean<S: Simd, const N: usize, R: Recipe>(
     };
     // Pixels at 0 or 255 moved to a level that keeps them, at a price, and
     // each lane's error changed by what that changes.
-    let (mut extremes, mut highs) = ([0u32; LANES], [0u32; LANES]);
-    let mut any = 0;
-    for (lane, pins) in pins.iter().enumerate() {
-        extremes[lane] = u32::from(pins.extremes);
-        highs[lane] = u32::from(pins.at_high);
-        any |= pins.extremes;
-    }
-    if lean.price != 0 && any != 0 {
-        let extremes = Extremes {
-            lanes: U::from_slice(simd, &extremes),
-            high: U::from_slice(simd, &highs),
-            any,
-        };
-        // The lanes' 32 bits hold a pixel's error by weights that sum to
-        // at most 2^15; past that, a lane at a time in 64.
-        let changes = if weigh.sum() <= 1 << 15 {
-            priced::<S, N>(
-                simd,
-                (x, &extremes),
-                (&rounded.wide, wv),
-                alpha,
-                (shape.index_bits, lean.price << weigh.shift),
-                &mut indices,
-            )
-        } else {
-            priced_alone::<S, N>(
-                simd,
-                (x, &extremes),
-                (&rounded.wide, wv),
-                alpha,
-                (shape.index_bits, lean.price << weigh.shift),
-                &mut indices,
-            )
-        };
-        for (k, &changes) in changes.iter().flatten().enumerate() {
-            // Whole numbers under 2^24, exact.
-            let errors = &mut errors[if unit { 0 } else { k }];
-            *errors += changes.to_float::<F<S>>();
+    if let Some(pins) = &pins
+        && lean.price != 0
+    {
+        let extremes =
+            settle::extremes_of::<S, N>(simd, (x, keep), pins, shape, lean.price << weigh.shift);
+        if extremes.any != 0 {
+            // The lanes' 32 bits hold a pixel's error by weights that sum
+            // to at most 2^15; past that, a lane at a time in 64.
+            let changes = if weigh.sum() <= 1 << 15 {
+                let mut wi = [I::splat(simd, 0); N];
+                for (wi, w) in wi.iter_mut().zip(wv) {
+                    *wi = w.to_int::<I<S>>();
+                }
+                priced::<S, N>(simd, (x, &wi), &rounded, &extremes, &mut indices)
+            } else {
+                priced_alone::<S, N>(simd, (x, &extremes), (&rounded.wide, wv), &mut indices)
+            };
+            for (k, &changes) in changes.iter().flatten().enumerate() {
+                // Whole numbers under 2^24, exact.
+                let errors = &mut errors[if unit { 0 } else { k }];
+                *errors += changes.to_float::<F<S>>();
+            }
         }
     }
     out.pack(&LeanFits {

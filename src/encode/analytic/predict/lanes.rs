@@ -61,7 +61,7 @@ use super::super::bins::{self, Bin, Bins, Estimates};
 use super::super::cut;
 use super::super::kernel::assign::{nearest, part, weighed};
 use super::super::kernel::load::{gather, lanes, turn, vector};
-use super::super::kernel::{BATCH, F, LANES, M, U, bit, pick};
+use super::super::kernel::{BATCH, F, LANES, M, U, bit, pick, settle};
 use super::super::lean::Shape;
 use super::super::lean::lanes::{KIND_LIST, KINDS};
 use super::super::model::{KNOTS, Principal};
@@ -969,7 +969,7 @@ impl Binned {
             let job = self.jobs & (PLANES - 1);
             let mask = layout.masks[index];
             // Of the subset's pixels, those the image has keep alpha.
-            let pins = Job::pins_of(layout.alpha[index], mask & work.mask[at], high, low);
+            let pins = settle::code_of(layout.alpha[index], mask & work.mask[at], high, low);
             work.jobs[job] = Job {
                 block: at as u8,
                 at: index as u8,

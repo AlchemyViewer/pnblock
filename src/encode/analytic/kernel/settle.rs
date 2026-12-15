@@ -30,13 +30,14 @@ pub(in crate::encode::analytic) struct Priced<S: Simd, const N: usize> {
     pub(in crate::encode::analytic) price: u32,
 }
 
-/// The extremes of the planes `planes`, whose alpha `pins` says, stored as
-/// `shape`, at a price of `price`.
+/// The extremes of the planes whose pixels are `x`, those each keeps
+/// `keep`, whose alpha `pins` says, stored as `shape`, at a price of
+/// `price`.
 #[cfg_attr(debug_assertions, inline(never))]
 #[cfg_attr(not(debug_assertions), inline(always))]
 pub(in crate::encode::analytic) fn extremes_of<S: Simd, const N: usize>(
     simd: S,
-    planes: &Planes<S, N>,
+    (x, keep): (&[[F<S>; 16]; N], &[M<S>; 16]),
     pins: &Pins<S, N>,
     shape: Shape,
     price: u32,
@@ -52,11 +53,11 @@ pub(in crate::encode::analytic) fn extremes_of<S: Simd, const N: usize>(
     for pixel in 0..16 {
         let mut alpha = zero;
         for (k, &lanes) in pins.alpha.iter().enumerate() {
-            alpha = lanes.select(planes.x[k][pixel].to_int::<I<S>>(), alpha);
+            alpha = lanes.select(x[k][pixel].to_int::<I<S>>(), alpha);
         }
         value[pixel] = alpha;
         let extreme = alpha.simd_eq(zero) | alpha.simd_eq(I::splat(simd, 255));
-        at[pixel] = has & planes.keep[pixel] & extreme;
+        at[pixel] = has & keep[pixel] & extreme;
         any |= u16::from(at[pixel].to_bitmask() != 0) << pixel;
     }
     Priced {
@@ -109,20 +110,21 @@ impl<S: Simd, const N: usize> Priced<S, N> {
 /// Each pixel at 0 or 255 of `extremes` whose alpha decodes otherwise with
 /// `ends` and `indices`, moved to the first level of least error of those
 /// that keep its alpha, where that error is at most its own and the price,
-/// each channel's by its weight; and `errors` changed by what each move
-/// changes: [`Plane`](super::super::quick::Plane)'s own step, a lane a plane. A pixel's levels are
-/// tried only where some lane's alpha decodes otherwise, and only those
-/// that keep some such lane's alpha.
+/// each channel's by its weight `wi`, the planes' pixels `x`: both fits'
+/// step, a lane a plane. A pixel's levels are tried only where some lane's
+/// alpha decodes otherwise, and only those that keep some such lane's
+/// alpha. Gives each channel's change in squared error, unweighted, in
+/// each lane, or nothing where no pixel moves. A pixel's error by the
+/// weights is held in 32 bits: the weights sum to at most 2^15.
 #[cfg_attr(debug_assertions, inline(never))]
 #[cfg_attr(not(debug_assertions), inline(always))]
 pub(in crate::encode::analytic) fn priced<S: Simd, const N: usize>(
     simd: S,
-    planes: &Planes<S, N>,
+    (x, wi): (&[[F<S>; 16]; N], &[I<S>; N]),
     ends: &Ends<S, N>,
     extremes: &Priced<S, N>,
     indices: &mut [U<S>; 16],
-    errors: &mut U<S>,
-) {
+) -> Option<[I<S>; N]> {
     let index_bits = extremes.shape.index_bits;
     let zero = I::splat(simd, 0);
     let (mut low, mut span) = ([zero; N], [zero; N]);
@@ -136,6 +138,8 @@ pub(in crate::encode::analytic) fn priced<S: Simd, const N: usize>(
     }
     let alpha_span = alpha_high - alpha_low;
     let price = I::splat(simd, extremes.price as i32);
+    let mut changes = [zero; N];
+    let mut moved_any = false;
     let mut rest = extremes.any;
     while rest != 0 {
         let pixel = (rest.trailing_zeros() & 15) as usize;
@@ -148,11 +152,11 @@ pub(in crate::encode::analytic) fn priced<S: Simd, const N: usize>(
         if lost.to_bitmask() == 0 {
             continue;
         }
-        let mut x = [zero; N];
-        for (x, planes) in x.iter_mut().zip(&planes.x) {
-            *x = planes[pixel].to_int::<I<S>>();
+        let mut xs = [zero; N];
+        for (xs, x) in xs.iter_mut().zip(x) {
+            *xs = x[pixel].to_int::<I<S>>();
         }
-        let current = error_at(planes, (&low, &span), &x, w);
+        let (current, now) = cost_at((&low, &span), wi, &xs, w);
         // Of the levels that keep alpha, the first of the least error. What
         // alpha decodes to moves one way from either end, so the levels that
         // keep it are a run from an end that does: up from the first, and
@@ -162,7 +166,7 @@ pub(in crate::encode::analytic) fn priced<S: Simd, const N: usize>(
         let most = I::splat(simd, i32::MAX);
         let up = lost & alpha_low.simd_eq(value);
         let down = lost & alpha_high.simd_eq(value) & !up;
-        let (mut least, mut kept) = (most, zero);
+        let (mut least, mut kept, mut squares) = (most, zero, now);
         for (run, mut live) in [up, down].into_iter().enumerate() {
             for step in 0..levels.len() {
                 let other = if run == 0 {
@@ -175,7 +179,7 @@ pub(in crate::encode::analytic) fn priced<S: Simd, const N: usize>(
                 if live.to_bitmask() == 0 {
                     break;
                 }
-                let error = error_at(planes, (&low, &span), &x, w);
+                let (error, off) = cost_at((&low, &span), wi, &xs, w);
                 let under = if run == 0 {
                     error.simd_lt(least)
                 } else {
@@ -184,33 +188,56 @@ pub(in crate::encode::analytic) fn priced<S: Simd, const N: usize>(
                 let take = live & under;
                 least = take.select(error, least);
                 kept = take.select(I::splat(simd, other as i32), kept);
+                for (squares, &off) in squares.iter_mut().zip(&off) {
+                    *squares = take.select(off, *squares);
+                }
             }
         }
         let moved = lost & least.simd_lt(most) & least.simd_le(current + price);
+        moved_any |= moved.to_bitmask() != 0;
         indices[pixel] = moved.select(kept.cast_unsigned(), indices[pixel]);
-        *errors = moved.select(
-            (*errors + least.cast_unsigned()) - current.cast_unsigned(),
-            *errors,
-        );
+        for ((changes, &squares), &now) in changes.iter_mut().zip(&squares).zip(&now) {
+            *changes += moved.select(squares - now, zero);
+        }
     }
+    moved_any.then_some(changes)
 }
 
-/// A pixel's squared error at the weight `w`, each channel's by its
-/// weight, its values `x` and the planes' ends as they widen, the first
-/// `low` and the step to the second `span`.
+/// A pixel's squared error at the weight `w`, each channel's by its weight
+/// `wi`, its values `x` and the ends as they widen, the first and the step
+/// to the second; and each channel's squared error alone.
 #[cfg_attr(not(debug_assertions), inline(always))]
-fn error_at<S: Simd, const N: usize>(
-    planes: &Planes<S, N>,
+pub(in crate::encode::analytic) fn cost_at<S: Simd, const N: usize>(
     (low, span): (&[I<S>; N], &[I<S>; N]),
+    wi: &[I<S>; N],
     x: &[I<S>; N],
     w: I<S>,
-) -> I<S> {
-    let mut error = I::splat(w.simd, 0);
+) -> (I<S>, [I<S>; N]) {
+    let mut cost = I::splat(w.simd, 0);
+    let mut squares = [cost; N];
     for k in 0..N {
         let off = decode(low[k], span[k], w) - x[k];
-        error += planes.wi[k] * (off * off);
+        squares[k] = off * off;
+        cost += wi[k] * squares[k];
     }
-    error
+    (cost, squares)
+}
+
+/// A plane's pins as a code: alpha's place among its `at`th channel (4 for
+/// none) in the low two bits, then whether the pixels `mask` hold 255,
+/// whether they hold 0 and whether any other alpha, of a block whose alpha
+/// is 255 at the pixels `high` and 0 at those `low`, with the top bit set;
+/// nothing where it has no pins ([`pins_of`]).
+pub(in crate::encode::analytic) const fn code_of(at: u8, mask: u16, high: u16, low: u16) -> u8 {
+    if at > 3 {
+        return 0;
+    }
+    let (high, low) = (high & mask, low & mask);
+    if high == 0 && low == 0 {
+        return 0;
+    }
+    let other = mask & !(high | low) != 0;
+    0x80 | at | ((high != 0) as u8) << 2 | ((low != 0) as u8) << 3 | (other as u8) << 4
 }
 
 /// What alpha's ends must keep in sixteen planes, a lane a plane, as

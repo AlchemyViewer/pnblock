@@ -59,7 +59,7 @@ use super::super::kernel;
 use super::super::kernel::assign::{Outline, nearest, outline, part, scatter, sums, weighed};
 use super::super::kernel::load::{gather, lanes, turn, vector};
 use super::super::kernel::place::fields;
-use super::super::kernel::settle::lean::Pins;
+use super::super::kernel::settle;
 use super::super::kernel::{BATCH, F, LANES, M, U, bit, pick};
 use super::super::model::Laid;
 use super::super::predict::Families;
@@ -1719,7 +1719,7 @@ fn fit<S: Simd, const N: usize>(
     }
     let mut present = [0u32; LANES];
     let mut alpha = [0u32; LANES];
-    let mut pins = [Pins::NONE; LANES];
+    let mut pins = [0u8; LANES];
     // The P-bits where the shape holds them: 1 under an opaque block's
     // alpha, 0 where every pixel's alpha is 0.
     let mut held_p = [0u32; LANES];
@@ -1731,7 +1731,10 @@ fn fit<S: Simd, const N: usize>(
         }
         if alpha[lane] != 0 && alpha_weight != 0 {
             let at = alpha[lane].trailing_zeros();
-            pins[lane] = Pins::of(simd, &work.x[usize::from(job.block)][3], job.present, at);
+            let alpha = u8x16::from_slice(simd, &work.x[usize::from(job.block)][3]);
+            let high = alpha.simd_eq(u8x16::splat(simd, 255)).to_bitmask() as u16;
+            let low = alpha.simd_eq(u8x16::splat(simd, 0)).to_bitmask() as u16;
+            pins[lane] = settle::code_of(at as u8, job.present, high, low);
         }
     }
     let present = U::from_slice(simd, &present);

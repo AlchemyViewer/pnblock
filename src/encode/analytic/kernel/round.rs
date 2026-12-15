@@ -9,8 +9,8 @@ use crate::block::PBits;
 
 use super::super::lean::Shape;
 use super::super::quick::{SETTING_COUNTS, SETTINGS};
-use super::settle::{Pins, lean};
-use super::{Ends, First, LANES, bit, pick, widen};
+use super::settle::Pins;
+use super::{Ends, First, bit, pick, widen};
 
 /// Of the four pairs of an end's two values and the other's, scored by
 /// their forms `forms[l][h]`, the least and which pair, as the quick fit
@@ -361,7 +361,7 @@ pub(in crate::encode::analytic) fn code<S: Simd>(
 #[cfg_attr(not(debug_assertions), inline(always))]
 pub(in crate::encode::analytic) fn to_nearest<S: Simd, const N: usize>(
     simd: S,
-    pins: &[lean::Pins; LANES],
+    pins: Option<&Pins<S, N>>,
     targets: &[[F<S>; N]; 2],
     w: &[F<S>; N],
     alpha: U<S>,
@@ -371,55 +371,25 @@ pub(in crate::encode::analytic) fn to_nearest<S: Simd, const N: usize>(
     let zero = F::splat(simd, 0.0);
     let paired = shape.p != PBits::None;
     let precision = shape.bits + u8::from(paired);
-    let most = (1u32 << shape.bits) - 1;
-    // Which end is of higher alpha, from the targets: `lean::Pins::wanted`.
-    let mut second_high = M::from_bitmask(simd, 0);
     let mut is_alpha = [M::from_bitmask(simd, 0); N];
-    for k in 0..N {
-        is_alpha[k] = bit(simd, alpha, k);
-        let second = targets[0][k].simd_le(targets[1][k]);
-        second_high |= is_alpha[k] & second;
+    for (k, is_alpha) in is_alpha.iter_mut().enumerate() {
+        *is_alpha = bit(simd, alpha, k);
     }
-    let second_high = second_high.to_bitmask();
-    // Each end's pin: a lane's bit where it is pinned, and where to 255.
-    let (mut pinned, mut to_255) = ([0u64; 2], [0u64; 2]);
-    for (lane, pins) in pins.iter().enumerate() {
-        if pins.at as usize >= N {
-            continue;
-        }
-        let one = 1u64 << lane;
-        if pins.every {
-            pinned = [pinned[0] | one, pinned[1] | one];
-            if pins.high {
-                to_255 = [to_255[0] | one, to_255[1] | one];
-            }
-            continue;
-        }
-        let high = usize::from(second_high >> lane & 1 != 0);
-        if pins.high {
-            pinned[high] |= one;
-            to_255[high] |= one;
-        }
-        if pins.low {
-            pinned[high ^ 1] |= one;
-        }
-    }
-    let pinned = [
-        M::from_bitmask(simd, pinned[0]),
-        M::from_bitmask(simd, pinned[1]),
-    ];
-    let to_255 = [
-        M::from_bitmask(simd, to_255[0]),
-        M::from_bitmask(simd, to_255[1]),
-    ];
-    let pinned_code = [
-        to_255[0].select(U::splat(simd, most), U::splat(simd, 0)),
-        to_255[1].select(U::splat(simd, most), U::splat(simd, 0)),
-    ];
-    let pinned_wide = [
-        pick(to_255[0], F::splat(simd, 255.0), zero),
-        pick(to_255[1], F::splat(simd, 255.0), zero),
-    ];
+    // Each end's pin, as the lanes' pins say: where it is pinned, where to
+    // 255, and what to as stored and as it widens.
+    let none = M::from_bitmask(simd, 0);
+    let (pinned, to_255, pinned_code, pinned_wide) = match pins {
+        Some(pins) => (
+            pins.pinned,
+            pins.high,
+            pins.code,
+            [
+                pins.wide[0].to_float::<F<S>>(),
+                pins.wide[1].to_float::<F<S>>(),
+            ],
+        ),
+        None => ([none; 2], [none; 2], [U::splat(simd, 0); 2], [zero; 2]),
+    };
     let mut stored = [[U::splat(simd, 0); N]; 2];
     let mut wide = [[zero; N]; 2];
     let up = [M::from_bitmask(simd, 0), M::from_bitmask(simd, 0xFFFF)];
