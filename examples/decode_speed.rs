@@ -20,7 +20,16 @@
 //! mode's bit, so every partition and every field value turns up: `mixed`
 //! draws the mode of each block evenly from the eight, and the other rows
 //! hold one mode each. BC6H's `mixed` draws each block's mode evenly from
-//! the fourteen. Pin the process to a core before believing the figures.
+//! the fourteen. A decode quicker than a millisecond is timed in batches
+//! of a millisecond. Pin the process to a core before believing the
+//! figures.
+//!
+//! With `--digest`, nothing is timed: every format is decoded to every
+//! pixel format it decodes to, by every profile, at each level named, and
+//! a digest of each image is printed, a line each, to hold one build's
+//! bytes to another's. The blocks are random bytes, BC6H's and BC7's also
+//! of every mode, and BC4's and BC5's also every pair of endpoints with
+//! every code; the images' edges cut their last blocks.
 
 use std::time::{Duration, Instant};
 
@@ -139,12 +148,91 @@ fn decoder(name: &str) -> Option<Decoder> {
     }
 }
 
+/// A BC4 channel's block of every pair of endpoints, in turn, each code
+/// twice: `turn` moves the codes along the pixels.
+fn every_pair(bc5: bool) -> Vec<u8> {
+    let channel = |a: u8, b: u8, turn: u64| {
+        let mut bits = 0u64;
+        for pixel in 0..16 {
+            bits |= ((pixel + turn) % 8) << (3 * pixel);
+        }
+        let codes = bits.to_le_bytes();
+        [
+            a, b, codes[0], codes[1], codes[2], codes[3], codes[4], codes[5],
+        ]
+    };
+    let mut all = Vec::new();
+    for a in 0..=255u8 {
+        for b in 0..=255u8 {
+            all.extend_from_slice(&channel(a, b, 0));
+            if bc5 {
+                all.extend_from_slice(&channel(b, a, 3));
+            }
+        }
+    }
+    all
+}
+
+/// FNV-1a over 64-bit words, the last padded with zeros.
+fn digest(bytes: &[u8]) -> u64 {
+    let mut hash = 0xCBF2_9CE4_8422_2325u64;
+    for chunk in bytes.chunks(8) {
+        let mut word = [0; 8];
+        word[..chunk.len()].copy_from_slice(chunk);
+        hash = (hash ^ u64::from_le_bytes(word)).wrapping_mul(0x0000_0100_0000_01B3);
+    }
+    hash
+}
+
+/// The digest lines of `format`'s sets of blocks, to each of its pixel
+/// formats, by each profile, by each decoder of `names`.
+fn digests(format: Format, name: &str, names: &[String]) -> Vec<String> {
+    let mut sets = vec![("random", random_blocks(256 * 256, format.block_bytes(), 3))];
+    match format {
+        Format::Bc4Unorm | Format::Bc4Snorm => sets.push(("pairs", every_pair(false))),
+        Format::Bc5Unorm | Format::Bc5Snorm => sets.push(("pairs", every_pair(true))),
+        Format::Bc6hUfloat | Format::Bc6hSfloat => sets.push(("modes", bc6h_blocks(256 * 256, 4))),
+        Format::Bc7 => sets.push(("modes", bc7_blocks(256 * 256, 5, |r| (r % 8) as u32))),
+        _ => {}
+    }
+    let mut lines = Vec::new();
+    for (set, blocks) in &sets {
+        // 256 blocks across, the last column and row cut.
+        let size = 1021;
+        for &pixels in format.pixel_formats() {
+            let stride = pixels.row_bytes(size).expect("a row a usize holds");
+            let len = pixels
+                .len(size, size, stride)
+                .expect("pixels a usize holds");
+            for (profile_name, profile) in PROFILES {
+                for level in names {
+                    let Some(decoder) = decoder(level) else {
+                        continue;
+                    };
+                    let mut out = vec![0xA5u8; len];
+                    let to = PixelsMut::new(&mut out, stride, pixels);
+                    decoder
+                        .with_profile(profile)
+                        .decode(format, blocks, size, size, to)
+                        .expect("sizes that agree");
+                    lines.push(format!(
+                        "{name} {pixels:?} {profile_name} {level} {set} {:016x}",
+                        digest(&out)
+                    ));
+                }
+            }
+        }
+    }
+    lines
+}
+
 fn main() {
     let mut size = 1024u32;
     let mut seconds = 1.0f64;
     let (mut format, mut pixels) = ("bc7".to_string(), None);
     let mut profile = "exact".to_string();
     let mut names = Vec::new();
+    let mut digest = false;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -153,8 +241,36 @@ fn main() {
             "--format" => format = args.next().expect("a format"),
             "--pixels" => pixels = Some(args.next().expect("a pixel format")),
             "--profile" => profile = args.next().expect("a profile"),
+            "--digest" => digest = true,
             _ => names.push(arg),
         }
+    }
+    if digest {
+        if names.is_empty() {
+            let has: Vec<Level> = Level::available().collect();
+            names = LEVELS
+                .iter()
+                .filter(|(_, level)| has.contains(level))
+                .map(|(name, _)| (*name).to_string())
+                .collect();
+            names.push("reference".to_string());
+        }
+        // A thread a format, printed in order.
+        let all: Vec<Vec<String>> = std::thread::scope(|scope| {
+            let names = &names;
+            let threads: Vec<_> = FORMATS
+                .iter()
+                .map(|&(name, format)| scope.spawn(move || digests(format, name, names)))
+                .collect();
+            threads
+                .into_iter()
+                .map(|thread| thread.join().expect("a format's digests"))
+                .collect()
+        });
+        for line in all.iter().flatten() {
+            println!("{line}");
+        }
+        return;
     }
     let (_, format) = *FORMATS
         .iter()
@@ -229,15 +345,26 @@ fn main() {
         };
         print!("{name:<10}");
         for (_, blocks) in &sets {
-            let mut least = Duration::MAX;
-            let began = Instant::now();
-            while began.elapsed().as_secs_f64() < seconds {
-                let start = Instant::now();
+            let mut decode = || {
                 let to = PixelsMut::new(&mut out, stride, pixels);
                 decoder
                     .decode(format, blocks, size, size, to)
                     .expect("sizes that agree");
-                least = least.min(start.elapsed());
+            };
+            // A small image decodes too quickly for the clock: the decodes
+            // are timed in batches of a millisecond or more.
+            let start = Instant::now();
+            decode();
+            let once = start.elapsed().as_nanos().max(1);
+            let batch = u32::try_from(1_000_000 / once).map_or(u32::MAX, |n| n.max(1));
+            let mut least = Duration::MAX;
+            let began = Instant::now();
+            while began.elapsed().as_secs_f64() < seconds {
+                let start = Instant::now();
+                for _ in 0..batch {
+                    decode();
+                }
+                least = least.min(start.elapsed() / batch);
             }
             std::hint::black_box(&out);
             print!("{:>9.0}", megapixels / least.as_secs_f64());
