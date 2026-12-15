@@ -9,7 +9,7 @@ use fearless_simd::u8x16;
 
 use crate::tables;
 
-use super::super::{LANES, bit, level_weight};
+use super::super::{LANES, bit, decode, level_weight};
 
 /// The pixels at 0 or 255 of sixteen planes, a lane a plane: each lane's
 /// that its plane fits, those of them at 255, and every lane's together, a
@@ -256,15 +256,6 @@ pub(in crate::encode::analytic) fn cost_at<S: Simd, const N: usize>(
         cost += wi[k] * squares[k];
     }
     (cost, squares)
-}
-
-/// The value decoded at the weight `w` between the ends as they widen, the
-/// first `low` and the step to the second `span`: the format's
-/// interpolation, `(64 - w) low + w high + 32` over 64 and its floor, which
-/// is `low` and the floor of `w span + 32` over 64.
-#[cfg_attr(not(debug_assertions), inline(always))]
-pub(in crate::encode::analytic) fn decode<S: Simd>(low: I<S>, span: I<S>, w: I<S>) -> I<S> {
-    low + ((w * span + I::splat(low.simd, 32)) >> 6)
 }
 
 /// What alpha's ends must keep, a plane's worth: [`super::Pins`] for one

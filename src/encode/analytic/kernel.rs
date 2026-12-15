@@ -35,6 +35,7 @@ use settle::{Pins, Priced};
 pub(in crate::encode::analytic) mod assign;
 pub(in crate::encode::analytic) mod index;
 pub(in crate::encode::analytic) mod load;
+pub(in crate::encode::analytic) mod place;
 pub(in crate::encode::analytic) mod round;
 pub(in crate::encode::analytic) mod settle;
 pub(in crate::encode::analytic) mod solve;
@@ -134,12 +135,13 @@ pub(in crate::encode::analytic) fn level_weight<S: Simd>(level: I<S>, index_bits
     (((level << 7) + top) * magic) >> 16
 }
 
-/// The value decoded at the weight `w` between the ends `low` and `high`
-/// as they widen: the format's interpolation.
+/// The value decoded at the weight `w` between the ends as they widen, the
+/// first `low` and the step to the second `span`: the format's
+/// interpolation, `(64 - w) low + w high + 32` over 64 and its floor, which
+/// is `low` and the floor of `w span + 32` over 64.
 #[cfg_attr(not(debug_assertions), inline(always))]
-pub(in crate::encode::analytic) fn decode<S: Simd>(low: I<S>, high: I<S>, w: I<S>) -> I<S> {
-    let simd = low.simd;
-    ((I::splat(simd, 64) - w) * low + w * high + I::splat(simd, 32)) >> 6
+pub(in crate::encode::analytic) fn decode<S: Simd>(low: I<S>, span: I<S>, w: I<S>) -> I<S> {
+    low + ((w * span + I::splat(low.simd, 32)) >> 6)
 }
 
 /// Sixteen planes' pixels and weights, a lane a plane.

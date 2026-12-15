@@ -90,13 +90,15 @@ impl<S: Simd, const N: usize> Priced<S, N> {
                 widen(stored << 1 | fitted.p[end], u32::from(shape.bits) + 1)
             };
         }
+        let low = wide[0].cast_signed();
+        let span = wide[1].cast_signed() - low;
         let mut lost = U::splat(simd, 0);
         let mut rest = self.any;
         while rest != 0 {
             let pixel = (rest.trailing_zeros() & 15) as usize;
             rest &= rest - 1;
             let w = level_weight(fitted.indices[pixel].cast_signed(), shape.index_bits);
-            let decoded = decode(wide[0].cast_signed(), wide[1].cast_signed(), w);
+            let decoded = decode(low, span, w);
             let other = self.at[pixel] & decoded.simd_ne(self.value[pixel]);
             lost += other.select(U::splat(simd, 1), U::splat(simd, 0));
         }
@@ -123,14 +125,16 @@ pub(in crate::encode::analytic) fn priced<S: Simd, const N: usize>(
 ) {
     let index_bits = extremes.shape.index_bits;
     let zero = I::splat(simd, 0);
-    let (mut low, mut high) = ([zero; N], [zero; N]);
+    let (mut low, mut span) = ([zero; N], [zero; N]);
     let (mut alpha_low, mut alpha_high) = (zero, zero);
     for k in 0..N {
         low[k] = ends.wide[0][k].cast_signed();
-        high[k] = ends.wide[1][k].cast_signed();
+        let high = ends.wide[1][k].cast_signed();
+        span[k] = high - low[k];
         alpha_low = extremes.alpha[k].select(low[k], alpha_low);
-        alpha_high = extremes.alpha[k].select(high[k], alpha_high);
+        alpha_high = extremes.alpha[k].select(high, alpha_high);
     }
+    let alpha_span = alpha_high - alpha_low;
     let price = I::splat(simd, extremes.price as i32);
     let mut rest = extremes.any;
     while rest != 0 {
@@ -140,7 +144,7 @@ pub(in crate::encode::analytic) fn priced<S: Simd, const N: usize>(
         let level = indices[pixel].cast_signed();
         let w = level_weight(level, index_bits);
         let value = extremes.value[pixel];
-        let lost = extremes.at[pixel] & decode(alpha_low, alpha_high, w).simd_ne(value);
+        let lost = extremes.at[pixel] & decode(alpha_low, alpha_span, w).simd_ne(value);
         if lost.to_bitmask() == 0 {
             continue;
         }
@@ -148,7 +152,7 @@ pub(in crate::encode::analytic) fn priced<S: Simd, const N: usize>(
         for (x, planes) in x.iter_mut().zip(&planes.x) {
             *x = planes[pixel].to_int::<I<S>>();
         }
-        let current = error_at(planes, (&low, &high), &x, w);
+        let current = error_at(planes, (&low, &span), &x, w);
         // Of the levels that keep alpha, the first of the least error. What
         // alpha decodes to moves one way from either end, so the levels that
         // keep it are a run from an end that does: up from the first, and
@@ -167,11 +171,11 @@ pub(in crate::encode::analytic) fn priced<S: Simd, const N: usize>(
                     levels.len() - 1 - step
                 };
                 let w = I::splat(simd, i32::from(levels[other]));
-                live &= decode(alpha_low, alpha_high, w).simd_eq(value);
+                live &= decode(alpha_low, alpha_span, w).simd_eq(value);
                 if live.to_bitmask() == 0 {
                     break;
                 }
-                let error = error_at(planes, (&low, &high), &x, w);
+                let error = error_at(planes, (&low, &span), &x, w);
                 let under = if run == 0 {
                     error.simd_lt(least)
                 } else {
@@ -192,17 +196,18 @@ pub(in crate::encode::analytic) fn priced<S: Simd, const N: usize>(
 }
 
 /// A pixel's squared error at the weight `w`, each channel's by its
-/// weight, its values `x` and the planes' ends `ends` as they widen.
+/// weight, its values `x` and the planes' ends as they widen, the first
+/// `low` and the step to the second `span`.
 #[cfg_attr(not(debug_assertions), inline(always))]
 fn error_at<S: Simd, const N: usize>(
     planes: &Planes<S, N>,
-    (low, high): (&[I<S>; N], &[I<S>; N]),
+    (low, span): (&[I<S>; N], &[I<S>; N]),
     x: &[I<S>; N],
     w: I<S>,
 ) -> I<S> {
     let mut error = I::splat(w.simd, 0);
     for k in 0..N {
-        let off = decode(low[k], high[k], w) - x[k];
+        let off = decode(low[k], span[k], w) - x[k];
         error += planes.wi[k] * (off * off);
     }
     error

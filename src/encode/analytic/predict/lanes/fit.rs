@@ -47,13 +47,14 @@
 //! lanes cannot keep pinned.
 
 use fearless_simd::prelude::*;
-use fearless_simd::{i32x16, u8x16, u64x8};
+use fearless_simd::{i32x16, u8x16};
 
 use crate::block::PBits;
 
+use super::super::super::kernel::place::fields;
 use super::super::super::kernel::{self, Fits, Planes, Quick};
 use super::super::super::lean::Shape;
-use super::super::super::lean::lanes::{PLACES, PLANS, Spec, place_wide, place_words, words_of};
+use super::super::super::lean::lanes::{PLACES, PLANS, Spec};
 use super::super::super::quick::{Fitted, Keep, LANE_WEIGHT, Plane};
 use super::super::super::stats::Stats;
 use super::super::super::{Extremes, Tuning};
@@ -461,64 +462,16 @@ fn pack<S: Simd, const N: usize>(
         *row = u8x16::from_slice(simd, places);
     }
     let places = turn(simd, rows);
-    let anchor = words_of(places[6]);
-    let subset = words_of(places[8]) | words_of(places[9]) << 8;
-    let anchors = words_of(places[10]) | words_of(places[11]) << 8;
-    // Each lane's anchor's index: the first pixel's, but for a subset after
-    // the first, which is anchored further on.
-    let top = 1u32 << (shape.index_bits - 1);
-    let farthest = anchor.reduce_max() as usize;
-    let mut at_anchor = indices[0];
-    for (pixel, &index) in indices.iter().enumerate().take(farthest + 1).skip(1) {
-        let here = anchor.simd_eq(U::splat(simd, pixel as u32));
-        at_anchor = here.select(index, at_anchor);
-    }
-    let turn = (at_anchor & U::splat(simd, top)).simd_ne(U::splat(simd, 0));
-    let flip = turn.select(U::splat(simd, 2 * top - 1), U::splat(simd, 0));
-    // The subset's indices, each pixel's after those before it, an
-    // anchor's a bit short: the first eight pixels' and the last eight's.
-    let width = U::splat(simd, u32::from(shape.index_bits));
-    let (mut first_eight, mut last_eight) = (U::splat(simd, 0), U::splat(simd, 0));
-    let mut offset = U::splat(simd, 0);
-    let mut middle = offset;
-    for (pixel, &index) in indices.iter().enumerate() {
-        let value = bit(simd, subset, pixel).select(index ^ flip, U::splat(simd, 0));
-        if pixel < 8 {
-            first_eight |= simd.shlv_u32x16(value, offset);
-        } else {
-            last_eight |= simd.shlv_u32x16(value, offset - middle);
-        }
-        offset = offset + width - ((anchors >> pixel as u32) & U::splat(simd, 1));
-        if pixel == 7 {
-            middle = offset;
-        }
-    }
-    // Each field in its place: each channel's two ends, the first the one
-    // the anchor's index leaves first, the two P-bits likewise, and the
-    // indices.
-    let zero = u64x8::splat(simd, 0);
-    let (mut low, mut high) = ([zero; 2], [zero; 2]);
-    for k in 0..N {
-        let (a, b) = (fitted.stored[0][k], fitted.stored[1][k]);
-        let pair = turn.select(b, a) | turn.select(a, b) << u32::from(shape.bits);
-        place_words(simd, &mut low, &mut high, pair, words_of(places[k]));
-    }
-    if shape.p != PBits::None {
-        // An end's P-bit apiece, or one the subset's.
-        let next = u32::from(shape.p == PBits::Endpoint);
-        let (a, b) = (fitted.p[0], fitted.p[1]);
-        let pair = turn.select(b, a) | turn.select(a, b) << next;
-        place_words(simd, &mut low, &mut high, pair, words_of(places[4]));
-    }
-    let (first_low, first_high) = first_eight.widen();
-    let (last_low, last_high) = last_eight.widen();
-    let (middle_low, middle_high) = middle.widen();
-    let set = [
-        first_low | simd.shlv_u64x8(last_low, middle_low),
-        first_high | simd.shlv_u64x8(last_high, middle_high),
-    ];
-    let (index_low, index_high) = words_of(places[5]).widen();
-    place_wide(simd, &mut low, &mut high, set, [index_low, index_high]);
+    // Every plane has pixels.
+    let every = M::from_bitmask(simd, 0xFFFF);
+    let (low, high) = fields(
+        simd,
+        &places,
+        shape,
+        (&fitted.stored, &fitted.p),
+        indices,
+        every,
+    );
     for half in 0..2 {
         let from = at + 8 * half;
         low[half].store_slice(&mut work.low[from..from + 8]);
