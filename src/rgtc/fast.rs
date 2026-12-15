@@ -25,15 +25,14 @@
 //!    four bytes are looked up together, a block's four rows of a channel
 //!    at once.
 //!
-//! The palettes divide in floats where they divide at all. A numerator `n`
-//! and a denominator `d` below 2^24 are exact as floats, and their
-//! quotient, rounded to nearest, lies within one part in 2^24 of the true
-//! one: within `1/d`, the quotient being below `2^24/d`, which is no more
-//! than the true quotient's distance from any integer it is not. So the
-//! float quotient truncated is the integer quotient. Every level divides
-//! alike, so every level gives the same bytes. [`Exact`]'s values of eight
-//! and sixteen bits multiply and add in floats instead, which every level
-//! also does alike.
+//! The palettes of floats divide in floats. A numerator `n` and a
+//! denominator `d` below 2^24 are exact as floats, and a float division
+//! rounds their quotient to nearest, as the reference's does. The values
+//! of eight and sixteen bits divide by none: each profile's are sums and
+//! shifts, multiplications that stand in for divisions (each shown exact
+//! where it is made, or held by a test of every value), and [`Exact`]'s
+//! sums of floats. Every level computes alike, so every level gives the
+//! same bytes.
 //!
 //! Each profile's palettes are a type of their own: [`Exact`], [`Intel`],
 //! [`Amd`] and [`Nvidia`], their weights in tables made from the chapter's
@@ -204,12 +203,13 @@ pub(crate) trait Palette: Copy {
     fn alpha<S: Simd>(simd: S, ends: Ends) -> i32x8<S>;
 }
 
-/// `n / d` rounded down, lane by lane, for `0 <= n < 2^24` and
-/// `0 < d < 2^24`: in floats, as the module's documentation shows.
+/// `x / 257` rounded down, for `0 <= x < 65,664`, by a multiplication:
+/// 257 times 65,281 is 2^24 + 1, so `x * 65281 / 2^24` exceeds `x / 257`
+/// by `x / (257 * 2^24)`, less than 1/257, by which no fraction of
+/// 257ths reaches the next whole number. The product fits 32 bits.
 #[inline(always)]
-fn div<S: Simd>(n: i32x8<S>, d: i32) -> i32x8<S> {
-    let simd = n.simd;
-    (n.to_float::<f32x8<S>>() / f32x8::splat(simd, d as f32)).to_int::<i32x8<S>>()
+fn over257<S: Simd>(x: i32x8<S>) -> i32x8<S> {
+    ((x.bitcast::<u32x8<S>>() * 65_281) >> 24).bitcast()
 }
 
 /// `n / d` rounded to nearest, as a float's bits, for `|n| < 2^24` and a
@@ -502,13 +502,6 @@ fn signed_as<S: Simd>(sign: i32x8<S>, magnitude: i32x8<S>) -> i32x8<S> {
         .select(-magnitude, magnitude)
 }
 
-/// Sixteen-bit signed values to eight bits: `v * 127 / 32767` rounded to
-/// nearest, away from zero, where no value lies halfway.
-#[inline(always)]
-fn signed8_of16<S: Simd>(value: i32x8<S>) -> i32x8<S> {
-    signed_as(value, div(value.abs() * 127 + 16_383, 32_767))
-}
-
 /// [`Profile::Intel`]'s rows for the scalar part's endpoints: weights of
 /// `k` in `m` of `one`, rounded, with half of 256 to round the shift by 8
 /// that follows, and the least and the greatest as the sums that shift to
@@ -631,8 +624,11 @@ impl Intel {
 impl Palette for Intel {
     #[inline(always)]
     fn unsigned8<S: Simd>(simd: S, channel: Channel<S>) -> i32x8<S> {
-        // v * 255 / 65535 is v / 257, which no value has halfway.
-        div(Self::unsigned(simd, channel) + 128, 257)
+        // The widened value `v` of the mix `s` over 256 is `t + (t >> 8)`,
+        // and `v * 255 / 65535` rounded is `(t + 128) >> 8`, which is `(s
+        // + 32768) >> 16`, for every pair of endpoints: the tests hold
+        // each. The greatest comes to 255.
+        (Self::sum(simd, channel, false) + 32_768) >> 16
     }
 
     #[inline(always)]
@@ -647,8 +643,11 @@ impl Palette for Intel {
 
     #[inline(always)]
     fn signed8<S: Simd>(simd: S, channel: Channel<S>) -> i32x8<S> {
-        let sum = Self::sum(simd, channel, true);
-        signed8_of16(signed_as(sum, Self::widened(sum)))
+        // The widened value `v` of the mix `s` over 256, times 127 / 32767
+        // and rounded away from zero, is `(s + 32768) >> 16`, the mix over
+        // 65,536 rounded half up, for every pair of endpoints: the tests
+        // hold each. The least and the greatest come to -127 and 127.
+        (Self::sum(simd, channel, true) + 32_768) >> 16
     }
 
     #[inline(always)]
@@ -662,8 +661,12 @@ impl Palette for Intel {
 
     #[inline(always)]
     fn signed32<S: Simd>(simd: S, channel: Channel<S>) -> u32x8<S> {
+        // A division rounds alike on either side of 0: the magnitude's
+        // quotient, with the sum's sign bit. A sum that is negative widens
+        // to a magnitude of 1 or more, so no quotient is -0.
         let sum = Self::sum(simd, channel, true);
-        quotient(signed_as(sum, Self::widened(sum)), 32_767.0)
+        quotient(Self::widened(sum), 32_767.0)
+            | (sum.bitcast::<u32x8<S>>() & u32x8::splat(simd, 0x8000_0000))
     }
 
     #[inline(always)]
@@ -832,10 +835,12 @@ impl Palette for Amd {
     #[inline(always)]
     fn signed16<S: Simd>(simd: S, channel: Channel<S>) -> i32x8<S> {
         // t * 32767 / 8128 is 4t + 255t / 8128, the second rounded away
-        // from zero where halfway.
+        // from zero where halfway: of the magnitude `m`, `(255m + 4064) /
+        // 8128` rounded down is `(32897m + 524352) >> 20` for every `m` to
+        // 8128, which a test holds.
         let t = Self::signed(simd, channel);
         let magnitude = t.abs() >> 8;
-        signed_as(t, magnitude * 4 + div(magnitude * 255 + 4_064, 8_128))
+        signed_as(t, (magnitude << 2) + ((magnitude * 32_897 + 524_352) >> 20))
     }
 
     #[inline(always)]
@@ -993,7 +998,8 @@ impl Nvidia {
 impl Palette for Nvidia {
     #[inline(always)]
     fn unsigned8<S: Simd>(simd: S, channel: Channel<S>) -> i32x8<S> {
-        div(Self::unsigned(simd, channel) + 128, 257)
+        // v * 255 / 65535 is v / 257, which no value has halfway.
+        over257(Self::unsigned(simd, channel) + 128)
     }
 
     #[inline(always)]
@@ -1008,7 +1014,9 @@ impl Palette for Nvidia {
 
     #[inline(always)]
     fn signed8<S: Simd>(simd: S, channel: Channel<S>) -> i32x8<S> {
-        signed8_of16(Self::signed(simd, channel))
+        // v * 127 / 32767, rounded away from zero, is `(254v + 32768) >>
+        // 16` for every pair of endpoints: the tests hold each.
+        (Self::signed(simd, channel) * 254 + 32_768) >> 16
     }
 
     #[inline(always)]

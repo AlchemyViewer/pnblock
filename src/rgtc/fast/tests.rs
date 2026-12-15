@@ -252,6 +252,38 @@ fn amd_low_sums_are_found_by_their_buckets() {
     }
 }
 
+/// The quotients by 257 of `first` to `first + 7`, as the lanes find them.
+fn over257_in_lanes<S: Simd>(simd: S, first: i32) -> [i32; 8] {
+    let x: [i32; 8] = core::array::from_fn(|lane| first + lane as i32);
+    *super::over257(i32x8::load_array_ref(simd, &x)).as_array()
+}
+
+#[test]
+fn every_quotient_by_257_is_a_multiplication() {
+    for level in host_levels() {
+        for first in (0..65_664).step_by(8) {
+            let found = dispatch!(level, simd => over257_in_lanes(simd, first));
+            for (lane, found) in found.into_iter().enumerate() {
+                let x = first + lane as i32;
+                assert_eq!(found, x / 257, "{x} at {level:?}");
+            }
+        }
+    }
+}
+
+/// AMD's signed values of sixteen bits round `255m / 8128` of a sum's
+/// magnitude `m` by a multiplication and a shift.
+#[test]
+fn amd_signed16_rounds_every_magnitude_by_a_shift() {
+    for magnitude in 0..=8_128i64 {
+        assert_eq!(
+            (255 * magnitude + 4_064) / 8_128,
+            (magnitude * 32_897 + 524_352) >> 20,
+            "{magnitude}"
+        );
+    }
+}
+
 #[test]
 fn every_pair_of_endpoints_and_every_code_decodes_as_the_reference() {
     // An unoptimised build's vector code takes many times an optimised
