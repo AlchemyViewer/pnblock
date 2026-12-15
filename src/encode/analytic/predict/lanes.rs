@@ -476,7 +476,11 @@ fn batch<S: Simd, const LISTED: bool>(
             if !scales.full() && !scales.hidden() {
                 shown[at] = scales;
                 work.scaled[at] = true;
-                work.grey[at] = u64::MAX;
+                // A grey block's bytes as one channel, written already, are
+                // counted by the scales too.
+                if open.grey != u64::MAX {
+                    work.grey[at] = scaled::error_of(bytes, &work.x[at], &scales);
+                }
             }
         }
         work.tied[at] = cut::tied_of(&planes, mask);

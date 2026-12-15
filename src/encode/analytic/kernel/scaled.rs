@@ -735,10 +735,23 @@ fn finish<S: Simd, const N: usize, const KIND: usize>(
     let candidates = each_setting::<S, N, KIND>(simd, first, pins, shape);
     let chosen = least_form::<S, N, KIND>(simd, &candidates, pins, shape);
     let ends = ends_of::<S, N, KIND>(simd, &candidates, &chosen, pins, shape);
+    indexed::<S, N>(simd, (planes, scales), &ends, shape, extremes)
+}
+
+/// The Scaled planes' last indices against the endpoints `ends`, stored
+/// as `shape`, and their error by the scales, at a price on `extremes`.
+#[cfg_attr(not(debug_assertions), inline(always))]
+fn indexed<S: Simd, const N: usize>(
+    simd: S,
+    (planes, scales): (&Planes<S, N>, &Scales<S, N>),
+    ends: &Ends<S, N>,
+    shape: Shape,
+    extremes: Option<&Priced<S, N>>,
+) -> Fits<S, N> {
     let (mut indices, mut errors) =
-        corrected::<S, N>(simd, (planes, scales), &ends, shape.index_bits);
+        corrected::<S, N>(simd, (planes, scales), ends, shape.index_bits);
     if let Some(extremes) = extremes
-        && let Some(change) = priced::<S, N>(simd, (planes, scales), &ends, extremes, &mut indices)
+        && let Some(change) = priced::<S, N>(simd, (planes, scales), ends, extremes, &mut indices)
     {
         errors = (errors.cast_signed() + change).cast_unsigned();
     }
@@ -763,7 +776,7 @@ fn finish<S: Simd, const N: usize, const KIND: usize>(
 pub(in crate::encode::analytic) fn fit<S: Simd, const N: usize, const KIND: usize>(
     simd: S,
     (planes, scales): (&Planes<S, N>, &Scales<S, N>),
-    (pins, count): (&[u8; 16], usize),
+    (codes, count): (&[u8; 16], usize),
     shape: Shape,
     tuning: &Tuning,
     out: &mut impl Pack<Fits<S, N>>,
@@ -771,7 +784,7 @@ pub(in crate::encode::analytic) fn fit<S: Simd, const N: usize, const KIND: usiz
     let fitted_scales = scales.fitted(&planes.keep);
     let assigned = spread::<S, N>(simd, planes, &fitted_scales, shape.index_bits, tuning);
     let first = solve::<S, N>(simd, planes, &fitted_scales, assigned);
-    let pins = pins_of::<S, N>(simd, pins, &first.targets, shape);
+    let pins = pins_of::<S, N>(simd, codes, &first.targets, shape);
     // The price in the scales' 32nds.
     let price = price_in(tuning.price_of(), 5);
     let extremes = match &pins {
@@ -792,6 +805,25 @@ pub(in crate::encode::analytic) fn fit<S: Simd, const N: usize, const KIND: usiz
         let free = finish::<S, N, KIND>(simd, both, &first, None, shape, extremes);
         fitted.keep_free(&free, margin, extremes);
     }
+    // The ends the quick recipe finds without the scales, indexed and
+    // counted by them: kept in each lane where they cost less. The scales
+    // move the estimates the rounding chooses ends by, and where colour
+    // counts little, an end is moved off colour that the unscaled ends keep
+    // exact for a gain in alpha that the indices do not find.
+    let unscaled = {
+        let assigned = super::assign::spread::<S, N>(simd, planes, shape.index_bits, tuning, false);
+        let first = super::solve::quick::<S, N>(simd, planes, &assigned);
+        let pins = pins_of::<S, N>(simd, codes, &first.targets, shape);
+        let ends = super::round::round::<S, N, KIND>(simd, &first, &planes.w, pins.as_ref(), shape);
+        let mut unscaled = indexed::<S, N>(simd, both, &ends, shape, extremes);
+        if margin != 0 && pins.is_some() {
+            let ends = super::round::round::<S, N, KIND>(simd, &first, &planes.w, None, shape);
+            let free = indexed::<S, N>(simd, both, &ends, shape, extremes);
+            unscaled.keep_free(&free, margin, extremes);
+        }
+        unscaled
+    };
+    fitted.keep_free(&unscaled, 1, extremes);
     let lanes = (1u32 << count) - 1;
     let flat = u32::from(first.flat) & lanes;
     let mut alone = 0;

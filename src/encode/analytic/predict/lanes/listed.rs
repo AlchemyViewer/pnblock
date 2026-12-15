@@ -491,19 +491,7 @@ fn check_list(stats: &Stats, work: &Work, at: usize, weigh: &Weigh) {
 #[cfg(debug_assertions)]
 fn check_scaled(work: &Work, at: usize, scales: &Scales, made: ([u8; 16], u64)) {
     let (bytes, error) = made;
-    let decoded = crate::bc7::reference::texels(&bytes);
-    let mut expected = 0u64;
-    for (pixel, decoded) in decoded.iter().enumerate() {
-        for (channel, &value) in decoded.iter().enumerate() {
-            let difference = u64::from(value.abs_diff(work.x[at][channel][pixel]));
-            let scale = if channel == 3 {
-                scales.alpha[pixel]
-            } else {
-                scales.colour[pixel]
-            };
-            expected += u64::from(scale) * difference * difference;
-        }
-    }
+    let expected = super::scaled::error_of(&bytes, &work.x[at], scales);
     assert_eq!(
         error, expected,
         "the Scaled block's error against its decode"

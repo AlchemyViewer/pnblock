@@ -104,6 +104,25 @@ fn fit<S: Simd, const N: usize, const KIND: usize>(
     }
 }
 
+/// The error of the block `bytes` as it decodes against the pixels `x`,
+/// each pixel's channels counted by its scales `scales`.
+pub(super) fn error_of(bytes: &[u8; 16], x: &[[u8; 16]; 4], scales: &Block) -> u64 {
+    let decoded = crate::bc7::reference::texels(bytes);
+    let mut error = 0u64;
+    for (pixel, decoded) in decoded.iter().enumerate() {
+        for (channel, &value) in decoded.iter().enumerate() {
+            let difference = u64::from(value.abs_diff(x[channel][pixel]));
+            let scale = if channel == 3 {
+                scales.alpha[pixel]
+            } else {
+                scales.colour[pixel]
+            };
+            error += u64::from(scale) * difference * difference;
+        }
+    }
+    error
+}
+
 /// Each pixel's scales of the blocks of `jobs`, a lane a plane, and which
 /// of each plane's channels is alpha.
 #[cfg_attr(not(debug_assertions), inline(always))]
