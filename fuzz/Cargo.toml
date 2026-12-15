@@ -1,0 +1,38 @@
+[package]
+name = "pnblock-fuzz"
+description = "cargo-fuzz targets for pnblock"
+version = "0.0.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4.13"
+# The targets' decoder, and bc7's block parser.
+pnblock = { path = ".." }
+
+# A workspace of its own: fuzzing builds on nightly with sanitizers, apart
+# from the crate's own builds.
+[workspace]
+members = ["."]
+
+[[bin]]
+name = "bc7"
+path = "fuzz_targets/bc7.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "blocks"
+path = "fuzz_targets/blocks.rs"
+test = false
+doc = false
+bench = false
+
+[profile.release]
+debug-assertions = true
+overflow-checks = true
