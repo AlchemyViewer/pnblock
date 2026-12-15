@@ -1,0 +1,118 @@
+//! A batch's open blocks binned by how their alpha is coded, and each
+//! bin's estimates: of its whole blocks first, then of the partitions of
+//! those the whole blocks leave open. Every family's batch runs them so,
+//! each family with its own estimates.
+
+use fearless_simd::Simd;
+
+use super::kernel::{BATCH, LANES};
+
+/// How a block's alpha is coded: held at 255, held at 0, or free.
+#[derive(Clone, Copy)]
+pub(super) enum Bin {
+    Held = 0,
+    Clear = 1,
+    Free = 2,
+}
+
+/// The blocks of a batch in each [`Bin`], by their places in the batch.
+pub(super) struct Bins {
+    at: [[u8; BATCH]; 3],
+    count: [usize; 3],
+}
+
+impl Bins {
+    /// No blocks in any bin.
+    pub(super) const NONE: Self = Self {
+        at: [[0; BATCH]; 3],
+        count: [0; 3],
+    };
+
+    /// Adds the `at`th block of the batch to `bin`.
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    pub(super) fn add(&mut self, bin: Bin, at: usize) {
+        let bin = bin as usize;
+        self.at[bin][self.count[bin]] = at as u8;
+        self.count[bin] += 1;
+    }
+
+    /// The blocks in `bin`.
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    fn of(&self, bin: Bin) -> &[u8] {
+        let bin = bin as usize;
+        &self.at[bin][..self.count[bin]]
+    }
+}
+
+/// A family's estimates of a group of blocks, kept in its `Work`: of the
+/// whole blocks, and of the partitions of those the whole blocks leave
+/// open; of blocks whose alpha is held where `HELD`, at 0 where `CLEAR`.
+pub(super) trait Estimates {
+    /// Where the family's estimates and fits keep their numbers.
+    type Work;
+    /// Whether any block's alpha is held at 0 ([`Bin::Clear`]).
+    const CLEARS: bool;
+
+    /// The estimates of the whole blocks of `group`, in the units `wf`.
+    /// Whether they settle each block, a bit a lane.
+    fn whole<S: Simd, const HELD: bool, const CLEAR: bool>(
+        &self,
+        simd: S,
+        work: &mut Self::Work,
+        group: &[u8],
+        wf: &[f32; 4],
+    ) -> u64;
+
+    /// The estimates of the partitions of the blocks of `group`, which
+    /// [`Estimates::whole`] left open.
+    fn partitions<S: Simd, const HELD: bool, const CLEAR: bool>(
+        &self,
+        simd: S,
+        work: &mut Self::Work,
+        group: &[u8],
+        wf: &[f32; 4],
+    );
+}
+
+/// The estimates of every block in `bins`, a bin at a time, in the units
+/// `held_wf` where alpha is held at 255 and `wf` otherwise.
+#[cfg_attr(not(debug_assertions), inline(always))]
+pub(super) fn estimate<S: Simd, E: Estimates>(
+    simd: S,
+    family: &E,
+    work: &mut E::Work,
+    bins: &Bins,
+    (held_wf, wf): (&[f32; 4], &[f32; 4]),
+) {
+    bin::<S, E, true, false>(simd, family, work, bins.of(Bin::Held), held_wf);
+    if E::CLEARS {
+        bin::<S, E, true, true>(simd, family, work, bins.of(Bin::Clear), wf);
+    }
+    bin::<S, E, false, false>(simd, family, work, bins.of(Bin::Free), wf);
+}
+
+/// [`estimate`] of the blocks `blocks` of one bin.
+#[cfg_attr(debug_assertions, inline(never))]
+#[cfg_attr(not(debug_assertions), inline(always))]
+fn bin<S: Simd, E: Estimates, const HELD: bool, const CLEAR: bool>(
+    simd: S,
+    family: &E,
+    work: &mut E::Work,
+    blocks: &[u8],
+    wf: &[f32; 4],
+) {
+    let mut open = [0u8; BATCH];
+    let mut open_count = 0;
+    for group in blocks.chunks(LANES) {
+        let settled = family.whole::<S, HELD, CLEAR>(simd, work, group, wf);
+        for (lane, &at) in group.iter().enumerate() {
+            if settled >> lane & 1 == 0 {
+                open[open_count] = at;
+                open_count += 1;
+            }
+        }
+    }
+    for group in open[..open_count].chunks(LANES) {
+        family.partitions::<S, HELD, CLEAR>(simd, work, group, wf);
+    }
+}

@@ -57,6 +57,7 @@ use crate::encode::solid;
 use crate::encode::texels::Texels;
 use crate::pixels::Pixels;
 
+use super::super::bins::{self, Bin, Bins, Estimates};
 use super::super::cut;
 use super::super::kernel::assign::{nearest, part, weighed};
 use super::super::kernel::load::{gather, lanes, turn, vector};
@@ -356,7 +357,7 @@ pub(super) fn encode_in<S: Simd>(
             across,
             in_lanes,
         };
-        batch(
+        batch::<S, false>(
             simd,
             work,
             &mut stats,
@@ -381,14 +382,17 @@ struct Place {
 }
 
 /// Encodes the blocks `out` of the image at `place` in `work`, each
-/// block's statistics made in `stats`.
+/// block's statistics made in `stats`: as Fast does or, where `LISTED`,
+/// as Default does. Each block is cut and coded by rule where a rule
+/// codes it; the rest are binned, the opaque and the others, and
+/// estimated, then fitted by the effort's own fit.
 #[expect(
     clippy::too_many_arguments,
     reason = "a batch, where it is in the image, and how it is coded"
 )]
 #[cfg_attr(debug_assertions, inline(never))]
 #[cfg_attr(not(debug_assertions), inline(always))]
-fn batch<S: Simd>(
+fn batch<S: Simd, const LISTED: bool>(
     simd: S,
     work: &mut Work,
     stats: &mut Stats,
@@ -398,14 +402,15 @@ fn batch<S: Simd>(
     weigh: &Weigh,
     report: &mut Report,
 ) {
-    let count = out.len();
-    let mut held = [0u8; BATCH];
-    let mut free = [0u8; BATCH];
-    let (mut held_count, mut free_count) = (0, 0);
+    let mut bins = Bins::NONE;
     for (at, bytes) in out.iter_mut().enumerate() {
         let n = place.start + at;
         let (left, top) = (4 * (n % place.across), 4 * (n / place.across));
-        work.three[at] = false;
+        if LISTED {
+            work.alone[at] = false;
+        } else {
+            work.three[at] = false;
+        }
         let block = cut::block(simd, pixels, left, top, &mut work.x[at]);
         let (mask, planes) = (block.mask, block.planes);
         work.mask[at] = mask;
@@ -421,54 +426,93 @@ fn batch<S: Simd>(
         };
         work.ruled[at] = false;
         work.grey[at] = open.grey;
-        // Opaque, as the alpha of the pixels the image has says; alpha
+        // Opaque, every pixel the image has at an alpha of 255; alpha
         // counts, so it is held.
         let opaque = open.opaque;
         work.held[at] = opaque;
-        work.two[at] =
-            FAST.two_colours && !opaque && cut::two_colours(simd, &work.x[at], &planes, mask);
         work.tied[at] = cut::tied_of(&planes, mask);
-        if opaque {
-            held[held_count] = at as u8;
-            held_count += 1;
+        if LISTED {
+            if mask != u16::MAX {
+                // A block the image has only some pixels of is predicted a
+                // block at a time, over those pixels, and its planes fitted
+                // in the lanes with the rest.
+                let texels = cut::texels_of(&work.x[at], mask);
+                listed::listed_alone(stats, work, at, &texels, weigh);
+                continue;
+            }
         } else {
-            free[free_count] = at as u8;
-            free_count += 1;
+            work.two[at] =
+                FAST.two_colours && !opaque && cut::two_colours(simd, &work.x[at], &planes, mask);
         }
+        bins.add(if opaque { Bin::Held } else { Bin::Free }, at);
     }
     // In the uniform metric's units, which the estimates' thresholds are
     // in: of the opaque blocks, and of the others.
     let (held_wf, wf) = (weigh.at(true).floats(), weigh.at(false).floats());
+    if LISTED {
+        bins::estimate(simd, &listed::Listed, work, &bins, (&held_wf, &wf));
+        listed::blocks(simd, work, stats, out, weigh, report);
+    } else {
+        bins::estimate(simd, &Quick, work, &bins, (&held_wf, &wf));
+        blocks(
+            simd,
+            work,
+            stats,
+            out,
+            (place.in_lanes, held_wf),
+            weigh,
+            report,
+        );
+    }
+}
 
-    // The whole blocks, then the partitions of those mode 6 leaves open.
-    let mut open = [0u8; BATCH];
-    let mut open_count = 0;
-    for group in held[..held_count].chunks(LANES) {
-        let settled = whole::<S, true>(simd, work, group, &held_wf);
-        for (lane, &at) in group.iter().enumerate() {
-            if settled >> lane & 1 == 0 {
-                open[open_count] = at;
-                open_count += 1;
-            }
-        }
-    }
-    for group in open[..open_count].chunks(LANES) {
-        partition::<S, true>(simd, work, group, &held_wf);
-    }
-    open_count = 0;
-    for group in free[..free_count].chunks(LANES) {
-        let settled = whole::<S, false>(simd, work, group, &wf);
-        for (lane, &at) in group.iter().enumerate() {
-            if settled >> lane & 1 == 0 {
-                open[open_count] = at;
-                open_count += 1;
-            }
-        }
-    }
-    for group in open[..open_count].chunks(LANES) {
-        partition::<S, false>(simd, work, group, &wf);
+/// Fast's estimates: of the whole block, mode 6's and those of modes 5
+/// and 4 offered after it; then the partitions of the blocks mode 6 leaves
+/// open.
+struct Quick;
+
+impl Estimates for Quick {
+    type Work = Work;
+    const CLEARS: bool = false;
+
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    fn whole<S: Simd, const HELD: bool, const CLEAR: bool>(
+        &self,
+        simd: S,
+        work: &mut Work,
+        group: &[u8],
+        wf: &[f32; 4],
+    ) -> u64 {
+        whole::<S, HELD>(simd, work, group, wf)
     }
 
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    fn partitions<S: Simd, const HELD: bool, const CLEAR: bool>(
+        &self,
+        simd: S,
+        work: &mut Work,
+        group: &[u8],
+        wf: &[f32; 4],
+    ) {
+        partition::<S, HELD>(simd, work, group, wf);
+    }
+}
+
+/// Fast's fit of the blocks `out` of a batch, estimated: in the lanes
+/// where `lanes.0`, and the opaque blocks' weights `lanes.1` in the
+/// uniform metric's units.
+#[cfg_attr(debug_assertions, inline(never))]
+#[cfg_attr(not(debug_assertions), inline(always))]
+fn blocks<S: Simd>(
+    simd: S,
+    work: &mut Work,
+    stats: &mut Stats,
+    out: &mut [[u8; 16]],
+    (in_lanes, held_wf): (bool, [f32; 4]),
+    weigh: &Weigh,
+    report: &mut Report,
+) {
+    let count = out.len();
     // The choices: partitions into three where they are asked for, and
     // the planes of each choice fitted, counted by kind. Only opaque blocks
     // are given partitions into three.
@@ -526,7 +570,7 @@ fn batch<S: Simd>(
         // A block whose weights the lanes cannot hold is fitted alone; one
         // the image has only some pixels of has its planes fitted over
         // those, in the lanes with the rest.
-        let alone = !place.in_lanes;
+        let alone = !in_lanes;
         work.alone[at] = alone;
         if alone {
             continue;

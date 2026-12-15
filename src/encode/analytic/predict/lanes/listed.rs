@@ -34,11 +34,10 @@ use fearless_simd::prelude::*;
 
 use crate::block::Mode;
 use crate::encode::Report;
-use crate::encode::solid;
 use crate::encode::texels::Texels;
 use crate::pixels::Pixels;
 
-use super::super::super::cut;
+use super::super::super::bins::Estimates;
 use super::super::super::lean::lanes::{LAYOUTS, Layout};
 use super::super::super::quick::LANE_WEIGHT;
 use super::super::super::stats::{PAIR, Stats};
@@ -75,7 +74,13 @@ const _: () = assert!(
 /// kept, and its choices listed a block at a time over the pixels it has,
 /// as [`super::super::super::encode_by`] lists them. Mode 6 where nothing
 /// is listed, as that fits it.
-fn listed_alone(stats: &mut Stats, work: &mut Work, at: usize, texels: &Texels, weigh: &Weigh) {
+pub(super) fn listed_alone(
+    stats: &mut Stats,
+    work: &mut Work,
+    at: usize,
+    texels: &Texels,
+    weigh: &Weigh,
+) {
     stats.fill(texels);
     work.moments[at] = stats.whole;
     let weigh = &weigh.at(work.held[at]);
@@ -142,13 +147,18 @@ pub(in super::super) fn encode_in<S: Simd>(
     }
     let mut start = 0;
     for chunk in blocks.chunks_mut(BATCH) {
-        batch(
+        let place = super::Place {
+            start,
+            across,
+            in_lanes: true,
+        };
+        super::batch::<S, true>(
             simd,
             work,
             &mut stats,
             pixels,
             chunk,
-            (start, across),
+            place,
             weigh,
             &mut report,
         );
@@ -157,108 +167,52 @@ pub(in super::super) fn encode_in<S: Simd>(
     report
 }
 
-/// Encodes the blocks `out` of the image `pixels`, the first of them the
-/// `place.0`th of the image, `place.1` a row, in `work`, each block's
-/// statistics made in `stats` where they are wanted.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "a batch, where it is in the image, and how it is coded"
-)]
+/// Default's estimates: each block's list, the whole block's choices,
+/// then for those mode 6 leaves open every partition into two, and for the
+/// opaque ones of those the partitions into three.
+pub(super) struct Listed;
+
+impl Estimates for Listed {
+    type Work = Work;
+    const CLEARS: bool = false;
+
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    fn whole<S: Simd, const HELD: bool, const CLEAR: bool>(
+        &self,
+        simd: S,
+        work: &mut Work,
+        group: &[u8],
+        wf: &[f32; 4],
+    ) -> u64 {
+        rank::whole::<S, HELD>(simd, work, group, wf)
+    }
+
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    fn partitions<S: Simd, const HELD: bool, const CLEAR: bool>(
+        &self,
+        simd: S,
+        work: &mut Work,
+        group: &[u8],
+        wf: &[f32; 4],
+    ) {
+        rank::partitions::<S, HELD>(simd, work, group, wf);
+    }
+}
+
+/// Default's fit of the blocks `out` of a batch, their lists made, each
+/// block's statistics made in `stats` where they are wanted.
 #[cfg_attr(debug_assertions, inline(never))]
 #[cfg_attr(not(debug_assertions), inline(always))]
-fn batch<S: Simd>(
+pub(super) fn blocks<S: Simd>(
     simd: S,
     work: &mut Work,
     stats: &mut Stats,
-    pixels: &Pixels<'_>,
     out: &mut [[u8; 16]],
-    place: (usize, usize),
     weigh: &Weigh,
     report: &mut Report,
 ) {
     let weights = &weigh.weights;
-    let (start, across) = place;
     let count = out.len();
-    // The blocks: of one colour by rule; of only some pixels of the image a
-    // block at a time; the rest binned, the opaque and the others.
-    let mut held = [0u8; BATCH];
-    let mut free = [0u8; BATCH];
-    let (mut held_count, mut free_count) = (0, 0);
-    for (at, bytes) in out.iter_mut().enumerate() {
-        let n = start + at;
-        let (left, top) = (4 * (n % across), 4 * (n / across));
-        let block = cut::block(simd, pixels, left, top, &mut work.x[at]);
-        let (mask, planes) = (block.mask, block.planes);
-        work.mask[at] = mask;
-        work.ruled[at] = true;
-        work.grey[at] = u64::MAX;
-        work.alone[at] = false;
-        if let Some(color) = block.solid {
-            *bytes = solid::bytes(color);
-            report.count(Mode::ALL[5], mask.count_ones(), 0);
-            continue;
-        }
-        let Some(open) = cut::rules(simd, (&planes, mask), (weigh, false), bytes, report) else {
-            continue;
-        };
-        work.ruled[at] = false;
-        work.grey[at] = open.grey;
-        // Opaque, every pixel the image has at an alpha of 255; alpha
-        // counts, so it is held.
-        let opaque = open.opaque;
-        work.held[at] = opaque;
-        work.tied[at] = cut::tied_of(&planes, mask);
-        if mask != u16::MAX {
-            // A block the image has only some pixels of is predicted a
-            // block at a time, over those pixels, and its planes fitted in
-            // the lanes with the rest.
-            let texels = cut::texels_of(&work.x[at], mask);
-            listed_alone(stats, work, at, &texels, weigh);
-            continue;
-        }
-        if opaque {
-            held[held_count] = at as u8;
-            held_count += 1;
-        } else {
-            free[free_count] = at as u8;
-            free_count += 1;
-        }
-    }
-    // In the uniform metric's units, which the estimates' thresholds are
-    // in: of the opaque blocks, and of the others.
-    let (held_wf, wf) = (weigh.at(true).floats(), weigh.at(false).floats());
-
-    // Each block's list: the whole block's choices, then for those mode 6
-    // leaves open every partition into two, and for the opaque ones of
-    // those the partitions into three.
-    let mut opened = [0u8; BATCH];
-    let mut opened_count = 0;
-    for group in held[..held_count].chunks(LANES) {
-        let settled = rank::whole::<S, true>(simd, work, group, &held_wf);
-        for (lane, &at) in group.iter().enumerate() {
-            if settled >> lane & 1 == 0 {
-                opened[opened_count] = at;
-                opened_count += 1;
-            }
-        }
-    }
-    for group in opened[..opened_count].chunks(LANES) {
-        rank::partitions::<S, true>(simd, work, group, &held_wf);
-    }
-    opened_count = 0;
-    for group in free[..free_count].chunks(LANES) {
-        let settled = rank::whole::<S, false>(simd, work, group, &wf);
-        for (lane, &at) in group.iter().enumerate() {
-            if settled >> lane & 1 == 0 {
-                opened[opened_count] = at;
-                opened_count += 1;
-            }
-        }
-    }
-    for group in opened[..opened_count].chunks(LANES) {
-        rank::partitions::<S, false>(simd, work, group, &wf);
-    }
-
     #[cfg(debug_assertions)]
     for at in 0..count {
         if !work.ruled[at] && !work.alone[at] {
