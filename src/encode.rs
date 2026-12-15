@@ -204,6 +204,9 @@ pub struct Settings {
     /// Where set, an encode chooses its blocks again for their size after
     /// a compressor ([`Settings::with_rdo`]).
     pub rdo: Option<Rdo>,
+    /// Whether every pixel whose alpha is 0 or 255 decodes to exactly that
+    /// ([`Settings::with_exact_extremes`]).
+    pub exact_extremes: bool,
 }
 
 impl Settings {
@@ -219,6 +222,7 @@ impl Settings {
             clear_colour_ignored: false,
             alpha_counts: false,
             rdo: None,
+            exact_extremes: false,
         }
     }
 
@@ -298,6 +302,30 @@ impl Settings {
     #[must_use]
     pub const fn with_alpha_counts(mut self) -> Self {
         self.alpha_counts = true;
+        self
+    }
+
+    /// These settings with exact extremes: every pixel whose alpha is 0 or
+    /// 255 decodes to exactly that, at every effort, whatever it costs the
+    /// rest of its block. For a renderer that treats them apart: alpha
+    /// testing, sorting by what is clear or opaque, or premultiplied edges.
+    ///
+    /// Without it, an effort may let such a pixel decode a little off where
+    /// that serves the block better; an opaque block's alpha is held at 255
+    /// either way. Each effort pins alpha's ends to the 0 and 255 a subset
+    /// holds and takes for each such pixel only the levels that keep it.
+    ///
+    /// Where the metric gives alpha no weight ([`Metric::Weights`] with
+    /// alpha 0) alpha is not looked at, and the setting does nothing.
+    /// [`Encoder::encode_as`] obeys its choices: a choice of a mode that
+    /// stores no alpha decodes every pixel's alpha to 255, as an encode's
+    /// own choices never are for a block with alpha. An escalation
+    /// ([`Settings::with_escalation`]) and the pass for size
+    /// ([`Settings::with_rdo`]) keep every such pixel. Every level writes
+    /// the same blocks.
+    #[must_use]
+    pub const fn with_exact_extremes(mut self) -> Self {
+        self.exact_extremes = true;
         self
     }
 
@@ -537,9 +565,11 @@ impl Encoder {
             settings: *settings,
             weigh: weigh::Weigh::of(settings.metric, settings.effort),
             counted: weigh::Weigh::of(settings.metric, settings.effort).counted(),
-            tuning: match settings.effort {
-                Effort::Fastest | Effort::Faster | Effort::Fast => &analytic::FAST,
-                Effort::Default | Effort::Reference => &analytic::DEFAULT,
+            tuning: match (settings.effort, settings.exact_extremes) {
+                (Effort::Fastest | Effort::Faster | Effort::Fast, false) => &analytic::FAST,
+                (Effort::Fastest | Effort::Faster | Effort::Fast, true) => &analytic::FAST_EXACT,
+                (Effort::Default | Effort::Reference, false) => &analytic::DEFAULT,
+                (Effort::Default | Effort::Reference, true) => &analytic::DEFAULT_EXACT,
             },
             level: None,
         }
@@ -866,11 +896,7 @@ impl Encoder {
         let (blocks, _) = blocks.as_chunks_mut::<16>();
         // The lean efforts' vector code, at the machine's best instruction
         // set, runs a loop of its own.
-        let lean = match self.settings.effort {
-            Effort::Fastest => Some(&analytic::lean::FASTEST),
-            Effort::Faster => Some(&analytic::lean::FASTER),
-            _ => None,
-        };
+        let lean = self.lean();
         let level = self.level.unwrap_or_else(crate::decode::best);
         if let Some(lean) = lean
             && choices.is_none()
@@ -903,10 +929,12 @@ impl Encoder {
             ));
         }
         // Fast's predictor and fit, with blocks and planes in vector lanes,
-        // likewise, under its own tuning.
+        // likewise, under its own tuning, with exact extremes or without.
+        let exact = core::ptr::eq(tuning, &raw const analytic::FAST_EXACT)
+            || core::ptr::eq(tuning, &raw const analytic::DEFAULT_EXACT);
         if self.settings.effort == Effort::Fast
             && choices.is_none()
-            && core::ptr::eq(tuning, &raw const analytic::FAST)
+            && (core::ptr::eq(tuning, &raw const analytic::FAST) || exact)
         {
             let weigh = &self.weigh;
             return Ok(match scratch {
@@ -917,15 +945,18 @@ impl Encoder {
                     blocks,
                     across,
                     weigh,
+                    exact,
                 ),
-                None => analytic::predict::encode_image(level, pixels, blocks, across, weigh),
+                None => {
+                    analytic::predict::encode_image(level, pixels, blocks, across, weigh, exact)
+                }
             });
         }
         // Default's fit, with the planes of the choices it checks in vector
         // lanes, likewise, under its own tuning.
         if self.settings.effort == Effort::Default
             && choices.is_none()
-            && core::ptr::eq(tuning, &raw const analytic::DEFAULT)
+            && (core::ptr::eq(tuning, &raw const analytic::DEFAULT) || exact)
         {
             let weigh = &self.weigh;
             return Ok(match scratch {
@@ -936,8 +967,11 @@ impl Encoder {
                     blocks,
                     across,
                     weigh,
+                    exact,
                 ),
-                None => analytic::predict::encode_listed(level, pixels, blocks, across, weigh),
+                None => {
+                    analytic::predict::encode_listed(level, pixels, blocks, across, weigh, exact)
+                }
             });
         }
         // A quick effort's blocks told their choices, likewise, under its
@@ -945,7 +979,8 @@ impl Encoder {
         if let Some(choices) = choices
             && matches!(self.settings.effort, Effort::Fast | Effort::Default)
             && (core::ptr::eq(tuning, &raw const analytic::FAST)
-                || core::ptr::eq(tuning, &raw const analytic::DEFAULT))
+                || core::ptr::eq(tuning, &raw const analytic::DEFAULT)
+                || exact)
             && analytic::predict::tells_in_lanes(&self.weigh)
         {
             return Ok(analytic::predict::encode_told(
@@ -968,7 +1003,7 @@ impl Encoder {
             let weights = &self.weigh.at(texels.opaque()).weights;
             let fitted = match choices {
                 None if self.settings.effort == Effort::Reference => {
-                    exhaustive::best(&texels, weights)
+                    exhaustive::best(&texels, (weights, self.settings.exact_extremes))
                 }
                 None => {
                     let (weigh, stats) = (&self.weigh, &mut stats);
@@ -992,6 +1027,18 @@ impl Encoder {
             report.count(fitted.block.mode, texels.mask.count_ones(), error);
         }
         Ok(report)
+    }
+
+    /// The lean effort's tuning, with exact extremes where the settings ask
+    /// for them; none for an effort that is not lean.
+    const fn lean(&self) -> Option<&'static analytic::lean::Lean> {
+        match (self.settings.effort, self.settings.exact_extremes) {
+            (Effort::Fastest, false) => Some(&analytic::lean::FASTEST),
+            (Effort::Fastest, true) => Some(&analytic::lean::FASTEST_EXACT),
+            (Effort::Faster, false) => Some(&analytic::lean::FASTER),
+            (Effort::Faster, true) => Some(&analytic::lean::FASTER_EXACT),
+            _ => None,
+        }
     }
 
     /// The block for `texels` coded as `choice` says, by the effort's
@@ -1030,11 +1077,7 @@ impl Encoder {
                 return Fitted { block, error: 0 };
             }
         }
-        let lean = match self.settings.effort {
-            Effort::Fastest => Some(&analytic::lean::FASTEST),
-            Effort::Faster => Some(&analytic::lean::FASTER),
-            _ => None,
-        };
+        let lean = self.lean();
         if let Some(lean) = lean {
             let stats = analytic::stats::Stats::of(texels);
             return analytic::lean::fit_chosen(&stats, choice, weigh, lean, level);
@@ -1043,7 +1086,8 @@ impl Encoder {
             let stats = analytic::stats::Stats::of(texels);
             return analytic::fit_chosen_by(texels, &stats, choice, weigh, tuning);
         }
-        let Some(fitted) = fit::fit(texels, choice, &weigh.weights, u64::MAX) else {
+        let exact = self.settings.exact_extremes;
+        let Some(fitted) = fit::fit(texels, choice, (&weigh.weights, exact), u64::MAX) else {
             unreachable!("no error reaches a limit of the greatest number");
         };
         fitted

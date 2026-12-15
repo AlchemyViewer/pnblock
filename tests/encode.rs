@@ -375,6 +375,132 @@ proptest! {
     }
 }
 
+/// `image` with alpha of every kind but opaque, and some of its pixels,
+/// as `seed` picks them, at an alpha of 0 or 255.
+fn with_extremes(mut image: Image, seed: u64) -> Image {
+    let mut random = Random(seed);
+    for pixel in image.rgba.as_chunks_mut::<4>().0 {
+        match random.next() % 8 {
+            0 | 1 => pixel[3] = 0,
+            2 | 3 => pixel[3] = 255,
+            _ => {}
+        }
+    }
+    image
+}
+
+/// Made-up images of up to `side` pixels a side whose alpha is of any
+/// kind but opaque, with pixels at 0 and at 255 among the rest.
+fn extreme_images(side: u32) -> impl Strategy<Value = Image> {
+    let alpha = prop_oneof![0..4u8, Just(5u8)];
+    (1..=side, 1..=side, 0..4u8, alpha, any::<u64>()).prop_map(
+        |(width, height, color, alpha, seed)| {
+            with_extremes(Image::made(width, height, color, alpha, seed), !seed)
+        },
+    )
+}
+
+/// Holds every pixel of `image` whose alpha is 0 or 255 to decode to
+/// exactly that in `blocks`.
+fn extremes_kept(image: &Image, blocks: &[u8], what: &str) {
+    let decoded = decode(blocks, image.width, image.height);
+    for (at, (pixel, decoded)) in image
+        .rgba
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(decoded.as_chunks::<4>().0)
+        .enumerate()
+    {
+        if pixel[3] == 0 || pixel[3] == 255 {
+            assert_eq!(decoded[3], pixel[3], "{what}: pixel {at}");
+        }
+    }
+}
+
+/// With exact extremes, `effort` keeps every alpha of 0 and 255 of
+/// `image`: at every level the machine has, each making the same blocks;
+/// under each metric that counts alpha; with an escalation and with the
+/// pass for size; and its own choices told back make its blocks again.
+/// Where alpha counts nothing it is free, and the encode is only valid.
+fn exact_extremes_are_kept(image: &Image, effort: Effort) {
+    let metrics = [
+        Metric::Uniform,
+        Metric::Perceptual,
+        Metric::Weights([3, 5, 1, 2]),
+        Metric::Weights([1, 2, 3, 0]),
+    ];
+    for metric in metrics {
+        let counts = !matches!(metric, Metric::Weights([_, _, _, 0]));
+        let settings = Settings::new(effort)
+            .with_metric(metric)
+            .with_exact_extremes();
+        let mut first: Option<(Vec<u8>, Report)> = None;
+        for level in Level::available() {
+            let encoder = Encoder::at(&settings, level).expect("a level it has");
+            let mut blocks = vec![0u8; 16 * image.blocks()];
+            let report = encoder
+                .encode(image.pixels(), &mut blocks)
+                .expect("sizes that agree");
+            if let Some((made, made_report)) = &first {
+                assert_eq!(
+                    (&blocks, &report),
+                    (made, made_report),
+                    "{metric:?} {level:?}"
+                );
+            } else {
+                if counts {
+                    extremes_kept(image, &blocks, &format!("{effort:?} {metric:?}"));
+                }
+                let choices = choices(&blocks);
+                let mut told = vec![0u8; blocks.len()];
+                let retold = encoder.encode_as(image.pixels(), &choices, &mut told);
+                assert_eq!(retold, Ok(report), "{metric:?}: told");
+                assert_eq!(told, blocks, "{metric:?}: an encode's own choices");
+                first = Some((blocks, report));
+            }
+        }
+        if !counts || effort == Effort::Reference {
+            continue;
+        }
+        // Each block over a threshold encoded again, and every block chosen
+        // again for its size.
+        let more = [
+            settings.with_threshold(8).with_escalation(Effort::Default),
+            settings.with_rdo(Rdo::Capped),
+            settings.with_rdo(Rdo::NormalMap),
+        ];
+        for settings in more {
+            let mut blocks = vec![0u8; 16 * image.blocks()];
+            Encoder::new(&settings)
+                .encode(image.pixels(), &mut blocks)
+                .expect("sizes that agree");
+            extremes_kept(image, &blocks, &format!("{settings:?}"));
+        }
+    }
+}
+
+proptest! {
+    #![proptest_config(cases(48, 384))]
+
+    #[test]
+    fn the_quick_efforts_keep_exact_extremes(
+        image in extreme_images(17),
+        effort in 0..QUICK.len(),
+    ) {
+        exact_extremes_are_kept(&image, QUICK[effort]);
+    }
+}
+
+proptest! {
+    #![proptest_config(cases(3, 32))]
+
+    #[test]
+    fn the_reference_effort_keeps_exact_extremes(image in extreme_images(6)) {
+        exact_extremes_are_kept(&image, Effort::Reference);
+    }
+}
+
 /// The pairs of colours that are equal on every pixel of `rgba`: red and
 /// green, red and blue, green and blue, a bit each.
 fn ties(rgba: &[u8]) -> u8 {

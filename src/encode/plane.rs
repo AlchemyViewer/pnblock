@@ -124,6 +124,19 @@
 //! Twice as many cuts measured gained 0.03 dB for 40% more time, and one
 //! start in place of two lost 0.01 dB for 10% less.
 //!
+//! # Exact extremes
+//!
+//! Where alpha's 0s and 255s are to decode exactly ([`Keep`]), a level
+//! whose alpha misses a pixel's 0 or 255 costs that pixel [`BARRED`],
+//! more than any error, in every exact count the fit makes: the nearest
+//! indices, the search's steps and the plane of one value. So every
+//! comparison of two fits keeps such pixels where either can, and the
+//! fit kept keeps them all: the plainest endpoints, the least and
+//! greatest values, keep them under some setting of the P-bits, and the
+//! fit is never worse than those. The least-squares endpoints have
+//! alpha's ends pinned to the 0 and 255 the pixels hold, so that the cuts
+//! measured can keep them too.
+//!
 //! # Numbers
 //!
 //! Everything that decides between two fits is in integers. Floating point
@@ -145,6 +158,11 @@ pub(crate) mod weighed;
 
 /// The cuts kept, of those ranked, to be measured: the best by rank.
 const KEPT: usize = 16;
+
+/// What a pixel at 0 or 255 costs at a level whose alpha decodes to
+/// anything else, under exact extremes: more than sixteen pixels' error in
+/// every channel at any weight, and far from overflowing a sum of sixteen.
+const BARRED: u64 = 1 << 44;
 
 /// The cuts, of those measured, whose endpoints are solved again while
 /// the error falls: the best by the error of their first fit.
@@ -259,6 +277,56 @@ pub(crate) struct Plane {
     pub(crate) p_one: bool,
     /// The bits of an index.
     pub(crate) index_bits: u8,
+    /// What exact extremes ask of the plane: nothing, or that its pixels
+    /// at an alpha of 0 or 255 decode to exactly that.
+    pub(crate) keep: Keep,
+}
+
+/// What exact extremes ask of a plane: that each pixel whose alpha is 0 or
+/// 255 decode to exactly that, alpha being the plane's channel `at`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Keep {
+    /// Alpha's place among the plane's channels; 4 where nothing is kept.
+    at: usize,
+    /// Whether some pixel is at 0.
+    low: bool,
+    /// Whether some pixel is at 255.
+    high: bool,
+    /// Whether some pixel is at neither.
+    other: bool,
+}
+
+impl Keep {
+    /// Nothing kept.
+    pub(crate) const NONE: Self = Self {
+        at: 4,
+        low: false,
+        high: false,
+        other: false,
+    };
+
+    /// What exact extremes ask of the first `n` pixels `x`, alpha their
+    /// channel `at`: nothing where none is at 0 or 255.
+    pub(crate) fn of(x: &[[u8; 4]], at: usize) -> Self {
+        let (mut low, mut high, mut other) = (false, false, false);
+        for x in x {
+            match x[at] {
+                0 => low = true,
+                255 => high = true,
+                _ => other = true,
+            }
+        }
+        if low || high {
+            Self {
+                at,
+                low,
+                high,
+                other,
+            }
+        } else {
+            Self::NONE
+        }
+    }
 }
 
 /// A plane's two endpoints as the block stores them.
@@ -480,14 +548,24 @@ impl Plane {
         )
     }
 
+    /// What a pixel whose `channel` is `x` costs where it decodes to
+    /// `value`, its squared error by `weight`: [`BARRED`] where the channel
+    /// is alpha kept and `x` an extreme it misses.
+    fn cost(&self, channel: usize, x: u8, value: u8, weight: u64) -> u64 {
+        if channel == self.keep.at && (x == 0 || x == 255) && value != x {
+            return BARRED;
+        }
+        let difference = u64::from(value.abs_diff(x));
+        weight * difference * difference
+    }
+
     /// Sets `part`, for each pixel and each index, to the weighted squared
     /// error of `channel` where the indices decode to `column`.
     fn part(&self, channel: usize, column: &[u8; 16], part: &mut [[u64; 16]; 16]) {
         let weight = u64::from(self.weight[channel]);
         for (errors, x) in part.iter_mut().zip(&self.x[..self.n]) {
-            for (error, value) in errors.iter_mut().zip(&column[..self.levels()]) {
-                let difference = u64::from(value.abs_diff(x[channel]));
-                *error = weight * difference * difference;
+            for (error, &value) in errors.iter_mut().zip(&column[..self.levels()]) {
+                *error = self.cost(channel, x[channel], value, weight);
             }
         }
     }
@@ -514,9 +592,8 @@ impl Plane {
             for (level, entry) in palette[..self.levels()].iter().enumerate() {
                 let mut error = 0;
                 let channels = entry.iter().zip(x).zip(self.weight);
-                for ((value, x), weight) in channels.take(self.channels) {
-                    let difference = u64::from(value.abs_diff(*x));
-                    error += u64::from(weight) * difference * difference;
+                for (channel, ((&value, &x), weight)) in channels.take(self.channels).enumerate() {
+                    error += self.cost(channel, x, value, u64::from(weight));
                 }
                 if error < least {
                     least = error;
@@ -618,7 +695,40 @@ impl Plane {
             ends.stored[0][channel] = low;
             ends.stored[1][channel] = high;
         }
+        self.pin(&mut ends, targets);
         ends
+    }
+
+    /// Alpha's ends in `ends` pinned to the extremes the pixels keep: the
+    /// end whose target in `targets` is the higher to 255 where some pixel
+    /// is at 255, the other to 0 where some is at 0, and both to the one
+    /// value where every pixel is at it. An end whose P-bit cannot reach
+    /// its value is pinned all the same, and keeps nothing.
+    fn pin(&self, ends: &mut Ends, targets: &[[i64; 4]; 2]) {
+        let keep = &self.keep;
+        let at = keep.at;
+        if at >= self.channels {
+            return;
+        }
+        let up = usize::from(targets[1][at] >= targets[0][at]);
+        let mut wanted = [None; 2];
+        match (keep.low, keep.high, keep.other) {
+            (true, false, false) => wanted = [Some(0); 2],
+            (false, true, false) => wanted = [Some(255); 2],
+            _ => {
+                if keep.high {
+                    wanted[up] = Some(255);
+                }
+                if keep.low {
+                    wanted[1 - up] = Some(0);
+                }
+            }
+        }
+        for (end, wanted) in wanted.into_iter().enumerate() {
+            if let Some(value) = wanted {
+                ends.stored[end][at] = if value == 255 { self.most() } else { 0 };
+            }
+        }
     }
 
     /// `ends` with its P-bits changed to `p`: each stored value over a
@@ -715,7 +825,14 @@ impl Plane {
                         for high in [high, high + u8::from(high < self.most())] {
                             let e1 = i64::from(self.widen(high, p[1]));
                             let decoded = ((64 - w) * e0 + w * e1 + 32) >> 6;
-                            let error = weight.max(1) * (decoded - x).pow(2) as u64;
+                            let error = if channel == self.keep.at
+                                && (x == 0 || x == 255)
+                                && decoded != x
+                            {
+                                BARRED
+                            } else {
+                                weight.max(1) * (decoded - x).pow(2) as u64
+                            };
                             if error < least {
                                 least = error;
                                 ends.stored[0][channel] = low;
@@ -1123,9 +1240,9 @@ impl Plane {
                         let mut total = 0u64;
                         for (others, x) in others.iter().zip(&self.x[..self.n]) {
                             let mut least = u64::MAX;
-                            for (other, value) in others.iter().zip(&column[..levels]) {
-                                let difference = u64::from(value.abs_diff(x[channel]));
-                                least = least.min(other + weight * difference * difference);
+                            for (other, &value) in others.iter().zip(&column[..levels]) {
+                                least = least
+                                    .min(other + self.cost(channel, x[channel], value, weight));
                             }
                             total += least;
                             if total >= error {
@@ -1187,6 +1304,7 @@ impl Plane {
         let mut one = *self;
         one.n = 1;
         one.x[0] = values;
+        one.keep = Keep::NONE;
         one.assign(ends).indices[0]
     }
 

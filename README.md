@@ -68,7 +68,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
   `Encoder::encode_below` encodes a band of rows below the row above it,
   so bands write the whole image's blocks. An opaque block decodes
   opaque (unless the metric gives alpha no weight), and a block of one
-  colour decodes to it exactly.
+  colour decodes to it exactly. `Settings::with_exact_extremes` makes
+  every alpha of 0 or 255 decode exactly, for alpha testing and
+  premultiplied edges.
 - `block::Block` holds a BC7 block's fields, with `parse` and `pack`
   between them and the sixteen bytes.
 

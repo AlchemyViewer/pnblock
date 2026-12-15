@@ -98,16 +98,18 @@ pub(crate) use lanes::{Work, tells_in_lanes};
 /// Encodes the image `pixels` into `blocks`, `across` a row, as
 /// [`Effort::Fast`](crate::Effort::Fast) encodes a block at a time, with
 /// the predictor's blocks and the fit's planes in the lanes of `level`'s
-/// vectors: see [`lanes`].
+/// vectors: see [`lanes`]. With `exact`, under its tuning with exact
+/// extremes ([`FAST_EXACT`](super::FAST_EXACT)).
 pub(crate) fn encode_image(
     level: fearless_simd::Level,
     pixels: &Pixels<'_>,
     blocks: &mut [[u8; 16]],
     across: usize,
     weigh: &Weigh,
+    exact: bool,
 ) -> Report {
     let mut work = Work::new();
-    encode_image_in(level, &mut work, pixels, blocks, across, weigh)
+    encode_image_in(level, &mut work, pixels, blocks, across, weigh, exact)
 }
 
 /// [`encode_image`] in `work`, which an earlier encode may have left as it
@@ -119,7 +121,9 @@ pub(crate) fn encode_image_in(
     blocks: &mut [[u8; 16]],
     across: usize,
     weigh: &Weigh,
+    exact: bool,
 ) -> Report {
+    work.exact = exact;
     fearless_simd::dispatch!(level, simd => lanes::encode_in(simd, work, pixels, blocks, across, weigh))
 }
 
@@ -142,16 +146,19 @@ pub(crate) fn encode_told(
 /// Encodes the image `pixels` into `blocks`, `across` a row, as
 /// [`Effort::Default`](crate::Effort::Default) encodes a block at a time,
 /// with the predictor's blocks and the planes of the choices it checks in
-/// the lanes of `level`'s vectors: see [`lanes::listed`].
+/// the lanes of `level`'s vectors: see [`lanes::listed`]. With `exact`,
+/// under its tuning with exact extremes
+/// ([`DEFAULT_EXACT`](super::DEFAULT_EXACT)).
 pub(crate) fn encode_listed(
     level: fearless_simd::Level,
     pixels: &Pixels<'_>,
     blocks: &mut [[u8; 16]],
     across: usize,
     weigh: &Weigh,
+    exact: bool,
 ) -> Report {
     let mut work = Work::new();
-    encode_listed_in(level, &mut work, pixels, blocks, across, weigh)
+    encode_listed_in(level, &mut work, pixels, blocks, across, weigh, exact)
 }
 
 /// [`encode_listed`] in `work`, as [`encode_image_in`].
@@ -162,7 +169,9 @@ pub(crate) fn encode_listed_in(
     blocks: &mut [[u8; 16]],
     across: usize,
     weigh: &Weigh,
+    exact: bool,
 ) -> Report {
+    work.exact = exact;
     fearless_simd::dispatch!(level, simd => lanes::listed::encode_in(simd, work, pixels, blocks, across, weigh))
 }
 

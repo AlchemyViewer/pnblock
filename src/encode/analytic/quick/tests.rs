@@ -660,8 +660,10 @@ fn the_fit_in_fixed_counts_is_the_general_fit() {
         } else {
             Tuning::DEFAULT
         };
+        // Exact extremes are kept the quick way by a price, and the general
+        // way by taking only the levels that keep them: not alike.
         if round % 3 == 0 {
-            tuning.extremes = [Extremes::Free, Extremes::Ends, Extremes::Exact][(round / 3) % 3];
+            tuning.extremes = [Extremes::Free, Extremes::Ends][(round / 3) % 2];
         }
         // The general way pins where the plane keeps anything, and puts no
         // price on extremes.
@@ -675,10 +677,7 @@ fn the_fit_in_fixed_counts_is_the_general_fit() {
         let kept = if tuning.extremes == Extremes::Free {
             plane
         } else {
-            let keep = Keep {
-                exact: tuning.extremes == Extremes::Exact,
-                ..plane.keep_of(plane.mask & stats.mask)
-            };
+            let keep = plane.keep_of(plane.mask & stats.mask);
             if keep.active() {
                 Plane { keep, ..plane }
             } else {

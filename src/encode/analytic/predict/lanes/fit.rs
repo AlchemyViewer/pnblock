@@ -126,7 +126,8 @@ pub(super) const fn settings_of(shape: &Shape) -> usize {
 /// so that a margin's product with an error stays within 32 bits, as does
 /// an error and the price of sixteen pixels: the price in the weights'
 /// units, which weights the lanes hold, summing to at most [`LANE_WEIGHT`],
-/// read in a unit of at most 2^8.
+/// read in a unit of at most 2^8. Or pinned always, exact extremes, each
+/// pixel at 0 or 255 moved at any price.
 const fn fits(tuning: &Tuning) -> bool {
     tuning.insets[0][0] == 0.0
         && tuning.insets[0][1] == 0.0
@@ -135,14 +136,25 @@ const fn fits(tuning: &Tuning) -> bool {
         && tuning.corrected
         && !tuning.exact_indices
         && !tuning.packed
-        && matches!(tuning.extremes, Extremes::Ends)
-        && tuning.pin_margin <= 15
-        && tuning.extreme_price <= 1 << 12
+        && match tuning.extremes {
+            Extremes::Ends => tuning.pin_margin <= 15 && tuning.extreme_price <= 1 << 12,
+            Extremes::Exact => tuning.margin_of() == 0,
+            Extremes::Free => false,
+        }
 }
 
 const _: () = assert!(
-    fits(&Tuning::FAST) && fits(&Tuning::DEFAULT),
-    "the efforts' fits the lanes'"
+    fits(&Tuning::FAST)
+        && fits(&Tuning::DEFAULT)
+        && fits(&Tuning {
+            extremes: Extremes::Exact,
+            ..Tuning::FAST
+        })
+        && fits(&Tuning {
+            extremes: Extremes::Exact,
+            ..Tuning::DEFAULT
+        }),
+    "the efforts' fits the lanes', with exact extremes too"
 );
 
 /// Where the quick fit's planes go: each plane's share of its block's bits

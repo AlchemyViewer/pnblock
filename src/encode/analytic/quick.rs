@@ -123,7 +123,7 @@ use crate::tables;
 
 use super::model::principal;
 use super::stats::{PAIR, Stats};
-use super::{Extremes, Tuning};
+use super::{Extremes, Tuning, UNLIMITED, price_in};
 
 /// A value of `precision` bits as the decoder widens it to eight: the bits
 /// at the top, and the top bits again in what is left.
@@ -568,6 +568,16 @@ pub(crate) struct Keep {
     every: Option<u8>,
     /// Whether those pixels take only the levels that keep their alpha.
     exact: bool,
+}
+
+/// Whether `tuning` fits a plane both efforts' way: one first assignment,
+/// solved once, and the last indices corrected, nothing refitted.
+const fn quick_way(tuning: &Tuning) -> bool {
+    tuning.inset_count == 1
+        && tuning.refits == 0
+        && tuning.corrected
+        && !tuning.exact_indices
+        && !tuning.packed
 }
 
 impl Keep {
@@ -2245,13 +2255,16 @@ impl Plane<'_> {
     /// above nothing.
     pub(crate) fn fit_along(&self, tuning: &Tuning, axis: Option<[f32; 4]>) -> Fitted {
         if tuning.extremes != Extremes::Free && !self.keep.active() {
+            // Exact extremes are kept, both efforts' way, by a price no
+            // error reaches, as the lanes keep them; any other way, by
+            // taking only the levels that keep them.
             let keep = Keep {
-                exact: tuning.extremes == Extremes::Exact,
+                exact: tuning.extremes == Extremes::Exact && !quick_way(tuning),
                 ..self.keep_of(self.mask & self.stats.mask)
             };
             if keep.active() {
                 let pinned = Plane { keep, ..*self }.fit_along(tuning, axis);
-                if tuning.pin_margin == 0 || keep.exact {
+                if tuning.margin_of() == 0 {
                     return pinned;
                 }
                 // Where pinning costs more than the margin's factor on the
@@ -2282,12 +2295,7 @@ impl Plane<'_> {
         }
         // Both efforts' way: one first assignment, solved once, and the
         // last indices corrected, in fixed counts of channels and levels.
-        if tuning.inset_count == 1
-            && tuning.refits == 0
-            && tuning.corrected
-            && !tuning.exact_indices
-            && !tuning.packed
-        {
+        if quick_way(tuning) {
             return match self.count {
                 1 => self.small::<1>(tuning, None),
                 2 => self.small::<2>(tuning, None),
@@ -2400,14 +2408,8 @@ impl Plane<'_> {
             }
         };
         let (mut indices, mut error) = self.corrected_shaped::<N>(&ends, values);
-        if tuning.extreme_price != 0
-            && self.priced(
-                &ends,
-                values,
-                &mut indices,
-                tuning.extreme_price << self.shift,
-            )
-        {
+        let price = tuning.price_of();
+        if price != 0 && self.priced(&ends, values, &mut indices, price_in(price, self.shift)) {
             error = self.measure(&ends, &indices, mask);
         }
         debug_assert_eq!(error, self.measure(&ends, &indices, mask));
@@ -2423,8 +2425,9 @@ impl Plane<'_> {
     /// 0 or 255 and decodes to something else under `ends` with `indices`,
     /// moved to the level nearest it of those that keep its alpha, where
     /// that costs no more than `price` in squared error, each channel's by
-    /// its weight. Gives whether any was moved. A plane without alpha, or
-    /// whose alpha counts nothing, has nothing to keep.
+    /// its weight, or at any cost where it is [`UNLIMITED`]. Gives whether
+    /// any was moved. A plane without alpha, or whose alpha counts nothing,
+    /// has nothing to keep.
     fn priced(
         &self,
         ends: &Ends,
@@ -2471,7 +2474,7 @@ impl Plane<'_> {
             }
             if let Some((level, error)) = best
                 && !kept
-                && error <= current + u64::from(price)
+                && (price == UNLIMITED || error <= current + u64::from(price))
             {
                 *index = level;
                 moved = true;

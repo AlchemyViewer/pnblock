@@ -9,6 +9,7 @@ use proptest::prelude::*;
 
 use super::*;
 use crate::block::PBits;
+use crate::encode::plane::Keep;
 
 /// The shapes of plane the modes have: channels, stored bits, P-bits,
 /// whether those are held at 1, and index bits.
@@ -60,6 +61,7 @@ fn plane(shape: usize, x: &[[u8; 4]]) -> Plane {
         p,
         p_one,
         index_bits,
+        keep: Keep::NONE,
     };
     for (to, from) in plane.x.iter_mut().zip(x) {
         to[..channels].copy_from_slice(&from[..channels]);

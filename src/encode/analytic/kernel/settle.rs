@@ -9,6 +9,7 @@ use super::{F, I, M, U};
 use crate::block::PBits;
 use crate::tables;
 
+use super::super::UNLIMITED;
 use super::super::lean::Shape;
 use super::super::quick::{SETTING_COUNTS, SETTINGS};
 use super::round::beside;
@@ -110,8 +111,8 @@ impl<S: Simd, const N: usize> Priced<S, N> {
 /// Each pixel at 0 or 255 of `extremes` whose alpha decodes otherwise with
 /// `ends` and `indices`, moved to the first level of least error of those
 /// that keep its alpha, where that error is at most its own and the price,
-/// each channel's by its weight `wi`, the planes' pixels `x`: both fits'
-/// step, a lane a plane. A pixel's levels are tried only where some lane's
+/// each channel's by its weight `wi`, the planes' pixels `x`, or at any
+/// cost at a price of [`UNLIMITED`]: both fits' step, a lane a plane. A pixel's levels are tried only where some lane's
 /// alpha decodes otherwise, and only those that keep some such lane's
 /// alpha. Gives each channel's change in squared error, unweighted, in
 /// each lane, or nothing where no pixel moves. A pixel's error by the
@@ -137,7 +138,8 @@ pub(in crate::encode::analytic) fn priced<S: Simd, const N: usize>(
         alpha_high = extremes.alpha[k].select(high, alpha_high);
     }
     let alpha_span = alpha_high - alpha_low;
-    let price = I::splat(simd, extremes.price as i32);
+    let unlimited = extremes.price == UNLIMITED;
+    let price = I::splat(simd, if unlimited { 0 } else { extremes.price as i32 });
     let mut changes = [zero; N];
     let mut moved_any = false;
     let mut rest = extremes.any;
@@ -193,7 +195,12 @@ pub(in crate::encode::analytic) fn priced<S: Simd, const N: usize>(
                 }
             }
         }
-        let moved = lost & least.simd_lt(most) & least.simd_le(current + price);
+        let within = if unlimited {
+            lost
+        } else {
+            least.simd_le(current + price)
+        };
+        let moved = lost & least.simd_lt(most) & within;
         moved_any |= moved.to_bitmask() != 0;
         indices[pixel] = moved.select(kept.cast_unsigned(), indices[pixel]);
         for ((changes, &squares), &now) in changes.iter_mut().zip(&squares).zip(&now) {

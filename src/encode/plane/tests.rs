@@ -43,6 +43,7 @@ fn plane(shape: usize, x: &[[u8; 4]], weight: [u32; 4]) -> Plane {
         p,
         p_one,
         index_bits,
+        keep: Keep::NONE,
     };
     for (to, from) in plane.x.iter_mut().zip(x) {
         // A channel the plane lacks is never read: leave it 0.
@@ -161,6 +162,7 @@ fn a_stored_value_widens_as_the_decoder_widens_it() {
             p: mode.p_bits(),
             p_one: false,
             index_bits: m.index_bits,
+            keep: Keep::NONE,
         };
         for stored in 0..=shape.most() {
             for p in 0..=u8::from(mode.p_bits() != PBits::None) {

@@ -41,13 +41,20 @@ use super::super::super::bins::Estimates;
 use super::super::super::lean::lanes::{LAYOUTS, Layout};
 use super::super::super::quick::LANE_WEIGHT;
 use super::super::super::stats::{PAIR, Stats};
-use super::super::super::{DEFAULT, Tuning, encode_by, grey_kept};
+use super::super::super::{DEFAULT, DEFAULT_EXACT, Tuning, encode_by, grey_kept};
 use super::super::Families;
 use super::{BATCH, Binned, LANES, PLANES, Work, extremes, fit_planes};
 use crate::encode::weigh::Weigh;
 
 /// The tuning's curves, laid out once.
 static FAMILIES: Families = Families::of(&Tuning::DEFAULT.model);
+
+/// [`Effort::Default`](crate::Effort::Default)'s tuning for the encode
+/// `work` is for: with exact extremes where it asks for them.
+#[cfg_attr(not(debug_assertions), inline(always))]
+fn default_of(work: &Work) -> &'static Tuning {
+    if work.exact { &DEFAULT_EXACT } else { &DEFAULT }
+}
 
 /// The most planes a block's choices can have: three each.
 const MOST_PLANES: usize = 3 * Tuning::MOST_CHECKED;
@@ -129,7 +136,7 @@ pub(in super::super) fn encode_in<S: Simd>(
     if weights.contains(&0) || weigh.sum() > LANE_WEIGHT {
         for (n, bytes) in blocks.iter_mut().enumerate() {
             let texels = Texels::cut(pixels, 4 * (n % across), 4 * (n / across));
-            let fitted = encode_by(&mut stats, &texels, weigh, &DEFAULT, &FAMILIES);
+            let fitted = encode_by(&mut stats, &texels, weigh, default_of(work), &FAMILIES);
             let packed = fitted.block.bytes();
             debug_assert_eq!(
                 crate::encode::fit::pack(
@@ -251,7 +258,7 @@ pub(super) fn blocks<S: Simd>(
             }
             to += 1;
         }
-        fit_planes(simd, work, stats, &binned, weigh, &DEFAULT);
+        fit_planes(simd, work, stats, &binned, weigh, default_of(work));
         let mut rest = Binned::after(&binned);
         let mut job = 0;
         for at in from..to {
@@ -282,7 +289,7 @@ pub(super) fn blocks<S: Simd>(
                 }
             }
         }
-        fit_planes(simd, work, stats, &rest, weigh, &DEFAULT);
+        fit_planes(simd, work, stats, &rest, weigh, default_of(work));
         // Each block from both sets' planes, as they were added.
         let (mut job, mut later) = (0, binned.jobs);
         for (at, bytes) in out.iter_mut().enumerate().take(to).skip(from) {
@@ -442,7 +449,7 @@ fn check_list(stats: &Stats, work: &Work, at: usize, weigh: &Weigh) {
 fn check(work: &Work, at: usize, weigh: &Weigh, made: ([u8; 16], u64)) {
     let texels = &super::texels_of(work, at);
     let mut stats = Stats::EMPTY;
-    let fitted = encode_by(&mut stats, texels, weigh, &DEFAULT, &FAMILIES);
+    let fitted = encode_by(&mut stats, texels, weigh, default_of(work), &FAMILIES);
     assert_eq!(
         made,
         (fitted.block.bytes(), fitted.error),
@@ -467,13 +474,13 @@ mod tests {
         pixels: &Pixels<'_>,
         blocks: &mut [[u8; 16]],
         across: usize,
-        weigh: &Weigh,
+        (weigh, tuning): (&Weigh, &Tuning),
     ) -> Report {
         let mut report = Report::default();
         let mut stats = Stats::EMPTY;
         for (n, bytes) in blocks.iter_mut().enumerate() {
             let texels = Texels::cut(pixels, 4 * (n % across), 4 * (n / across));
-            let fitted = encode_by(&mut stats, &texels, weigh, &DEFAULT, &FAMILIES);
+            let fitted = encode_by(&mut stats, &texels, weigh, tuning, &FAMILIES);
             *bytes = fitted.block.bytes();
             report.count(fitted.block.mode, texels.mask.count_ones(), fitted.error);
         }
@@ -525,21 +532,24 @@ mod tests {
             .into_iter()
             .chain([Weigh::perceptual(crate::Effort::Default)])
             {
-                let mut first = vec![[0u8; 16]; count];
-                let expected = by_block(&pixels, &mut first, across, &weigh);
-                for level in crate::decode::every_level() {
-                    let mut blocks = vec![[0u8; 16]; count];
-                    let report = super::super::super::encode_listed(
-                        level,
-                        &pixels,
-                        &mut blocks,
-                        across,
-                        &weigh,
-                    );
-                    assert!(
-                        blocks == first && report == expected,
-                        "{level:?}, {weigh:?}"
-                    );
+                for (exact, tuning) in [(false, &DEFAULT), (true, &DEFAULT_EXACT)] {
+                    let mut first = vec![[0u8; 16]; count];
+                    let expected = by_block(&pixels, &mut first, across, (&weigh, tuning));
+                    for level in crate::decode::every_level() {
+                        let mut blocks = vec![[0u8; 16]; count];
+                        let report = super::super::super::encode_listed(
+                            level,
+                            &pixels,
+                            &mut blocks,
+                            across,
+                            &weigh,
+                            exact,
+                        );
+                        assert!(
+                            blocks == first && report == expected,
+                            "{level:?}, {weigh:?}, exact {exact}"
+                        );
+                    }
                 }
             }
         }

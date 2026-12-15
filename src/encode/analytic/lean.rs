@@ -62,7 +62,7 @@ use super::model::{Laid, Place, Scatter, pick, scatter, something};
 use super::predict;
 use super::quick::{BESIDE, row};
 use super::stats::{Moments, PAIR, SECOND, Stats};
-use super::{bytes_of, opaque, sqrt};
+use super::{UNLIMITED, bytes_of, opaque, price_in, sqrt};
 
 pub(super) mod lanes;
 
@@ -124,7 +124,18 @@ impl Lean {
 }
 
 /// What [`Effort::Fastest`](crate::Effort::Fastest) uses.
-pub(crate) static FASTEST: Lean = Lean {
+pub(crate) static FASTEST: Lean = FASTEST_LEAN;
+
+/// What [`Effort::Fastest`](crate::Effort::Fastest) uses with exact
+/// extremes ([`Settings::with_exact_extremes`](crate::Settings::with_exact_extremes)):
+/// every pixel at 0 or 255 moved to a level that keeps it, at any price.
+pub(crate) static FASTEST_EXACT: Lean = Lean {
+    price: UNLIMITED,
+    ..FASTEST_LEAN
+};
+
+/// [`FASTEST`].
+const FASTEST_LEAN: Lean = Lean {
     three: false,
     four: true,
     four_alpha: true,
@@ -140,7 +151,17 @@ pub(crate) static FASTEST: Lean = Lean {
 };
 
 /// What [`Effort::Faster`](crate::Effort::Faster) uses.
-pub(crate) static FASTER: Lean = Lean {
+pub(crate) static FASTER: Lean = FASTER_LEAN;
+
+/// What [`Effort::Faster`](crate::Effort::Faster) uses with exact
+/// extremes: as [`FASTEST_EXACT`].
+pub(crate) static FASTER_EXACT: Lean = Lean {
+    price: UNLIMITED,
+    ..FASTER_LEAN
+};
+
+/// [`FASTER`].
+const FASTER_LEAN: Lean = Lean {
     three: true,
     four: true,
     four_alpha: true,
@@ -1491,7 +1512,7 @@ fn plane<S: Simd, const N: usize>(
             shape.index_bits,
             weights,
             present,
-            pass.lean.price << pass.shift,
+            price_in(pass.lean.price, pass.shift),
             &mut indices,
             error,
         );
@@ -1556,7 +1577,7 @@ fn priced<const N: usize>(
         }
         if let Some((level, cost)) = best
             && !kept
-            && cost <= current + u64::from(price)
+            && (price == UNLIMITED || cost <= current + u64::from(price))
         {
             *index = level;
             error = error - current + cost;

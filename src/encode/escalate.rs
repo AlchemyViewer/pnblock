@@ -79,7 +79,10 @@ impl Encoder {
         let level = self.level.unwrap_or_else(crate::decode::best);
         let up = Encoder {
             level: Some(level),
-            ..Encoder::new(&Settings::new(effort).with_metric(self.settings.metric))
+            ..Encoder::new(&Settings {
+                exact_extremes: self.settings.exact_extremes,
+                ..Settings::new(effort).with_metric(self.settings.metric)
+            })
         };
         let across = (pixels.width as usize).div_ceil(4);
         let mut escalation = Escalation {

@@ -23,8 +23,9 @@ use crate::encode::texels::Texels;
 const ORDER: [u8; 8] = [6, 5, 4, 1, 3, 7, 0, 2];
 
 /// The best block for `texels` of every choice, counting a unit of
-/// squared error in each channel as `weights`.
-pub(crate) fn best(texels: &Texels, weights: &[u32; 4]) -> Fitted {
+/// squared error in each channel as `weights`; with `exact`, keeping every
+/// alpha of 0 or 255 ([`fit::fit`]).
+pub(crate) fn best(texels: &Texels, (weights, exact): (&[u32; 4], bool)) -> Fitted {
     if let Some(color) = texels.solid() {
         return Fitted {
             block: solid::block(color),
@@ -37,7 +38,7 @@ pub(crate) fn best(texels: &Texels, weights: &[u32; 4]) -> Fitted {
     for mode in modes.filter(|mode| opaque || mode.alpha_bits() != 0) {
         for choice in Choice::of_mode(mode) {
             let limit = best.map_or(u64::MAX, |best| best.error);
-            if let Some(fitted) = fit::fit(texels, choice, weights, limit) {
+            if let Some(fitted) = fit::fit(texels, choice, (weights, exact), limit) {
                 if fitted.error == 0 {
                     return fitted;
                 }

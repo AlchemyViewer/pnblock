@@ -217,10 +217,29 @@ pub enum Extremes {
     /// An end of alpha is pinned to each extreme a subset holds, so that
     /// those pixels can reach it; each still takes the level nearest it.
     Ends,
-    /// As [`Extremes::Ends`], and those pixels take only the levels that
-    /// decode to their alpha: every one decodes exactly, at some cost to
-    /// the rest of the block.
+    /// As [`Extremes::Ends`], pinned always and never fitted free, and
+    /// those pixels take only the levels that decode to their alpha: every
+    /// one decodes exactly, at some cost to the rest of the block. The
+    /// quick fit moves each that decodes otherwise to the level nearest it
+    /// of those that keep it, at any price.
     Exact,
+}
+
+/// A price on a pixel at 0 or 255 that decodes otherwise
+/// ([`Tuning::extreme_price`]) that no error reaches: each such pixel is
+/// moved to a level that keeps its alpha wherever one does. It is never
+/// scaled by a unit ([`price_in`]).
+pub(crate) const UNLIMITED: u32 = u32::MAX;
+
+/// `price` in a unit of `2^shift`, as the fits read it: an unlimited one
+/// as it is.
+#[cfg_attr(not(debug_assertions), inline(always))]
+pub(crate) const fn price_in(price: u32, shift: u8) -> u32 {
+    if price == UNLIMITED {
+        UNLIMITED
+    } else {
+        price << shift
+    }
 }
 
 #[cfg_attr(
@@ -233,6 +252,28 @@ pub enum Extremes {
 impl Tuning {
     /// The most choices an encode fits for a block.
     pub const MOST_CHECKED: usize = 8;
+
+    /// How many times a plane's error with alpha free its error pinned may
+    /// be and still be kept ([`Tuning::pin_margin`]): none under
+    /// [`Extremes::Exact`], which pins always.
+    pub(crate) const fn margin_of(&self) -> u32 {
+        if matches!(self.extremes, Extremes::Exact) {
+            0
+        } else {
+            self.pin_margin
+        }
+    }
+
+    /// The price of a pixel at 0 or 255 that decodes otherwise
+    /// ([`Tuning::extreme_price`]): [`UNLIMITED`] under
+    /// [`Extremes::Exact`], so that each moves to a level that keeps it.
+    pub(crate) const fn price_of(&self) -> u32 {
+        if matches!(self.extremes, Extremes::Exact) {
+            UNLIMITED
+        } else {
+            self.extreme_price
+        }
+    }
 
     /// How many of the choices listed are fitted for a block whose every
     /// pixel is opaque or not: 1 to [`Tuning::MOST_CHECKED`].
@@ -418,6 +459,18 @@ impl Tuning {
 pub(crate) static FAST: Tuning = Tuning::FAST;
 /// What [`Effort::Default`](super::Effort::Default) uses.
 pub(crate) static DEFAULT: Tuning = Tuning::DEFAULT;
+/// What [`Effort::Fast`](super::Effort::Fast) uses with exact extremes
+/// ([`Settings::with_exact_extremes`](super::Settings::with_exact_extremes)).
+pub(crate) static FAST_EXACT: Tuning = Tuning {
+    extremes: Extremes::Exact,
+    ..Tuning::FAST
+};
+/// What [`Effort::Default`](super::Effort::Default) uses with exact
+/// extremes.
+pub(crate) static DEFAULT_EXACT: Tuning = Tuning {
+    extremes: Extremes::Exact,
+    ..Tuning::DEFAULT
+};
 
 /// One set of indices and the channels it interpolates, as a mode lays
 /// them out: the slots of the block's endpoints it fits.

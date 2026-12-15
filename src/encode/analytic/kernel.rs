@@ -29,9 +29,9 @@
 use fearless_simd::prelude::*;
 use fearless_simd::{f32x16, i32x16, mask32x16, u32x16};
 
-use super::Tuning;
 use super::lean::Shape;
 use super::quick::WEIGHT_MAGIC;
+use super::{Tuning, UNLIMITED, price_in};
 use crate::encode::weigh::Weigh;
 use assign::{even, outline, scatter, sums};
 use index::along;
@@ -111,7 +111,8 @@ impl<S: Simd, const N: usize> Fits<S, N> {
     /// times the free one's: both whole numbers under 2^28, and the
     /// margin at most 15. At a price on `extremes`, in place of that, of
     /// each lane whose error and the price of the pixels at 0 or 255 it
-    /// loses are over the free one's: under 2^28 and 2^24.
+    /// loses are over the free one's: under 2^28 and 2^24; at a price no
+    /// error reaches, of each that loses more, or as many and is over.
     #[cfg_attr(not(debug_assertions), inline(always))]
     pub(in crate::encode::analytic) fn keep_free(
         &mut self,
@@ -121,6 +122,11 @@ impl<S: Simd, const N: usize> Fits<S, N> {
     ) {
         let simd = free.errors.simd;
         let over = match extremes {
+            Some(extremes) if extremes.price == UNLIMITED => {
+                let (lost, lost_free) = (extremes.lost(self), extremes.lost(free));
+                lost.simd_gt(lost_free)
+                    | (lost.simd_eq(lost_free) & self.errors.simd_gt(free.errors))
+            }
             Some(extremes) => {
                 let price = U::splat(simd, extremes.price);
                 let pinned = self.errors + price * extremes.lost(self);
@@ -372,7 +378,7 @@ pub(in crate::encode::analytic) fn fit<S: Simd, const N: usize, const KIND: usiz
     let pins = settle::pins_of::<S, N>(simd, pins, &first.targets, shape);
     // The pixels at 0 or 255 of the planes alpha's ends are pinned in,
     // where they have a price; a plane with any has pins.
-    let price = tuning.extreme_price << shift;
+    let price = price_in(tuning.price_of(), shift);
     let extremes = match &pins {
         Some(pins) if price != 0 => Some(settle::extremes_of::<S, N>(
             simd,
@@ -403,7 +409,7 @@ pub(in crate::encode::analytic) fn fit<S: Simd, const N: usize, const KIND: usiz
     // Pinned, and free where the pinned fit's error is over the free one's
     // by more than the margin, or at a price, its error and the price of
     // what it loses over the free one's.
-    let margin = tuning.pin_margin;
+    let margin = tuning.margin_of();
     if margin != 0 && pins.is_some() {
         let free = finish::<S, N, KIND, R>(
             simd,
@@ -512,8 +518,13 @@ pub(in crate::encode::analytic) fn fit_lean<S: Simd, const N: usize, R: Recipe>(
     if let Some(pins) = &pins
         && lean.price != 0
     {
-        let extremes =
-            settle::extremes_of::<S, N>(simd, (x, keep), pins, shape, lean.price << weigh.shift);
+        let extremes = settle::extremes_of::<S, N>(
+            simd,
+            (x, keep),
+            pins,
+            shape,
+            price_in(lean.price, weigh.shift),
+        );
         if extremes.any != 0 {
             // The lanes' 32 bits hold a pixel's error by weights that sum
             // to at most 2^15; past that, a lane at a time in 64.

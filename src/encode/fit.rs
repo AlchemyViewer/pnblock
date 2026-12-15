@@ -47,7 +47,7 @@ use crate::block::{Block, PBits};
 use crate::choice::Choice;
 #[cfg(any(feature = "unstable-measure", test))]
 use crate::encode::plane::weighed::Weighed;
-use crate::encode::plane::{Fit, Plane};
+use crate::encode::plane::{Fit, Keep, Plane};
 use crate::encode::texels::Texels;
 use crate::{reference, tables};
 
@@ -85,7 +85,9 @@ fn mean(pixels: &[[u8; 4]]) -> [u8; 4] {
 }
 
 /// Fits `texels` as `choice` says, counting a unit of squared error in
-/// each channel as `weights`.
+/// each channel as `weights`; with `exact`, every pixel whose alpha is 0
+/// or 255 decoding to exactly that, where alpha counts and the choice
+/// stores it.
 ///
 /// Gives nothing where the error reaches `limit`: a search that already
 /// has a block that good has no use for this one, and the fit stops at
@@ -93,7 +95,7 @@ fn mean(pixels: &[[u8; 4]]) -> [u8; 4] {
 pub(crate) fn fit(
     texels: &Texels,
     choice: Choice,
-    weights: &[u32; 4],
+    (weights, exact): (&[u32; 4], bool),
     limit: u64,
 ) -> Option<Fitted> {
     let mode = choice.mode();
@@ -215,6 +217,7 @@ pub(crate) fn fit(
                 p: mode.p_bits(),
                 p_one: held,
                 index_bits: layer.index_bits,
+                keep: Keep::NONE,
             };
             let mut slots = [0; 4];
             let mut toward = [0; 4];
@@ -230,6 +233,17 @@ pub(crate) fn fit(
                     x[channel] = from[slot];
                 }
                 plane.channels += 1;
+            }
+            // Under exact extremes, the subset's alphas of 0 and 255 are
+            // kept where alpha counts and the plane fits it.
+            if exact
+                && counted
+                && weights[alpha] != 0
+                && let Some(at) = slots[..plane.channels]
+                    .iter()
+                    .position(|&slot| slot == alpha)
+            {
+                plane.keep = Keep::of(&plane.x[..n], at);
             }
             // A plane of nothing but the held alpha has nothing to fit.
             let (fit, free) = if plane.channels == 0 {
@@ -392,7 +406,7 @@ pub(crate) fn fit_measured(
     };
     let limit = limit.div_ceil(times);
     let fitted = match (measure.diagonal(), visible) {
-        (Some(weights), None) => fit(texels, choice, &weights, limit),
+        (Some(weights), None) => fit(texels, choice, (&weights, false), limit),
         _ => formed(texels, choice, &measure.form, visible, limit),
     }?;
     Some(Fitted {
@@ -571,6 +585,7 @@ fn formed(
                 p: mode.p_bits(),
                 p_one: held,
                 index_bits: layer.index_bits,
+                keep: Keep::NONE,
             };
             let mut slots = [0; 4];
             for slot in layer.slots.clone() {

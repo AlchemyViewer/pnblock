@@ -67,7 +67,9 @@ use super::super::lean::lanes::{KIND_LIST, KINDS};
 use super::super::model::{KNOTS, Principal};
 use super::super::quick::LANE_WEIGHT;
 use super::super::stats::{Moments, PAIR, SECOND, Stats};
-use super::super::{FAST, IN_ORDER, TWO_COLOURS, Tuning, encode_by, fit_under, grey_kept};
+use super::super::{
+    FAST, FAST_EXACT, IN_ORDER, TWO_COLOURS, Tuning, encode_by, fit_under, grey_kept,
+};
 use super::{
     Axes, Best, Candidate, Families, List, M1, M3, M4_COLOR_2, M4_COLOR_3, M4_LONE_2, M4_LONE_3,
     M4_PAIR_2, M4_PAIR_3, M5_COLOR, M5_LONE, M5_PAIR, M6, M6_HELD, M7, Model, threes,
@@ -236,6 +238,9 @@ pub(crate) struct Work {
     second: [Moments; BATCH],
     /// Whether each block is opaque.
     held: [bool; BATCH],
+    /// Whether every pixel at 0 or 255 decodes to it, where alpha counts:
+    /// the encode's own, which the effort's tuning follows ([`Work::fast`]).
+    pub(crate) exact: bool,
     /// The axes the fit would find again for each block, as the predictor
     /// keeps them ([`Axes`]): mode 6's, the colours' of the rotation of
     /// modes 5 and 4 offered on a block with alpha, and the subsets' of the
@@ -270,6 +275,13 @@ pub(crate) struct Work {
 }
 
 impl Work {
+    /// [`Effort::Fast`](crate::Effort::Fast)'s tuning for the encode: with
+    /// exact extremes where it asks for them.
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    fn fast(&self) -> &'static Tuning {
+        if self.exact { &FAST_EXACT } else { &FAST }
+    }
+
     pub(crate) const fn new() -> Self {
         Self {
             mask: [0; BATCH],
@@ -288,6 +300,7 @@ impl Work {
             partition: [0; BATCH],
             second: [NOTHING; BATCH],
             held: [false; BATCH],
+            exact: false,
             axes: [[[0.0; 4]; 4]; BATCH],
             kept: [0; BATCH],
             rotation: [0; BATCH],
@@ -332,7 +345,7 @@ pub(super) fn encode_in<S: Simd>(
     if weights.contains(&0) {
         for (n, bytes) in blocks.iter_mut().enumerate() {
             let texels = Texels::cut(pixels, 4 * (n % across), 4 * (n / across));
-            let fitted = encode_by(&mut stats, &texels, weigh, &FAST, &FAMILIES);
+            let fitted = encode_by(&mut stats, &texels, weigh, work.fast(), &FAMILIES);
             let packed = fitted.block.bytes();
             debug_assert_eq!(
                 crate::encode::fit::pack(
@@ -581,7 +594,7 @@ fn blocks<S: Simd>(
         }
     }
     debug_assert!(binned.jobs <= PLANES, "at most six planes a block");
-    fit_planes(simd, work, stats, &binned, weigh, &FAST);
+    fit_planes(simd, work, stats, &binned, weigh, work.fast());
 
     // The blocks: of each one's choices the first of the least error, its
     // planes' shares and its choice's own bits, or its choices fitted
@@ -852,7 +865,7 @@ fn fitted_alone(
             stats,
             choice,
             weigh,
-            &FAST,
+            work.fast(),
             bound,
             axes_of(axes, work, at, choice),
             IN_ORDER,
@@ -1077,7 +1090,7 @@ fn group_of<S: Simd, const EDGE: bool>(
 fn check_block(work: &Work, at: usize, weigh: &Weigh, made: ([u8; 16], u64)) {
     let texels = &texels_of(work, at);
     let mut stats = Stats::EMPTY;
-    let fitted = encode_by(&mut stats, texels, weigh, &FAST, &FAMILIES);
+    let fitted = encode_by(&mut stats, texels, weigh, work.fast(), &FAMILIES);
     assert_eq!(
         made,
         (fitted.block.bytes(), fitted.error),
@@ -2208,13 +2221,13 @@ mod tests {
         pixels: &Pixels<'_>,
         blocks: &mut [[u8; 16]],
         across: usize,
-        weigh: &Weigh,
+        (weigh, tuning): (&Weigh, &Tuning),
     ) -> Report {
         let mut report = Report::default();
         let mut stats = Stats::EMPTY;
         for (n, bytes) in blocks.iter_mut().enumerate() {
             let texels = Texels::cut(pixels, 4 * (n % across), 4 * (n / across));
-            let fitted = encode_by(&mut stats, &texels, weigh, &FAST, &FAMILIES);
+            let fitted = encode_by(&mut stats, &texels, weigh, tuning, &FAMILIES);
             *bytes = fitted.block.bytes();
             report.count(fitted.block.mode, texels.mask.count_ones(), fitted.error);
         }
@@ -2267,16 +2280,24 @@ mod tests {
             .into_iter()
             .chain([Weigh::perceptual(crate::Effort::Fast)])
             {
-                let mut first = vec![[0u8; 16]; count];
-                let expected = by_block(&pixels, &mut first, across, &weigh);
-                for level in crate::decode::every_level() {
-                    let mut blocks = vec![[0u8; 16]; count];
-                    let report =
-                        super::super::encode_image(level, &pixels, &mut blocks, across, &weigh);
-                    assert!(
-                        blocks == first && report == expected,
-                        "{level:?}, {weigh:?}"
-                    );
+                for (exact, tuning) in [(false, &FAST), (true, &FAST_EXACT)] {
+                    let mut first = vec![[0u8; 16]; count];
+                    let expected = by_block(&pixels, &mut first, across, (&weigh, tuning));
+                    for level in crate::decode::every_level() {
+                        let mut blocks = vec![[0u8; 16]; count];
+                        let report = super::super::encode_image(
+                            level,
+                            &pixels,
+                            &mut blocks,
+                            across,
+                            &weigh,
+                            exact,
+                        );
+                        assert!(
+                            blocks == first && report == expected,
+                            "{level:?}, {weigh:?}, exact {exact}"
+                        );
+                    }
                 }
             }
         }

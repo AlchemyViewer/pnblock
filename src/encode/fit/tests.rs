@@ -89,7 +89,8 @@ proptest! {
         for c in 0..4 {
             form[c][c] = i64::from(weights[c]);
         }
-        let by_weights = fit(&texels, choice, &weights, u64::MAX).unwrap_or_else(|| unreachable!());
+        let by_weights =
+            fit(&texels, choice, (&weights, false), u64::MAX).unwrap_or_else(|| unreachable!());
         let by_form = formed(&texels, choice, &form, None, u64::MAX).unwrap_or_else(|| unreachable!());
         prop_assert_eq!(by_form.block, by_weights.block);
         prop_assert_eq!(by_form.error, by_weights.error);

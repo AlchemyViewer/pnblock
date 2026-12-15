@@ -3,6 +3,7 @@
 
 use fearless_simd::prelude::*;
 
+use super::super::super::UNLIMITED;
 use super::super::{F, I, LANES, U};
 use super::Priced;
 
@@ -91,7 +92,7 @@ pub(in crate::encode::analytic) fn priced_alone<S: Simd, const N: usize>(
             }
             if let Some((level, cost)) = best
                 && !kept
-                && cost <= current + u64::from(price)
+                && (price == UNLIMITED || cost <= current + u64::from(price))
             {
                 levels[pixel][lane] = level as u32;
                 moved = true;
