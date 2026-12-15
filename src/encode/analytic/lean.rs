@@ -1946,6 +1946,9 @@ mod tests {
                     [1, 1, 1, 7],
                     [2, 1, 1, 1],
                     [9000, 30000, 1, 20000],
+                    // At the limit of the lanes' 32 bits, and one past.
+                    [4093, 1, 1, 1],
+                    [4094, 1, 1, 1],
                 ]
                 .map(Weigh::normalised)
                 .into_iter()

@@ -1740,6 +1740,7 @@ fn fit<S: Simd, const N: usize>(
     let held_p = U::from_slice(simd, &held_p);
     let n = present.count_ones().to_float::<F<S>>();
     let unit = weigh.unit();
+    let narrow = weigh.sum() <= NARROW_WEIGHT;
     let mut wv = [F::splat(simd, 1.0); N];
     if !unit {
         for (k, wv) in wv.iter_mut().enumerate() {
@@ -1768,7 +1769,7 @@ fn fit<S: Simd, const N: usize>(
         work,
         group: (group, &jobs, count),
         shape,
-        weights: (&wv, unit),
+        weights: (&wv, unit, narrow),
     };
     kernel::fit_lean::<S, N, kernel::Lean>(
         simd,
@@ -1787,7 +1788,7 @@ struct LeanPacker<'a, S: Simd, const N: usize> {
     work: &'a mut Work,
     group: (&'a [u16; LANES], &'a [Job; LANES], usize),
     shape: Shape,
-    weights: (&'a [F<S>; N], bool),
+    weights: (&'a [F<S>; N], bool, bool),
 }
 
 impl<'f, S: Simd, const N: usize> kernel::Pack<kernel::LeanFits<'f, S, N>>
@@ -1917,7 +1918,8 @@ pub(crate) static PLACES: [[[u8; 16]; 3]; 1024] = {
 /// Each plane of `group`, its first `count` lanes, left as its share of
 /// its block's bits, with its error: its ends as `rounded`, its last
 /// `indices` and their `errors` by channel, each channel's weighed by `w`
-/// (one total where every weight is 1, `unit`). The fields go where
+/// (one total where every weight is 1, `unit`; in 32-bit lanes where the
+/// weights allow, `narrow`). The fields go where
 /// `super::put` puts them: where the anchor's index has its top bit set,
 /// the ends change places and every index turns about, which decodes the
 /// same. A plane of no pixel has no ends, its P-bits held as its shape
@@ -1933,7 +1935,7 @@ fn shares<S: Simd, const N: usize>(
     work: &mut Work,
     (group, jobs, count): (&[u16; LANES], &[Job; LANES], usize),
     shape: Shape,
-    (w, unit): (&[F<S>; N], bool),
+    weights: (&[F<S>; N], bool, bool),
     rounded: &Rounded<S, N>,
     (indices, errors): (&[U<S>; 16], &[F<S>; N]),
 ) {
@@ -1955,7 +1957,7 @@ fn shares<S: Simd, const N: usize>(
         indices,
         some,
     );
-    let error = by_weight::<S, N>(errors, (w, unit), some);
+    let error = by_weight::<S, N>(errors, weights, some);
     let mut lows = [0u64; LANES];
     let mut highs = [0u64; LANES];
     for half in 0..2 {
@@ -1970,21 +1972,39 @@ fn shares<S: Simd, const N: usize>(
     }
 }
 
+/// The most the weights of a plane's channels may sum to for its error to
+/// be weighed in 32-bit lanes ([`by_weight`]): a channel errs by at most
+/// `16 * 255^2` over a plane, and 4096 times that is under 2^32. Every
+/// preset's weights are within it.
+const NARROW_WEIGHT: u32 = 1 << 12;
+
 /// Each lane's error, nothing where not `some`: where every weight is 1
 /// (`unit`) its total `errors[0]`, a whole number under 2^23; otherwise its
-/// channels' `errors` by their weights `w`, in 64 bits, which the weights
-/// of a metric can take past 32.
+/// channels' `errors` by their weights `w`: in 32-bit lanes where the
+/// weights sum to at most [`NARROW_WEIGHT`] (`narrow`), and a lane at a
+/// time in 64 bits past that, which the weights of a metric can take.
 #[cfg_attr(debug_assertions, inline(never))]
 #[cfg_attr(not(debug_assertions), inline(always))]
 fn by_weight<S: Simd, const N: usize>(
     errors: &[F<S>; N],
-    (w, unit): (&[F<S>; N], bool),
+    (w, unit, narrow): (&[F<S>; N], bool, bool),
     some: M<S>,
 ) -> [u64; LANES] {
     let zero = U::splat(errors[0].simd, 0);
     let mut error = [0u64; LANES];
     if unit {
         let total: [u32; LANES] = some.select(errors[0].to_int::<U<S>>(), zero).into();
+        for (error, &total) in error.iter_mut().zip(&total) {
+            *error = u64::from(total);
+        }
+        return error;
+    }
+    if narrow {
+        let mut total = zero;
+        for k in 0..N {
+            total += some.select(errors[k].to_int::<U<S>>(), zero) * w[k].to_int::<U<S>>();
+        }
+        let total: [u32; LANES] = total.into();
         for (error, &total) in error.iter_mut().zip(&total) {
             *error = u64::from(total);
         }
@@ -1998,4 +2018,32 @@ fn by_weight<S: Simd, const N: usize>(
         }
     }
     error
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use fearless_simd::dispatch;
+
+    /// The greatest error a plane's channels can have, weighed by weights
+    /// that sum to the limit, is the same in 32-bit lanes as in 64 bits,
+    /// at every level.
+    #[test]
+    fn the_greatest_errors_at_the_weights_limit_fit_the_lanes() {
+        for level in crate::decode::every_level() {
+            dispatch!(level, simd => greatest(simd));
+        }
+    }
+
+    fn greatest<S: Simd>(simd: S) {
+        let most = F::splat(simd, (16 * 255 * 255) as f32);
+        let errors = [most; 4];
+        let mut w = [F::splat(simd, 1.0); 4];
+        w[0] = F::splat(simd, (NARROW_WEIGHT - 3) as f32);
+        let some = M::from_bitmask(simd, 0xFFFF);
+        let narrow = by_weight::<S, 4>(&errors, (&w, false, true), some);
+        let wide = by_weight::<S, 4>(&errors, (&w, false, false), some);
+        assert_eq!(narrow, wide);
+        assert_eq!(narrow, [u64::from(NARROW_WEIGHT) * 16 * 255 * 255; LANES]);
+    }
 }
