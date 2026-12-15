@@ -29,8 +29,10 @@
 //! `W2`, `b` is `64 * W1 - W2` and `g` is `4096 * n - 128 * W1 + W2`. So an
 //! assignment of indices is three kinds of sum, `W1`, `W2` and a `Q` a
 //! channel ([`Sums`]), and [`Sums::form`] is the error of any pair of
-//! endpoints under it, less what does not depend on them, exactly and in
-//! whole numbers.
+//! endpoints under it, less what does not depend on them, in whole
+//! numbers. The fit takes it in 32-bit floats, a few steps in a fixed
+//! order, each rounded as a float rounds it: forms nearer than a float
+//! tells apart are as good, and the first of those is kept.
 //!
 //! # The endpoints of an assignment
 //!
@@ -53,7 +55,7 @@
 //! afterwards and a longer span gives them finer steps. Channels are
 //! independent once the indices and the P-bits are held, so the least a
 //! channel is the least for the setting ([`Plane::quantise`]). No pixel
-//! is touched: the comparison is of whole numbers made from the sums.
+//! is touched: the comparison is of numbers made from the sums.
 //!
 //! # Which indices
 //!
@@ -318,7 +320,7 @@ fn folded(place: i64, length: i64, lower: &[i64], top: usize) -> usize {
 /// pair kept a code of the four, read back as its two halves from a
 /// constant of four bits a half.
 #[inline(always)]
-fn least_pair(forms: [[i64; 2]; 2], turn: bool) -> (i64, usize, usize) {
+fn least_pair(forms: [[f32; 2]; 2], turn: bool) -> (f32, usize, usize) {
     let (apart, near) =
         select_unpredictable(turn, (forms[1][0], forms[0][1]), (forms[0][1], forms[1][0]));
     let mut least = apart;
@@ -642,10 +644,32 @@ struct Sums {
 }
 
 impl Sums {
+    /// The form's factors `a`, `2 * b` and `g`, and `128 * Q` of
+    /// `channel`, in 32-bit floats: whole numbers, exact.
+    fn factors(&self, channel: usize) -> [f32; 4] {
+        [
+            self.w2 as f32,
+            (2 * (64 * self.w1 - self.w2)) as f32,
+            (4096 * self.n - 128 * self.w1 + self.w2) as f32,
+            (128 * self.q[channel]) as f32,
+        ]
+    }
+
     /// `4096 * n^2` times the squared error of `channel` with the
     /// endpoints `e0` and `e1`, each `n` times a code value less the
-    /// channel's sum, less what does not depend on them.
-    const fn form(&self, channel: usize, e0: i64, e1: i64) -> i64 {
+    /// channel's sum, less what does not depend on them: in 32-bit
+    /// floats, each end's own term, `e0 * (g * e0 + q)` and
+    /// `e1 * (a * e1 - q)`, and the term of both, `2 * b * e0` times `e1`,
+    /// summed in that order, each step rounded as the lanes round it.
+    fn form(&self, channel: usize, e0: f32, e1: f32) -> f32 {
+        let [a, twice_b, g, q] = self.factors(channel);
+        e0 * (g * e0 + q) + twice_b * e0 * e1 + e1 * (a * e1 - q)
+    }
+
+    /// [`Sums::form`] in whole numbers, exactly: what the tests hold its
+    /// algebra to.
+    #[cfg(test)]
+    const fn exact_form(&self, channel: usize, e0: i64, e1: i64) -> i64 {
         let a = self.w2;
         let b = 64 * self.w1 - self.w2;
         let g = 4096 * self.n - 128 * self.w1 + self.w2;
@@ -859,7 +883,7 @@ impl Plane<'_> {
         sum: &[i64; 4],
         targets: &[[f32; 4]; 2],
         p: [u8; 2],
-    ) -> (Ends, i64) {
+    ) -> (Ends, f32) {
         let mut ends = Ends {
             p,
             ..Ends::default()
@@ -874,7 +898,7 @@ impl Plane<'_> {
         } else {
             [None; 2]
         };
-        let mut total = 0;
+        let mut total = 0.0;
         for (channel, &source) in self.channels().iter().enumerate() {
             let (first, second) = (targets[0][channel], targets[1][channel]);
             let mut low = self.beside(first as u8, p[0]);
@@ -885,7 +909,7 @@ impl Plane<'_> {
                         continue;
                     };
                     let Some(code) = self.pinned(value, p[end]) else {
-                        return (ends, i64::MAX);
+                        return (ends, f32::INFINITY);
                     };
                     if end == 0 {
                         low = [code; 2];
@@ -902,20 +926,15 @@ impl Plane<'_> {
                 [(1, 0), (0, 0), (1, 1), (0, 1)]
             };
             // The form is a term of each end and one of both: each end's
-            // made once for its two values, the same whole numbers.
-            let (a, b, g) = (
-                sums.w2,
-                64 * sums.w1 - sums.w2,
-                4096 * sums.n - 128 * sums.w1 + sums.w2,
-            );
-            let q = 128 * sums.q[channel];
-            let e0 = low.map(|(_, wide)| sums.n * i64::from(wide) - sum[channel]);
-            let e1 = high.map(|(_, wide)| sums.n * i64::from(wide) - sum[channel]);
-            let first = e0.map(|e0| g * e0 * e0 + q * e0);
-            let second = e1.map(|e1| a * e1 * e1 - q * e1);
-            let mut least = i64::MAX;
+            // made once for its two values, in the same order.
+            let [a, twice_b, g, q] = sums.factors(channel);
+            let e0 = low.map(|(_, wide)| (sums.n * i64::from(wide) - sum[channel]) as f32);
+            let e1 = high.map(|(_, wide)| (sums.n * i64::from(wide) - sum[channel]) as f32);
+            let first = e0.map(|e0| e0 * (g * e0 + q));
+            let second = e1.map(|e1| e1 * (a * e1 - q));
+            let mut least = f32::INFINITY;
             for (l, h) in pairs {
-                let form = first[l] + 2 * b * e0[l] * e1[h] + second[h];
+                let form = first[l] + twice_b * e0[l] * e1[h] + second[h];
                 debug_assert_eq!(form, sums.form(channel, e0[l], e1[h]));
                 if form < least {
                     least = form;
@@ -925,18 +944,18 @@ impl Plane<'_> {
                     ends.wide[1][channel] = high[h].1;
                 }
             }
-            total += i64::from(self.weight[source]) * least;
+            total += self.weight[source] as f32 * least;
         }
         (ends, total)
     }
 
     /// The form of `ends` under `sums`, each channel's by its weight.
-    fn form(&self, sums: &Sums, sum: &[i64; 4], ends: &Ends) -> i64 {
-        let mut total = 0;
+    fn form(&self, sums: &Sums, sum: &[i64; 4], ends: &Ends) -> f32 {
+        let mut total = 0.0;
         for (channel, &source) in self.channels().iter().enumerate() {
-            let e0 = sums.n * i64::from(ends.wide[0][channel]) - sum[channel];
-            let e1 = sums.n * i64::from(ends.wide[1][channel]) - sum[channel];
-            total += i64::from(self.weight[source]) * sums.form(channel, e0, e1);
+            let e0 = (sums.n * i64::from(ends.wide[0][channel]) - sum[channel]) as f32;
+            let e1 = (sums.n * i64::from(ends.wide[1][channel]) - sum[channel]) as f32;
+            total += self.weight[source] as f32 * sums.form(channel, e0, e1);
         }
         total
     }
@@ -1021,7 +1040,7 @@ impl Plane<'_> {
     /// setting that cannot reach the alpha exact extremes pin is no fit at
     /// all: its form is the greatest number, and its endpoints whatever
     /// they were when that was found.
-    fn solve(&self, sums: &Sums, sum: &[i64; 4]) -> ([(Ends, i64); 4], usize) {
+    fn solve(&self, sums: &Sums, sum: &[i64; 4]) -> ([(Ends, f32); 4], usize) {
         match self.count {
             1 => self.solve_of::<1>(sums, sum),
             2 => self.solve_of::<2>(sums, sum),
@@ -1032,10 +1051,10 @@ impl Plane<'_> {
 
     /// [`Plane::solve`] for a plane of `N` channels.
     #[inline(always)]
-    fn solve_of<const N: usize>(&self, sums: &Sums, sum: &[i64; 4]) -> ([(Ends, i64); 4], usize) {
+    fn solve_of<const N: usize>(&self, sums: &Sums, sum: &[i64; 4]) -> ([(Ends, f32); 4], usize) {
         let targets = sums.targets_of::<N>(sum);
         let settings = self.settings();
-        let mut all = [(Ends::default(), 0i64); 4];
+        let mut all = [(Ends::default(), 0.0f32); 4];
         if let [p] = settings
             && !self.keep.active()
         {
@@ -1073,7 +1092,7 @@ impl Plane<'_> {
         sums: &Sums,
         sum: &[i64; 4],
         targets: &[[f32; 4]; 2],
-    ) -> [(Ends, i64); 4] {
+    ) -> [(Ends, f32); 4] {
         match self.p {
             PBits::None => self.solve_settings::<N, 2>(sums, sum, targets),
             _ if self.p_one => self.solve_settings::<N, 3>(sums, sum, targets),
@@ -1092,7 +1111,7 @@ impl Plane<'_> {
         sums: &Sums,
         sum: &[i64; 4],
         targets: &[[f32; 4]; 2],
-    ) -> [(Ends, i64); 4] {
+    ) -> [(Ends, f32); 4] {
         let settings = &SETTINGS[KIND][..SETTING_COUNTS[KIND]];
         debug_assert_eq!(settings, self.settings());
         // A row of the table for each P-bit; without P-bits, both the same.
@@ -1115,12 +1134,7 @@ impl Plane<'_> {
                 }
             }
         }
-        let (a, b, g) = (
-            sums.w2,
-            64 * sums.w1 - sums.w2,
-            4096 * sums.n - 128 * sums.w1 + sums.w2,
-        );
-        let mut all = [(Ends::default(), 0i64); 4];
+        let mut all = [(Ends::default(), 0.0f32); 4];
         for (fit, &p) in all.iter_mut().zip(settings) {
             fit.0.p = p;
         }
@@ -1142,17 +1156,18 @@ impl Plane<'_> {
                     }
                 }
             }
-            let (total, q) = (sum[channel], 128 * sums.q[channel]);
-            let e = |wide: u8| sums.n * i64::from(wide) - total;
+            let total = sum[channel];
+            let [a, twice_b, g, q] = sums.factors(channel);
+            let e = |wide: u8| (sums.n * i64::from(wide) - total) as f32;
             let e0 = low.map(|values| [e(values[1]), e(values[3])]);
             let e1 = high.map(|values| [e(values[1]), e(values[3])]);
             // Each end's own terms, `g * e0^2 + q * e0` and `a * e1^2 - q *
             // e1`, and the factor of the term of both.
             let t0 = e0.map(|pair| pair.map(|e0| e0 * (g * e0 + q)));
             let t1 = e1.map(|pair| pair.map(|e1| e1 * (a * e1 - q)));
-            let cross = e0.map(|pair| pair.map(|e0| 2 * b * e0));
+            let cross = e0.map(|pair| pair.map(|e0| twice_b * e0));
             let turn = first > second;
-            let weight = i64::from(self.weight[self.channels[channel] & 3]);
+            let weight = self.weight[self.channels[channel] & 3] as f32;
             for (setting, fit) in all[..settings.len()].iter_mut().enumerate() {
                 let p = SETTINGS[KIND][setting];
                 let (p0, p1) = (usize::from(p[0] & 1), usize::from(p[1] & 1));
@@ -1171,7 +1186,7 @@ impl Plane<'_> {
         // A setting that is no fit is the greatest number.
         for (fit, &dead) in all.iter_mut().zip(&dead) {
             if dead {
-                fit.1 = i64::MAX;
+                fit.1 = f32::INFINITY;
             }
         }
         all
@@ -1188,29 +1203,24 @@ impl Plane<'_> {
         sum: &[i64; 4],
         targets: &[[f32; 4]; 2],
         p: [u8; 2],
-    ) -> (Ends, i64) {
+    ) -> (Ends, f32) {
         let beside = self.row(p[0]);
-        let (a, b, g) = (
-            sums.w2,
-            64 * sums.w1 - sums.w2,
-            4096 * sums.n - 128 * sums.w1 + sums.w2,
-        );
         let mut ends = Ends {
             p,
             ..Ends::default()
         };
-        let mut total = 0;
+        let mut total = 0.0;
         for channel in 0..N {
             let (first, second) = (targets[0][channel], targets[1][channel]);
             let low = beside[usize::from(first as u8)];
             let high = beside[usize::from(second as u8)];
-            let q = 128 * sums.q[channel];
-            let e = |wide: u8| sums.n * i64::from(wide) - sum[channel];
+            let [a, twice_b, g, q] = sums.factors(channel);
+            let e = |wide: u8| (sums.n * i64::from(wide) - sum[channel]) as f32;
             let e0 = [e(low[1]), e(low[3])];
             let e1 = [e(high[1]), e(high[3])];
             let t0 = e0.map(|e0| e0 * (g * e0 + q));
             let t1 = e1.map(|e1| e1 * (a * e1 - q));
-            let cross = e0.map(|e0| 2 * b * e0);
+            let cross = e0.map(|e0| twice_b * e0);
             let form = |l: usize, h: usize| t0[l] + cross[l] * e1[h] + t1[h];
             let forms = [[form(0, 0), form(0, 1)], [form(1, 0), form(1, 1)]];
             let (least, l, h) = least_pair(forms, first > second);
@@ -1224,7 +1234,7 @@ impl Plane<'_> {
             ends.wide[0][channel] = under[1];
             ends.stored[1][channel] = over[0];
             ends.wide[1][channel] = over[1];
-            total += i64::from(self.weight[self.channels[channel] & 3]) * least;
+            total += self.weight[self.channels[channel] & 3] as f32 * least;
         }
         (ends, total)
     }
@@ -2379,7 +2389,7 @@ impl Plane<'_> {
             settings => {
                 let fits = self.solve_each::<N>(&sums, &sum, &targets);
                 let mut ends = Ends::default();
-                let mut least = i64::MAX;
+                let mut least = f32::INFINITY;
                 for fit in &fits[..settings.len()] {
                     if fit.1 < least {
                         ends = fit.0;
@@ -2564,7 +2574,7 @@ impl Plane<'_> {
             let first = self.spread(&at, low + inset[0] * span, high - inset[1] * span);
             let (fits, count) = self.solve(&self.sums(&first, mask, &sum), &sum);
             let mut ends = Ends::default();
-            let mut least = i64::MAX;
+            let mut least = f32::INFINITY;
             for fit in &fits[..count] {
                 if fit.1 < least {
                     ends = fit.0;
@@ -2614,7 +2624,7 @@ impl Plane<'_> {
         let span = high - low;
         let mut ends = Ends::default();
         let mut found = ([0; 16], u64::MAX);
-        let mut least = i64::MAX;
+        let mut least = f32::INFINITY;
         if measured {
             let range = self.range(mask);
             for &p in self.settings() {
@@ -2633,7 +2643,7 @@ impl Plane<'_> {
             let (fits, count) = self.solve(&self.sums(&first, mask, &sum), &sum);
             for fit in &fits[..count] {
                 if measured {
-                    if fit.1 == i64::MAX || !fresh(&fit.0) {
+                    if fit.1.is_infinite() || !fresh(&fit.0) {
                         continue;
                     }
                     if let Some(assigned) = assign(&fit.0, found.1) {
@@ -2661,7 +2671,7 @@ impl Plane<'_> {
             let sums = self.sums(&indices, mask, &sum);
             let (fits, count) = self.solve(&sums, &sum);
             let mut least = if tuning.exact_indices {
-                0
+                0.0
             } else {
                 self.form(&sums, &sum, &ends)
             };
@@ -2671,7 +2681,7 @@ impl Plane<'_> {
                     continue;
                 }
                 if tuning.exact_indices {
-                    if fit.1 == i64::MAX || !fresh(&fit.0) {
+                    if fit.1.is_infinite() || !fresh(&fit.0) {
                         continue;
                     }
                     if let Some(assigned) = assign(&fit.0, error) {

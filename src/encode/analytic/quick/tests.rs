@@ -140,7 +140,7 @@ fn the_form_is_the_squared_error_short_of_the_last_rounding() {
                 let about = n * x - sum[channel];
                 squares += about * about;
             }
-            let form = sums.form(channel, n * low - sum[channel], n * high - sum[channel]);
+            let form = sums.exact_form(channel, n * low - sum[channel], n * high - sum[channel]);
             assert_eq!(form + 4096 * squares, exact);
         }
     }
@@ -194,8 +194,8 @@ fn every_setting_at_once_is_each_setting_alone() {
         assert_eq!(count, plane.settings().len());
         for (fit, &p) in all.iter().zip(plane.settings()) {
             let alone = plane.quantise(&sums, &sum, &targets, p);
-            if alone.1 == i64::MAX {
-                assert_eq!(fit.1, i64::MAX, "round {round}, {p:?}");
+            if alone.1.is_infinite() {
+                assert!(fit.1.is_infinite(), "round {round}, {p:?}");
             } else {
                 assert_eq!(*fit, alone, "round {round}, {p:?}");
             }

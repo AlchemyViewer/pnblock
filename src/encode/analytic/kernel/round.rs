@@ -1,14 +1,9 @@
 //! Round: a plane's real endpoints as stored, under each setting of its
 //! P-bits.
 
-use core::ops::{Add, Mul, Sub};
-
 use fearless_simd::prelude::*;
 
 use super::{F, I, M, U};
-use fearless_simd::{f64x8, mask64x8};
-
-type D<S> = f64x8<S>;
 
 use crate::block::PBits;
 
@@ -16,89 +11,6 @@ use super::super::lean::Shape;
 use super::super::quick::{SETTING_COUNTS, SETTINGS};
 use super::settle::{Pins, lean};
 use super::{Ends, First, LANES, bit, pick, widen};
-
-/// Sixteen numbers in 64-bit floats, eight lanes a vector, the lanes in
-/// order.
-#[derive(Clone, Copy)]
-pub(in crate::encode::analytic) struct Wide<S: Simd>([D<S>; 2]);
-
-/// A mask of sixteen lanes of 64 bits, eight a vector.
-#[derive(Clone, Copy)]
-pub(in crate::encode::analytic) struct Twin<S: Simd>([mask64x8<S>; 2]);
-
-impl<S: Simd> Wide<S> {
-    /// The sixteen lanes of `x`, exactly.
-    #[cfg_attr(not(debug_assertions), inline(always))]
-    pub(in crate::encode::analytic) fn of(x: F<S>) -> Self {
-        let (low, high) = x.widen();
-        Self([low, high])
-    }
-
-    /// `x` in every lane.
-    #[cfg_attr(not(debug_assertions), inline(always))]
-    pub(in crate::encode::analytic) fn splat(simd: S, x: f64) -> Self {
-        Self([D::splat(simd, x); 2])
-    }
-
-    /// Whether each lane is under `other`'s.
-    #[cfg_attr(not(debug_assertions), inline(always))]
-    pub(in crate::encode::analytic) fn under(self, other: Self) -> Twin<S> {
-        Twin([self.0[0].simd_lt(other.0[0]), self.0[1].simd_lt(other.0[1])])
-    }
-}
-
-impl<S: Simd> Add for Wide<S> {
-    type Output = Self;
-
-    #[cfg_attr(not(debug_assertions), inline(always))]
-    fn add(self, rhs: Self) -> Self {
-        Self([self.0[0] + rhs.0[0], self.0[1] + rhs.0[1]])
-    }
-}
-
-impl<S: Simd> Sub for Wide<S> {
-    type Output = Self;
-
-    #[cfg_attr(not(debug_assertions), inline(always))]
-    fn sub(self, rhs: Self) -> Self {
-        Self([self.0[0] - rhs.0[0], self.0[1] - rhs.0[1]])
-    }
-}
-
-impl<S: Simd> Mul for Wide<S> {
-    type Output = Self;
-
-    #[cfg_attr(not(debug_assertions), inline(always))]
-    fn mul(self, rhs: Self) -> Self {
-        Self([self.0[0] * rhs.0[0], self.0[1] * rhs.0[1]])
-    }
-}
-
-impl<S: Simd> Twin<S> {
-    /// The lanes of the bits `bits`, the lowest the first.
-    #[cfg_attr(not(debug_assertions), inline(always))]
-    pub(in crate::encode::analytic) fn of(simd: S, bits: u16) -> Self {
-        Self([
-            mask64x8::from_bitmask(simd, u64::from(bits & 0xFF)),
-            mask64x8::from_bitmask(simd, u64::from(bits >> 8)),
-        ])
-    }
-
-    /// A bit a lane, the first lowest.
-    #[cfg_attr(not(debug_assertions), inline(always))]
-    pub(in crate::encode::analytic) fn bits(self) -> u16 {
-        (self.0[0].to_bitmask() | self.0[1].to_bitmask() << 8) as u16
-    }
-
-    /// `a` where set, `b` otherwise.
-    #[cfg_attr(not(debug_assertions), inline(always))]
-    pub(in crate::encode::analytic) fn select(self, a: Wide<S>, b: Wide<S>) -> Wide<S> {
-        Wide([
-            self.0[0].select(a.0[0], b.0[0]),
-            self.0[1].select(a.0[1], b.0[1]),
-        ])
-    }
-}
 
 /// Of the four pairs of an end's two values and the other's, scored by
 /// their forms `forms[l][h]`, the least and which pair, as the quick fit
@@ -109,18 +21,18 @@ impl<S: Simd> Twin<S> {
 /// kept is the lanes that take each end's upper value, a bit a lane.
 #[cfg_attr(not(debug_assertions), inline(always))]
 pub(in crate::encode::analytic) fn least_pair<S: Simd>(
-    forms: &[[Wide<S>; 2]; 2],
-    turn: Twin<S>,
+    forms: &[[F<S>; 2]; 2],
+    turn: M<S>,
     turned: u16,
-) -> (Wide<S>, u16, u16) {
+) -> (F<S>, u16, u16) {
     let apart = turn.select(forms[1][0], forms[0][1]);
     let near = turn.select(forms[0][1], forms[1][0]);
     let mut least = apart;
     let mut better = [0u16; 3];
     for (better, form) in better.iter_mut().zip([forms[0][0], forms[1][1], near]) {
-        let under = form.under(least);
+        let under = form.simd_lt(least);
         least = under.select(form, least);
-        *better = under.bits();
+        *better = under.to_bitmask() as u16;
     }
     // The last that was better: both lower, both upper, or the pair
     // nearest together; or the pair farthest apart.
@@ -171,31 +83,11 @@ pub(in crate::encode::analytic) fn beside<S: Simd>(
     ]
 }
 
-/// Whether each lane of `x` outside `flat`, a bit a lane, is a whole
-/// number of magnitude under `2^bits`.
-#[expect(
-    clippy::float_cmp,
-    reason = "a whole number is equal to itself made whole, exactly"
-)]
-pub(in crate::encode::analytic) fn whole_under<S: Simd>(x: Wide<S>, bits: u32, flat: u16) -> bool {
-    let bound = (1u64 << bits) as f64;
-    let mut every = true;
-    for (half, x) in x.0.iter().enumerate() {
-        let values: [f64; 8] = (*x).into();
-        for (at, &value) in values.iter().enumerate() {
-            let outside = flat >> (8 * half + at) & 1 == 0;
-            every &=
-                !outside || (value < bound && value > -bound && value == (value as i64) as f64);
-        }
-    }
-    every
-}
-
 /// `n * wide - sum`: an end's value in a channel, `wide` as it widens, in
 /// the form's measure, `n` times it less the channel's sum.
 #[cfg_attr(not(debug_assertions), inline(always))]
-pub(in crate::encode::analytic) fn about<S: Simd>(n: F<S>, wide: U<S>, sum: F<S>) -> Wide<S> {
-    Wide::of(n * wide.cast_signed().to_float::<F<S>>() - sum)
+pub(in crate::encode::analytic) fn about<S: Simd>(n: F<S>, wide: U<S>, sum: F<S>) -> F<S> {
+    n * wide.cast_signed().to_float::<F<S>>() - sum
 }
 
 /// Each setting of the P-bits of row `KIND` rounded, a lane a plane: for
@@ -206,7 +98,7 @@ pub(in crate::encode::analytic) fn about<S: Simd>(n: F<S>, wide: U<S>, sum: F<S>
 pub(in crate::encode::analytic) struct Candidates<S: Simd, const N: usize> {
     values: [[U<S>; N]; 2],
     uppers: [[[u16; 2]; N]; 4],
-    totals: [Wide<S>; 4],
+    totals: [F<S>; 4],
     kept: [[[U<S>; 4]; 2]; N],
 }
 
@@ -263,12 +155,13 @@ pub(in crate::encode::analytic) fn each_setting<S: Simd, const N: usize, const K
             *value = target.to_int::<I<S>>().cast_unsigned();
         }
     }
-    // The form's factors: `a`, `2 * b` and `g`, whole numbers.
+    // The form's factors: `a`, `2 * b` and `g`, whole numbers under 2^24,
+    // exact.
     let (n, w1, w2) = (first.n, first.w1, first.w2);
-    let a = Wide::of(w2);
-    let twice_b = Wide::of(F::splat(simd, 2.0) * (F::splat(simd, 64.0) * w1 - w2));
-    let g = Wide::of(F::splat(simd, 4096.0) * n - F::splat(simd, 128.0) * w1 + w2);
-    let zero = Wide::splat(simd, 0.0);
+    let a = w2;
+    let twice_b = F::splat(simd, 2.0) * (F::splat(simd, 64.0) * w1 - w2);
+    let g = F::splat(simd, 4096.0) * n - F::splat(simd, 128.0) * w1 + w2;
+    let zero = F::splat(simd, 0.0);
     // For each setting and channel, the lanes that take each end's upper
     // value, and each setting's forms summed by the channels' weights.
     let mut uppers = [[[0u16; 2]; N]; 4];
@@ -276,11 +169,10 @@ pub(in crate::encode::analytic) fn each_setting<S: Simd, const N: usize, const K
     // Each end's codes in each channel, kept where there is one setting.
     let mut kept = [[[U::splat(simd, 0); 4]; 2]; N];
     for k in 0..N {
-        let q = Wide::of(F::splat(simd, 128.0) * first.q[k]);
+        let q = F::splat(simd, 128.0) * first.q[k];
         let sum = first.sum[k];
         let turn_lanes = first.targets[0][k].simd_gt(first.targets[1][k]);
         let turned = turn_lanes.to_bitmask() as u16;
-        let turn = Twin::of(simd, turned);
         // Under each row's P-bit, each end's two values in the form's
         // measure, and each end's own terms, `g * e0^2 + q * e0` and
         // `a * e1^2 - q * e1`, and the factor of the term of both.
@@ -306,15 +198,9 @@ pub(in crate::encode::analytic) fn each_setting<S: Simd, const N: usize, const K
                 t0[row][l] = e0[l] * (g * e0[l] + q);
                 cross[row][l] = twice_b * e0[l];
                 t1[row][l] = e1[row][l] * (a * e1[row][l] - q);
-                debug_assert!(
-                    whole_under(t0[row][l], 44, first.flat)
-                        && whole_under(t1[row][l], 44, first.flat)
-                        && whole_under(cross[row][l] * e1[row][l], 44, first.flat),
-                    "a form's terms whole numbers a float holds"
-                );
             }
         }
-        let weight = Wide::of(w[k]);
+        let weight = w[k];
         for (s, setting) in settings.iter().enumerate() {
             let (r0, r1) = if alone {
                 (0, 0)
@@ -327,14 +213,10 @@ pub(in crate::encode::analytic) fn each_setting<S: Simd, const N: usize, const K
                     *form = t0[r0][l] + cross[r0][l] * e1[r1][h] + t1[r1][h];
                 }
             }
-            let (least, l, h) = least_pair(&forms, turn, turned);
+            let (least, l, h) = least_pair(&forms, turn_lanes, turned);
             uppers[s][k] = [l, h];
             if !alone {
-                totals[s] = totals[s] + weight * least;
-                debug_assert!(
-                    whole_under(totals[s], 50, first.flat),
-                    "a setting's forms by the weights whole numbers a float holds"
-                );
+                totals[s] += weight * least;
             }
         }
     }
@@ -366,18 +248,19 @@ pub(in crate::encode::analytic) fn least_form<S: Simd, const N: usize, const KIN
     if alone {
         chosen[0] = u16::MAX;
     } else {
-        let mut best = Wide::splat(simd, f64::INFINITY);
+        let mut best = F::splat(simd, f32::INFINITY);
         for (s, setting) in settings.iter().enumerate() {
             let mut total = totals[s];
             if let Some(pins) = pins {
                 let dead = pins.dead(*setting, paired);
                 if dead != 0 {
-                    total = Twin::of(simd, dead).select(Wide::splat(simd, f64::INFINITY), total);
+                    total = M::from_bitmask(simd, u64::from(dead))
+                        .select(F::splat(simd, f32::INFINITY), total);
                 }
             }
-            let better = total.under(best);
+            let better = total.simd_lt(best);
             best = better.select(total, best);
-            let bits = better.bits();
+            let bits = better.to_bitmask() as u16;
             for chosen in &mut chosen[..s] {
                 *chosen &= !bits;
             }

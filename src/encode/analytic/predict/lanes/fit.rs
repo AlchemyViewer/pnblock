@@ -15,10 +15,8 @@
 //!   along it, in 32-bit floats;
 //! - the first assignment, its sums and the real endpoints they give, the
 //!   sums whole numbers under 2^24, in 32-bit floats;
-//! - the endpoints' rounding by the form, in 64-bit floats: a form's terms
-//!   are whole numbers under 2^44, and a setting's forms summed by the
-//!   channels' weights, which sum to at most [`LANE_WEIGHT`], are under
-//!   2^50, all of which a 64-bit float holds exactly;
+//! - the endpoints' rounding by the form, in 32-bit floats, each step
+//!   rounded as the quick fit rounds it, in the same order;
 //! - the last indices and their error, in 32-bit whole numbers, as the
 //!   quick fit corrects them sixteen pixels at a time.
 //!
