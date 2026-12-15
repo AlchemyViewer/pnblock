@@ -520,6 +520,17 @@ fn a_flat_plane_is_solved_outright() {
     }
 }
 
+#[test]
+#[cfg(debug_assertions)]
+#[should_panic(expected = "a plane that keeps no extremes")]
+fn a_plane_that_keeps_extremes_is_refused() {
+    // Mode 7's plane, its alpha at 0 and 255.
+    let x = [[200, 13, 77, 255], [10, 90, 40, 0], [60, 60, 60, 128]];
+    let mut plane = plane(4, &x, [1; 4]);
+    plane.keep = super::super::Keep::of(&plane.x[..plane.n], 3);
+    plane.cluster(&ALL);
+}
+
 /// Planes of every shape, of 1 to 16 pixels, of every kind of pixels, under
 /// several weights, none at all among them, which scores every cut alike.
 fn every_kind_of_plane() -> Vec<Plane> {

@@ -9,7 +9,7 @@
 //! trial costs a pass over the pixels. A change is taken only where it
 //! lowers that error, so no search makes a fit worse.
 
-use super::super::{Fit, Plane, STEPS};
+use super::super::{Fit, Keep, Plane, STEPS};
 
 /// The most levels an index has here: three bits.
 const LEVELS: usize = 8;
@@ -45,9 +45,11 @@ pub(crate) enum Polish {
 }
 
 impl Plane {
-    /// Searches `fit`'s stored values as `polish` says.
+    /// Searches `fit`'s stored values as `polish` says, the plane keeping
+    /// no extremes.
     pub(crate) fn polish(&self, fit: Fit, polish: Polish) -> Fit {
         debug_assert!(self.levels() <= LEVELS, "two or three bits an index");
+        debug_assert_eq!(self.keep, Keep::NONE, "a plane that keeps no extremes");
         match polish {
             Polish::None => fit,
             Polish::Rounding(rounds) => self.rounding(fit, rounds, false),

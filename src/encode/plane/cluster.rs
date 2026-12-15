@@ -81,6 +81,11 @@
 //! A plane whose pixels are all one value has no axis, and is solved
 //! outright as the reference fit solves it.
 //!
+//! A plane fitted here keeps no extremes ([`Keep::NONE`]): the scores, the
+//! ranking, the indices and every search after but the reference fit's walk
+//! count their own errors, and none of them bars a pixel from a level that
+//! loses its alpha's 0 or 255.
+//!
 //! # Time
 //!
 //! The cuts are scanned one at a time ([`Plane::cluster`]) or sixteen to a
@@ -110,7 +115,7 @@ pub(crate) mod polish;
 #[cfg(test)]
 mod tests;
 
-use super::{Ends, Fit, Plane, Sums, spread};
+use super::{Ends, Fit, Keep, Plane, Sums, spread};
 use crate::block::PBits;
 use crate::tables;
 use polish::Polish;
@@ -699,6 +704,7 @@ impl Plane {
         polish: impl FnOnce(&Self, Fit, Polish) -> Fit,
     ) -> Fit {
         debug_assert_eq!(self.index_bits, 2, "a plane with two-bit indices");
+        debug_assert_eq!(self.keep, Keep::NONE, "a plane that keeps no extremes");
         if let Some(flat) = self.flat() {
             return flat;
         }
