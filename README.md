@@ -98,6 +98,12 @@ up), `PixelFormat::row_bytes` the least stride, and `PixelFormat::len`
 the pixels at a stride. Each is `None` where the size overflows a
 `usize`. `Format::pixel_formats` lists what a format decodes to.
 
+A format comes from the file that holds the blocks: `Format::from_vk_format`
+reads KTX2's `vkFormat`, `Format::from_dxgi_format` DDS's `DXGI_FORMAT`,
+and `Format::from_dds_four_cc` an older DDS file's FourCC, each with its
+inverse. The first two also say whether the container calls the values
+sRGB (`Transfer`), which a decode leaves to the caller.
+
 ```rust
 use pnblock::{Format, PixelsMut};
 

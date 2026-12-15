@@ -2,6 +2,10 @@
 //! buffers: the bytes of an image's blocks, and the pixel formats its
 //! blocks decode to.
 
+mod codes;
+
+pub use codes::Transfer;
+
 use crate::pixels::PixelFormat;
 
 /// How a block's bytes are read: a block-compressed format, as Vulkan

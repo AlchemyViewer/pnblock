@@ -154,6 +154,14 @@
 //! # Ok::<(), pnblock::Error>(())
 //! ```
 //!
+//! Blocks carry no mark of their format, so it comes from the file that
+//! holds them. [`Format::from_vk_format`] reads a KTX2 file's `vkFormat`,
+//! [`Format::from_dxgi_format`] a DDS file's `DXGI_FORMAT`, and
+//! [`Format::from_dds_four_cc`] an older DDS file's FourCC; each has its
+//! inverse for writing. The first two also give the value's
+//! [`Transfer`], whether the container calls the values sRGB, which a
+//! decode does not change: the curve is the caller's to apply.
+//!
 //! ## How the default profile rounds
 //!
 //! [`Profile::Exact`], the default, gives each value of BC1 to BC5 as the
@@ -252,7 +260,7 @@ pub use encode::{Effort, Encoder, Metric, Rdo, Report, Scratch, Settings};
 #[doc(inline)]
 pub use error::Error;
 #[doc(inline)]
-pub use format::Format;
+pub use format::{Format, Transfer};
 #[doc(inline)]
 pub use level::Level;
 #[doc(inline)]
