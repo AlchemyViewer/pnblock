@@ -13,8 +13,9 @@
 //!    four spare lanes. A mode's fields fall into runs of bits that lie
 //!    together in the block and in a variable, and a lane takes four runs:
 //!    each is a shuffle that brings the run's four bytes of the block to
-//!    the lane, a mask that keeps the run, and a multiplication by a power
-//!    of two that lifts it to its place, 8 bits up. Where a variable has
+//!    the lane, a mask that keeps the run, and a shift (a multiplication
+//!    by a power of two where a level has no shift by lane) that lifts it
+//!    to its place, 8 bits up. Where a variable has
 //!    more runs than four (up to seven, in a mode of one subset whose high
 //!    bits are stored reversed, a bit at a time), the rest go to a spare
 //!    lane, which a last shuffle adds to the variable's; the last spare
@@ -31,16 +32,19 @@
 //!    both formats' fit 16-bit signed lanes.
 //! 4. **Pairs.** Each subset's pair of endpoints, a channel at a time, is
 //!    four bytes; a subset's three, with a fourth pair for alpha, are a
-//!    block of 16. Each pixel takes its subset's block, by a mask from its
-//!    partition.
+//!    block of 16. Each pixel takes its subset's block, by a mask of each
+//!    row's pixels from a table of the partitions.
 //! 5. **Weights.** The indices, each anchor's missing bit put back as a
 //!    zero by `x + (x & high)` (BC7's rows of `high`), are spread to a lane
 //!    each and become pairs of weights `(64 - w, w)` from the format's
 //!    table, as in BC7, looked up at `i` and at `i ^ (2^b - 1)`: the weights
 //!    mirror each other.
 //! 6. **Interpolation.** Each pair of endpoints times its pair of weights
-//!    is one multiply-add of 16-bit lanes into a 32-bit one, `(64 - w) * e0
-//!    + w * e1`, then `+ 32 >> 6`, which packs to 16 bits exactly.
+//!    is one multiply-add of 16-bit lanes into a 32-bit one,
+//!    `(64 - w) * e0 + w * e1`, then `+ 32 >> 6`, which packs to 16 bits
+//!    exactly. The packing works within halves of 128 bits, as x86's
+//!    does, and a row holds its pixels in the order that brings them out
+//!    from left to right.
 //! 7. **Scaling.** The section's final unquantization, in 16-bit lanes:
 //!    `(i * 31) >> 6` is the high half of `i * 31 * 1024`, and `(|i| *
 //!    31) >> 5` of `|i| * 31 * 2048`. The alpha pair is a constant that
@@ -71,7 +75,8 @@ mod tests;
 
 use fearless_simd::prelude::*;
 use fearless_simd::{
-    Level, dispatch, i16x32, i32x16, u8x16, u8x32, u8x64, u16x16, u32x8, u32x16, u64x4,
+    Level, dispatch, i16x16, i16x32, i32x8, i32x16, u8x16, u8x32, u8x64, u16x16, u32x8, u32x16,
+    u64x4,
 };
 
 use super::reference;
@@ -92,7 +97,20 @@ const fn lane(endpoint: usize, channel: usize) -> usize {
     4 * channel + endpoint
 }
 
-/// What gathering a mode's fields takes, for sixteen 32-bit lanes.
+/// The 32-bit lane in which the fields of lane `lane` of the endpoints'
+/// 16-bit lanes are gathered: the second four and the third four change
+/// places, so that the 32-bit lanes pack to 16 bits in order within halves
+/// of 128 bits ([`pack_in_halves`]).
+const fn gathered(lane: usize) -> usize {
+    match lane {
+        4..8 => lane + 4,
+        8..12 => lane - 4,
+        _ => lane,
+    }
+}
+
+/// What gathering a mode's fields takes, for sixteen 32-bit lanes, each
+/// that of a lane of the endpoints by [`gathered`].
 #[repr(C, align(64))]
 struct Gather {
     /// For each of a lane's runs, the four bytes of the block it lies in.
@@ -102,6 +120,8 @@ struct Gather {
     /// The power of two that lifts the run to its place in the variable,
     /// 8 bits up.
     lift: [[u32; 16]; SLOTS],
+    /// The same lift as a shift.
+    shift: [[u32; 16]; SLOTS],
     /// Each lane's four bytes among the spare lanes': the spare lane that
     /// holds the variable's runs past the fourth, or the last, which holds
     /// none.
@@ -134,6 +154,7 @@ const fn gather(row: usize) -> Gather {
         from: [[0; 64]; SLOTS],
         mask: [[0; 16]; SLOTS],
         lift: [[0; 16]; SLOTS],
+        shift: [[0; 16]; SLOTS],
         borrow: [0; 64],
     };
     // Which spare lane each lane borrows, 15 for none, and how many runs
@@ -171,13 +192,15 @@ const fn gather(row: usize) -> Gather {
                 let slot = taken[target];
                 taken[target] += 1;
                 let (byte, shift) = (at / 8, at % 8);
+                let place = gathered(target);
                 let mut b = 0;
                 while b < 4 {
-                    g.from[slot][4 * target + b] = (byte + b) as u8;
+                    g.from[slot][4 * place + b] = (byte + b) as u8;
                     b += 1;
                 }
-                g.mask[slot][target] = ((1u32 << len) - 1) << shift;
-                g.lift[slot][target] = 1u32 << (first as usize + 8 - shift);
+                g.mask[slot][place] = ((1u32 << len) - 1) << shift;
+                g.shift[slot][place] = (first as usize + 8 - shift) as u32;
+                g.lift[slot][place] = 1u32 << g.shift[slot][place];
             }
             at += len;
         }
@@ -188,7 +211,7 @@ const fn gather(row: usize) -> Gather {
         let from = 4 * (spare_of[lane] - SPARE);
         let mut b = 0;
         while b < 4 {
-            g.borrow[4 * lane + b] = (from + b) as u8;
+            g.borrow[4 * gathered(lane) + b] = (from + b) as u8;
             b += 1;
         }
         lane += 1;
@@ -366,37 +389,35 @@ static HEADS: [Head; 32] = {
     all
 };
 
-/// For each partition, the 0xFF bytes of the pixels in the second subset:
-/// row 0 for one subset, rows 1 to 32 for BC6H's 32 partitions into two.
-static SUBSETS: [[u8; 16]; 64] = {
-    let mut all = [[0; 16]; 64];
+/// The pixels of a row, from the left, in the order a row's vector holds
+/// them, a block of 16 bytes each. A row's sums of 32 bits pack to 16 bits
+/// within halves of 128 bits ([`pack_in_halves`]), which brings the order
+/// back to the pixels'.
+const ORDER: [usize; 4] = [0, 2, 1, 3];
+
+/// The second subset's pixels of a row, for each partition: in the 16
+/// bytes of each such pixel, all ones, the row's pixels in [`ORDER`]. The
+/// first is one subset's, then BC6H's 32 partitions into two.
+#[repr(C, align(64))]
+struct Seconds([[[u8; 64]; 4]; 33]);
+
+static SECONDS: Seconds = {
+    let mut all = [[[0; 64]; 4]; 33];
     let mut partition = 0;
     while partition < 32 {
         let subset = tables::partition(2, partition as u8);
-        let mut pixel = 0;
-        while pixel < 16 {
-            all[1 + partition][pixel] = 0xFF * subset[pixel];
-            pixel += 1;
+        let mut row = 0;
+        while row < 4 {
+            let mut byte = 0;
+            while byte < 64 {
+                all[1 + partition][row][byte] = 0xFF * subset[4 * row + ORDER[byte / 16]];
+                byte += 1;
+            }
+            row += 1;
         }
         partition += 1;
     }
-    all
-};
-
-/// For each row of four pixels, the byte of each pixel's subset among a
-/// row of [`SUBSETS`], spread to its block of 16.
-static PICK: [[u8; 64]; 4] = {
-    let mut all = [[0; 64]; 4];
-    let mut row = 0;
-    while row < 4 {
-        let mut byte = 0;
-        while byte < 64 {
-            all[row][byte] = (4 * row + byte / 16) as u8;
-            byte += 1;
-        }
-        row += 1;
-    }
-    all
+    Seconds(all)
 };
 
 /// For each row of four pixels, each pixel's weights, `64 - w` and `w` in
@@ -419,10 +440,10 @@ static SPREAD: [[u8; 64]; 4] = {
 
 /// What spreading a block's indices to pairs of weights takes, a 16-bit
 /// lane a pixel. The indices are a number of 64 bits, twice in each
-/// block of 16 bytes. The lanes are the pixels' in columns from the top
-/// left (lane `4 * x + y` is pixel `x + 4 * y`), so that once the pairs
-/// widen to 32 bits, each block of 16 bytes holds a column, a row's pixel
-/// in the lane of that row.
+/// block of 16 bytes. The lanes are the pixels' in columns, the columns in
+/// [`ORDER`] (lane `4 * b + y` is pixel `ORDER[b] + 4 * y`), so that once
+/// the pairs widen to 32 bits, each block of 16 bytes holds a column, a
+/// row's pixel in the lane of that row.
 #[repr(C, align(32))]
 struct Plane {
     /// The two bytes each pixel's index lies in.
@@ -448,7 +469,7 @@ const fn plane(bits: usize) -> Plane {
     };
     let mut lane = 0;
     while lane < 16 {
-        let pixel = lane / 4 + 4 * (lane % 4);
+        let pixel = ORDER[lane / 4] + 4 * (lane % 4);
         let first = bits * pixel;
         // A byte of each block's own copy of the indices, and the next.
         let (byte, shift) = (first / 8, first % 8);
@@ -478,7 +499,7 @@ static PLANES: [Plane; 2] = [plane(3), plane(4)];
 struct Parsed {
     /// The row of [`GATHERS`] and [`ENDS`].
     row: usize,
-    /// The row of [`SUBSETS`].
+    /// The entry of [`SECONDS`].
     shape: usize,
     /// The row of [`PLANES`].
     plane: usize,
@@ -506,7 +527,7 @@ fn parse(bytes: &[u8; 16]) -> Parsed {
     let indices = indices.wrapping_add(indices & tops[0]);
     Parsed {
         row: usize::from(head.row) & 15,
-        shape: shape & 63,
+        shape: shape.min(32),
         plane: usize::from(head.plane) & 1,
         indices,
     }
@@ -525,8 +546,12 @@ fn endpoints<S: Simd, const SIGNED: bool>(simd: S, bytes: &[u8; 16], parsed: Par
         let run: u32x16<S> = block
             .swizzle_dyn_within_blocks(u8x64::load_array_ref(simd, &g.from[slot]))
             .bitcast();
-        fields |= (run & u32x16::load_array_ref(simd, &g.mask[slot]))
-            * u32x16::load_array_ref(simd, &g.lift[slot]);
+        let run = run & u32x16::load_array_ref(simd, &g.mask[slot]);
+        fields |= if shifts_by_lane(simd) {
+            run << u32x16::load_array_ref(simd, &g.shift[slot])
+        } else {
+            run * u32x16::load_array_ref(simd, &g.lift[slot])
+        };
     }
     let (_, high) = fields.bitcast::<u8x64<S>>().split();
     let (_, spare) = high.split();
@@ -534,7 +559,7 @@ fn endpoints<S: Simd, const SIGNED: bool>(simd: S, bytes: &[u8; 16], parsed: Par
         .swizzle_dyn_within_blocks(u8x64::load_array_ref(simd, &g.borrow))
         .bitcast();
     let (low, high) = ((fields | borrowed) >> 8).split();
-    let x: u16x16<S> = low.narrow(high);
+    let x = narrow_in_halves(simd, low, high);
 
     let e = &ENDS[usize::from(SIGNED)][parsed.row];
     let sign = u16x16::load_array_ref(simd, &e.sign);
@@ -603,7 +628,7 @@ fn weights<S: Simd>(simd: S, parsed: Parsed) -> u8x32<S> {
 #[inline(always)]
 fn finish<S: Simd, const SIGNED: bool>(simd: S, sums: i32x16<S>) -> u16x16<S> {
     let (low, high) = ((sums + 32) >> 6).split();
-    let value = simd.saturating_narrow_i32x8(low, high);
+    let value = pack_in_halves(simd, low, high);
     if SIGNED {
         let magnitude = value.abs().bitcast::<u16x16<S>>();
         let sign = value
@@ -613,6 +638,45 @@ fn finish<S: Simd, const SIGNED: bool>(simd: S, sums: i32x16<S>) -> u16x16<S> {
     } else {
         high_product(value.bitcast::<u16x16<S>>() ^ 0x8000, 31 << 10)
     }
+}
+
+/// Each lane of `a` and of `b` to 16 bits, saturated, a half of 128 bits
+/// at a time: the first half's four lanes of `a`, then of `b`, then the
+/// second half's of each, as x86's packing instructions give them, which
+/// do not cross the halves.
+#[inline(always)]
+fn pack_in_halves<S: Simd>(simd: S, a: i32x8<S>, b: i32x8<S>) -> i16x16<S> {
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    if simd.level().as_avx2().is_some() {
+        return x86::pack(simd, a, b);
+    }
+    let ((a0, a1), (b0, b1)) = (a.split(), b.split());
+    simd.saturating_narrow_i32x8(a0.combine(b0), a1.combine(b1))
+}
+
+/// Each lane of `a` and of `b`, all below 2^16, to 16 bits, in the order of
+/// [`pack_in_halves`].
+#[inline(always)]
+fn narrow_in_halves<S: Simd>(simd: S, a: u32x8<S>, b: u32x8<S>) -> u16x16<S> {
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    if simd.level().as_avx2().is_some() {
+        return x86::pack_unsigned(simd, a, b);
+    }
+    let ((a0, a1), (b0, b1)) = (a.split(), b.split());
+    a0.combine(b0).narrow(a1.combine(b1))
+}
+
+/// Whether `simd` shifts each 32-bit lane by its own count in one
+/// instruction, as x86's from AVX2 do: elsewhere a multiplication by a
+/// power of two is quicker.
+#[inline(always)]
+fn shifts_by_lane<S: Simd>(simd: S) -> bool {
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    if simd.level().as_avx2().is_some() {
+        return true;
+    }
+    let _ = simd;
+    false
 }
 
 /// The high half of each lane of `x` times `by`.
@@ -643,34 +707,35 @@ fn texels<S: Simd, const SIGNED: bool>(
     let first = u8x64::block_splat(low.unzip_low(high).bitcast::<u8x16<S>>());
     let second = u8x64::block_splat(low.unzip_high(high).bitcast::<u8x16<S>>());
     let apart = first ^ second;
-    let subsets = u8x64::block_splat(u8x16::load_array_ref(simd, &SUBSETS[parsed.shape]));
+    let seconds = &SECONDS.0[parsed.shape];
 
     // Each pixel's weights in a 32-bit lane: a column of the block to
     // each block of 16 bytes.
     let (low, high) = weights(simd, parsed).widen();
     let weights = low.combine(high).bitcast::<u8x64<S>>();
     [
-        row::<S, SIGNED>(simd, first, apart, subsets, weights, 0),
-        row::<S, SIGNED>(simd, first, apart, subsets, weights, 1),
-        row::<S, SIGNED>(simd, first, apart, subsets, weights, 2),
-        row::<S, SIGNED>(simd, first, apart, subsets, weights, 3),
+        row::<S, SIGNED>(simd, first, apart, &seconds[0], weights, 0),
+        row::<S, SIGNED>(simd, first, apart, &seconds[1], weights, 1),
+        row::<S, SIGNED>(simd, first, apart, &seconds[2], weights, 2),
+        row::<S, SIGNED>(simd, first, apart, &seconds[3], weights, 3),
     ]
 }
 
 /// Row `row` of a block, from its first subset's pairs `first`, the bits
-/// in which the second's differ, `apart`, the subsets' bytes `subsets`,
-/// and the pixels' weights `weights`, a column to a block.
+/// in which the second's differ, `apart`, the row's pixels of the second
+/// subset `second` (a row of [`SECONDS`]), and the pixels' weights
+/// `weights`, a column to a block. Its pixels are in [`ORDER`] until the
+/// sums pack.
 #[cfg_attr(not(debug_assertions), inline(always))]
 fn row<S: Simd, const SIGNED: bool>(
     simd: S,
     first: u8x64<S>,
     apart: u8x64<S>,
-    subsets: u8x64<S>,
+    second: &[u8; 64],
     weights: u8x64<S>,
     row: usize,
 ) -> u16x16<S> {
-    let second = subsets.swizzle_dyn_within_blocks(u8x64::load_array_ref(simd, &PICK[row]));
-    let pairs = first ^ (apart & second);
+    let pairs = first ^ (apart & u8x64::load_array_ref(simd, second));
     let weights = weights.swizzle_dyn_within_blocks(u8x64::load_array_ref(simd, &SPREAD[row]));
     let sums = pairs
         .bitcast::<i16x32<S>>()
@@ -719,16 +784,52 @@ mod x86 {
     #[cfg(target_arch = "x86")]
     use core::arch::x86::{
         __m128i, __m256, __m256i, _mm_mulhi_epu16, _mm_set1_epi16, _mm256_cvtph_ps,
-        _mm256_mulhi_epu16, _mm256_set1_epi16,
+        _mm256_mulhi_epu16, _mm256_packs_epi32, _mm256_packus_epi32, _mm256_set1_epi16,
     };
     #[cfg(target_arch = "x86_64")]
     use core::arch::x86_64::{
         __m128i, __m256, __m256i, _mm_mulhi_epu16, _mm_set1_epi16, _mm256_cvtph_ps,
-        _mm256_mulhi_epu16, _mm256_set1_epi16,
+        _mm256_mulhi_epu16, _mm256_packs_epi32, _mm256_packus_epi32, _mm256_set1_epi16,
     };
 
     use fearless_simd::prelude::*;
-    use fearless_simd::{f32x8, u16x8, u16x16};
+    use fearless_simd::{f32x8, i16x16, i32x8, u16x8, u16x16, u32x8};
+
+    fearless_simd::kernel!(
+        #[inline(always)]
+        fn packs(token: Avx2, a: __m256i, b: __m256i) -> __m256i {
+            let _ = token;
+            _mm256_packs_epi32(a, b)
+        }
+    );
+
+    fearless_simd::kernel!(
+        #[inline(always)]
+        fn packus(token: Avx2, a: __m256i, b: __m256i) -> __m256i {
+            let _ = token;
+            _mm256_packus_epi32(a, b)
+        }
+    );
+
+    /// [`pack_in_halves`](super::pack_in_halves) for a token that has AVX2:
+    /// the caller has asked it.
+    #[inline(always)]
+    pub(super) fn pack<S: Simd>(simd: S, a: i32x8<S>, b: i32x8<S>) -> i16x16<S> {
+        let Some(token) = simd.level().as_avx2() else {
+            unreachable!("the caller found AVX2");
+        };
+        packs(token, a.into(), b.into()).simd_into(simd)
+    }
+
+    /// [`narrow_in_halves`](super::narrow_in_halves) for a token that has
+    /// AVX2: the caller has asked it.
+    #[inline(always)]
+    pub(super) fn pack_unsigned<S: Simd>(simd: S, a: u32x8<S>, b: u32x8<S>) -> u16x16<S> {
+        let Some(token) = simd.level().as_avx2() else {
+            unreachable!("the caller found AVX2");
+        };
+        packus(token, a.into(), b.into()).simd_into(simd)
+    }
 
     fearless_simd::kernel!(
         #[inline(always)]
