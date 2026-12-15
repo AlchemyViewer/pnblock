@@ -7,7 +7,7 @@ use std::vec::Vec;
 use fearless_simd::prelude::*;
 use fearless_simd::{Level, dispatch, i32x8};
 
-use super::{Amd, Ends, Exact, Intel, Nvidia, Palette, image};
+use super::{Amd, Channel, Ends, Exact, Intel, Nvidia, Palette, image};
 use crate::block::tests::Random;
 use crate::format::Format;
 use crate::pixels::PixelFormat;
@@ -182,14 +182,16 @@ fn expected(profile: Profile, a: u8, b: u8) -> [[u32; 8]; 7] {
 /// What each output takes from the palettes of `P` in lanes for the
 /// endpoints `a` and `b`: each lane's bytes as the output keeps them.
 fn in_lanes<P: Palette, S: Simd>(simd: S, a: u8, b: u8) -> [[u32; 8]; 7] {
-    let (unsigned, signed) = (Ends::read(a, b, false), Ends::read(a, b, true));
+    let bytes = [a, b, 0x6C, 0x3B, 1, 2, 3, 4];
+    let unsigned = Channel::one(simd, &bytes, Ends::read(a, b, false));
+    let signed = Channel::one(simd, &bytes, Ends::read(a, b, true));
     let low8 = |lanes: i32x8<S>| lanes.as_array().map(|lane| u32::from(lane as u8));
     let low16 = |lanes: i32x8<S>| lanes.as_array().map(|lane| u32::from(lane as u16));
     [
         low8(P::unsigned8(simd, unsigned)),
         low16(P::unsigned16(simd, unsigned)),
         *P::unsigned32(simd, unsigned).as_array(),
-        low8(P::alpha(simd, unsigned)),
+        low8(P::alpha(simd, unsigned.ends)),
         low8(P::signed8(simd, signed)),
         low16(P::signed16(simd, signed)),
         *P::signed32(simd, signed).as_array(),
