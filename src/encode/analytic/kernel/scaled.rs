@@ -146,18 +146,36 @@ fn spread<S: Simd, const N: usize>(
         }
         *omega = pick(planes.keep[pixel], total, zero);
     }
-    // The weighed sums: `W`, each channel's `sum w x`, each two's
+    // Each channel's value at the first pixel that counts, which the sums
+    // are taken about: the scatter is the same about any point, and a plane
+    // nearly of one value keeps sums that are small and exact, and with them
+    // its axis, where about nothing they pass 2^24 and its trace rounds to
+    // nothing or under.
+    let mut origin = [zero; N];
+    for pixel in (0..16).rev() {
+        let counts = omega[pixel].simd_gt(zero);
+        for k in 0..N {
+            origin[k] = pick(counts, x[k][pixel], origin[k]);
+        }
+    }
+    // The weighed sums about it: `W`, each channel's `sum w x`, each two's
     // `sum w x x'`, the last in the pixels' order, not exact past 2^24.
     let mut total = omega[0];
     for &omega in &omega[1..] {
         total += omega;
+    }
+    let mut apart = [[zero; 16]; N];
+    for k in 0..N {
+        for pixel in 0..16 {
+            apart[k][pixel] = x[k][pixel] - origin[k];
+        }
     }
     let mut sum = [zero; N];
     let mut products = [[zero; N]; N];
     for c in 0..N {
         let mut weighed = [zero; 16];
         for (pixel, weighed) in weighed.iter_mut().enumerate() {
-            *weighed = omega[pixel] * x[c][pixel];
+            *weighed = omega[pixel] * apart[c][pixel];
         }
         let mut s = weighed[0];
         for &w in &weighed[1..] {
@@ -165,9 +183,9 @@ fn spread<S: Simd, const N: usize>(
         }
         sum[c] = s;
         for d in c..N {
-            let mut p = weighed[0] * x[d][0];
+            let mut p = weighed[0] * apart[d][0];
             for pixel in 1..16 {
-                p += weighed[pixel] * x[d][pixel];
+                p += weighed[pixel] * apart[d][pixel];
             }
             products[c][d] = p;
             products[d][c] = p;
@@ -622,9 +640,12 @@ fn priced<S: Simd, const N: usize>(
 }
 
 /// The fit of Scaled planes whose pixels are each of one value in their
-/// channels: [`settle::one_value`](super::settle::one_value), each channel's
-/// squared error by the sum of its scales, `scales` as counted, and the
-/// value found with them as fitted, `first`.
+/// channels, or that the scatter takes for such: as
+/// [`settle::one_value`](super::settle::one_value) chooses, each channel's
+/// squared error at the value found with the scales as fitted, `first`, by
+/// the sum of its scales as counted, `scales`. The error kept is each
+/// pixel's against its own values as the plane decodes, so that a plane
+/// only nearly of one value is counted as it decodes.
 #[cfg_attr(debug_assertions, inline(never))]
 #[cfg_attr(not(debug_assertions), inline(always))]
 fn one_value<S: Simd, const N: usize, const KIND: usize>(
@@ -672,6 +693,8 @@ fn one_value<S: Simd, const N: usize, const KIND: usize>(
         errors: U::splat(simd, 0),
     };
     let mut level_kept = U::splat(simd, 0);
+    // What each channel decodes to as kept.
+    let mut decoded_kept = [zero; N];
     for setting in settings {
         let (p0, p1) = (usize::from(setting[0] & 1), usize::from(setting[1] & 1));
         for (level, &w) in levels[..levels.len() / 2].iter().enumerate() {
@@ -682,6 +705,7 @@ fn one_value<S: Simd, const N: usize, const KIND: usize>(
             let mut total = zero;
             let mut dead = none;
             let mut pair = [[U::splat(simd, 0); N]; 2];
+            let mut decodes = [zero; N];
             for k in 0..N {
                 let (low, high) = (&codes[p0][k], &codes[p1][k]);
                 let mut nearest = most;
@@ -695,6 +719,7 @@ fn one_value<S: Simd, const N: usize, const KIND: usize>(
                     nearest = better.select(difference, nearest);
                     under = better.select(low[2 * l], under);
                     over = better.select(high[2 * h], over);
+                    decodes[k] = better.select(decoded, decodes[k]);
                 }
                 dead |= nearest.simd_eq(most);
                 total += counted[k] * (nearest * nearest);
@@ -704,6 +729,9 @@ fn one_value<S: Simd, const N: usize, const KIND: usize>(
             let total = dead.select(most, total);
             let take = total.simd_lt(least);
             least = take.select(total, least);
+            for (kept, &decoded) in decoded_kept.iter_mut().zip(&decodes) {
+                *kept = take.select(decoded, *kept);
+            }
             for (stored, pair) in best.stored.iter_mut().zip(&pair) {
                 for (stored, &pair) in stored.iter_mut().zip(pair) {
                     *stored = take.select(pair, *stored);
@@ -716,8 +744,20 @@ fn one_value<S: Simd, const N: usize, const KIND: usize>(
         }
     }
     best.indices = [level_kept; 16];
-    best.errors = least.cast_unsigned();
-    (best, least.simd_eq(most).to_bitmask() as u16)
+    // Each pixel's error against its own values, by its scales: whole
+    // numbers, sixteen pixels' under 2^28.
+    let mut errors = zero;
+    for (pixel, &keep) in planes.keep.iter().enumerate() {
+        let mut error = zero;
+        for (k, &decoded) in decoded_kept.iter().enumerate() {
+            let off = decoded - planes.x[k][pixel].to_int::<I<S>>();
+            error += scales.at(k, pixel).to_int::<I<S>>() * (off * off);
+        }
+        errors += keep.select(error, zero);
+    }
+    let unreached = least.simd_eq(most);
+    best.errors = unreached.select(least, errors).cast_unsigned();
+    (best, unreached.to_bitmask() as u16)
 }
 
 /// The endpoints of the Scaled planes, whose first assignment is `first`,

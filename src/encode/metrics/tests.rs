@@ -312,3 +312,72 @@ fn every_level_alike() {
         }
     }
 }
+
+/// A block whose colour is one value but at one faint pixel, which shows
+/// little and is a code off, is counted as it decodes at every level: its
+/// colour plane is nearly flat, and its scatter's terms, far past 2^24
+/// about nothing, once rounded its small trace away.
+#[test]
+fn a_nearly_flat_plane_is_counted_as_it_decodes() {
+    std::thread::Builder::new()
+        .stack_size(256 << 20)
+        .spawn(faint_pixel)
+        .expect("a thread")
+        .join()
+        .expect("no panic");
+}
+
+fn faint_pixel() {
+    let weigh = Weigh::of(Metric::Uniform, Effort::Default);
+    let mut wrong = Vec::new();
+    for a in 0..=255u8 {
+        let colour = [a, 255 - a, a.wrapping_mul(7)];
+        // Opaque but at the four pixels of the bottom right, whose alpha of
+        // 5 leaves the corner's square seeing only 5: its colour shows by a
+        // 32nd or so, and its red is a code off.
+        let mut one = vec![0u8; 64];
+        for y in 0..4usize {
+            for x in 0..4usize {
+                let at = 4 * (4 * y + x);
+                one[at..at + 3].copy_from_slice(&colour);
+                one[at + 3] = if x <= 1 || y <= 1 { 255 } else { 5 };
+                if x == 3 && y == 3 {
+                    one[at] = if a < 255 { a + 1 } else { 254 };
+                }
+            }
+        }
+        let image = Pixels::rgba8(&one, 4, 4, 16);
+        let texels = Texels::cut(&image, 0, 0);
+        for visible in [Visible::Linear, Visible::Root] {
+            let scales = visible.scales(&image, 0, 0);
+            for level in crate::level::every_level() {
+                let mut blocks = vec![[0u8; 16]; 1];
+                let report = analytic::predict::encode_listed_visible(
+                    level,
+                    &image,
+                    &mut blocks,
+                    1,
+                    &weigh,
+                    visible,
+                );
+                let decoded = crate::bc7::reference::texels(&blocks[0]);
+                let mut error = 0u64;
+                for (pixel, decoded) in decoded.iter().enumerate() {
+                    for channel in 0..4 {
+                        let d = u64::from(decoded[channel].abs_diff(texels.rgba[pixel][channel]));
+                        let scale = if channel == 3 {
+                            scales.alpha[pixel]
+                        } else {
+                            scales.colour[pixel]
+                        };
+                        error += u64::from(scale) * d * d;
+                    }
+                }
+                if report.error != error {
+                    wrong.push((a, visible, level, report.error, error));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:?}");
+}
