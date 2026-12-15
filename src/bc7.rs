@@ -1,7 +1,9 @@
 //! BC7, the BPTC chapter's format of RGBA8 blocks: its tables, a block's
-//! fields, and its decoders.
+//! fields, its decoders, and its encoder.
 
 pub mod block;
+pub(crate) mod choice;
+pub(crate) mod encode;
 pub(crate) mod fast;
 pub(crate) mod reference;
 pub(crate) mod tables;

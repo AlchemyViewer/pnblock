@@ -232,9 +232,7 @@ extern crate std;
 
 mod bc6h;
 mod bc7;
-mod choice;
 mod decode;
-mod encode;
 mod error;
 mod format;
 mod level;
@@ -244,19 +242,19 @@ mod rgtc;
 mod s3tc;
 
 pub use bc7::block;
-pub(crate) use bc7::{fast, reference, tables};
 #[doc(inline)]
-pub use choice::Choice;
-#[doc(inline)]
-pub use decode::{Decoder, decode};
+pub use bc7::choice::Choice;
 #[cfg(feature = "unstable-measure")]
 #[cfg_attr(docsrs, doc(cfg(feature = "unstable-measure")))]
-pub use encode::measure;
+pub use bc7::encode::measure;
 #[cfg(any(feature = "unstable-measure", test))]
 #[cfg_attr(docsrs, doc(cfg(feature = "unstable-measure")))]
-pub use encode::metrics;
+pub use bc7::encode::metrics;
 #[doc(inline)]
-pub use encode::{Effort, Encoder, Metric, Rdo, Report, Scratch, Settings};
+pub use bc7::encode::{Effort, Encoder, Metric, Rdo, Report, Scratch, Settings};
+pub(crate) use bc7::{fast, reference, tables};
+#[doc(inline)]
+pub use decode::{Decoder, decode};
 #[doc(inline)]
 pub use error::Error;
 #[doc(inline)]
