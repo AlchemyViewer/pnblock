@@ -4,15 +4,16 @@
 use std::vec;
 use std::vec::Vec;
 
-use fearless_simd::Level;
+use fearless_simd::prelude::*;
+use fearless_simd::{Level, dispatch};
 
-use super::image;
+use super::{Amd, Colours, Ends, Exact, Intel, Nvidia, image, palette_bytes};
 use crate::block::tests::Random;
 use crate::format::Format;
 use crate::pixels::PixelFormat;
 use crate::profile::Profile;
 use crate::s3tc::palette::tests::{every_pair, pack};
-use crate::s3tc::reference;
+use crate::s3tc::{palette, reference};
 
 /// Half the stack of a Windows program's main thread, the least a main
 /// thread has among the platforms the workspace is tested on.
@@ -189,6 +190,53 @@ fn blocks(format: Format, colours: &[[u8; 8]], step: usize) -> Vec<u8> {
         all.extend_from_slice(colour);
     }
     all
+}
+
+/// The palette of `C` in lanes for the colour block `bytes`, as bytes.
+fn in_lanes<C: Colours, S: Simd>(
+    simd: S,
+    bytes: &[u8; 8],
+    three: bool,
+    transparent: bool,
+) -> [u8; 16] {
+    *palette_bytes(C::colours(simd, Ends::read(bytes, three, transparent))).as_array()
+}
+
+/// Holds every palette of `C` in lanes, for every pair of each channel's
+/// stored values, in each shape, to the reference colours of `profile`, at
+/// every level the host has. The reference's are made outside the vector
+/// code's instruction set.
+fn palettes_in_lanes<C: Colours>(profile: Profile) {
+    for level in host_levels() {
+        for (a, b, bits, channel, color0, color1) in every_pair() {
+            let mut bytes = [0; 8];
+            bytes[..2].copy_from_slice(&color0.to_le_bytes());
+            bytes[2..4].copy_from_slice(&color1.to_le_bytes());
+            for (three, transparent) in [(false, false), (true, false), (true, true)] {
+                let four = !three || color0 > color1;
+                let mut expected = palette::colours(profile, color0, color1, four);
+                if !four && !transparent {
+                    // An opaque black.
+                    expected[3][3] = 255;
+                }
+                let found =
+                    dispatch!(level, simd => in_lanes::<C, _>(simd, &bytes, three, transparent));
+                assert_eq!(
+                    &found[..],
+                    expected.as_flattened(),
+                    "{profile:?} at {level:?}: {bits}-bit {a} and {b}, channel {channel}, three {three}, transparent {transparent}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn every_palette_in_lanes_is_the_references_for_every_pair_of_each_channel() {
+    palettes_in_lanes::<Exact>(Profile::Exact);
+    palettes_in_lanes::<Intel>(Profile::Intel);
+    palettes_in_lanes::<Amd>(Profile::Amd);
+    palettes_in_lanes::<Nvidia>(Profile::Nvidia);
 }
 
 #[test]

@@ -5,12 +5,14 @@
 //! A colour block is decoded in three steps, each of which gives what
 //! [the reference](super::reference) gives:
 //!
-//! 1. **The palette.** Its four colours are made in sixteen 32-bit lanes,
+//! 1. **The palette.** Its four colours are made in sixteen 16-bit lanes,
 //!    a colour's four channels to four lanes, by the profile's arithmetic:
 //!    a [`Colours`], which the kernels take as a type parameter. The
-//!    scalar part, a block ahead, widens the endpoints to eight bits a
-//!    channel and reads the block's shape (four colours, or three and
-//!    black), which picks a row of the profile's weights.
+//!    scalar part, a block ahead, reads the endpoints and the block's shape
+//!    (four colours, or three and black), which picks a row of the
+//!    profile's weights; the lanes widen each endpoint's fields to eight
+//!    bits, each lane its own channel's, by a multiplication that lifts
+//!    the field to the top bits and the high half of another.
 //! 2. **The codes.** Each pixel's two bits lie in the byte of its row. A
 //!    shuffle brings that byte to each 16-bit lane of the pixel's four
 //!    bytes, and a multiplication by a power of two lifts the code to the
@@ -21,11 +23,12 @@
 //!    sixteen pixels from the palette's sixteen.
 //!
 //! Each profile's palette is a type of its own. [`Exact`], [`Intel`] and
-//! [`Amd`] share one form, an affine sum of the endpoints rounded by a
-//! multiplication and a shift, whose weights each fills its tables with.
+//! [`Amd`] share one form, an affine sum of the endpoints rounded by the
+//! high half of a product, whose weights each fills its tables with.
 //! [`Nvidia`]'s takes red's and blue's colours between the ends from the
-//! fields as stored, which the scalar part keeps beside the widened ones,
-//! and green's from the widened endpoints' difference.
+//! fields as stored, which the lanes keep beside the widened ones, and
+//! green's from the widened endpoints' difference: each value is the high
+//! byte of one sum of products, modulo 2^16.
 //!
 //! BC2's alphas are spread to the alpha bytes as the codes are, and
 //! multiplied by 17 by a shift and an or. BC3's alpha is an RGTC channel,
@@ -40,9 +43,8 @@ mod tests;
 use core::marker::PhantomData;
 
 use fearless_simd::prelude::*;
-use fearless_simd::{Level, i32x16, u8x16, u8x64, u16x16, u16x32, u32x16, u64x2};
+use fearless_simd::{Level, i16x16, u8x16, u8x64, u16x16, u16x32, u32x16};
 
-use super::palette::{fields, wide};
 use crate::decode::walk::Kernel;
 use crate::format::Format;
 use crate::pixels::PixelFormat;
@@ -53,12 +55,10 @@ use crate::rgtc::fast::{self as channel, SPREADS, block8, codes, look8, low_byte
 /// decode reads them.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Ends {
-    /// Both endpoints widened to eight bits a channel, red, green, blue,
-    /// and an alpha of 255: the first endpoint's in the low 32 bits.
-    pub(crate) wide: u64,
-    /// Both endpoints' fields as they are stored, a byte each: red, green,
-    /// blue, and 0.
-    pub(crate) stored: u64,
+    /// The first endpoint as stored, in RGB565.
+    pub(crate) color0: u16,
+    /// The second.
+    pub(crate) color1: u16,
     /// 0 for four colours; 1 for three and opaque black; 2 for three and
     /// transparent black.
     pub(crate) shape: usize,
@@ -77,78 +77,145 @@ impl Ends {
         } else {
             1 + usize::from(transparent)
         };
-        let pack = |[r, g, b, a]: [u32; 4]| u64::from(r | g << 8 | b << 16 | a << 24);
-        let [r0, g0, b0] = fields(color0);
-        let [r1, g1, b1] = fields(color1);
         Self {
-            wide: pack(wide(color0)) | pack(wide(color1)) << 32,
-            stored: pack([r0, g0, b0, 0]) | pack([r1, g1, b1, 0]) << 32,
+            color0,
+            color1,
             shape,
         }
     }
 }
 
-/// A profile's palette of a colour block, in sixteen 32-bit lanes, a
+/// A profile's palette of a colour block, in sixteen 16-bit lanes, a
 /// colour's red, green, blue and alpha to four, the colour of code 0
 /// first: what [`palette::colours`](super::palette::colours) gives for the
-/// profile, with the black of an opaque three-colour block's alpha 255.
-/// The fast kernels take one as a type parameter, and each profile is
-/// compiled on its own.
+/// profile, with the black of an opaque three-colour block's alpha 255,
+/// each value in its lane's low byte. The fast kernels take one as a type
+/// parameter, and each profile is compiled on its own.
 pub(crate) trait Colours: Copy {
-    fn colours<S: Simd>(simd: S, ends: Ends) -> i32x16<S>;
+    fn colours<S: Simd>(simd: S, ends: Ends) -> u16x16<S>;
 }
 
-/// For each 32-bit lane of a palette, the byte of [`Ends::wide`] or
-/// [`Ends::stored`] that holds its channel of the first endpoint, and of
-/// the second.
-#[repr(C, align(64))]
-struct Lanes([u8; 64]);
+/// What widens an endpoint's fields in a palette's 16-bit lanes, a
+/// colour's red, green, blue and alpha to four: the power of two that
+/// lifts the lane's field to the lane's top bits, its bits there, and the
+/// multiplier whose product's high half widens it to eight bits, by
+/// repeating its top bits below it, as [`wide`](super::palette::wide)
+/// does; and alpha's 255.
+#[repr(C, align(32))]
+struct Widen {
+    lift: [u16; 16],
+    mask: [u16; 16],
+    by: [u16; 16],
+    alpha: [u16; 16],
+}
 
-const fn lanes(second: bool) -> Lanes {
-    let mut at = [0; 64];
-    let mut byte = 0;
-    while byte < 64 {
-        let channel = byte / 4 % 4;
-        at[byte] = (channel + if second { 4 } else { 0 }) as u8;
-        byte += 1;
+static WIDEN: Widen = {
+    let mut w = Widen {
+        lift: [0; 16],
+        mask: [0; 16],
+        by: [0; 16],
+        alpha: [0; 16],
+    };
+    let mut lane = 0;
+    while lane < 16 {
+        // Five bits `f` at the top are `f << 11`, and `(f << 11) * 264`'s
+        // high half is `f * 33 / 4`; six are `f << 10`, and 260 gives
+        // `f * 65 / 16`.
+        (w.lift[lane], w.mask[lane], w.by[lane], w.alpha[lane]) = match lane % 4 {
+            0 => (1, 0xF800, 264, 0),
+            1 => (1 << 5, 0xFC00, 260, 0),
+            2 => (1 << 11, 0xF800, 264, 0),
+            _ => (0, 0, 0, 255),
+        };
+        lane += 1;
     }
-    Lanes(at)
-}
+    w
+};
 
-static FIRST: Lanes = lanes(false);
-static SECOND: Lanes = lanes(true);
-
-/// Each lane's channel of the first endpoint and of the second, from two
-/// endpoints' bytes, `both`: 0 to 255.
+/// Each lane's channel of the endpoint `color`: its field at the lane's top
+/// bits, and the field widened to eight bits (alpha 255).
 #[inline(always)]
-fn endpoints<S: Simd>(simd: S, both: u64) -> (i32x16<S>, i32x16<S>) {
-    let bytes = u8x64::block_splat(u64x2::splat(simd, both).bitcast::<u8x16<S>>());
-    let low = u32x16::splat(simd, 0xFF);
-    let first: u32x16<S> = bytes
-        .swizzle_dyn_within_blocks(u8x64::load_array_ref(simd, &FIRST.0))
-        .bitcast();
-    let second: u32x16<S> = bytes
-        .swizzle_dyn_within_blocks(u8x64::load_array_ref(simd, &SECOND.0))
-        .bitcast();
-    ((first & low).bitcast(), (second & low).bitcast())
+fn widen<S: Simd>(simd: S, color: u16) -> (u16x16<S>, u16x16<S>) {
+    let field = (u16x16::splat(simd, color) * u16x16::load_array_ref(simd, &WIDEN.lift))
+        & u16x16::load_array_ref(simd, &WIDEN.mask);
+    let wide = high_product(field, u16x16::load_array_ref(simd, &WIDEN.by))
+        | u16x16::load_array_ref(simd, &WIDEN.alpha);
+    (field, wide)
 }
 
-/// A palette's sixteen lanes as `((a * first + b * second + c) * m) >> 16`
-/// of each lane's channels of the two endpoints, for one profile and one
-/// shape of block.
-#[repr(C, align(64))]
+/// The high half of each lane of `x` times the same lane of `by`.
+#[inline(always)]
+fn high_product<S: Simd>(x: u16x16<S>, by: u16x16<S>) -> u16x16<S> {
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    if x.simd.level().as_sse4_2().is_some() {
+        return x86::high_product(x, by);
+    }
+    let (low, high) = x.widening_mul(by);
+    (low >> 16).narrow(high >> 16)
+}
+
+/// The product's high halves by x86's own instruction. Each function is
+/// for a token whose level has it: the caller has asked the token.
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+mod x86 {
+    #[cfg(target_arch = "x86")]
+    use core::arch::x86::{__m128i, __m256i, _mm_mulhi_epu16, _mm256_mulhi_epu16};
+    #[cfg(target_arch = "x86_64")]
+    use core::arch::x86_64::{__m128i, __m256i, _mm_mulhi_epu16, _mm256_mulhi_epu16};
+
+    use fearless_simd::prelude::*;
+    use fearless_simd::{u16x8, u16x16};
+
+    fearless_simd::kernel!(
+        #[inline(always)]
+        fn high_256(token: Avx2, x: __m256i, by: __m256i) -> __m256i {
+            let _ = token;
+            _mm256_mulhi_epu16(x, by)
+        }
+    );
+
+    fearless_simd::kernel!(
+        #[inline(always)]
+        fn high_128(token: Sse4_2, x: __m128i, by: __m128i) -> __m128i {
+            let _ = token;
+            _mm_mulhi_epu16(x, by)
+        }
+    );
+
+    /// [`high_product`](super::high_product), for a token that has SSE4.2.
+    #[inline(always)]
+    pub(super) fn high_product<S: Simd>(x: u16x16<S>, by: u16x16<S>) -> u16x16<S> {
+        let simd = x.simd;
+        if let Some(token) = simd.level().as_avx2() {
+            return high_256(token, x.into(), by.into()).simd_into(simd);
+        }
+        let Some(token) = simd.level().as_sse4_2() else {
+            unreachable!("the caller found SSE4.2");
+        };
+        let ((x0, x1), (by0, by1)) = (x.split(), by.split());
+        let low: u16x8<S> = high_128(token, x0.into(), by0.into()).simd_into(simd);
+        let high: u16x8<S> = high_128(token, x1.into(), by1.into()).simd_into(simd);
+        low.combine(high)
+    }
+}
+
+/// A palette's sixteen lanes as the high half of
+/// `(a * first + b * second + c) * m` of each lane's channels of the two
+/// endpoints, widened, for one profile and one shape of block: every sum
+/// is below 2^16.
+#[repr(C, align(32))]
 struct Affine {
-    a: [i32; 16],
-    b: [i32; 16],
-    c: [i32; 16],
-    m: [i32; 16],
+    a: [u16; 16],
+    b: [u16; 16],
+    c: [u16; 16],
+    m: [u16; 16],
 }
 
 /// An [`Affine`] whose colours between the endpoints are
 /// `((den - w) * first + w * second + den / 2) / den`, `den` a power of two
 /// `2^shift` and `w` the weight of each, or (`shift` 0) the exact thirds
 /// and midpoint, rounded halves up: for the shape `shape` of [`Ends`].
-const fn affine(shape: usize, thirds: [i32; 2], half: i32, shift: u32) -> Affine {
+const fn affine(shape: usize, thirds: [u16; 2], half: u16, shift: u32) -> Affine {
     let mut f = Affine {
         a: [0; 16],
         b: [0; 16],
@@ -159,13 +226,14 @@ const fn affine(shape: usize, thirds: [i32; 2], half: i32, shift: u32) -> Affine
     while lane < 16 {
         let (code, alpha) = (lane / 4, lane % 4 == 3);
         // (weight of the first, of the second, the constant, the divisor
-        // as a multiplier of 2^16).
+        // as a multiplier of 2^16). An endpoint itself is 256 times it,
+        // over 256.
         let (a, b, c, m) = if shift == 0 {
-            // Exact: `(x * m) >> 16` divides by 1, 3 or 2 for the sums
+            // Exact: the high half of `x * m` divides by 3 or 2 the sums
             // here, all below 2^15.
             match (code, shape) {
-                (0, _) => (1, 0, 0, 1 << 16),
-                (1, _) => (0, 1, 0, 1 << 16),
+                (0, _) => (256, 0, 0, 256),
+                (1, _) => (0, 256, 0, 256),
                 (2, 0) => (2, 1, 1, 21_846),
                 (3, 0) => (1, 2, 1, 21_846),
                 (2, _) => (1, 1, 1, 1 << 15),
@@ -187,9 +255,9 @@ const fn affine(shape: usize, thirds: [i32; 2], half: i32, shift: u32) -> Affine
         f.c[lane] = c;
         f.m[lane] = m;
         if alpha && code == 3 && shape == 1 {
-            // An opaque black.
-            f.c[lane] = 255;
-            f.m[lane] = 1 << 16;
+            // An opaque black: 255.
+            f.c[lane] = 255 << 8;
+            f.m[lane] = 256;
         }
         lane += 1;
     }
@@ -197,7 +265,7 @@ const fn affine(shape: usize, thirds: [i32; 2], half: i32, shift: u32) -> Affine
 }
 
 /// A profile's [`Affine`]s for the three shapes of [`Ends`].
-const fn shapes(thirds: [i32; 2], half: i32, shift: u32) -> [Affine; 3] {
+const fn shapes(thirds: [u16; 2], half: u16, shift: u32) -> [Affine; 3] {
     [
         affine(0, thirds, half, shift),
         affine(1, thirds, half, shift),
@@ -207,13 +275,14 @@ const fn shapes(thirds: [i32; 2], half: i32, shift: u32) -> [Affine; 3] {
 
 /// The palette `rows` gives for the block `ends`.
 #[inline(always)]
-fn affine_colours<S: Simd>(simd: S, ends: Ends, rows: &[Affine; 3]) -> i32x16<S> {
+fn affine_colours<S: Simd>(simd: S, ends: Ends, rows: &[Affine; 3]) -> u16x16<S> {
     let f = &rows[ends.shape % 3];
-    let (first, second) = endpoints(simd, ends.wide);
-    let sum = first * i32x16::load_array_ref(simd, &f.a)
-        + second * i32x16::load_array_ref(simd, &f.b)
-        + i32x16::load_array_ref(simd, &f.c);
-    (sum * i32x16::load_array_ref(simd, &f.m)) >> 16
+    let (_, first) = widen(simd, ends.color0);
+    let (_, second) = widen(simd, ends.color1);
+    let sum = first * u16x16::load_array_ref(simd, &f.a)
+        + second * u16x16::load_array_ref(simd, &f.b)
+        + u16x16::load_array_ref(simd, &f.c);
+    high_product(sum, u16x16::load_array_ref(simd, &f.m))
 }
 
 static EXACT: [Affine; 3] = shapes([0, 0], 0, 0);
@@ -225,7 +294,7 @@ pub(crate) struct Exact;
 
 impl Colours for Exact {
     #[inline(always)]
-    fn colours<S: Simd>(simd: S, ends: Ends) -> i32x16<S> {
+    fn colours<S: Simd>(simd: S, ends: Ends) -> u16x16<S> {
         affine_colours(simd, ends, &EXACT)
     }
 }
@@ -239,7 +308,7 @@ pub(crate) struct Intel;
 
 impl Colours for Intel {
     #[inline(always)]
-    fn colours<S: Simd>(simd: S, ends: Ends) -> i32x16<S> {
+    fn colours<S: Simd>(simd: S, ends: Ends) -> u16x16<S> {
         affine_colours(simd, ends, &INTEL)
     }
 }
@@ -253,87 +322,83 @@ pub(crate) struct Amd;
 
 impl Colours for Amd {
     #[inline(always)]
-    fn colours<S: Simd>(simd: S, ends: Ends) -> i32x16<S> {
+    fn colours<S: Simd>(simd: S, ends: Ends) -> u16x16<S> {
         affine_colours(simd, ends, &AMD)
     }
 }
 
-/// [`Profile::Nvidia`]'s palette's sixteen lanes, for one shape of block,
-/// as the sum of three parts of a lane's channel. The first is
-/// `a * first + b * second + c` of the widened endpoints. The second,
-/// red's and blue's colours between the ends, is
-/// `((s * first + t * second) * k) >> 3` of the stored ones. The third,
-/// green's, is `(128 + g * d + q * (d / 4)) >> 8` of the widened ones'
-/// difference `d`, the quarter truncated toward zero. A part a lane has
-/// not is 0.
-#[repr(C, align(64))]
+/// [`Profile::Nvidia`]'s palette's sixteen lanes, for one shape of block:
+/// each lane's value is the high byte of
+/// `w1 * first + w2 * second + w3 * stored0 + w4 * stored1 + q * quarter + w0`
+/// of its channels of the endpoints, widened and as stored, and `quarter`,
+/// a quarter of the widened endpoints' difference truncated toward zero,
+/// all modulo 2^16.
+///
+/// The reference's values are `e + ((x + 128) >> 8)` for green between the
+/// ends, `e` an endpoint widened and `x` its steps, and `((s * k) >> 3)` for
+/// red and blue, `s` a sum of the stored fields: the same as the high bytes
+/// of `256e + x + 128` and of `32sk`, which no wrapping of 16 bits changes.
+#[repr(C, align(32))]
 struct Nv {
-    a: [i32; 16],
-    b: [i32; 16],
-    c: [i32; 16],
-    s: [i32; 16],
-    t: [i32; 16],
-    k: [i32; 16],
-    g: [i32; 16],
-    q: [i32; 16],
+    w1: [u16; 16],
+    w2: [u16; 16],
+    w3: [u16; 16],
+    w4: [u16; 16],
+    q: [u16; 16],
+    w0: [u16; 16],
 }
 
 const fn nv(shape: usize) -> Nv {
     let mut f = Nv {
-        a: [0; 16],
-        b: [0; 16],
-        c: [0; 16],
-        s: [0; 16],
-        t: [0; 16],
-        k: [0; 16],
-        g: [0; 16],
+        w1: [0; 16],
+        w2: [0; 16],
+        w3: [0; 16],
+        w4: [0; 16],
         q: [0; 16],
+        w0: [0; 16],
     };
     let mut lane = 0;
     while lane < 16 {
         let (code, channel) = (lane / 4, lane % 4);
         let (green, alpha) = (channel == 1, channel == 3);
         match (code, shape) {
-            (0, _) => f.a[lane] = 1,
-            (1, _) => f.b[lane] = 1,
+            (0, _) => f.w1[lane] = 256,
+            (1, _) => f.w2[lane] = 256,
             (2 | 3, 0) => {
                 let near = code == 2;
                 if alpha {
-                    f.c[lane] = 255;
+                    f.w0[lane] = 255 << 8;
                 } else if green {
-                    // From the near end, toward the far one.
-                    if near {
-                        f.a[lane] = 1;
-                        f.g[lane] = 80;
-                        f.q[lane] = 1;
-                    } else {
-                        f.b[lane] = 1;
-                        f.g[lane] = -80;
-                        f.q[lane] = -1;
-                    }
+                    // 80 256ths of the difference, and a quarter's 256th,
+                    // from the near end toward the far one.
+                    f.w1[lane] = if near { 256 - 80 } else { 80 };
+                    f.w2[lane] = if near { 80 } else { 256 - 80 };
+                    f.q[lane] = if near { 1 } else { u16::MAX };
+                    f.w0[lane] = 128;
                 } else {
-                    f.s[lane] = if near { 2 } else { 1 };
-                    f.t[lane] = if near { 1 } else { 2 };
-                    f.k[lane] = 22;
+                    // `((2 * near + far) * 22) >> 3`.
+                    f.w3[lane] = if near { 2 * 22 * 32 } else { 22 * 32 };
+                    f.w4[lane] = if near { 22 * 32 } else { 2 * 22 * 32 };
                 }
             }
             (2, _) => {
                 if alpha {
-                    f.c[lane] = 255;
+                    f.w0[lane] = 255 << 8;
                 } else if green {
-                    f.a[lane] = 1;
-                    f.g[lane] = 128;
+                    f.w1[lane] = 128;
+                    f.w2[lane] = 128;
                     f.q[lane] = 1;
+                    f.w0[lane] = 128;
                 } else {
-                    f.s[lane] = 1;
-                    f.t[lane] = 1;
-                    f.k[lane] = 33;
+                    // `((first + second) * 33) >> 3`.
+                    f.w3[lane] = 33 * 32;
+                    f.w4[lane] = 33 * 32;
                 }
             }
             _ => {
                 // Black, opaque in the shape that has it so.
                 if alpha && shape == 1 {
-                    f.c[lane] = 255;
+                    f.w0[lane] = 255 << 8;
                 }
             }
         }
@@ -350,35 +415,31 @@ pub(crate) struct Nvidia;
 
 impl Colours for Nvidia {
     #[inline(always)]
-    fn colours<S: Simd>(simd: S, ends: Ends) -> i32x16<S> {
+    fn colours<S: Simd>(simd: S, ends: Ends) -> u16x16<S> {
         let f = &NVIDIA[ends.shape % 3];
-        let (first, second) = endpoints(simd, ends.wide);
-        let (stored0, stored1) = endpoints(simd, ends.stored);
-        let d = second - first;
+        let (field0, first) = widen(simd, ends.color0);
+        let (field1, second) = widen(simd, ends.color1);
+        // Red's and blue's fields as stored; green's and alpha's lanes
+        // weigh them by 0.
+        let (stored0, stored1) = (field0 >> 11, field1 >> 11);
         // The quarter truncated toward zero: a negative difference's
         // remainder carried up first.
-        let quarter = (d + ((d >> 31) & 3)) >> 2;
-        let ends = first * i32x16::load_array_ref(simd, &f.a)
-            + second * i32x16::load_array_ref(simd, &f.b)
-            + i32x16::load_array_ref(simd, &f.c);
-        let stored = ((stored0 * i32x16::load_array_ref(simd, &f.s)
-            + stored1 * i32x16::load_array_ref(simd, &f.t))
-            * i32x16::load_array_ref(simd, &f.k))
-            >> 3;
-        let green = (d * i32x16::load_array_ref(simd, &f.g)
-            + quarter * i32x16::load_array_ref(simd, &f.q)
-            + 128)
-            >> 8;
-        ends + stored + green
+        let d: i16x16<S> = (second - first).bitcast();
+        let quarter: u16x16<S> = ((d + ((d >> 15) & 3)) >> 2).bitcast();
+        let sum = first * u16x16::load_array_ref(simd, &f.w1)
+            + second * u16x16::load_array_ref(simd, &f.w2)
+            + stored0 * u16x16::load_array_ref(simd, &f.w3)
+            + stored1 * u16x16::load_array_ref(simd, &f.w4)
+            + quarter * u16x16::load_array_ref(simd, &f.q)
+            + u16x16::load_array_ref(simd, &f.w0);
+        sum >> 8
     }
 }
 
 /// A palette's sixteen lanes to its sixteen bytes.
 #[inline(always)]
-fn palette_bytes<S: Simd>(palette: i32x16<S>) -> u8x16<S> {
+fn palette_bytes<S: Simd>(palette: u16x16<S>) -> u8x16<S> {
     let (low, high) = palette.split();
-    let words: u16x16<S> = low.narrow(high).bitcast();
-    let (low, high) = words.split();
     low.narrow(high)
 }
 
