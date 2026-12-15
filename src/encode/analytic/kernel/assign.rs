@@ -151,7 +151,11 @@ pub(in crate::encode::analytic) fn spread<S: Simd, const N: usize>(
 /// not above nothing, a bit each, whose axis is none.
 #[cfg_attr(debug_assertions, inline(never))]
 #[cfg_attr(not(debug_assertions), inline(always))]
-fn axis<S: Simd, const N: usize>(s: &[[F<S>; N]; N], w: &[F<S>; N], turns: u8) -> ([F<S>; N], u16) {
+pub(in crate::encode::analytic) fn axis<S: Simd, const N: usize>(
+    s: &[[F<S>; N]; N],
+    w: &[F<S>; N],
+    turns: u8,
+) -> ([F<S>; N], u16) {
     let simd = s[0][0].simd;
     let zero = F::splat(simd, 0.0);
     // The trace, and the channel whose row, each entry by its channel's
@@ -215,7 +219,11 @@ fn axis<S: Simd, const N: usize>(s: &[[F<S>; N]; N], w: &[F<S>; N], turns: u8) -
 /// keeping the upper or the lower half of those left as `x` is over their
 /// middle or not. `T` is one less than a power of two.
 #[cfg_attr(not(debug_assertions), inline(always))]
-fn under<S: Simd, const T: usize>(simd: S, x: F<S>, sorted: &[F<S>; 15]) -> I<S> {
+pub(in crate::encode::analytic) fn under<S: Simd, const T: usize>(
+    simd: S,
+    x: F<S>,
+    sorted: &[F<S>; 15],
+) -> I<S> {
     let zero = I::splat(simd, 0);
     let mut left = *sorted;
     let mut count = zero;

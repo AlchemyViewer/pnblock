@@ -96,10 +96,10 @@ pub(in crate::encode::analytic) fn about<S: Simd>(n: F<S>, wide: U<S>, sum: F<S>
 /// weights; the real endpoints as whole numbers; and, where there is one
 /// setting, each end's codes in each channel.
 pub(in crate::encode::analytic) struct Candidates<S: Simd, const N: usize> {
-    values: [[U<S>; N]; 2],
-    uppers: [[[u16; 2]; N]; 4],
-    totals: [F<S>; 4],
-    kept: [[[U<S>; 4]; 2]; N],
+    pub(in crate::encode::analytic) values: [[U<S>; N]; 2],
+    pub(in crate::encode::analytic) uppers: [[[u16; 2]; N]; 4],
+    pub(in crate::encode::analytic) totals: [F<S>; 4],
+    pub(in crate::encode::analytic) kept: [[[U<S>; 4]; 2]; N],
 }
 
 /// The endpoints of the planes whose first assignment is `first`, their

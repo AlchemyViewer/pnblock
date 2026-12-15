@@ -43,7 +43,9 @@ use super::super::super::quick::LANE_WEIGHT;
 use super::super::super::stats::{PAIR, Stats};
 use super::super::super::{DEFAULT, DEFAULT_EXACT, Tuning, encode_by, grey_kept};
 use super::super::Families;
-use super::{BATCH, Binned, LANES, PLANES, Work, extremes, fit_planes};
+use super::{BATCH, Binned, LANES, PLANES, Shown, Work, extremes, fit_planes};
+#[cfg(debug_assertions)]
+use crate::encode::visible::Scales;
 use crate::encode::weigh::Weigh;
 
 /// The tuning's curves, laid out once.
@@ -118,7 +120,8 @@ pub(super) fn listed_alone(
 /// Encodes the image `pixels` into `blocks`, `across` a row, as
 /// [`Effort::Default`](crate::Effort::Default) does a block at a time,
 /// with its predictor's blocks and the planes of its choices in the lanes
-/// of `simd`'s vectors.
+/// of `simd`'s vectors; where colour counts by what shows
+/// ([`Work::visible`]), each batch's scales made in `shown`.
 #[cfg_attr(not(debug_assertions), inline(always))]
 pub(in super::super) fn encode_in<S: Simd>(
     simd: S,
@@ -126,7 +129,7 @@ pub(in super::super) fn encode_in<S: Simd>(
     pixels: &Pixels<'_>,
     blocks: &mut [[u8; 16]],
     across: usize,
-    weigh: &Weigh,
+    (weigh, mut shown): (&Weigh, Option<&mut Shown>),
 ) -> Report {
     let weights = &weigh.weights;
     let mut report = Report::default();
@@ -166,7 +169,7 @@ pub(in super::super) fn encode_in<S: Simd>(
             pixels,
             chunk,
             place,
-            weigh,
+            (weigh, shown.as_deref_mut()),
             &mut report,
         );
         start += chunk.len();
@@ -207,7 +210,8 @@ impl Estimates for Listed {
 }
 
 /// Default's fit of the blocks `out` of a batch, their lists made, each
-/// block's statistics made in `stats` where they are wanted.
+/// block's statistics made in `stats` where they are wanted, a Scaled
+/// block's scales in `shown`.
 #[cfg_attr(debug_assertions, inline(never))]
 #[cfg_attr(not(debug_assertions), inline(always))]
 pub(super) fn blocks<S: Simd>(
@@ -215,7 +219,7 @@ pub(super) fn blocks<S: Simd>(
     work: &mut Work,
     stats: &mut Stats,
     out: &mut [[u8; 16]],
-    weigh: &Weigh,
+    (weigh, shown): (&Weigh, Option<&Shown>),
     report: &mut Report,
 ) {
     let weights = &weigh.weights;
@@ -267,7 +271,7 @@ pub(super) fn blocks<S: Simd>(
             }
             to += 1;
         }
-        fit_planes(simd, work, stats, &binned, weigh, default_of(work));
+        fit_planes(simd, work, stats, &binned, (weigh, shown), default_of(work));
         let mut rest = Binned::after(&binned);
         let mut job = 0;
         for at in from..to {
@@ -285,7 +289,7 @@ pub(super) fn blocks<S: Simd>(
                 } else {
                     1
                 };
-                let mut error = below_alpha(work, at, layout, weights);
+                let mut error = below_alpha(work, at, layout, (weights, shown));
                 for &place in &work.place[job..job + fitted] {
                     error += u64::from(work.errors[usize::from(place)]);
                 }
@@ -298,7 +302,7 @@ pub(super) fn blocks<S: Simd>(
                 }
             }
         }
-        fit_planes(simd, work, stats, &rest, weigh, default_of(work));
+        fit_planes(simd, work, stats, &rest, (weigh, shown), default_of(work));
         // Each block from both sets' planes, as they were added.
         let (mut job, mut later) = (0, binned.jobs);
         for (at, bytes) in out.iter_mut().enumerate().take(to).skip(from) {
@@ -314,7 +318,7 @@ pub(super) fn blocks<S: Simd>(
                 // The choice's planes' places, in the order of its planes,
                 // and its error.
                 let mut places = [0u16; 3];
-                let mut error = below_alpha(work, at, layout, weights);
+                let mut error = below_alpha(work, at, layout, (weights, shown));
                 if index == 0 {
                     for (plane, places) in places[..count].iter_mut().enumerate() {
                         *places = work.place[job + plane];
@@ -364,7 +368,20 @@ pub(super) fn blocks<S: Simd>(
                 (usize::from(bits & 7), best_error)
             };
             #[cfg(debug_assertions)]
-            check(work, at, weigh, (*bytes, error));
+            if let Some(shown) = shown
+                && work.scaled[at]
+            {
+                check_scaled(work, at, &shown[at], (*bytes, error));
+            } else {
+                check(work, at, weigh, (*bytes, error));
+            }
+            // Under colour by what shows, every block counted in 32nds, as
+            // the Scaled ones are.
+            let error = if work.visible.is_some() && !work.scaled[at] {
+                error << (5 - weigh.shift.min(5))
+            } else {
+                error
+            };
             report.count(Mode::ALL[mode], work.mask[at].count_ones(), error);
         }
         debug_assert_eq!(
@@ -398,11 +415,28 @@ fn first_plane(layout: &Layout) -> usize {
 /// The error of the `at`th block's alpha, under `weights`, where the mode of
 /// `layout` stores none and it decodes to 255: the sum of each pixel's
 /// `(255 - a)^2` from the count, the sum and the sum of squares of the
-/// block's alpha; nothing otherwise.
+/// block's alpha; nothing otherwise. A Scaled block's, each pixel's by its
+/// alpha scale in `shown`.
 #[cfg_attr(not(debug_assertions), inline(always))]
-fn below_alpha(work: &Work, at: usize, layout: &Layout, weights: &[u32; 4]) -> u64 {
+fn below_alpha(
+    work: &Work,
+    at: usize,
+    layout: &Layout,
+    (weights, shown): (&[u32; 4], Option<&Shown>),
+) -> u64 {
     if !layout.opaque {
         return 0;
+    }
+    if let Some(shown) = shown
+        && work.scaled[at]
+    {
+        let scales = &shown[at];
+        let mut below = 0;
+        for (&alpha, &scale) in work.x[at][3].iter().zip(&scales.alpha) {
+            let d = u64::from(255 - alpha);
+            below += u64::from(scale) * d * d;
+        }
+        return below;
     }
     let whole = &work.moments[at];
     let squares = u64::from(whole.products[PAIR[3][3]]);
@@ -450,6 +484,30 @@ fn check_list(stats: &Stats, work: &Work, at: usize, weigh: &Weigh) {
         );
     }
     assert_eq!((listed, made), (count, expected), "the predictor's list");
+}
+
+/// Holds the error made of the `at`th block, a Scaled one, `made`, to its
+/// decode's, each pixel's channels counted by its scales.
+#[cfg(debug_assertions)]
+fn check_scaled(work: &Work, at: usize, scales: &Scales, made: ([u8; 16], u64)) {
+    let (bytes, error) = made;
+    let decoded = crate::bc7::reference::texels(&bytes);
+    let mut expected = 0u64;
+    for (pixel, decoded) in decoded.iter().enumerate() {
+        for (channel, &value) in decoded.iter().enumerate() {
+            let difference = u64::from(value.abs_diff(work.x[at][channel][pixel]));
+            let scale = if channel == 3 {
+                scales.alpha[pixel]
+            } else {
+                scales.colour[pixel]
+            };
+            expected += u64::from(scale) * difference * difference;
+        }
+    }
+    assert_eq!(
+        error, expected,
+        "the Scaled block's error against its decode"
+    );
 }
 
 /// Holds the bytes and error made of the `at`th block, `made`, to those of

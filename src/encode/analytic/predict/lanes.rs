@@ -75,6 +75,7 @@ use super::{
     M4_PAIR_2, M4_PAIR_3, M5_COLOR, M5_LONE, M5_PAIR, M6, M6_HELD, M7, Model, threes,
 };
 use crate::encode::grey::{self, Grey};
+use crate::encode::visible::{Scales, Visible};
 use crate::encode::weigh::Weigh;
 
 /// Planes a batch's choices can have: three a block at most for one
@@ -111,6 +112,7 @@ const _: () = assert!(
 
 mod fit;
 pub(super) mod listed;
+mod scaled;
 use super::super::lean::lanes::{LAYOUTS, entries};
 use fit::Job;
 
@@ -241,6 +243,12 @@ pub(crate) struct Work {
     /// Whether every pixel at 0 or 255 decodes to it, where alpha counts:
     /// the encode's own, which the effort's tuning follows ([`Work::fast`]).
     pub(crate) exact: bool,
+    /// How colour counts by what shows, where it does: an encode's own.
+    pub(crate) visible: Option<Visible>,
+    /// Whether each block's planes are fitted with its pixels' scales,
+    /// some pixel showing less than in full and some colour showing: the
+    /// scales are kept apart ([`Shown`]).
+    scaled: [bool; BATCH],
     /// The axes the fit would find again for each block, as the predictor
     /// keeps them ([`Axes`]): mode 6's, the colours' of the rotation of
     /// modes 5 and 4 offered on a block with alpha, and the subsets' of the
@@ -301,6 +309,8 @@ impl Work {
             second: [NOTHING; BATCH],
             held: [false; BATCH],
             exact: false,
+            visible: None,
+            scaled: [false; BATCH],
             axes: [[[0.0; 4]; 4]; BATCH],
             kept: [0; BATCH],
             rotation: [0; BATCH],
@@ -318,6 +328,15 @@ impl Work {
         }
     }
 }
+
+/// Each block's scales of a batch, where colour counts by what shows: held
+/// by such an encode alone and lent to its batches, so that every other
+/// encode's [`Work`], on a main thread's stack unoptimised, is no larger.
+pub(crate) type Shown = [Scales; BATCH];
+
+/// No block's scales yet.
+#[cfg(any(feature = "unstable-measure", test))]
+pub(crate) const SHOWN: Shown = [Scales::FULL; BATCH];
 
 /// The moments of no pixel.
 const NOTHING: Moments = Moments {
@@ -377,7 +396,7 @@ pub(super) fn encode_in<S: Simd>(
             pixels,
             chunk,
             place,
-            weigh,
+            (weigh, None),
             &mut report,
         );
         start += chunk.len();
@@ -395,8 +414,9 @@ struct Place {
 }
 
 /// Encodes the blocks `out` of the image at `place` in `work`, each
-/// block's statistics made in `stats`: as Fast does or, where `LISTED`,
-/// as Default does. Each block is cut and coded by rule where a rule
+/// block's statistics made in `stats`, under `weigh` and where colour
+/// counts by what shows, with each block's scales in `shown`: as Fast does
+/// or, where `LISTED`, as Default does. Each block is cut and coded by rule where a rule
 /// codes it; the rest are binned, the opaque and the others, and
 /// estimated, then fitted by the effort's own fit.
 #[expect(
@@ -412,7 +432,7 @@ fn batch<S: Simd, const LISTED: bool>(
     pixels: &Pixels<'_>,
     out: &mut [[u8; 16]],
     place: Place,
-    weigh: &Weigh,
+    (weigh, mut shown): (&Weigh, Option<&mut Shown>),
     report: &mut Report,
 ) {
     let mut bins = Bins::NONE;
@@ -443,6 +463,22 @@ fn batch<S: Simd, const LISTED: bool>(
         // counts, so it is held.
         let opaque = open.opaque;
         work.held[at] = opaque;
+        // Under colour by what shows, a whole block with alpha whose pixels
+        // do not all show in full, and some of whose colour shows, is
+        // fitted with its pixels' scales; the rest as under the metric.
+        work.scaled[at] = false;
+        if let Some(visible) = work.visible
+            && let Some(shown) = shown.as_deref_mut()
+            && !opaque
+            && mask == u16::MAX
+        {
+            let scales = visible.scales(pixels, left, top);
+            if !scales.full() && !scales.hidden() {
+                shown[at] = scales;
+                work.scaled[at] = true;
+                work.grey[at] = u64::MAX;
+            }
+        }
         work.tied[at] = cut::tied_of(&planes, mask);
         if LISTED {
             if mask != u16::MAX {
@@ -464,7 +500,7 @@ fn batch<S: Simd, const LISTED: bool>(
     let (held_wf, wf) = (weigh.at(true).floats(), weigh.at(false).floats());
     if LISTED {
         bins::estimate(simd, &listed::Listed, work, &bins, (&held_wf, &wf));
-        listed::blocks(simd, work, stats, out, weigh, report);
+        listed::blocks(simd, work, stats, out, (weigh, shown.as_deref()), report);
     } else {
         bins::estimate(simd, &Quick, work, &bins, (&held_wf, &wf));
         blocks(
@@ -597,7 +633,7 @@ fn blocks<S: Simd>(
         }
     }
     debug_assert!(binned.jobs <= PLANES, "at most six planes a block");
-    fit_planes(simd, work, stats, &binned, weigh, work.fast());
+    fit_planes(simd, work, stats, &binned, (weigh, None), work.fast());
 
     // The blocks: of each one's choices the first of the least error, its
     // planes' shares and its choice's own bits, or its choices fitted
@@ -746,7 +782,7 @@ fn told_batch<S: Simd>(
         binned.add(work, at, choice.bits(), extremes);
     }
     debug_assert!(binned.jobs <= PLANES, "at most six planes a block");
-    fit_planes(simd, work, stats, &binned, weigh, tuning);
+    fit_planes(simd, work, stats, &binned, (weigh, None), tuning);
     let mut job = 0;
     for (at, bytes) in out.iter_mut().enumerate() {
         if work.ruled[at] {
@@ -951,8 +987,9 @@ struct Binned {
 /// whose alpha's ends are pinned after the rest, so that a group of the
 /// rest is not fitted free as well, nor priced. A kind's planes are fitted
 /// sixteen at a time in that order, the fewest groups, of which one at
-/// most holds planes of both.
-const BINS: usize = 2 * KINDS;
+/// most holds planes of both. The planes of Scaled blocks are binned
+/// likewise after every kind of the rest.
+const BINS: usize = 4 * KINDS;
 
 impl Binned {
     /// No plane yet.
@@ -1010,7 +1047,9 @@ impl Binned {
                 mask,
                 pins,
             };
-            let bin = usize::from(layout.kinds[index]) % KINDS * 2 + usize::from(pins != 0);
+            let scaled = if work.scaled[at] { 2 * KINDS } else { 0 };
+            let bin =
+                usize::from(layout.kinds[index]) % KINDS * 2 + usize::from(pins != 0) + scaled;
             work.kinds[job] = bin as u8;
             self.bins[bin + 1] += 1;
             self.jobs += 1;
@@ -1030,8 +1069,9 @@ fn extremes<S: Simd>(simd: S, work: &Work, at: usize) -> (u16, u16) {
 }
 
 /// Fits every plane of `binned`, in order of kind, sixteen at a time,
-/// under `tuning`: each plane's share and error kept in `work` at its
-/// place in that order, which `work.place` gives a job.
+/// under `tuning`, a Scaled block's with its scales in `shown`: each
+/// plane's share and error kept in `work` at its place in that order,
+/// which `work.place` gives a job.
 #[cfg_attr(debug_assertions, inline(never))]
 #[cfg_attr(not(debug_assertions), inline(always))]
 fn fit_planes<S: Simd>(
@@ -1039,7 +1079,7 @@ fn fit_planes<S: Simd>(
     work: &mut Work,
     stats: &mut Stats,
     binned: &Binned,
-    weigh: &Weigh,
+    (weigh, shown): (&Weigh, Option<&Shown>),
     tuning: &Tuning,
 ) {
     // The planes in order of their bins: counted, then placed, after the
@@ -1079,6 +1119,49 @@ fn fit_planes<S: Simd>(
             }
             at += count;
         }
+    }
+    // The planes of Scaled blocks, whole blocks all, with their scales.
+    let Some(shown) = shown else {
+        return;
+    };
+    for (index, kind) in KIND_LIST.iter().enumerate() {
+        let (from, to) = (
+            starts[2 * KINDS + 2 * index],
+            starts[2 * KINDS + 2 * index + 2],
+        );
+        let mut at = from;
+        while at < to {
+            let count = (to - at).min(LANES);
+            scaled_group_of(
+                simd,
+                (work, stats, shown),
+                (at, count),
+                (kind.n, kind.shape),
+                tuning,
+            );
+            at += count;
+        }
+    }
+}
+
+/// [`scaled::group`] for the `count` Scaled planes at `at` of `n` channels
+/// stored as `shape`.
+#[cfg_attr(not(debug_assertions), inline(always))]
+fn scaled_group_of<S: Simd>(
+    simd: S,
+    (work, stats, shown): (&mut Work, &mut Stats, &Shown),
+    (at, count): (usize, usize),
+    (n, shape): (u8, Shape),
+    t: &Tuning,
+) {
+    match (n, fit::settings_of(&shape)) {
+        (1, _) => scaled::group::<S, 1, 2>(simd, (work, stats, shown), (at, count), shape, t),
+        (2, _) => scaled::group::<S, 2, 2>(simd, (work, stats, shown), (at, count), shape, t),
+        (3, 0) => scaled::group::<S, 3, 0>(simd, (work, stats, shown), (at, count), shape, t),
+        (3, 1) => scaled::group::<S, 3, 1>(simd, (work, stats, shown), (at, count), shape, t),
+        (3, 3) => scaled::group::<S, 3, 3>(simd, (work, stats, shown), (at, count), shape, t),
+        (3, _) => scaled::group::<S, 3, 2>(simd, (work, stats, shown), (at, count), shape, t),
+        _ => scaled::group::<S, 4, 0>(simd, (work, stats, shown), (at, count), shape, t),
     }
 }
 

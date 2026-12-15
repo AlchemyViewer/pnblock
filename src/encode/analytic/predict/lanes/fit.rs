@@ -97,13 +97,13 @@ impl Job {
 
     /// The block's channel the plane's `k`th channel is.
     #[cfg_attr(not(debug_assertions), inline(always))]
-    const fn channel(&self, k: usize) -> usize {
+    pub(super) const fn channel(&self, k: usize) -> usize {
         (self.channels >> (2 * (k & 3)) & 3) as usize
     }
 
     /// The plane's place in its choice's plan.
     #[cfg_attr(not(debug_assertions), inline(always))]
-    fn spec(&self) -> &'static Spec {
+    pub(super) fn spec(&self) -> &'static Spec {
         let plan = &PLANS[usize::from(self.plan >> 1) & 511][usize::from(self.plan & 1)];
         &plan.specs[usize::from(self.at) % 3]
     }
@@ -159,11 +159,11 @@ const _: () = assert!(
 
 /// Where the quick fit's planes go: each plane's share of its block's bits
 /// and its error, kept in `work` at `at` in the planes' order ([`pack`]).
-struct Packer<'a> {
-    work: &'a mut Work,
-    at: usize,
-    jobs: &'a [Job; LANES],
-    shape: Shape,
+pub(super) struct Packer<'a> {
+    pub(super) work: &'a mut Work,
+    pub(super) at: usize,
+    pub(super) jobs: &'a [Job; LANES],
+    pub(super) shape: Shape,
 }
 
 impl<S: Simd, const N: usize> kernel::Pack<Fits<S, N>> for Packer<'_> {
@@ -291,7 +291,7 @@ fn fit<S: Simd, const N: usize, const KIND: usize, const EDGE: bool>(
 
 /// The quick fit's plane for `job`, of the block whose statistics are
 /// `stats`, stored as `shape`.
-fn plane_of<'a>(stats: &'a Stats, job: &Job, shape: Shape, weigh: &Weigh) -> Plane<'a> {
+pub(super) fn plane_of<'a>(stats: &'a Stats, job: &Job, shape: Shape, weigh: &Weigh) -> Plane<'a> {
     let weights = &weigh.weights;
     let count = usize::from(job.spec().count);
     let mut channels = [0; 4];
@@ -318,7 +318,7 @@ fn plane_of<'a>(stats: &'a Stats, job: &Job, shape: Shape, weigh: &Weigh) -> Pla
 /// two ends changed about where the anchor's index has its top bit set,
 /// and every index of the subset turned about with them, which decodes the
 /// same.
-fn share_of(spec: &Spec, fitted: &Fitted, shape: Shape) -> u128 {
+pub(super) fn share_of(spec: &Spec, fitted: &Fitted, shape: Shape) -> u128 {
     let top = 1u8 << (shape.index_bits - 1);
     let turn = fitted.indices[usize::from(spec.anchor & 15)] & top != 0;
     let flip = if turn { 2 * top - 1 } else { 0 };
@@ -376,7 +376,7 @@ fn inside_of<S: Simd>(simd: S, jobs: &[Job; LANES]) -> [M<S>; 16] {
 /// the pixels the image has where `EDGE`, and all of them otherwise.
 #[cfg_attr(debug_assertions, inline(never))]
 #[cfg_attr(not(debug_assertions), inline(always))]
-fn load<S: Simd, const N: usize, const EDGE: bool>(
+pub(super) fn load<S: Simd, const N: usize, const EDGE: bool>(
     simd: S,
     work: &Work,
     jobs: &[Job; LANES],

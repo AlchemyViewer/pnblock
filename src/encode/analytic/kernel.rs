@@ -44,6 +44,7 @@ pub(in crate::encode::analytic) mod index;
 pub(in crate::encode::analytic) mod load;
 pub(in crate::encode::analytic) mod place;
 pub(in crate::encode::analytic) mod round;
+pub(in crate::encode::analytic) mod scaled;
 pub(in crate::encode::analytic) mod settle;
 pub(in crate::encode::analytic) mod solve;
 

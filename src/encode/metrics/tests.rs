@@ -5,7 +5,7 @@ use std::vec;
 use std::vec::Vec;
 
 use super::*;
-use crate::{Decoder, Effort, Encoder, Format, PixelFormat, PixelsMut, Settings};
+use crate::{Decoder, Encoder, Format, PixelFormat, PixelsMut, Settings};
 
 /// An image of `width` by `height` RGBA pixels: a disc of colour on clear
 /// pixels whose own colour is noise, with a soft edge, so that some blocks
@@ -202,4 +202,113 @@ fn a_band_sees_the_rows_either_side() {
     top.extend_from_slice(&bottom);
     assert_eq!(top, whole);
     assert_eq!(bands, report);
+}
+
+/// Colour counted by what shows codes an opaque image as the default effort
+/// does under its metric, every pixel showing in full, its error in 32nds.
+#[test]
+fn default_by_what_shows_is_the_metrics_where_all_of_it_shows() {
+    let (width, height) = (40, 28);
+    let mut rgba = cut_out(width, height);
+    for pixel in rgba.as_chunks_mut::<4>().0 {
+        pixel[3] = 255;
+    }
+    let pixels = Pixels::rgba8(&rgba, width, height, 4 * width as usize);
+    for (metric, factor) in [(Metric::Uniform, 32), (Metric::Perceptual, 1)] {
+        let mut expected = blocks_of(width, height);
+        let settings = Settings::new(Effort::Default).with_metric(metric);
+        let report = Encoder::new(&settings)
+            .encode(pixels, &mut expected)
+            .unwrap_or_else(|error| unreachable!("{error}"));
+        for visibility in [Visibility::Linear, Visibility::Root, Visibility::Floor(8)] {
+            let mut blocks = blocks_of(width, height);
+            let made = encode_default(pixels, &mut blocks, metric, visibility, None)
+                .unwrap_or_else(|error| unreachable!("{error}"));
+            assert!(blocks == expected, "{metric:?}, {visibility:?}");
+            assert_eq!(
+                made.error,
+                factor * report.error,
+                "{metric:?}, {visibility:?}"
+            );
+        }
+    }
+}
+
+/// Colour counted by what shows makes the same blocks at every instruction
+/// set, the fallback included, and its error is each block's decode's: a
+/// Scaled block's by its pixels' scales, every other by the metric, in
+/// 32nds. On a thread of a large stack, as the lanes' tests are.
+#[test]
+fn default_by_what_shows_is_alike_at_every_level_and_its_error_its_decodes() {
+    std::thread::Builder::new()
+        .stack_size(256 << 20)
+        .spawn(every_level_alike)
+        .expect("a thread")
+        .join()
+        .expect("no panic");
+}
+
+fn every_level_alike() {
+    let (width, height) = (64, 28);
+    let rgba = cut_out(width, height);
+    let pixels = Pixels::rgba8(&rgba, width, height, 4 * width as usize);
+    let across = (width as usize).div_ceil(4);
+    let count = across * (height as usize).div_ceil(4);
+    for metric in [Metric::Uniform, Metric::Perceptual] {
+        let weigh = Weigh::of(metric, Effort::Default);
+        for visible in [Visible::Linear, Visible::Root, Visible::Floor(8)] {
+            let mut first: Option<(Vec<[u8; 16]>, Report)> = None;
+            for level in crate::level::every_level() {
+                let mut blocks = vec![[0u8; 16]; count];
+                let report = analytic::predict::encode_listed_visible(
+                    level,
+                    &pixels,
+                    &mut blocks,
+                    across,
+                    &weigh,
+                    visible,
+                );
+                match &first {
+                    None => first = Some((blocks, report)),
+                    Some(first) => assert!(
+                        first.0 == blocks && first.1 == report,
+                        "{metric:?}, {visible:?}, {level:?}"
+                    ),
+                }
+            }
+            let Some((blocks, report)) = first else {
+                unreachable!("some level");
+            };
+            // Each block's error by its decode: by the scales where some
+            // pixel shows less than in full and some colour shows, and by
+            // the metric in 32nds otherwise.
+            let mut error = 0;
+            let mut scaled = 0;
+            for (n, bytes) in blocks.iter().enumerate() {
+                let (left, top) = (4 * (n % across), 4 * (n / across));
+                let texels = Texels::cut(&pixels, left, top);
+                let decoded = crate::bc7::reference::texels(bytes);
+                let scales = visible.scales(&pixels, left, top);
+                let counted = !texels.opaque() && !scales.full() && !scales.hidden();
+                scaled += usize::from(counted);
+                let weights = weigh.at(texels.opaque()).weights;
+                for (pixel, decoded) in decoded.iter().enumerate() {
+                    let source = texels.rgba[pixel];
+                    for channel in 0..4 {
+                        let d = u64::from(decoded[channel].abs_diff(source[channel]));
+                        let scale = if !counted {
+                            u64::from(weights[channel]) << (5 - weigh.shift.min(5))
+                        } else if channel == 3 {
+                            u64::from(scales.alpha[pixel])
+                        } else {
+                            u64::from(scales.colour[pixel])
+                        };
+                        error += scale * d * d;
+                    }
+                }
+            }
+            assert!(scaled > 0, "some block is fitted with its scales");
+            assert_eq!(report.error, error, "{metric:?}, {visible:?}");
+        }
+    }
 }

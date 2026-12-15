@@ -65,8 +65,11 @@ use core::ops::Range;
 use crate::encode::fit::{self, Measure as Form};
 use crate::encode::plane::weighed::float;
 use crate::encode::texels::Texels;
-use crate::encode::{Report, exhaustive};
+use crate::encode::visible::Visible;
+use crate::encode::weigh::Weigh;
+use crate::encode::{Effort, Metric, Report, analytic, exhaustive};
 use crate::error::Error;
+use crate::level::Level;
 use crate::pixels::{Order, Pixels};
 
 /// Rec. 709's luma coefficients for red, green and blue, in 512ths: 0.2126,
@@ -346,6 +349,75 @@ pub fn encode(
         report.count(fitted.block.mode, texels.mask.count_ones(), error);
     }
     Ok(report)
+}
+
+/// How [`encode_default`] counts colour by what shows.
+///
+/// Each pixel's colour error is taken by a scale from `v`, the largest
+/// alpha among it and its eight neighbours, and its alpha error by a scale
+/// of its own, both in 32nds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Visibility {
+    /// Colour by `32 v / 255`, rounded, and alpha by 32.
+    Linear,
+    /// Colour by `32 sqrt(v / 255)`, rounded, a shallower slope, and alpha
+    /// by 32.
+    Root,
+    /// Colour by `32 v / 255`, rounded, and alpha by as much, but by no
+    /// less than the floor, a number of 32nds.
+    Floor(u8),
+}
+
+/// Encodes the image `pixels` into `blocks` as [`Effort::Default`] does
+/// under `metric`, colour counted by what shows as `visibility` says.
+///
+/// It runs at the instruction set `level` where it is given and the
+/// machine has it, and at the machine's best otherwise.
+///
+/// A whole block with alpha whose pixels do not all show in full, and some
+/// of whose colour shows, is fitted with each pixel's scales; every other
+/// block as under the metric, so an opaque image is coded as under it. A
+/// block's choices are predicted as under the metric. The report's error is
+/// in 32nds of the metric's units, a block fitted as under the metric
+/// counted so.
+///
+/// # Errors
+///
+/// As [`Encoder::encode`](crate::Encoder::encode).
+///
+/// # Panics
+///
+/// Under a metric other than [`Metric::Uniform`] and
+/// [`Metric::Perceptual`]: a Scaled block's weights are its scales alone,
+/// which stand for those both metrics give a block with alpha, every
+/// channel alike.
+pub fn encode_default(
+    pixels: Pixels<'_>,
+    blocks: &mut [u8],
+    metric: Metric,
+    visibility: Visibility,
+    level: Option<Level>,
+) -> Result<Report, Error> {
+    let across = check(&pixels, &(0..pixels.height), blocks)?;
+    if across == 0 || pixels.height == 0 {
+        return Ok(Report::default());
+    }
+    let weigh = Weigh::of(metric, Effort::Default);
+    assert!(
+        matches!(metric, Metric::Uniform | Metric::Perceptual),
+        "a metric that counts a block with alpha every channel alike"
+    );
+    let best = crate::decode::best();
+    let level = level.and_then(|level| level.within(best)).unwrap_or(best);
+    let visible = match visibility {
+        Visibility::Linear => Visible::Linear,
+        Visibility::Root => Visible::Root,
+        Visibility::Floor(floor) => Visible::Floor(floor.min(32)),
+    };
+    let (blocks, _) = blocks.as_chunks_mut::<16>();
+    Ok(analytic::predict::encode_listed_visible(
+        level, &pixels, blocks, across, &weigh, visible,
+    ))
 }
 
 /// The error under `measure` of `decoded`, the decode of the image

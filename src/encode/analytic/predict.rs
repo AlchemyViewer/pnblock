@@ -93,6 +93,8 @@ use crate::pixels::Pixels;
 
 mod lanes;
 
+#[cfg(any(feature = "unstable-measure", test))]
+use lanes::SHOWN;
 pub(crate) use lanes::{Work, tells_in_lanes};
 
 /// Encodes the image `pixels` into `blocks`, `across` a row, as
@@ -172,7 +174,29 @@ pub(crate) fn encode_listed_in(
     exact: bool,
 ) -> Report {
     work.exact = exact;
-    fearless_simd::dispatch!(level, simd => lanes::listed::encode_in(simd, work, pixels, blocks, across, weigh))
+    fearless_simd::dispatch!(level, simd => lanes::listed::encode_in(simd, work, pixels, blocks, across, (weigh, None)))
+}
+
+/// [`encode_listed`] with colour counted by how much of it can show, as
+/// `visible` scales it: for the measuring hooks.
+#[cfg(any(feature = "unstable-measure", test))]
+pub(crate) fn encode_listed_visible(
+    level: fearless_simd::Level,
+    pixels: &Pixels<'_>,
+    blocks: &mut [[u8; 16]],
+    across: usize,
+    weigh: &Weigh,
+    visible: crate::encode::visible::Visible,
+) -> Report {
+    let mut work = Work::new();
+    // Alpha's extremes as the default effort keeps them.
+    work.exact = false;
+    work.visible = Some(visible);
+    // Each batch's scales, held here and not in the work every encode
+    // holds.
+    let mut shown = SHOWN;
+    let shown = Some(&mut shown);
+    fearless_simd::dispatch!(level, simd => lanes::listed::encode_in(simd, &mut work, pixels, blocks, across, (weigh, shown)))
 }
 
 /// The most choices a block is given a prediction for: mode 6, mode 5's

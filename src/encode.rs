@@ -37,6 +37,7 @@ mod solid;
 #[cfg(test)]
 mod tests;
 mod texels;
+mod visible;
 mod weigh;
 
 use crate::block::Mode;

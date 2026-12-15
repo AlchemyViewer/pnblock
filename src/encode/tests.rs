@@ -108,6 +108,17 @@ fn lean_encodes_fit_a_main_threads_stack() {
                             .encode(pixels, &mut blocks)
                             .expect("sizes that agree");
                     }
+                    // Default with colour counted by what shows, whose
+                    // Scaled planes have frames of their own.
+                    let (chunks, _) = blocks.as_chunks_mut::<16>();
+                    crate::encode::analytic::predict::encode_listed_visible(
+                        level,
+                        &pixels,
+                        chunks,
+                        width.div_ceil(4),
+                        &Weigh::of(crate::Metric::Uniform, Effort::Default),
+                        crate::encode::visible::Visible::Root,
+                    );
                 })
                 .expect("a thread starts")
                 .join()
