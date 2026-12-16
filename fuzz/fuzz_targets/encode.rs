@@ -6,9 +6,9 @@
 //! pixels, the modes, the blocks over the threshold and the alpha by
 //! class); a block whose pixels are all opaque decodes opaque at each of
 //! them wherever alpha counts; with exact extremes every alpha of 0 or 255
-//! decodes exactly; and, without the pass for size, a block of one colour
-//! decodes to it exactly and always as the same bytes, and only a block
-//! whose pixels are all opaque is coded in a mode without alpha. The same
+//! decodes exactly; and a block of one colour decodes to it exactly and
+//! always as the same bytes, and only a block whose pixels are all opaque
+//! is coded in a mode without alpha, with the pass for size or without. The same
 //! blocks and report come again from an encode with a scratch reused from
 //! input to input, of the pixels with every byte outside the image changed,
 //! from bands of block rows encoded each below the last, and at every
@@ -306,7 +306,6 @@ fuzz_target!(|data: &[u8]| {
 
     // Each block held to its pixels, and what the report says of it.
     let alpha_weighed = counted(metric, effort, false)[3] != 0;
-    let quiet = settings.rdo.is_none();
     let mut solid = HashMap::new();
     let (mut error, mut worst, mut modes) = (0u64, 0u64, [0u64; 8]);
     let (mut over, mut alpha) = (0u64, [0u64; 3]);
@@ -350,7 +349,7 @@ fuzz_target!(|data: &[u8]| {
                 assert_eq!(decoded[at][3], 255, "block {n} is opaque: {settings:?}");
             }
         }
-        if quiet && !opaque && alpha_weighed {
+        if !opaque && alpha_weighed {
             assert_ne!(
                 block.mode.alpha_bits(),
                 0,
@@ -359,7 +358,7 @@ fuzz_target!(|data: &[u8]| {
         }
         // A block of one colour.
         let colour = rgba[present[0]];
-        if quiet && present.iter().all(|&at| rgba[at] == colour) {
+        if present.iter().all(|&at| rgba[at] == colour) {
             for &at in &present {
                 assert_eq!(
                     decoded[at], colour,

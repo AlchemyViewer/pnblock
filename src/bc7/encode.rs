@@ -368,12 +368,10 @@ impl Settings {
     /// it that was within it, nor further past it than it was, in the
     /// channels it counts. A row of blocks the encode made exact, every
     /// block of it, is left as it is, so an image it made exact stays
-    /// exact. In any other row a block may decode as far from its pixels
-    /// as the guard allows, whatever the encode made of it: a block of one
-    /// colour may decode a little off that colour, and take bytes made
-    /// beside it, and a block whose alpha lies between 0 and 255 may take
-    /// a mode that stores no alpha, decoding its alpha at 255. The report
-    /// is of the blocks written, and counts those the pass changed
+    /// exact. A block of one colour is left as it is, so it decodes to its
+    /// colour exactly, as the same bytes wherever it lies; and a block
+    /// with alpha is never coded in a mode that stores none. The report is
+    /// of the blocks written, and counts those the pass changed
     /// ([`Report::rewritten`]).
     ///
     /// On the textures the [guide](crate#a-disk-cache) gives figures for,
@@ -642,10 +640,10 @@ impl Encoder {
     ///
     /// No block is the reserved one, whose first byte is 0. A block whose
     /// pixels are all opaque decodes opaque at every pixel the image has,
-    /// unless the [`Metric`] gives alpha no weight. Without the pass for
-    /// size ([`Settings::with_rdo`]), only such a block is coded in modes
-    /// 0 to 3, which store no alpha, and a block of one colour decodes to
-    /// it exactly, one colour always making the same bytes.
+    /// unless the [`Metric`] gives alpha no weight, and only such a block
+    /// is coded in modes 0 to 3, which store no alpha. A block of one
+    /// colour decodes to it exactly, and one colour always makes the same
+    /// bytes.
     ///
     /// # Errors
     ///

@@ -156,8 +156,8 @@ between calls; and `Encoder::encode_below` encodes a band of rows below
 the one above it, so that bands write the whole image's blocks.
 
 A block whose pixels are all opaque decodes opaque, unless the metric
-gives alpha no weight, and, without `with_rdo`, a block of one colour
-decodes to that colour exactly.
+gives alpha no weight, and a block of one colour decodes to that colour
+exactly, with the pass for size or without.
 
 ## Decoding in detail
 

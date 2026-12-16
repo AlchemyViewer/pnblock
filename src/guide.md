@@ -103,7 +103,9 @@ the block, so textures and maps the encode made nearly lossless can fall
 towards 60 dB a block. Three the encode had made at 71 to 78 dB came to
 58 to 65 dB, still above the encoders the efforts are measured against.
 A row of blocks the encode made exact, every block of it, is left as it
-is, so an image the encode made exact stays exact.
+is, so an image the encode made exact stays exact; so is a block of one
+colour, which decodes to it exactly as the same bytes wherever it lies.
+A block with alpha is never coded in a mode that stores none.
 
 Each row of blocks is chosen below the row above it alone, so a program
 that encodes a band of rows at a time writes the whole image's blocks

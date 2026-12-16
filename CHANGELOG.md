@@ -85,7 +85,9 @@ The first release, 0.1.0.
   to 0.86 to 0.96 of their size without it, by set, effort and metric.
   `Rdo::Capped` takes each effort's own trade and `Rdo::NormalMap`
   `Fastest`'s at every effort, which holds more of a normal map's angles.
-  A row of blocks the encode made exact is left as it is.
+  A row of blocks the encode made exact is left as it is, and so is a
+  block of one colour; a block with alpha is never coded in a mode that
+  stores none.
 - `Encoder::encode_with` keeps the vector code's working memory in a
   `Scratch` from one encode to the next, and `Encoder::encode_below`
   encodes a band of rows below the row of blocks above it, so that bands

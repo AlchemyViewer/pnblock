@@ -41,7 +41,11 @@
 //! where a channel's error passes the budget [`Rdo::slack`] gives it, nor
 //! where the block's error passes what [`Rdo::guard`] allows. The slack is
 //! checked by decoding the candidate, only where it would be taken. A row
-//! of blocks given that each decode with no error is left as it is.
+//! of blocks given that each decode with no error is left as it is, and so
+//! is a block of one colour, which the encode codes by rule, exactly. A
+//! block whose alpha is under 255 anywhere takes no neighbour's head of a
+//! mode that stores no alpha (modes 0 to 3), which would decode its alpha
+//! at 255.
 //!
 //! Each block's error is counted as the encoder counts it: by the weights
 //! of its metric at its effort, those of an opaque block where its pixels
@@ -374,10 +378,21 @@ fn rewrite_in<S: Simd>(
             carry,
         };
         let given = blocks[n];
-        // A row made exact stays as given.
-        if exact {
+        // A row made exact stays as given, and so does a block of one
+        // colour, which the encode made by rule: it decodes to its colour
+        // exactly, as the same bytes wherever it lies.
+        if exact || texels.solid().is_some() {
             let (left, above) = window.same(u128::from_le_bytes(given));
             carry = source(size(left, above, window.carry, rdo).1);
+            if !exact {
+                let errors = held(simd, &given, &texels, ALL).errors;
+                let error = (0..4)
+                    .map(|c| u64::from(weights[c]) * errors[c])
+                    .sum::<u64>();
+                tally.error_before += error;
+                tally.error_after += error;
+                tally.worst_after = tally.worst_after.max(error);
+            }
             tally.blocks += 1;
             tally.kinds[KEPT] += 1;
             continue;
@@ -1238,14 +1253,23 @@ impl Search<'_> {
             Source::Left => (LEFT, OWN_LEFT, REFIT_LEFT, WHOLE_LEFT),
             Source::Above => (ABOVE, OWN_ABOVE, REFIT_ABOVE, WHOLE_ABOVE),
         };
+        // Their head, refitted or not, codes this block in their mode: not
+        // one that stores no alpha, which decodes every alpha at 255, where
+        // any of this block's is under it.
+        let headed = self.texels.opaque() || block.mode.alpha_bits() != 0;
         // Their head, and their bytes or this block's indices.
-        self.run(simd, table, (theirs, &their), true, (head, whole), chosen);
+        if headed {
+            self.run(simd, table, (theirs, &their), true, (head, whole), chosen);
+        }
         // This block's head with runs of their bytes, unless the heads are
         // one.
         if own.head != table.head {
             let their_here = own.layout.indices(theirs);
             let theirs = (theirs, &their_here);
             self.run(simd, own, theirs, false, (mine, whole), chosen);
+        }
+        if !headed {
+            return;
         }
         // Their indices with endpoints fitted to them: a block whose fields
         // fit its mode.
@@ -2140,16 +2164,17 @@ mod tests {
 
     #[test]
     fn a_row_made_exact_is_left_as_it_is() {
-        // Blocks of one colour each, a code value apart, which the encode
-        // makes exact: at a lambda that prices a byte above any error each
-        // would be a neighbour's, but not in a row all exact. A block of
-        // noise lets the pass at its row.
+        // Blocks of one colour, every other one with a pixel a code value
+        // off, which the encode makes exact: at a lambda that prices a
+        // byte above any error the second would be a neighbour's, but not
+        // in a row all exact. A block of noise lets the pass at its row.
         let (width, height) = (16, 8);
         let mut data = std::vec![0u8; 4 * width * height];
         for y in 0..height {
             for x in 0..width {
-                let block = (x / 4 + y / 4 * 4) as u8;
-                data[4 * (y * width + x)..][..4].copy_from_slice(&[100 + block % 2, 60, 30, 255]);
+                let block = x / 4 + y / 4 * 4;
+                let off = u8::from(block % 2 == 1 && x % 4 == 1 && y % 4 == 2);
+                data[4 * (y * width + x)..][..4].copy_from_slice(&[120 + off, 64, 200, 255]);
             }
         }
         let level = crate::decode::best();
@@ -2176,6 +2201,8 @@ mod tests {
             // block of noise, is not.
             assert_eq!(blocks[..4], given[..4]);
             assert_eq!(blocks[4..] == given[4..], !noisy, "{tally:?}");
+            // Its blocks of one colour stay as given all the same.
+            assert_eq!([blocks[4], blocks[6]], [given[4], given[6]]);
         }
     }
 

@@ -1901,6 +1901,121 @@ fn a_pass_for_size_leaves_an_image_made_exact() {
     }
 }
 
+/// A smooth image with noise of up to `noise` code values in each colour,
+/// the same every run, opaque, its size cutting the blocks at its right
+/// and bottom edges: rows whose blocks the pass for size takes from one
+/// another.
+fn smooth(width: u32, height: u32, noise: u64) -> Image {
+    let mut random = Random(noise + 7);
+    let mut rgba = Vec::with_capacity((4 * width * height) as usize);
+    for y in 0..height {
+        for x in 0..width {
+            let mut shake = || u32::try_from(random.next() % noise).expect("small");
+            rgba.extend([
+                (40 + 2 * x + shake()) as u8,
+                (30 + 3 * y + shake()) as u8,
+                (20 + x + y + shake()) as u8,
+                255,
+            ]);
+        }
+    }
+    Image {
+        width,
+        height,
+        rgba,
+    }
+}
+
+/// The pass for size leaves a block of one colour as the effort made it,
+/// in rows whose other blocks it takes from their neighbours, under every
+/// metric and trade: it decodes to its colour exactly, as the same bytes.
+#[test]
+fn a_pass_for_size_leaves_a_block_of_one_colour_as_it_is() {
+    for noise in [3, 8] {
+        let mut image = smooth(98, 66, noise);
+        // Every third block of one colour: its first pixel's.
+        let flat: Vec<usize> = (0..image.blocks()).filter(|n| n % 3 == 1).collect();
+        for &n in &flat {
+            let pixels = image.block(n);
+            let first = pixels[0].1;
+            let colour: [u8; 4] = image.rgba[first..first + 4].try_into().expect("a pixel");
+            for &(_, at) in &pixels {
+                image.rgba[at..at + 4].copy_from_slice(&colour);
+            }
+        }
+        for effort in QUICK {
+            for metric in [
+                Metric::Uniform,
+                Metric::Perceptual,
+                Metric::Weights([3, 5, 1, 2]),
+            ] {
+                let settings = Settings::new(effort).with_metric(metric);
+                let (plain, _) = encoded(&image, &settings);
+                for rdo in [Rdo::Capped, Rdo::NormalMap] {
+                    let (blocks, report) = encoded(&image, &settings.with_rdo(rdo));
+                    assert!(report.rewritten() > 0, "{effort:?} {metric:?} {rdo:?}");
+                    let decoded = decode(&blocks, image.width, image.height);
+                    for &n in &flat {
+                        assert_eq!(
+                            blocks[16 * n..16 * n + 16],
+                            plain[16 * n..16 * n + 16],
+                            "block {n}: {effort:?} {metric:?} {rdo:?}"
+                        );
+                        for (_, at) in image.block(n) {
+                            assert_eq!(decoded[at..at + 4], image.rgba[at..at + 4]);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The pass for size codes no block with alpha in a mode that stores
+/// none, which would decode its alpha at 255, though such blocks lie
+/// beside it, with exact extremes and without.
+#[test]
+fn a_pass_for_size_codes_a_block_with_alpha_in_a_mode_with_alpha() {
+    let mut beside = 0;
+    for noise in [3, 8] {
+        let mut image = smooth(98, 66, noise);
+        // Every third block with one pixel's alpha just under 255.
+        let soft: Vec<usize> = (0..image.blocks()).filter(|n| n % 3 == 2).collect();
+        for &n in &soft {
+            let pixels = image.block(n);
+            let at = pixels[n % pixels.len()].1;
+            image.rgba[at + 3] = 250 + (n % 5) as u8;
+        }
+        let across = image.across();
+        for effort in QUICK {
+            for exact in [false, true] {
+                let mut settings = Settings::new(effort);
+                if exact {
+                    settings = settings.with_exact_extremes();
+                }
+                for rdo in [Rdo::Capped, Rdo::NormalMap] {
+                    let (blocks, report) = encoded(&image, &settings.with_rdo(rdo));
+                    assert!(report.rewritten() > 0, "{effort:?} {exact} {rdo:?}");
+                    let mode = |n: usize| blocks[16 * n].trailing_zeros();
+                    for &n in &soft {
+                        assert!(
+                            mode(n) >= 4,
+                            "block {n} in mode {}: {effort:?} {exact} {rdo:?}",
+                            mode(n)
+                        );
+                        let before = n.checked_sub(1).filter(|_| n % across != 0);
+                        let neighbours = [before, n.checked_sub(across)];
+                        beside +=
+                            usize::from(neighbours.into_iter().flatten().any(|k| mode(k) < 4));
+                    }
+                }
+            }
+        }
+    }
+    // The pass had heads without alpha to offer them.
+    assert!(beside > 0);
+}
+
 /// The furthest any pixel of block `n` of `image` decodes from it in a
 /// channel a threshold counts under the uniform metric, colour left out
 /// of a pixel whose alpha is 0 where `clear_colour_ignored`.
