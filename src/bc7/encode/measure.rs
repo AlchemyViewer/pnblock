@@ -286,7 +286,7 @@ pub fn encode_at(
         "the analytical encoder's predictor runs at Fast and Default"
     );
     let encoder = Encoder::new(&Settings::new(effort).with_metric(metric));
-    encoder.run(&pixels, None, blocks, tuning, None, &[])
+    encoder.encode_tuned(&pixels, blocks, tuning)
 }
 
 /// The weights the block `texels` counts by under `metric`, as

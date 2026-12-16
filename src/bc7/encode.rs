@@ -576,8 +576,8 @@ pub struct Encoder {
     /// How the error reported and the checks are counted: the efforts' in
     /// the metric's own units.
     counted: weigh::Weigh,
-    /// The analytical encoder's constants for the effort.
-    tuning: &'static analytic::Tuning,
+    /// How its blocks are encoded, as its effort and exactness say.
+    path: Path,
     /// The instruction set the vector code runs on where the encoder is
     /// held to one; otherwise the machine's best, found at each encode.
     level: Option<fearless_simd::Level>,
@@ -591,12 +591,7 @@ impl Encoder {
             settings: *settings,
             weigh: weigh::Weigh::of(settings.metric, settings.effort),
             counted: weigh::Weigh::of(settings.metric, settings.effort).counted(),
-            tuning: match (settings.effort, settings.exact_extremes) {
-                (Effort::Fastest | Effort::Faster | Effort::Fast, false) => &analytic::FAST,
-                (Effort::Fastest | Effort::Faster | Effort::Fast, true) => &analytic::FAST_EXACT,
-                (Effort::Default | Effort::Reference, false) => &analytic::DEFAULT,
-                (Effort::Default | Effort::Reference, true) => &analytic::DEFAULT_EXACT,
-            },
+            path: Path::of(settings),
             level: None,
         }
     }
@@ -653,7 +648,7 @@ impl Encoder {
     /// stride is less than a row of its pixels, or its buffer is too
     /// short; nothing has been written then.
     pub fn encode(&self, pixels: Pixels<'_>, blocks: &mut [u8]) -> Result<Report, Error> {
-        self.run(&pixels, None, blocks, self.tuning, None, &[])
+        self.run(&pixels, None, blocks, None, &[])
     }
 
     /// Encodes the image `pixels` into `blocks` as [`Encoder::encode`]
@@ -670,7 +665,7 @@ impl Encoder {
         pixels: Pixels<'_>,
         blocks: &mut [u8],
     ) -> Result<Report, Error> {
-        self.run(&pixels, None, blocks, self.tuning, Some(scratch), &[])
+        self.run(&pixels, None, blocks, Some(scratch), &[])
     }
 
     /// Encodes the band of rows `pixels` into `blocks` as
@@ -711,7 +706,7 @@ impl Encoder {
             });
         }
         let (above, _) = above.as_chunks::<16>();
-        self.run(&pixels, None, blocks, self.tuning, Some(scratch), above)
+        self.run(&pixels, None, blocks, Some(scratch), above)
     }
 
     /// Encodes the image `pixels` into `blocks` as [`Encoder::encode`]
@@ -741,25 +736,22 @@ impl Encoder {
         choices: &[Choice],
         blocks: &mut [u8],
     ) -> Result<Report, Error> {
-        self.run(&pixels, Some(choices), blocks, self.tuning, None, &[])
+        self.run(&pixels, Some(choices), blocks, None, &[])
     }
 
     /// Encodes as [`Encoder::encode`] or, given `choices`,
-    /// [`Encoder::encode_as`] do, with `tuning` for the analytical
-    /// efforts, in `scratch` where it is given, below the row of blocks
-    /// `above` where it is not empty, and counts what the settings ask
-    /// beside the error ([`check`]).
+    /// [`Encoder::encode_as`] do, in `scratch` where it is given, below the
+    /// row of blocks `above` where it is not empty, and counts what the
+    /// settings ask beside the error ([`check`]).
     fn run(
         &self,
         pixels: &Pixels<'_>,
         choices: Option<&[Choice]>,
         blocks: &mut [u8],
-        tuning: &analytic::Tuning,
         mut scratch: Option<&mut Scratch>,
         above: &[[u8; 16]],
     ) -> Result<Report, Error> {
-        let mut report =
-            self.encode_blocks(pixels, choices, blocks, tuning, scratch.as_deref_mut())?;
+        let mut report = self.encode_blocks(pixels, choices, blocks, scratch.as_deref_mut())?;
         // An image of no pixels has no blocks to encode again, choose
         // again or count: the passes below read its rows, and it has none.
         if blocks.is_empty() {
@@ -863,27 +855,33 @@ impl Encoder {
         pixels: &Pixels<'_>,
         choices: Option<&[Choice]>,
         blocks: &mut [u8],
-        tuning: &analytic::Tuning,
         scratch: Option<&mut Scratch>,
     ) -> Result<Report, Error> {
-        // The efforts count in the weights over their common divisor.
-        let mut report = self.encode_weighed(pixels, choices, blocks, tuning, scratch)?;
+        let Some(across) = Self::sized(pixels, choices, blocks)? else {
+            return Ok(Report::default());
+        };
+        let (blocks, _) = blocks.as_chunks_mut::<16>();
+        let report = self.encode_weighed(pixels, choices, blocks, across, scratch);
+        Ok(self.in_metric_units(report))
+    }
+
+    /// `report`, counted in the weights over their common divisor as the
+    /// efforts count, in the metric's own units.
+    fn in_metric_units(&self, mut report: Report) -> Report {
         let factor = u64::from(self.weigh.factor);
         report.error = report.error.saturating_mul(factor);
         report.worst = report.worst.saturating_mul(factor);
-        Ok(report)
+        report
     }
 
-    /// [`encode_blocks`](Self::encode_blocks), its error counted as the
-    /// efforts count it.
-    fn encode_weighed(
-        &self,
+    /// The blocks across the image `pixels`, where `blocks` and `choices`
+    /// are of its size and its buffer holds it; none where it has no
+    /// blocks. An [`Error`] otherwise.
+    fn sized(
         pixels: &Pixels<'_>,
         choices: Option<&[Choice]>,
-        blocks: &mut [u8],
-        tuning: &analytic::Tuning,
-        scratch: Option<&mut Scratch>,
-    ) -> Result<Report, Error> {
+        blocks: &[u8],
+    ) -> Result<Option<usize>, Error> {
         let (width, height) = (pixels.width, pixels.height);
         let too_large = Error::TooLarge { width, height };
         let (w, h) = (
@@ -910,7 +908,7 @@ impl Encoder {
             });
         }
         if count == 0 {
-            return Ok(Report::default());
+            return Ok(None);
         }
         let row = w.checked_mul(pixels.order.bytes()).ok_or(too_large)?;
         if pixels.stride < row {
@@ -930,17 +928,26 @@ impl Encoder {
                 found: pixels.data.len(),
             });
         }
+        Ok(Some(across))
+    }
 
-        let (blocks, _) = blocks.as_chunks_mut::<16>();
-        // The lean efforts' vector code, at the machine's best instruction
-        // set, runs a loop of its own.
-        let lean = self.lean();
+    /// [`encode_blocks`](Self::encode_blocks) of an image of `across`
+    /// blocks a row, whose sizes are checked, its error counted as the
+    /// efforts count it: by the encoder's path.
+    fn encode_weighed(
+        &self,
+        pixels: &Pixels<'_>,
+        choices: Option<&[Choice]>,
+        blocks: &mut [[u8; 16]],
+        across: usize,
+        scratch: Option<&mut Scratch>,
+    ) -> Report {
         let level = self.level.unwrap_or_else(crate::decode::best);
-        if let Some(lean) = lean
-            && choices.is_none()
-        {
-            let weigh = &self.weigh;
-            return Ok(match scratch {
+        let weigh = &self.weigh;
+        match (self.path, choices) {
+            // The lean efforts' vector code, its blocks told their choices
+            // or not.
+            (Path::Lean(lean), None) => match scratch {
                 Some(s) => analytic::lean::encode_image_in(
                     level,
                     &mut s.lean,
@@ -951,31 +958,13 @@ impl Encoder {
                     lean,
                 ),
                 None => analytic::lean::encode_image(level, pixels, blocks, across, weigh, lean),
-            });
-        }
-        // A lean effort's blocks told their choices, likewise.
-        if let Some(lean) = lean
-            && let Some(choices) = choices
-        {
-            return Ok(analytic::lean::encode_told(
-                level,
-                pixels,
-                (choices, blocks),
-                across,
-                &self.weigh,
-                lean,
-            ));
-        }
-        // Fast's predictor and fit, with blocks and planes in vector lanes,
-        // likewise, under its own tuning, with exact extremes or without.
-        let exact = core::ptr::eq(tuning, &raw const analytic::FAST_EXACT)
-            || core::ptr::eq(tuning, &raw const analytic::DEFAULT_EXACT);
-        if self.settings.effort == Effort::Fast
-            && choices.is_none()
-            && (core::ptr::eq(tuning, &raw const analytic::FAST) || exact)
-        {
-            let weigh = &self.weigh;
-            return Ok(match scratch {
+            },
+            (Path::Lean(lean), Some(choices)) => {
+                analytic::lean::encode_told(level, pixels, (choices, blocks), across, weigh, lean)
+            }
+            // Fast's predictor and fit, with blocks and planes in vector
+            // lanes.
+            (Path::Fast { exact }, None) => match scratch {
                 Some(s) => analytic::predict::encode_image_in(
                     level,
                     &mut s.predict,
@@ -988,16 +977,10 @@ impl Encoder {
                 None => {
                     analytic::predict::encode_image(level, pixels, blocks, across, weigh, exact)
                 }
-            });
-        }
-        // Default's fit, with the planes of the choices it checks in vector
-        // lanes, likewise, under its own tuning.
-        if self.settings.effort == Effort::Default
-            && choices.is_none()
-            && (core::ptr::eq(tuning, &raw const analytic::DEFAULT) || exact)
-        {
-            let weigh = &self.weigh;
-            return Ok(match scratch {
+            },
+            // Default's fit, with the planes of the choices it checks in
+            // vector lanes.
+            (Path::Default { exact }, None) => match scratch {
                 Some(s) => analytic::predict::encode_listed_in(
                     level,
                     &mut s.predict,
@@ -1010,85 +993,146 @@ impl Encoder {
                 None => {
                     analytic::predict::encode_listed(level, pixels, blocks, across, weigh, exact)
                 }
-            });
+            },
+            // A quick effort's blocks told their choices, likewise, where
+            // the lanes hold the weights.
+            (Path::Fast { .. } | Path::Default { .. }, Some(choices))
+                if analytic::predict::tells_in_lanes(weigh) =>
+            {
+                let tuning = self.path.tuning();
+                analytic::predict::encode_told(
+                    level,
+                    pixels,
+                    (choices, blocks),
+                    across,
+                    weigh,
+                    tuning,
+                )
+            }
+            // The reference effort's search, and a quick effort's blocks
+            // told their choices under weights the lanes do not hold, a
+            // block at a time. The reference effort's error is measured;
+            // the quick fit's is the decoder's own arithmetic, and needs
+            // no decode to know.
+            (path, choices) => {
+                let reference = matches!(path, Path::Reference);
+                fit::blockwise(pixels, blocks, (across, weigh, reference), |n, texels| {
+                    if let Some(choices) = choices {
+                        return self.fit_as(texels, choices[n]);
+                    }
+                    debug_assert!(reference, "only the reference effort's own choices");
+                    // What the block counts by: under a metric that
+                    // weighs opaque blocks apart, by whether its pixels
+                    // are.
+                    let weights = &weigh.at(texels.opaque()).weights;
+                    exhaustive::best(texels, (weights, self.settings.exact_extremes))
+                })
+            }
         }
-        // A quick effort's blocks told their choices, likewise, under its
-        // own tuning, where the lanes hold the weights.
-        if let Some(choices) = choices
-            && matches!(self.settings.effort, Effort::Fast | Effort::Default)
-            && (core::ptr::eq(tuning, &raw const analytic::FAST)
-                || core::ptr::eq(tuning, &raw const analytic::DEFAULT)
-                || exact)
-            && analytic::predict::tells_in_lanes(&self.weigh)
-        {
-            return Ok(analytic::predict::encode_told(
-                level,
-                pixels,
-                (choices, blocks),
-                across,
-                &self.weigh,
-                tuning,
-            ));
-        }
+    }
+
+    /// Encodes the image `pixels` into `blocks` as the analytical encoder
+    /// does a block at a time under `tuning`, each block counted as the
+    /// encoder's effort counts it: the measuring hooks' encode under
+    /// constants other than an effort's, which no encoder holds.
+    ///
+    /// # Errors
+    ///
+    /// As [`Encoder::encode`].
+    #[cfg(feature = "unstable-measure")]
+    pub(crate) fn encode_tuned(
+        &self,
+        pixels: &Pixels<'_>,
+        blocks: &mut [u8],
+        tuning: &analytic::Tuning,
+    ) -> Result<Report, Error> {
+        let Some(across) = Self::sized(pixels, None, blocks)? else {
+            return Ok(Report::default());
+        };
+        let (blocks, _) = blocks.as_chunks_mut::<16>();
         // Each block's statistics are made in the one place, and the
         // tuning's curves laid out once.
         let mut stats = analytic::stats::Stats::EMPTY;
         let families = analytic::model::Families::of(&tuning.model);
-        // The quick fit's error is the decoder's own arithmetic, and needs
-        // no decode to know; the reference effort's is measured.
-        let reference = self.settings.effort == Effort::Reference;
         let weigh = &self.weigh;
-        Ok(fit::blockwise(
-            pixels,
-            blocks,
-            (across, weigh, reference),
-            |n, texels| match choices {
-                None if reference => {
-                    // What the block counts by: under a metric that weighs
-                    // opaque blocks apart, by whether its pixels are.
-                    let weights = &weigh.at(texels.opaque()).weights;
-                    exhaustive::best(texels, (weights, self.settings.exact_extremes))
-                }
-                None => analytic::encode_by(&mut stats, texels, weigh, tuning, &families),
-                Some(choices) => self.fit_as(texels, choices[n], tuning),
-            },
-        ))
-    }
-
-    /// The lean effort's tuning, with exact extremes where the settings ask
-    /// for them; none for an effort that is not lean.
-    const fn lean(&self) -> Option<&'static analytic::lean::Lean> {
-        match (self.settings.effort, self.settings.exact_extremes) {
-            (Effort::Fastest, false) => Some(&analytic::lean::FASTEST),
-            (Effort::Fastest, true) => Some(&analytic::lean::FASTEST_EXACT),
-            (Effort::Faster, false) => Some(&analytic::lean::FASTER),
-            (Effort::Faster, true) => Some(&analytic::lean::FASTER_EXACT),
-            _ => None,
-        }
+        let report = fit::blockwise(pixels, blocks, (across, weigh, false), |_, texels| {
+            analytic::encode_by(&mut stats, texels, weigh, tuning, &families)
+        });
+        Ok(self.in_metric_units(report))
     }
 
     /// The block for `texels` coded as `choice` says, by the effort's
     /// fitter.
-    fn fit_as(&self, texels: &Texels, choice: Choice, tuning: &analytic::Tuning) -> Fitted {
+    fn fit_as(&self, texels: &Texels, choice: Choice) -> Fitted {
         // A rule's choice is the rule's block, the grey rules at every
         // effort but the reference, which codes by none.
-        let reference = self.settings.effort == Effort::Reference;
+        let reference = matches!(self.path, Path::Reference);
         if let Some(fitted) = told::ruled(texels, choice, &self.weigh, !reference) {
             return fitted;
         }
-        // The lean efforts' blocks told their choices never come here:
-        // their vector code fits them.
-        debug_assert!(self.lean().is_none(), "a lean effort's told blocks");
         let weigh = &self.weigh.at(texels.opaque());
-        if !reference {
-            let stats = analytic::stats::Stats::of(texels);
-            return analytic::fit_chosen_by(texels, &stats, choice, weigh, tuning);
+        match self.path {
+            Path::Fast { .. } | Path::Default { .. } => {
+                let stats = analytic::stats::Stats::of(texels);
+                let tuning = self.path.tuning();
+                analytic::fit_chosen_by(texels, &stats, choice, weigh, tuning)
+            }
+            Path::Reference => {
+                let exact = self.settings.exact_extremes;
+                let Some(fitted) = fit::fit(texels, choice, (&weigh.weights, exact), u64::MAX)
+                else {
+                    unreachable!("no error reaches a limit of the greatest number");
+                };
+                fitted
+            }
+            // The lean efforts' blocks told their choices never come here:
+            // their vector code fits them.
+            Path::Lean(_) => unreachable!("a lean effort's told blocks are fitted in its lanes"),
         }
-        let exact = self.settings.exact_extremes;
-        let Some(fitted) = fit::fit(texels, choice, (&weigh.weights, exact), u64::MAX) else {
-            unreachable!("no error reaches a limit of the greatest number");
-        };
-        fitted
+    }
+}
+
+/// How an encoder's blocks are encoded, chosen once from its settings.
+#[derive(Clone, Copy)]
+enum Path {
+    /// Fastest's or Faster's estimates and fit in vector lanes, under the
+    /// effort's constants with exact extremes or without.
+    Lean(&'static analytic::lean::Lean),
+    /// Fast's predictor and fit in vector lanes, with exact extremes or
+    /// without.
+    Fast { exact: bool },
+    /// Default's, likewise.
+    Default { exact: bool },
+    /// The reference effort's search, a block at a time.
+    Reference,
+}
+
+impl Path {
+    /// The path of an encoder with `settings`.
+    const fn of(settings: &Settings) -> Self {
+        let exact = settings.exact_extremes;
+        match settings.effort {
+            Effort::Fastest if exact => Self::Lean(&analytic::lean::FASTEST_EXACT),
+            Effort::Fastest => Self::Lean(&analytic::lean::FASTEST),
+            Effort::Faster if exact => Self::Lean(&analytic::lean::FASTER_EXACT),
+            Effort::Faster => Self::Lean(&analytic::lean::FASTER),
+            Effort::Fast => Self::Fast { exact },
+            Effort::Default => Self::Default { exact },
+            Effort::Reference => Self::Reference,
+        }
+    }
+
+    /// The analytical encoder's constants of Fast's or Default's path,
+    /// with exact extremes or without.
+    const fn tuning(self) -> &'static analytic::Tuning {
+        match self {
+            Self::Fast { exact: false } => &analytic::FAST,
+            Self::Fast { exact: true } => &analytic::FAST_EXACT,
+            Self::Default { exact: false } => &analytic::DEFAULT,
+            Self::Default { exact: true } => &analytic::DEFAULT_EXACT,
+            // Only Fast's and Default's paths read constants of their own.
+            Self::Lean(_) | Self::Reference => unreachable!(),
+        }
     }
 }
 

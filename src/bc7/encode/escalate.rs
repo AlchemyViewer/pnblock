@@ -172,10 +172,7 @@ impl Escalation<'_> {
         let strip = Pixels::rgba8(&self.strip[..4 * stride], 4 * len as u32, 4, stride);
         let encoded = self.encoded[..len].as_flattened_mut();
         let up = &self.up;
-        if up
-            .encode_blocks(&strip, None, encoded, up.tuning, scratch)
-            .is_err()
-        {
+        if up.encode_blocks(&strip, None, encoded, scratch).is_err() {
             unreachable!("a strip of whole blocks, its sizes as the encoder takes them");
         }
         for (j, &(n, before)) in self.gathered[..len].iter().enumerate() {
