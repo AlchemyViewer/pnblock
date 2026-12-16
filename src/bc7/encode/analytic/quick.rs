@@ -113,6 +113,7 @@
 //! [`Tuning::exact_indices`]: super::Tuning::exact_indices
 //! [`Tuning::check_p`]: super::Tuning::check_p
 
+pub(in crate::bc7::encode::analytic) mod lanes;
 #[cfg(test)]
 mod tests;
 

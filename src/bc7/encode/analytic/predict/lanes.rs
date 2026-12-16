@@ -48,7 +48,6 @@
 //! every value of every function inlined into it.
 
 use fearless_simd::prelude::*;
-use fearless_simd::u8x16;
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 use fearless_simd::u8x64;
 
@@ -57,31 +56,28 @@ use crate::bc7::choice::Choice;
 use crate::bc7::encode::Report;
 use crate::bc7::encode::fit::blockwise;
 use crate::bc7::encode::solid;
-use crate::bc7::encode::texels::Texels;
 use crate::bc7::encode::told;
 use crate::pixels::Pixels;
 
 use super::super::bins::{self, Bin, Bins, Estimates};
 use super::super::cut;
 use super::super::kernel::assign::{Outline, nearest, part, scatter, sums, times, weighed};
-use super::super::kernel::layout::{KIND_LIST, KINDS, LANE_WEIGHT, LAYOUTS, Shape};
-use super::super::kernel::load::{gather, lanes, turn, vector};
-use super::super::kernel::{BATCH, F, LANES, M, U, bit, pick, settle};
+use super::super::kernel::layout::LANE_WEIGHT;
+use super::super::kernel::load::{gather, vector};
+use super::super::kernel::{BATCH, F, LANES, M, U, bit, pick};
 use super::super::model::Principal;
 use super::super::model::lanes::{CURVES, Reading, costs};
+use super::super::quick::lanes::{
+    Binned, PLANES, Work, assembled, extremes, fit_planes, texels_of,
+};
+#[cfg(any(feature = "unstable-measure", test))]
+use super::super::quick::lanes::{Shown, scaled};
 use super::super::stats::{Moments, PAIR, SECOND, Stats};
 use super::super::{
-    FAST, FAST_EXACT, IN_ORDER, TWO_COLOURS, Tuning, encode_by, exact_offers, fit_under, grey_kept,
+    FAST, IN_ORDER, TWO_COLOURS, Tuning, encode_by, exact_offers, fit_under, grey_kept,
 };
 use super::{Axes, Best, Candidate, Families, List, Model, threes};
-#[cfg(any(feature = "unstable-measure", test))]
-use crate::bc7::encode::visible::{Scales, Visible};
 use crate::bc7::encode::weigh::Weigh;
-
-/// Planes a batch's choices can have: three a block at most for one
-/// choice, and as many blocks of several choices as fill it; a power of
-/// two, which a place is held within by a mask.
-const PLANES: usize = (8 * BATCH).next_power_of_two();
 
 /// The most choices the tuning fits a block: the first, and a second
 /// where it is predicted within [`Tuning::margin`] of the first.
@@ -118,14 +114,10 @@ const _: () = assert!(
     "a batch's planes and a group past them"
 );
 
-mod fit;
 pub(super) mod listed;
-#[cfg(any(feature = "unstable-measure", test))]
-mod scaled;
 mod threes;
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 use super::super::kernel::load::entries;
-use fit::Job;
 
 /// The tuning's curves, laid out once.
 static FAMILIES: Families = Families::of(&Tuning::FAST.model);
@@ -161,150 +153,6 @@ const ROTATED: [u16; 12] = {
         at += 1;
     }
     bits
-};
-
-/// What an encode keeps from batch to batch.
-pub(crate) struct Work {
-    /// Each block's pixels that the image has, a bit each; its pixels are
-    /// its planes, `x` ([`texels_of`]).
-    mask: [u16; BATCH],
-    /// Each block's channels as planes, the pixels the image lacks at
-    /// nothing.
-    x: [[[u8; 16]; 4]; BATCH],
-    /// Whether a rule settled each block before any prediction, its bytes
-    /// written and counted: a block of one colour, and a grey one its
-    /// three colours coded exactly as one.
-    ruled: [bool; BATCH],
-    /// Each grey block's error coded as one channel where that is not
-    /// exact, those bytes written, and infinity where it is not grey: kept
-    /// unless its own block is better and of another mode ([`grey_kept`]).
-    grey: [u64; BATCH],
-    /// Whether each block has alpha and pixels of at most two colours
-    /// ([`Tuning::two_colours`]).
-    two: [bool; BATCH],
-    /// Each block's colours equal to another on every pixel
-    /// ([`Moments::tied`]).
-    tied: [u8; BATCH],
-    /// Each block's outline in mode 6's channels.
-    whole: [Principal; BATCH],
-    /// Whether each block is offered partitions into three.
-    three: [bool; BATCH],
-    /// The moments of each block's pixels.
-    moments: [Moments; BATCH],
-    /// The partition into two predicted for each block mode 6 does not
-    /// settle, and the moments of its second subset.
-    partition: [u8; BATCH],
-    second: [Moments; BATCH],
-    /// Whether each block is opaque.
-    held: [bool; BATCH],
-    /// Whether every pixel at 0 or 255 decodes to it, where alpha counts:
-    /// the encode's own, which the effort's tuning follows ([`Work::fast`]).
-    pub(crate) exact: bool,
-    /// How colour counts by what shows, where it does: an encode's own.
-    #[cfg(any(feature = "unstable-measure", test))]
-    pub(crate) visible: Option<Visible>,
-    /// Whether each block's planes are fitted with its pixels' scales,
-    /// some pixel showing less than in full: the scales are kept apart
-    /// ([`Shown`]).
-    #[cfg(any(feature = "unstable-measure", test))]
-    scaled: [bool; BATCH],
-    /// The axes the fit would find again for each block, as the predictor
-    /// keeps them ([`Axes`]): mode 6's, the colours' of the rotation of
-    /// modes 5 and 4 offered on a block with alpha, and the subsets' of the
-    /// partition into two; a bit each, in that order, where the plane has
-    /// some trace and the axis is kept.
-    axes: [[[f32; 4]; 4]; BATCH],
-    kept: [u8; BATCH],
-    /// The rotation of modes 5 and 4 offered for each block with alpha.
-    rotation: [u8; BATCH],
-    /// Each block's choices predicted best, the least first, as their
-    /// bits, their predictions, and how many are fitted.
-    listed: [[u16; Tuning::MOST_CHECKED]; BATCH],
-    listed_cost: [[f32; Tuning::MOST_CHECKED]; BATCH],
-    listed_count: [u8; BATCH],
-    /// Whether each block is fitted a block at a time.
-    alone: [bool; BATCH],
-    /// The planes of every block's choice, in the order of the blocks.
-    jobs: [Job; PLANES],
-    /// The bin of each plane: its kind, and whether alpha's ends are
-    /// pinned ([`BINS`]).
-    kinds: [u8; PLANES],
-    /// The planes by bin, and each plane's place in that order.
-    order: [u16; PLANES + LANES],
-    place: [u16; PLANES],
-    /// Each plane's share of its block's bits, as fitted, in the planes'
-    /// order by kind, the low 64 and the high 64, and its error: sixteen
-    /// kept a group, past a group's end too, which a batch's planes,
-    /// fewer than [`PLANES`] by a group at least, leave room for.
-    low: [u64; PLANES],
-    high: [u64; PLANES],
-    errors: [u32; PLANES],
-}
-
-impl Work {
-    /// [`Effort::Fast`](crate::Effort::Fast)'s tuning for the encode: with
-    /// exact extremes where it asks for them.
-    #[cfg_attr(not(debug_assertions), inline(always))]
-    fn fast(&self) -> &'static Tuning {
-        if self.exact { &FAST_EXACT } else { &FAST }
-    }
-
-    pub(crate) const fn new() -> Self {
-        Self {
-            mask: [0; BATCH],
-            x: [[[0; 16]; 4]; BATCH],
-            ruled: [false; BATCH],
-            grey: [u64::MAX; BATCH],
-            two: [false; BATCH],
-            tied: [0; BATCH],
-            whole: [Principal {
-                trace: 0.0,
-                l1: 0.0,
-                axis: [0.0; 4],
-            }; BATCH],
-            three: [false; BATCH],
-            moments: [NOTHING; BATCH],
-            partition: [0; BATCH],
-            second: [NOTHING; BATCH],
-            held: [false; BATCH],
-            exact: false,
-            #[cfg(any(feature = "unstable-measure", test))]
-            visible: None,
-            #[cfg(any(feature = "unstable-measure", test))]
-            scaled: [false; BATCH],
-            axes: [[[0.0; 4]; 4]; BATCH],
-            kept: [0; BATCH],
-            rotation: [0; BATCH],
-            listed: [[0; Tuning::MOST_CHECKED]; BATCH],
-            listed_cost: [[0.0; Tuning::MOST_CHECKED]; BATCH],
-            listed_count: [0; BATCH],
-            alone: [false; BATCH],
-            jobs: [Job::NONE; PLANES],
-            kinds: [0; PLANES],
-            order: [0; PLANES + LANES],
-            place: [0; PLANES],
-            low: [0; PLANES],
-            high: [0; PLANES],
-            errors: [0; PLANES],
-        }
-    }
-}
-
-/// Each block's scales of a batch, where colour counts by what shows: held
-/// by such an encode alone and lent to its batches, so that every other
-/// encode's [`Work`], on a main thread's stack unoptimised, is no larger.
-#[cfg(any(feature = "unstable-measure", test))]
-pub(crate) type Shown = [Scales; BATCH];
-
-/// No block's scales yet.
-#[cfg(any(feature = "unstable-measure", test))]
-pub(crate) const SHOWN: Shown = [Scales::FULL; BATCH];
-
-/// The moments of no pixel.
-const NOTHING: Moments = Moments {
-    n: 0,
-    sum: [0; 4],
-    products: [0; 10],
 };
 
 /// Encodes the image `pixels` into `blocks`, `across` a row, as
@@ -895,265 +743,6 @@ fn fitted_alone(
     best
 }
 
-/// The `at`th block made of the shares of its choices' planes, whose first
-/// job is `job`: of its choices the first of the least error, its bits,
-/// bytes and error, and how many planes its choices have.
-#[cfg_attr(not(debug_assertions), inline(always))]
-fn assembled(work: &Work, at: usize, weigh: &Weigh, job: usize) -> (u16, [u8; 16], u64, usize) {
-    let weights = &weigh.at(work.held[at]).weights;
-    let held = u16::from(work.held[at]);
-    let (mut best, mut best_error, mut best_job) = (0, u64::MAX, job);
-    let mut next = job;
-    let size = usize::from(work.listed_count[at]);
-    for (index, &bits) in work.listed[at][..size].iter().enumerate() {
-        let layout = &LAYOUTS[usize::from((bits & 511) << 1 | held)];
-        let mut error = 0;
-        if layout.opaque {
-            // A mode that stores no alpha decodes it to 255.
-            error = u64::from(weights[3]) * work.moments[at].below_opaque();
-        }
-        let planes = usize::from(layout.count);
-        for &place in &work.place[next..next + planes] {
-            error += u64::from(work.errors[usize::from(place)]);
-        }
-        // A choice kept only where it is better than the best so far.
-        if index == 0 || error < best_error {
-            (best, best_error, best_job) = (index, error, next);
-        }
-        next += planes;
-    }
-    let bits = work.listed[at][best];
-    let layout = &LAYOUTS[usize::from((bits & 511) << 1 | held)];
-    let mut packed = layout.header;
-    for &place in &work.place[best_job..best_job + usize::from(layout.count)] {
-        let place = usize::from(place);
-        packed |= u128::from(work.low[place]) | u128::from(work.high[place]) << 64;
-    }
-    (bits, packed.to_le_bytes(), best_error, next - job)
-}
-
-/// The planes of a batch's choices, a job each in the order of the blocks
-/// and their choices, and how many there are of each kind: the jobs from
-/// `start` to `jobs`, after those of an earlier set.
-struct Binned {
-    start: usize,
-    jobs: usize,
-    bins: [usize; BINS + 1],
-}
-
-/// The bins planes are put in order by: by kind, and in each kind those
-/// whose alpha's ends are pinned after the rest, so that a group of the
-/// rest is not fitted free as well, nor priced. A kind's planes are fitted
-/// sixteen at a time in that order, the fewest groups, of which one at
-/// most holds planes of both. The planes of Scaled blocks are binned
-/// likewise after every kind of the rest, in a build that has them.
-#[cfg(any(feature = "unstable-measure", test))]
-const BINS: usize = 4 * KINDS;
-#[cfg(not(any(feature = "unstable-measure", test)))]
-const BINS: usize = 2 * KINDS;
-
-impl Binned {
-    /// No plane yet.
-    const NONE: Self = Self {
-        start: 0,
-        jobs: 0,
-        bins: [0; BINS + 1],
-    };
-
-    /// No plane yet, after those of `before`.
-    const fn after(before: &Self) -> Self {
-        Self {
-            start: before.jobs,
-            jobs: before.jobs,
-            bins: [0; BINS + 1],
-        }
-    }
-
-    /// Adds the planes of the choice `bits` of the `at`th block, whose
-    /// pixels at an alpha of 255 and of 0 are `extremes`, to `work`'s jobs.
-    #[cfg_attr(not(debug_assertions), inline(always))]
-    fn add(&mut self, work: &mut Work, at: usize, bits: u16, extremes: (u16, u16)) {
-        self.add_planes(work, at, bits, extremes, u8::MAX);
-    }
-
-    /// Adds the planes of the choice `bits` of the `at`th block, whose
-    /// pixels at an alpha of 255 and of 0 are `extremes`, to `work`'s jobs:
-    /// those whose places among the choice's planes are in `which`, a bit
-    /// each.
-    #[cfg_attr(not(debug_assertions), inline(always))]
-    fn add_planes(
-        &mut self,
-        work: &mut Work,
-        at: usize,
-        bits: u16,
-        extremes: (u16, u16),
-        which: u8,
-    ) {
-        let plan = (bits & 511) << 1 | u16::from(work.held[at]);
-        let layout = &LAYOUTS[usize::from(plan)];
-        let (high, low) = extremes;
-        for index in 0..usize::from(layout.count) % 4 {
-            if which >> index & 1 == 0 {
-                continue;
-            }
-            let job = self.jobs & (PLANES - 1);
-            let mask = layout.masks[index];
-            // Of the subset's pixels, those the image has keep alpha.
-            let pins = settle::code_of(layout.alpha[index], mask & work.mask[at], high, low);
-            work.jobs[job] = Job {
-                block: at as u8,
-                at: index as u8,
-                plan,
-                channels: layout.channels[index],
-                mask,
-                pins,
-            };
-            let bin = usize::from(layout.kinds[index]) % KINDS * 2 + usize::from(pins != 0);
-            // A Scaled block's planes after every kind of the rest.
-            #[cfg(any(feature = "unstable-measure", test))]
-            let bin = if work.scaled[at] {
-                bin + 2 * KINDS
-            } else {
-                bin
-            };
-            work.kinds[job] = bin as u8;
-            self.bins[bin + 1] += 1;
-            self.jobs += 1;
-        }
-    }
-}
-
-/// The pixels of the `at`th block whose alpha is 255, and those whose
-/// alpha is 0, a bit each, of those the image has.
-#[cfg_attr(not(debug_assertions), inline(always))]
-fn extremes<S: Simd>(simd: S, work: &Work, at: usize) -> (u16, u16) {
-    let alpha = u8x16::from_slice(simd, &work.x[at][3]);
-    let mask = work.mask[at];
-    let high = alpha.simd_eq(u8x16::splat(simd, 255)).to_bitmask() as u16 & mask;
-    let low = alpha.simd_eq(u8x16::splat(simd, 0)).to_bitmask() as u16 & mask;
-    (high, low)
-}
-
-/// Fits every plane of `binned`, in order of kind, sixteen at a time,
-/// under `tuning`, a Scaled block's with its scales in `shown`: each
-/// plane's share and error kept in `work` at its place in that order,
-/// which `work.place` gives a job.
-#[cfg_attr(debug_assertions, inline(never))]
-#[cfg_attr(not(debug_assertions), inline(always))]
-fn fit_planes<S: Simd>(
-    simd: S,
-    work: &mut Work,
-    stats: &mut Stats,
-    binned: &Binned,
-    weigh: &Weigh,
-    #[cfg(any(feature = "unstable-measure", test))] shown: Option<&Shown>,
-    tuning: &Tuning,
-) {
-    // The planes in order of their bins: counted, then placed, after the
-    // places of any earlier set's.
-    let mut bins = binned.bins;
-    for bin in 0..BINS {
-        bins[bin + 1] += bins[bin];
-    }
-    for bin in &mut bins {
-        *bin += binned.start;
-    }
-    let starts = bins;
-    for job in binned.start..binned.jobs {
-        let bin = usize::from(work.kinds[job]) % BINS;
-        let place = bins[bin] & (PLANES - 1);
-        work.order[place] = job as u16;
-        work.place[job & (PLANES - 1)] = place as u16;
-        bins[bin] += 1;
-    }
-    for (index, kind) in KIND_LIST.iter().enumerate() {
-        let (from, to) = (starts[2 * index], starts[2 * index + 2]);
-        let mut at = from;
-        while at < to {
-            let count = (to - at).min(LANES);
-            // A bin of whole blocks is fitted without the work a block at
-            // the image's edge takes.
-            let mut whole = true;
-            for &plane in &work.order[at..at + count] {
-                let block = work.jobs[usize::from(plane)].block;
-                whole &= work.mask[usize::from(block)] == u16::MAX;
-            }
-            let (planes, kind) = ((at, count), (kind.n, kind.shape));
-            if whole {
-                group_of::<S, false>(simd, (work, stats), planes, kind, (weigh, tuning));
-            } else {
-                group_of::<S, true>(simd, (work, stats), planes, kind, (weigh, tuning));
-            }
-            at += count;
-        }
-    }
-    // The planes of Scaled blocks, whole blocks all, with their scales.
-    #[cfg(any(feature = "unstable-measure", test))]
-    if let Some(shown) = shown {
-        for (index, kind) in KIND_LIST.iter().enumerate() {
-            let (from, to) = (
-                starts[2 * KINDS + 2 * index],
-                starts[2 * KINDS + 2 * index + 2],
-            );
-            let mut at = from;
-            while at < to {
-                let count = (to - at).min(LANES);
-                scaled_group_of(
-                    simd,
-                    (work, stats, shown),
-                    (at, count),
-                    (kind.n, kind.shape),
-                    tuning,
-                );
-                at += count;
-            }
-        }
-    }
-}
-
-/// [`scaled::group`] for the `count` Scaled planes at `at` of `n` channels
-/// stored as `shape`.
-#[cfg(any(feature = "unstable-measure", test))]
-#[cfg_attr(not(debug_assertions), inline(always))]
-fn scaled_group_of<S: Simd>(
-    simd: S,
-    (work, stats, shown): (&mut Work, &mut Stats, &Shown),
-    (at, count): (usize, usize),
-    (n, shape): (u8, Shape),
-    t: &Tuning,
-) {
-    match (n, fit::settings_of(&shape)) {
-        (1, _) => scaled::group::<S, 1, 2>(simd, (work, stats, shown), (at, count), shape, t),
-        (2, _) => scaled::group::<S, 2, 2>(simd, (work, stats, shown), (at, count), shape, t),
-        (3, 0) => scaled::group::<S, 3, 0>(simd, (work, stats, shown), (at, count), shape, t),
-        (3, 1) => scaled::group::<S, 3, 1>(simd, (work, stats, shown), (at, count), shape, t),
-        (3, 3) => scaled::group::<S, 3, 3>(simd, (work, stats, shown), (at, count), shape, t),
-        (3, _) => scaled::group::<S, 3, 2>(simd, (work, stats, shown), (at, count), shape, t),
-        _ => scaled::group::<S, 4, 0>(simd, (work, stats, shown), (at, count), shape, t),
-    }
-}
-
-/// [`fit::group`] for the `count` planes at `at` of `n` channels stored
-/// as `shape`, `EDGE` where a block of them is at the image's edge.
-#[cfg_attr(not(debug_assertions), inline(always))]
-fn group_of<S: Simd, const EDGE: bool>(
-    simd: S,
-    (work, stats): (&mut Work, &mut Stats),
-    (at, count): (usize, usize),
-    (n, shape): (u8, Shape),
-    (w, t): (&Weigh, &Tuning),
-) {
-    match (n, fit::settings_of(&shape)) {
-        (1, _) => fit::group::<S, 1, 2, EDGE>(simd, work, stats, at, count, shape, w, t),
-        (2, _) => fit::group::<S, 2, 2, EDGE>(simd, work, stats, at, count, shape, w, t),
-        (3, 0) => fit::group::<S, 3, 0, EDGE>(simd, work, stats, at, count, shape, w, t),
-        (3, 1) => fit::group::<S, 3, 1, EDGE>(simd, work, stats, at, count, shape, w, t),
-        (3, 3) => fit::group::<S, 3, 3, EDGE>(simd, work, stats, at, count, shape, w, t),
-        (3, _) => fit::group::<S, 3, 2, EDGE>(simd, work, stats, at, count, shape, w, t),
-        _ => fit::group::<S, 4, 0, EDGE>(simd, work, stats, at, count, shape, w, t),
-    }
-}
-
 /// Holds the bytes and error made of the `at`th block, `made`, to those of
 /// the encode a block at a time, and to the decoder.
 #[cfg(debug_assertions)]
@@ -1273,7 +862,7 @@ fn check(stats: &Stats, weigh: &Weigh, work: &Work, at: usize) {
     assert_eq!((fitted, listed), (count, expected), "the predictor's list");
     let whole = &work.whole[at];
     let channels: &[usize] = if opaque { &[0, 1, 2] } else { &[0, 1, 2, 3] };
-    let outline = super::principal(&stats.whole, channels, &wf, FAST.model_turns);
+    let outline = super::super::model::principal(&stats.whole, channels, &wf, FAST.model_turns);
     let bits = |outline: &Principal| {
         [
             outline.trace.to_bits(),
@@ -1285,14 +874,6 @@ fn check(stats: &Stats, weigh: &Weigh, work: &Work, at: usize) {
         ]
     };
     assert_eq!(bits(whole), bits(&outline), "the predictor's outline");
-}
-
-/// The pixels of the `at`th block, which is not of one colour, as a block
-/// at a time cuts them ([`Texels::cut`]): its planes turned back, the
-/// pixels the image lacks at nothing as there.
-#[cfg_attr(not(debug_assertions), inline(always))]
-fn texels_of(work: &Work, at: usize) -> Texels {
-    cut::texels_of(&work.x[at], work.mask[at])
 }
 
 /// Whether each lane is not at or under nothing: [`super::something`],
@@ -2105,7 +1686,9 @@ fn partition_of<S: Simd, const C: usize>(
 
 #[cfg(test)]
 mod tests {
+    use super::super::super::FAST_EXACT;
     use super::*;
+    use crate::bc7::encode::texels::Texels;
     use std::vec;
     use std::vec::Vec;
 

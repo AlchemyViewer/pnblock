@@ -63,7 +63,7 @@ type I<S> = i32x16<S>;
 /// One plane to fit: of which block, which plane of the block's choice,
 /// from which of its channels, over which of its pixels.
 #[derive(Clone, Copy, Debug)]
-pub(super) struct Job {
+pub(in crate::bc7::encode::analytic) struct Job {
     /// The block, in its batch.
     pub(super) block: u8,
     /// The plane among its choice's.

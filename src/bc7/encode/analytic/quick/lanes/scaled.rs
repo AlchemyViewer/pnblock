@@ -109,7 +109,11 @@ fn fit<S: Simd, const N: usize, const KIND: usize>(
 
 /// The error of the block `bytes` as it decodes against the pixels `x`,
 /// each pixel's channels counted by its scales `scales`.
-pub(super) fn error_of(bytes: &[u8; 16], x: &[[u8; 16]; 4], scales: &Block) -> u64 {
+pub(in crate::bc7::encode::analytic) fn error_of(
+    bytes: &[u8; 16],
+    x: &[[u8; 16]; 4],
+    scales: &Block,
+) -> u64 {
     let decoded = crate::bc7::reference::texels(bytes);
     let mut error = 0u64;
     for (pixel, decoded) in decoded.iter().enumerate() {
