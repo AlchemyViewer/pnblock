@@ -11,7 +11,7 @@ cargo-fuzz = true
 
 [dependencies]
 libfuzzer-sys = "0.4.13"
-# The targets' decoder, and bc7's block parser.
+# The targets' decoder and encoder, and bc7's block parser.
 pnblock = { path = ".." }
 
 # A workspace of its own: fuzzing builds on nightly with sanitizers, apart
@@ -29,6 +29,13 @@ bench = false
 [[bin]]
 name = "blocks"
 path = "fuzz_targets/blocks.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "encode"
+path = "fuzz_targets/encode.rs"
 test = false
 doc = false
 bench = false
