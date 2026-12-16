@@ -1,11 +1,11 @@
-//! The quick recipe's stages for planes whose pixels each count by scales
+//! The quick fit's stages for planes whose pixels each count by scales
 //! of their own: colour by how much of it can show
 //! ([`Visible`](crate::bc7::encode::visible::Visible)), a colour scale and an
 //! alpha scale a pixel, in 32nds.
 //!
 //! A pixel's error is its colour channels' squared error times its colour
 //! scale and its alpha's times its alpha scale. The stages are the quick
-//! recipe's ([`Quick`](super::Quick)), each with the scales:
+//! fit's ([`fit_quick`](super::fit_quick)), each with the scales:
 //!
 //! - **Assign:** the subset's scatter with each pixel weighed by the sum of
 //!   its channels' scales, the axis from it as the quick fit finds one, and
@@ -792,9 +792,9 @@ fn indexed<S: Simd, const N: usize>(
 
 /// The sixteen Scaled planes `planes`, the first `count` of them, each
 /// pixel counted by `scales`, stored as `shape` and of the settings of the
-/// P-bits of row `KIND`, fitted as the quick recipe fits them under
+/// P-bits of row `KIND`, fitted as the quick fit fits them under
 /// `tuning`, the stages taken with the scales, alpha's ends held as each
-/// lane's code in `pins` says: [`fit`](super::fit) for planes of whole
+/// lane's code in `pins` says: [`fit_quick`](super::fit_quick) for planes of whole
 /// blocks, their error in the scales' 32nds and the price read in them.
 /// The planes go to `out`. The lanes whose plane is of one value and which
 /// no setting and index fit as pinned, a bit each, to be fitted alone.
@@ -834,7 +834,7 @@ pub(in crate::bc7::encode::analytic) fn fit<S: Simd, const N: usize, const KIND:
         let free = finish::<S, N, KIND>(simd, both, &first, None, shape, extremes);
         fitted.keep_free(&free, margin, extremes);
     }
-    // The ends the quick recipe finds without the scales, indexed and
+    // The ends the quick fit finds without the scales, indexed and
     // counted by them: kept in each lane where they cost less. The scales
     // move the estimates the rounding chooses ends by, and where colour
     // counts little, an end is moved off colour that the unscaled ends keep

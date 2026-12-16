@@ -62,6 +62,8 @@
 //!
 //! [`Tuning::model`]: super::Tuning::model
 
+pub(in crate::bc7::encode::analytic) mod lanes;
+
 use core::hint::select_unpredictable;
 
 use super::stats::{Moments, PAIR};
@@ -607,18 +609,6 @@ impl Laid {
             *cost = self.line[lane] * line + nf * per;
         }
         costs
-    }
-
-    /// Each kind's factor of what no line reaches.
-    pub(crate) const fn lines(&self) -> &[f32; 4] {
-        &self.line
-    }
-
-    /// The kind `kind`'s cost at the entry `knot`, and the step from it to
-    /// the next.
-    pub(crate) const fn entry(&self, knot: usize, kind: usize) -> [f32; 2] {
-        let row = &self.rows[knot & 31];
-        [row.at[kind & 3], row.step[kind & 3]]
     }
 }
 

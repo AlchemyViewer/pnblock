@@ -2,7 +2,9 @@
 //! block, for the batches that bin them.
 
 use fearless_simd::prelude::*;
-use fearless_simd::{f32x4, u8x16, u8x64, u32x4};
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+use fearless_simd::u8x64;
+use fearless_simd::{f32x4, u8x16, u32x4};
 
 use super::{BATCH, F, LANES, U};
 
@@ -106,7 +108,9 @@ pub(in crate::bc7::encode::analytic) fn gather<S: Simd, const C: usize>(
     (x, U::from_slice(simd, &masks), vector(simd, &counts))
 }
 
-/// The entries of `column` the bytes `indices` pick out, a lane each.
+/// The entries of `column` the bytes `indices` pick out, a lane each: by
+/// one shuffle, which AVX-512 has as an instruction.
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 #[cfg_attr(not(debug_assertions), inline(always))]
 pub(in crate::bc7::encode::analytic) fn entries<S: Simd>(
     simd: S,

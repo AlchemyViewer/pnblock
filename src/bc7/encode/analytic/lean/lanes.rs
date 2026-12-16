@@ -39,7 +39,7 @@
 //! thread's stack.
 
 use fearless_simd::prelude::*;
-use fearless_simd::{u8x16, u8x64};
+use fearless_simd::u8x16;
 
 #[cfg(debug_assertions)]
 use crate::bc7::block::Block;
@@ -57,12 +57,11 @@ use super::super::cut;
 use super::super::kernel;
 use super::super::kernel::assign::{Outline, nearest, outline, part, scatter, sums, weighed};
 use super::super::kernel::layout::{KIND_LIST, KINDS, LAYOUTS, PLACES, Shape};
-use super::super::kernel::load::{entries, gather, lanes, turn, vector};
+use super::super::kernel::load::{gather, lanes, turn, vector};
 use super::super::kernel::place::fields;
 use super::super::kernel::settle;
 use super::super::kernel::{BATCH, F, LANES, M, U, bit, pick};
-use super::super::model::Laid;
-use super::super::model::{FITTED, Families, M0, M2};
+use super::super::model::lanes::{CURVES, Reading, costs};
 use super::super::stats::{SECOND, Stats};
 use super::super::{UNLIMITED, grey_kept, offers_within};
 use super::{Best, Lean, choice, floats, threes};
@@ -696,16 +695,6 @@ impl<S: Simd> Count<S> {
     }
 }
 
-/// What the model reads of a plane, a lane a plane: what no line reaches
-/// over the count, and the entry of the curves its spread is at and how
-/// far along: [`super::reading`].
-#[derive(Clone, Copy)]
-struct Reading<S: Simd> {
-    line: F<S>,
-    knot: U<S>,
-    along: F<S>,
-}
-
 #[cfg_attr(debug_assertions, inline(never))]
 #[cfg_attr(not(debug_assertions), inline(always))]
 fn reading<S: Simd>(outline: &Outline<S>, count: &Count<S>, mean: f32) -> Reading<S> {
@@ -732,92 +721,6 @@ fn reading<S: Simd>(outline: &Outline<S>, count: &Count<S>, mean: f32) -> Readin
             fraction - F::splat(simd, 1.0),
         ),
     }
-}
-
-/// Four kinds' curves laid out a kind at a time, for a vector of planes to
-/// read: each kind's cost at every entry and the step from it to the next,
-/// padded to 32 entries, and its line's factor, the numbers [`Laid`] holds.
-struct Columns {
-    at: [[f32; 32]; 4],
-    step: [[f32; 32]; 4],
-    line: [f32; 4],
-}
-
-/// The curves of `laid` laid out a kind at a time.
-const fn columns(laid: &Laid) -> Columns {
-    let mut columns = Columns {
-        at: [[0.0; 32]; 4],
-        step: [[0.0; 32]; 4],
-        line: *laid.lines(),
-    };
-    let mut kind = 0;
-    while kind < 4 {
-        let mut knot = 0;
-        while knot < 32 {
-            let [at, step] = laid.entry(knot, kind);
-            columns.at[kind][knot] = at;
-            columns.step[kind][knot] = step;
-            knot += 1;
-        }
-        kind += 1;
-    }
-    columns
-}
-
-/// The families of curves the estimates read, a kind at a time: those
-/// [`Families`] lays out of the model's curves.
-struct Curves {
-    six: Columns,
-    colour: Columns,
-    paired: Columns,
-    lone: Columns,
-    two: Columns,
-    three: Columns,
-}
-
-/// The model's curves the estimates read, laid out once, a kind at a time.
-static CURVES: Curves = {
-    let families = Families::of(&FITTED);
-    Curves {
-        six: columns(&families.six),
-        colour: columns(&families.colour),
-        paired: columns(&families.paired),
-        lone: columns(&families.lone),
-        two: columns(&families.two),
-        three: columns(&Laid::of(&FITTED, [M0, M2, M0, M2])),
-    }
-};
-
-/// Each kind's cost of the planes `reading` read, of `count` pixels and
-/// their channels' mean weight `mean`, for the kinds `kinds` asks for and
-/// nothing for the rest: [`Laid::costs`] a lane a plane, each lane's entry
-/// picked out of `curves` by its bytes, the same operations in the same
-/// order.
-#[cfg_attr(debug_assertions, inline(never))]
-#[cfg_attr(not(debug_assertions), inline(always))]
-fn costs<S: Simd>(
-    curves: &Columns,
-    count: &Count<S>,
-    reading: &Reading<S>,
-    mean: f32,
-    kinds: [bool; 4],
-) -> [F<S>; 4] {
-    let simd = count.n.simd;
-    // The bytes of each lane's entry: four from four times its place.
-    let first = (reading.knot & U::splat(simd, 31)) << 2;
-    let bytes = first | (first << 8) | (first << 16) | (first << 24);
-    let indices: u8x64<S> = (bytes + U::splat(simd, 0x0302_0100)).bitcast();
-    let mut costs = [F::splat(simd, 0.0); 4];
-    for kind in 0..4 {
-        if kinds[kind] {
-            let at = entries(simd, &curves.at[kind], indices);
-            let step = entries(simd, &curves.step[kind], indices);
-            let read = at + reading.along * step;
-            let per = F::splat(simd, mean) * read;
-            costs[kind] = F::splat(simd, curves.line[kind]) * reading.line + count.n * per;
-        }
-    }
-    costs
 }
 
 /// The choice estimated best so far and the next two, a lane a block:
@@ -986,7 +889,7 @@ fn held_estimate<S: Simd>(
     let read = reading(&six, &count, mean);
     let six_cost = costs(
         &CURVES.six,
-        &count,
+        count.n,
         &read,
         mean,
         [true, false, false, false],
@@ -999,7 +902,7 @@ fn held_estimate<S: Simd>(
     // held. Mode 4 as on a block with alpha where alpha is held at 0.
     let four = if clear { lean.four_alpha } else { lean.four };
     let kinds = [true, four, four, false];
-    let colour = costs(&CURVES.colour, &count, &read, mean, kinds);
+    let colour = costs(&CURVES.colour, count.n, &read, mean, kinds);
     ranked.offer(Ranked::one(simd, choice(5, 0, 0, false)), colour[0]);
     if four {
         ranked.offer(Ranked::one(simd, choice(4, 0, 0, false)), colour[1]);
@@ -1013,14 +916,14 @@ fn held_estimate<S: Simd>(
         let mean_two = f32::midpoint(wf[pair[0]], wf[pair[1]]);
         let paired = costs(
             &CURVES.paired,
-            &count,
+            count.n,
             &reading(&two, &count, mean_two),
             mean_two,
             kinds,
         );
         let lone = costs(
             &CURVES.lone,
-            &count,
+            count.n,
             &reading(&one, &count, wf[alone]),
             wf[alone],
             kinds,
@@ -1062,7 +965,7 @@ fn free_estimate<S: Simd>(
     let read = reading(&six, &count, mean);
     let six_cost = costs(
         &CURVES.six,
-        &count,
+        count.n,
         &read,
         mean,
         [false, true, false, false],
@@ -1084,14 +987,14 @@ fn free_estimate<S: Simd>(
         let mean_three = (wf[colours[0]] + wf[colours[1]] + wf[colours[2]]) / 3.0;
         let colour = costs(
             &CURVES.colour,
-            &count,
+            count.n,
             &reading(&three, &count, mean_three),
             mean_three,
             kinds,
         );
         let lone = costs(
             &CURVES.lone,
-            &count,
+            count.n,
             &reading(&one, &count, wf[alone]),
             wf[alone],
             kinds,
@@ -1271,7 +1174,7 @@ fn partition_of<S: Simd, const C: usize>(
         let counted = Count::of(count);
         let parts = costs(
             curves,
-            &counted,
+            counted.n,
             &reading(&outline, &counted, mean),
             mean,
             kinds,
@@ -1432,7 +1335,7 @@ fn fit<S: Simd, const N: usize>(
         shape,
         weights: (&wv, unit, narrow),
     };
-    kernel::fit_lean::<S, N, kernel::Lean>(
+    kernel::fit_lean::<S, N>(
         simd,
         ((&x, &keep), full),
         (n, &wv, unit),

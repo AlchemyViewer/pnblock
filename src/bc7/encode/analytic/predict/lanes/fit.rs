@@ -51,7 +51,7 @@ use crate::bc7::block::PBits;
 
 use super::super::super::kernel::layout::{LANE_WEIGHT, PLACES, PLANS, Shape, Spec};
 use super::super::super::kernel::place::fields;
-use super::super::super::kernel::{self, Fits, Planes, Quick};
+use super::super::super::kernel::{self, Fits, Planes};
 use super::super::super::quick::{Fitted, Keep, Plane};
 use super::super::super::stats::Stats;
 use super::super::super::{Extremes, Tuning};
@@ -255,7 +255,7 @@ fn fit<S: Simd, const N: usize, const KIND: usize, const EDGE: bool>(
         jobs: &jobs,
         shape,
     };
-    let mut alone = kernel::fit::<S, N, KIND, Quick>(
+    let mut alone = kernel::fit_quick::<S, N, KIND>(
         simd,
         (&planes, inside.as_ref()),
         (&codes, count),

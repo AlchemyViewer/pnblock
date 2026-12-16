@@ -202,12 +202,13 @@ pub(in crate::bc7::encode::analytic) struct First<S: Simd, const N: usize> {
 }
 
 /// The endpoints of the planes `planes`, whose first assignment is `first`,
-/// rounded with alpha's ends as `pins` say, stored as `shape`, and their
-/// last indices and error, `unit` where every weight is 1, as `R` rounds
-/// and indexes them, and at a price on `extremes`, [`settle::priced`]. A
-/// pixel's index is written in the lanes `inside` holds for it.
+/// rounded by the form with alpha's ends as `pins` say, stored as `shape`
+/// ([`round::round`]), and their last indices and error, corrected,
+/// `unit` where every weight is 1 ([`index::corrected`]), and at a price
+/// on `extremes`, [`settle::priced`]. A pixel's index is written in the
+/// lanes `inside` holds for it.
 #[cfg_attr(not(debug_assertions), inline(always))]
-fn finish<S: Simd, const N: usize, const KIND: usize, R: Recipe>(
+fn finish<S: Simd, const N: usize, const KIND: usize>(
     simd: S,
     (planes, inside): (&Planes<S, N>, &[M<S>; 16]),
     first: &First<S, N>,
@@ -215,16 +216,9 @@ fn finish<S: Simd, const N: usize, const KIND: usize, R: Recipe>(
     (shape, unit): (Shape, bool),
     extremes: Option<&Priced<S, N>>,
 ) -> Fits<S, N> {
-    let ends = match R::ROUND {
-        Round::ByForm => round::round::<S, N, KIND>(simd, first, &planes.w, pins, shape),
-        Round::Nearest => unreachable!("the lean recipe is fitted by `fit_lean`"),
-    };
-    let (mut indices, mut errors) = match R::INDEX {
-        Index::Corrected => {
-            index::corrected::<S, N>(simd, (planes, inside), &ends, shape.index_bits, unit)
-        }
-        Index::Along => unreachable!("the lean recipe is fitted by `fit_lean`"),
-    };
+    let ends = round::round::<S, N, KIND>(simd, first, &planes.w, pins, shape);
+    let (mut indices, mut errors) =
+        index::corrected::<S, N>(simd, (planes, inside), &ends, shape.index_bits, unit);
     if let Some(extremes) = extremes
         && let Some(changes) =
             priced::<S, N>(simd, (&planes.x, &planes.wi), &ends, extremes, &mut indices)
@@ -243,59 +237,6 @@ fn finish<S: Simd, const N: usize, const KIND: usize, R: Recipe>(
     }
 }
 
-/// How an effort fits its planes: the form each stage takes.
-pub(in crate::bc7::encode::analytic) trait Recipe {
-    /// How each pixel's first level is found.
-    const ASSIGN: Assign;
-    /// How the endpoints of least squares are taken.
-    const SOLVE: Solve;
-    /// Which setting of the P-bits each lane keeps.
-    const ROUND: Round;
-    /// How each pixel's last level is found.
-    const INDEX: Index;
-}
-
-/// How a fit finds each pixel's first level.
-pub(in crate::bc7::encode::analytic) enum Assign {
-    /// The levels spread evenly along each plane's axis over its pixels'
-    /// span, drawn in by the tuning's insets ([`assign::spread`]).
-    Spread,
-    /// The levels spread evenly along each plane's axis over its pixels'
-    /// whole span, and least squares taken in the same pass
-    /// ([`assign::even`]).
-    Even,
-}
-
-/// How a fit takes the endpoints of least squares.
-pub(in crate::bc7::encode::analytic) enum Solve {
-    /// In 32-bit floats, the quotients as they round ([`solve::quick`]).
-    Quick,
-    /// Taken in the assignment's own pass ([`Assign::Even`]).
-    InAssign,
-}
-
-/// Which setting of the P-bits a fit keeps in each lane.
-pub(in crate::bc7::encode::analytic) enum Round {
-    /// The setting of least form ([`round::least_form`]), its ends
-    /// rounded by the form.
-    ByForm,
-    /// Each end the nearest code its shape stores, under the P-bit that
-    /// leaves its channels nearest ([`round::to_nearest`]).
-    Nearest,
-}
-
-/// How a fit finds each pixel's last level.
-pub(in crate::bc7::encode::analytic) enum Index {
-    /// The level along the line, then the nearer of it and the next on
-    /// the side of the pixel's projection as they decode
-    /// ([`index::corrected`]).
-    Corrected,
-    /// The level along the line, then, in modes 6 and 1 where the effort
-    /// asks, the nearer of it and the next as they decode
-    /// ([`index::along`]).
-    Along,
-}
-
 /// Where a fit's planes go, `T` as fitted: the caller's packing of each
 /// plane's fields into its block.
 pub(in crate::bc7::encode::analytic) trait Pack<T> {
@@ -308,7 +249,7 @@ pub(in crate::bc7::encode::analytic) trait Pack<T> {
 pub(in crate::bc7::encode::analytic) type Pixels<'a, S, const N: usize> =
     (&'a [[F<S>; 16]; N], &'a [M<S>; 16]);
 
-/// Sixteen planes as the lean recipe fits them, a lane a plane: their
+/// Sixteen planes as the lean fit fits them, a lane a plane: their
 /// ends as rounded, each pixel's index, and the error, in total where
 /// every weight is 1 and by channel otherwise. Held where the fit made
 /// them: moved into a value of their own, they were copied, every bin.
@@ -318,29 +259,12 @@ pub(in crate::bc7::encode::analytic) struct LeanFits<'a, S: Simd, const N: usize
     pub(in crate::bc7::encode::analytic) errors: &'a [F<S>; N],
 }
 
-/// The lean recipe, Fastest's and Faster's.
-pub(in crate::bc7::encode::analytic) struct Lean;
-
-impl Recipe for Lean {
-    const ASSIGN: Assign = Assign::Even;
-    const SOLVE: Solve = Solve::InAssign;
-    const ROUND: Round = Round::Nearest;
-    const INDEX: Index = Index::Along;
-}
-
-/// The quick fit's recipe, Fast's and Default's.
-pub(in crate::bc7::encode::analytic) struct Quick;
-
-impl Recipe for Quick {
-    const ASSIGN: Assign = Assign::Spread;
-    const SOLVE: Solve = Solve::Quick;
-    const ROUND: Round = Round::ByForm;
-    const INDEX: Index = Index::Corrected;
-}
-
 /// The sixteen planes `planes`, the first `count` of them, stored as
-/// `shape` and of the settings of the P-bits of row `KIND`, fitted as `R`
-/// says under `tuning`, alpha's ends held as each lane's code in `pins`
+/// `shape` and of the settings of the P-bits of row `KIND`, fitted as the
+/// quick fit fits them, Fast's and Default's, under `tuning`: the levels
+/// spread along each plane's axis over its pixels' span, drawn in by the
+/// tuning's insets ([`assign::spread`]), the endpoints of least squares in
+/// 32-bit floats ([`solve::quick`]), and [`finish`]; with alpha's ends held as each lane's code in `pins`
 /// says ([`settle::pins_of`]); `unit` where every weight is 1, and the
 /// price read in a unit of `2^shift`. Pinned, and free where the pinned
 /// fit's error is over the free one's by more than the tuning's margin, or
@@ -358,12 +282,7 @@ impl Recipe for Quick {
 /// of whole blocks has none and pays nothing for edges.
 #[cfg_attr(debug_assertions, inline(never))]
 #[cfg_attr(not(debug_assertions), inline(always))]
-pub(in crate::bc7::encode::analytic) fn fit<
-    S: Simd,
-    const N: usize,
-    const KIND: usize,
-    R: Recipe,
->(
+pub(in crate::bc7::encode::analytic) fn fit_quick<S: Simd, const N: usize, const KIND: usize>(
     simd: S,
     (planes, edge): (&Planes<S, N>, Option<&[M<S>; 16]>),
     (pins, count): (&[u8; 16], usize),
@@ -372,16 +291,8 @@ pub(in crate::bc7::encode::analytic) fn fit<
     tuning: &Tuning,
     out: &mut impl Pack<Fits<S, N>>,
 ) -> u32 {
-    let assigned = match R::ASSIGN {
-        Assign::Spread => {
-            assign::spread::<S, N>(simd, planes, shape.index_bits, tuning, edge.is_some())
-        }
-        Assign::Even => unreachable!("the lean recipe is fitted by `fit_lean`"),
-    };
-    let first = match R::SOLVE {
-        Solve::Quick => solve::quick::<S, N>(simd, planes, &assigned),
-        Solve::InAssign => unreachable!("the lean recipe is fitted by `fit_lean`"),
-    };
+    let assigned = assign::spread::<S, N>(simd, planes, shape.index_bits, tuning, edge.is_some());
+    let first = solve::quick::<S, N>(simd, planes, &assigned);
     let pins = settle::pins_of::<S, N>(simd, pins, &first.targets, shape);
     // The pixels at 0 or 255 of the planes alpha's ends are pinned in,
     // where they have a price; a plane with any has pins.
@@ -405,7 +316,7 @@ pub(in crate::bc7::encode::analytic) fn fit<
     };
     let planes = lacking.as_ref().unwrap_or(planes);
     let inside = edge.unwrap_or(&planes.keep);
-    let mut fitted = finish::<S, N, KIND, R>(
+    let mut fitted = finish::<S, N, KIND>(
         simd,
         (planes, inside),
         &first,
@@ -418,7 +329,7 @@ pub(in crate::bc7::encode::analytic) fn fit<
     // what it loses over the free one's.
     let margin = tuning.margin_of();
     if margin != 0 && pins.is_some() {
-        let free = finish::<S, N, KIND, R>(
+        let free = finish::<S, N, KIND>(
             simd,
             (planes, inside),
             &first,
@@ -450,7 +361,8 @@ pub(in crate::bc7::encode::analytic) fn fit<
     alone
 }
 
-/// Sixteen planes, a lane a plane, fitted as the lean recipe `R` says: the
+/// Sixteen planes, a lane a plane, fitted as the lean fit fits them,
+/// Fastest's and Faster's: the
 /// planes' pixels `x`, those each fits `keep`, and whether every lane's
 /// fits all sixteen, `full`; each subset's count `n`, each channel's weight
 /// `wv`, and `unit` where every weight is 1; what alpha's ends keep in each
@@ -463,7 +375,7 @@ pub(in crate::bc7::encode::analytic) fn fit<
 /// ([`settle::lean`]); the planes go to `out`, which packs them in place.
 #[cfg_attr(debug_assertions, inline(never))]
 #[cfg_attr(not(debug_assertions), inline(always))]
-pub(in crate::bc7::encode::analytic) fn fit_lean<S: Simd, const N: usize, R: Recipe>(
+pub(in crate::bc7::encode::analytic) fn fit_lean<S: Simd, const N: usize>(
     simd: S,
     ((x, keep), full): (Pixels<'_, S, N>, bool),
     (n, wv, unit): (F<S>, &[F<S>; N], bool),
@@ -472,15 +384,6 @@ pub(in crate::bc7::encode::analytic) fn fit_lean<S: Simd, const N: usize, R: Rec
     (lean, weigh): (&super::lean::Lean, &Weigh),
     out: &mut impl for<'a> Pack<LeanFits<'a, S, N>>,
 ) {
-    const {
-        assert!(
-            matches!(R::ASSIGN, Assign::Even)
-                && matches!(R::SOLVE, Solve::InAssign)
-                && matches!(R::ROUND, Round::Nearest)
-                && matches!(R::INDEX, Index::Along),
-            "the lean recipe's forms"
-        );
-    }
     // The plane's sums, over its subset's pixels: where every plane is
     // whole, its pixels as they are, read in place.
     let (sum, products) = if full {

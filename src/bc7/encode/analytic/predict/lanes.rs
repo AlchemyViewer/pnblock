@@ -67,15 +67,13 @@ use super::super::kernel::assign::{Outline, nearest, part, scatter, sums, times,
 use super::super::kernel::layout::{KIND_LIST, KINDS, LANE_WEIGHT, LAYOUTS, Shape};
 use super::super::kernel::load::{gather, lanes, turn, vector};
 use super::super::kernel::{BATCH, F, LANES, M, U, bit, pick, settle};
-use super::super::model::{KNOTS, Principal};
+use super::super::model::Principal;
+use super::super::model::lanes::{CURVES, Reading, costs};
 use super::super::stats::{Moments, PAIR, SECOND, Stats};
 use super::super::{
     FAST, FAST_EXACT, IN_ORDER, TWO_COLOURS, Tuning, encode_by, exact_offers, fit_under, grey_kept,
 };
-use super::{
-    Axes, Best, Candidate, Families, List, M1, M3, M4_COLOR_2, M4_COLOR_3, M4_LONE_2, M4_LONE_3,
-    M4_PAIR_2, M4_PAIR_3, M5_COLOR, M5_LONE, M5_PAIR, M6, M6_HELD, M7, Model, threes,
-};
+use super::{Axes, Best, Candidate, Families, List, Model, threes};
 #[cfg(any(feature = "unstable-measure", test))]
 use crate::bc7::encode::visible::{Scales, Visible};
 use crate::bc7::encode::weigh::Weigh;
@@ -104,6 +102,14 @@ const _: () = assert!(
     "the better of one choice or two is the block"
 );
 
+// Fast's partitions into three are every one ([`threes::every`]), and
+// Default's those its predictor finds by splitting the block twice
+// ([`threes::by_splitting`]).
+const _: () = assert!(
+    !Tuning::FAST.split && Tuning::DEFAULT.split,
+    "each effort's partitions into three"
+);
+
 // A batch's choices leave a group's room in the planes' places: two a
 // block of three planes at most, or for a block with alpha, whose choices
 // have two at most, three ([`Tuning::two_colours`]).
@@ -116,66 +122,13 @@ mod fit;
 pub(super) mod listed;
 #[cfg(any(feature = "unstable-measure", test))]
 mod scaled;
+mod threes;
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 use super::super::kernel::load::entries;
 use fit::Job;
 
 /// The tuning's curves, laid out once.
 static FAMILIES: Families = Families::of(&Tuning::FAST.model);
-
-/// The tuning's curves laid out a kind at a time, in the families
-/// [`Families`] lays out entry by entry, for a vector of planes to read.
-static CURVES: Curves = Curves {
-    six: columns([M6_HELD, M6, M6_HELD, M6]),
-    colour: columns([M5_COLOR, M4_COLOR_2, M4_COLOR_3, M5_COLOR]),
-    paired: columns([M5_PAIR, M4_PAIR_2, M4_PAIR_3, M5_PAIR]),
-    lone: columns([M5_LONE, M4_LONE_3, M4_LONE_2, M5_LONE]),
-    two: columns([M1, M3, M7, M7]),
-};
-
-/// The families of curves the predictor reads planes by: see
-/// [`Families`].
-struct Curves {
-    six: Columns,
-    colour: Columns,
-    paired: Columns,
-    lone: Columns,
-    two: Columns,
-}
-
-/// Four kinds' curves laid out a kind at a time: each kind's cost at every
-/// entry and the step from it to the next, nothing at the last, padded to
-/// 32 entries, and its line's factor. The numbers are those
-/// [`Laid`](super::super::model::Laid) holds, made by the same operations.
-struct Columns {
-    at: [[f32; 32]; 4],
-    step: [[f32; 32]; 4],
-    line: [f32; 4],
-}
-
-/// The curves of `kinds` of the tuning laid out a kind at a time.
-const fn columns(kinds: [usize; 4]) -> Columns {
-    let model = &Tuning::FAST.model;
-    let mut columns = Columns {
-        at: [[0.0; 32]; 4],
-        step: [[0.0; 32]; 4],
-        line: [0.0; 4],
-    };
-    let mut lane = 0;
-    while lane < 4 {
-        let curve = &model[kinds[lane]];
-        columns.line[lane] = curve.line;
-        let mut knot = 0;
-        while knot < KNOTS {
-            let next = if knot + 1 < KNOTS { knot + 1 } else { knot };
-            columns.at[lane][knot] = curve.cost[knot];
-            columns.step[lane][knot] = curve.cost[next] - curve.cost[knot];
-            knot += 1;
-        }
-        lane += 1;
-    }
-    columns
-}
 
 /// The colours of each rotation of a block with alpha, and the channel it
 /// puts alone.
@@ -547,7 +500,7 @@ impl Estimates for Quick {
         group: &[u8],
         wf: &[f32; 4],
     ) -> u64 {
-        whole::<S, HELD>(simd, work, group, wf)
+        whole::<S, HELD, KEPT, true>(simd, work, group, wf, &FAST)
     }
 
     #[cfg_attr(not(debug_assertions), inline(always))]
@@ -598,15 +551,11 @@ fn blocks<S: Simd>(
     }
     for group in threes[..threes_count].chunks(LANES) {
         let (x, _, _) = gather::<S, 3>(simd, (&work.x, &work.mask), group);
-        let mut ranked = Ranked::load(simd, work, group);
+        let mut ranked = Ranked::<S, KEPT>::load(simd, work, group);
         let every = M::from_bitmask(simd, 0xFFFF);
         let partitions = (&held_wf, &x);
         let asked = (FAST.model_turns, every);
-        if FAST.split {
-            listed::rank::threes(simd, work, group, partitions, asked, &mut ranked);
-        } else {
-            listed::rank::threes_every(simd, partitions, asked, &mut ranked);
-        }
+        threes::every(simd, partitions, asked, &mut ranked);
         ranked.store(work, group);
     }
     let mut binned = Binned::NONE;
@@ -1482,16 +1431,6 @@ fn paired<S: Simd>(s: &[[F<S>; 2]; 2], w: &[F<S>; 2]) -> Outline<S> {
     }
 }
 
-/// What the model reads of a plane, a lane a plane: what no line reaches
-/// over the count, and the entry of the curves its spread is at and how
-/// far along, as [`super::read_at`] finds them.
-#[derive(Clone, Copy)]
-struct Reading<S: Simd> {
-    line: F<S>,
-    knot: U<S>,
-    along: F<S>,
-}
-
 /// What the model reads of a plane of `n` pixels with the outline
 /// `outline`, its channels' mean weight `mean`: [`super::read_at`], its
 /// quotients by the count and its square, and the place found as
@@ -1562,60 +1501,6 @@ fn entries_at<S: Simd>(
     )
 }
 
-/// The error each of the kinds `kinds` of `curves` predicts for a plane of
-/// `n` pixels read at `reading`, its channels' mean weight `mean`:
-/// [`Laid::costs`](super::super::model::Laid::costs) a lane a plane,
-/// nothing for the kinds not asked for. Each lane's entry of a kind's
-/// curve is picked out of the kind's 32 by its place among them: by a
-/// shuffle where AVX-512 has it, a lane at a time elsewhere
-/// ([`entries_at`]).
-#[cfg_attr(debug_assertions, inline(never))]
-#[cfg_attr(not(debug_assertions), inline(always))]
-fn costs<S: Simd>(
-    curves: &Columns,
-    n: F<S>,
-    reading: &Reading<S>,
-    mean: f32,
-    kinds: [bool; 4],
-) -> [F<S>; 4] {
-    let simd = n.simd;
-    let mut costs = [F::splat(simd, 0.0); 4];
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-    if simd.level().as_avx512().is_some() {
-        // The bytes of each lane's entry: four from four times its place.
-        let first = reading.knot << 2;
-        let bytes = first | (first << 8) | (first << 16) | (first << 24);
-        let indices: u8x64<S> = (bytes + U::splat(simd, 0x0302_0100)).bitcast();
-        for kind in 0..4 {
-            if kinds[kind] {
-                let at = entries(simd, &curves.at[kind], indices);
-                let step = entries(simd, &curves.step[kind], indices);
-                let read = at + reading.along * step;
-                // A product by 1 is the number itself, to the bit.
-                let per = F::splat(simd, mean) * read;
-                costs[kind] = F::splat(simd, curves.line[kind]) * reading.line + n * per;
-            }
-        }
-        return costs;
-    }
-    // Elsewhere each lane's entries read a lane at a time: the same numbers.
-    let knots: [u32; LANES] = reading.knot.into();
-    for kind in 0..4 {
-        if kinds[kind] {
-            let (mut at, mut step) = ([0f32; LANES], [0f32; LANES]);
-            for (lane, &knot) in knots.iter().enumerate() {
-                let knot = (knot & 31) as usize;
-                at[lane] = curves.at[kind][knot];
-                step[lane] = curves.step[kind][knot];
-            }
-            let read = F::from_slice(simd, &at) + reading.along * F::from_slice(simd, &step);
-            let per = F::splat(simd, mean) * read;
-            costs[kind] = F::splat(simd, curves.line[kind]) * reading.line + n * per;
-        }
-    }
-    costs
-}
-
 /// A list of choices in lanes, a lane a block, that takes a choice offered
 /// after every one offered before it, as the predictor's list does.
 trait Offered<S: Simd> {
@@ -1623,57 +1508,55 @@ trait Offered<S: Simd> {
     fn offer(&mut self, choice: U<S>, cost: F<S>);
 }
 
-impl<S: Simd> Offered<S> for Ranked<S> {
-    #[cfg_attr(not(debug_assertions), inline(always))]
-    fn offer(&mut self, choice: U<S>, cost: F<S>) {
-        Ranked::offer(self, choice, cost);
-    }
-}
-
-/// The choice predicted best so far, a lane a block, and its prediction:
-/// [`Best`], or the list of [`KEPT`], the least first: each place's
-/// choice as its bits and its prediction, infinity where none is yet.
+/// The `KEPT` choices predicted best so far for sixteen blocks, a lane a
+/// block, the least first: each place's choice as its bits, and its
+/// prediction, infinity where none is yet. Fast's lists and Default's.
+///
+/// A choice offered is taken at the place of the first held choice
+/// predicted over it, the rest moved down, so that of two predicted alike
+/// the one offered first stays first: the predictor's list as it takes a
+/// choice offered after those it holds. A prediction of no number is over
+/// nothing and under nothing, and is never taken. (The predictor's list of
+/// one takes one over any, and its longer lists put one after all they
+/// hold; no estimate in the lanes is no number, every plane having pixels
+/// and every cost being read off finite curves.)
 #[derive(Clone, Copy)]
-struct Ranked<S: Simd> {
+struct Ranked<S: Simd, const KEPT: usize> {
     choice: [U<S>; KEPT],
     cost: [F<S>; KEPT],
 }
 
-impl<S: Simd> Ranked<S> {
-    /// The first choice offered, `choice` at `cost`, in every lane.
+impl<S: Simd, const KEPT: usize> Ranked<S, KEPT> {
+    /// No choice yet.
     #[cfg_attr(not(debug_assertions), inline(always))]
-    fn first(simd: S, choice: U<S>, cost: F<S>) -> Self {
-        let mut ranked = Self {
-            choice: [choice; KEPT],
+    fn new(simd: S) -> Self {
+        Self {
+            choice: [U::splat(simd, 0); KEPT],
             cost: [F::splat(simd, f32::INFINITY); KEPT],
-        };
-        ranked.cost[0] = cost;
-        ranked
+        }
     }
 
-    /// [`Best::offer`], or a list's, in every lane, after every choice
-    /// offered before it: taken at the place of the first it is not
-    /// predicted at or over, the rest moved down, so that of two alike the
-    /// one offered first stays first.
+    /// Offers `choice`, predicted at `cost`, in every lane, after every
+    /// choice offered before it: see the type's account.
     #[cfg_attr(not(debug_assertions), inline(always))]
     fn offer(&mut self, choice: U<S>, cost: F<S>) {
         for at in (1..KEPT).rev() {
-            let before = !cost.simd_ge(self.cost[at - 1]);
-            let here = !cost.simd_ge(self.cost[at]);
+            let before = cost.simd_lt(self.cost[at - 1]);
+            let here = cost.simd_lt(self.cost[at]);
             self.cost[at] = pick(before, self.cost[at - 1], pick(here, cost, self.cost[at]));
             self.choice[at] =
                 before.select(self.choice[at - 1], here.select(choice, self.choice[at]));
         }
-        let keep = cost.simd_ge(self.cost[0]);
-        self.choice[0] = keep.select(self.choice[0], choice);
-        self.cost[0] = pick(keep, self.cost[0], cost);
+        let here = cost.simd_lt(self.cost[0]);
+        self.cost[0] = pick(here, cost, self.cost[0]);
+        self.choice[0] = here.select(choice, self.choice[0]);
     }
 
-    /// The choices and predictions of the blocks of `group` as kept.
+    /// The lists of the blocks of `group` as kept in `work`.
     #[cfg_attr(not(debug_assertions), inline(always))]
     fn load(simd: S, work: &Work, group: &[u8]) -> Self {
         let mut choices = [[0u32; LANES]; KEPT];
-        let mut costs = [[0f32; LANES]; KEPT];
+        let mut costs = [[f32::INFINITY; LANES]; KEPT];
         for (lane, &at) in group.iter().enumerate() {
             let at = usize::from(at);
             for place in 0..KEPT {
@@ -1681,15 +1564,15 @@ impl<S: Simd> Ranked<S> {
                 costs[place][lane] = work.listed_cost[at][place];
             }
         }
-        let mut ranked = Self::first(simd, U::splat(simd, 0), F::splat(simd, 0.0));
+        let mut list = Self::new(simd);
         for place in 0..KEPT {
-            ranked.choice[place] = U::from_slice(simd, &choices[place]);
-            ranked.cost[place] = vector(simd, &costs[place]);
+            list.choice[place] = U::from_slice(simd, &choices[place]);
+            list.cost[place] = F::from_slice(simd, &costs[place]);
         }
-        ranked
+        list
     }
 
-    /// Keeps the choices and predictions of the blocks of `group`.
+    /// Keeps the lists of the blocks of `group` in `work`, each of `KEPT`.
     #[cfg_attr(not(debug_assertions), inline(always))]
     fn store(&self, work: &mut Work, group: &[u8]) {
         let mut choices = [[0u32; LANES]; KEPT];
@@ -1704,22 +1587,15 @@ impl<S: Simd> Ranked<S> {
                 work.listed[at][place] = choices[place][lane] as u16;
                 work.listed_cost[at][place] = costs[place][lane];
             }
+            work.listed_count[at] = KEPT as u8;
         }
     }
+}
 
-    /// Offers modes 5 and 4 at `predicted`, four rotations a family and
-    /// infinity past the twelfth, in the predictor's order: to a list of one
-    /// only the least, the first of the least, which it takes as it would
-    /// take them all; `least` gives the least and its choice.
+impl<S: Simd, const KEPT: usize> Offered<S> for Ranked<S, KEPT> {
     #[cfg_attr(not(debug_assertions), inline(always))]
-    fn offer_rotated(&mut self, simd: S, predicted: &[F<S>; 16], least: (U<S>, F<S>)) {
-        if KEPT == 1 {
-            self.offer(least.0, least.1);
-            return;
-        }
-        for (&bits, &cost) in ROTATED.iter().zip(predicted) {
-            self.offer(U::splat(simd, u32::from(bits)), cost);
-        }
+    fn offer(&mut self, choice: U<S>, cost: F<S>) {
+        Ranked::offer(self, choice, cost);
     }
 }
 
@@ -1747,24 +1623,219 @@ fn least<S: Simd>(simd: S, predicted: &[F<S>; 16]) -> (U<S>, F<S>) {
 }
 
 /// Mode 6's prediction for the blocks of `group`, then that of modes 5 and
-/// 4 offered after it, kept in `work` with each block's outline: what
-/// `whole_lean` does, opaque blocks' where `HELD` and others' otherwise.
-/// Whether mode 6 settles each block, a bit a lane.
+/// 4 offered after it, four rotations a family, to a list of `KEPT` for
+/// each block, kept in `work` with each block's moments and its outline in
+/// mode 6's channels: what `whole_lean` offers a list, opaque blocks'
+/// where `HELD` and others' otherwise, by the model's turns and the
+/// prediction that settles a block of `tuning`, Fast's or Default's. Where
+/// `AXES`, as for Fast's fit, the axes the fit would find again are kept
+/// too, and of a block with alpha the rotation predicted least. Whether
+/// mode 6 settles each block, a bit a lane.
 #[cfg_attr(debug_assertions, inline(never))]
 #[cfg_attr(not(debug_assertions), inline(always))]
-fn whole<S: Simd, const HELD: bool>(simd: S, work: &mut Work, group: &[u8], wf: &[f32; 4]) -> u64 {
+fn whole<S: Simd, const HELD: bool, const KEPT: usize, const AXES: bool>(
+    simd: S,
+    work: &mut Work,
+    group: &[u8],
+    wf: &[f32; 4],
+    tuning: &Tuning,
+) -> u64 {
     if HELD {
         let (x, _, n) = gather::<S, 3>(simd, (&work.x, &work.mask), group);
         let (sum, products) = sums::<S, 3>(&x);
         keep_moments::<S, 3>(&mut work.moments, group, n, &sum, &products);
         let s = scatter::<S, 3>(n, &sum, &products);
-        held_whole(simd, work, group, wf, n, &s)
+        held_whole::<S, KEPT, AXES>(simd, work, group, (wf, tuning), n, &s)
     } else {
         let (x, _, n) = gather::<S, 4>(simd, (&work.x, &work.mask), group);
         let (sum, products) = sums::<S, 4>(&x);
         keep_moments::<S, 4>(&mut work.moments, group, n, &sum, &products);
         let s = scatter::<S, 4>(n, &sum, &products);
-        free_whole(simd, work, group, wf, n, &s)
+        free_whole::<S, KEPT, AXES>(simd, work, group, (wf, tuning), n, &s)
+    }
+}
+
+/// [`whole`] for opaque blocks, of the scatter matrix `s` of their colours
+/// and their counts of pixels `n`.
+#[cfg_attr(debug_assertions, inline(never))]
+#[cfg_attr(not(debug_assertions), inline(always))]
+fn held_whole<S: Simd, const KEPT: usize, const AXES: bool>(
+    simd: S,
+    work: &mut Work,
+    group: &[u8],
+    (wf, tuning): (&[f32; 4], &Tuning),
+    n: F<S>,
+    s: &[[F<S>; 3]; 3],
+) -> u64 {
+    let colours = [0, 1, 2];
+    let mean = mean_of(wf, &colours);
+    let (six, six_next) = turned::<S, 3>(s, &weighed(simd, wf, colours), tuning.model_turns);
+    if AXES {
+        keep_axis(work, group, 0, &six_next, something(six.trace));
+    }
+    let reading = read(&six, n, mean);
+    let laid = &CURVES;
+    let six_cost = costs(&laid.six, n, &reading, mean, [true, false, false, false])[0];
+    let settled = six_cost.simd_lt(F::splat(simd, tuning.settle));
+    let mut predicted = [F::splat(simd, f32::INFINITY); 12];
+    // Rotation 0's colours are mode 6's, and its lone channel the alpha
+    // held, which is not fitted.
+    let colour = costs(&laid.colour, n, &reading, mean, FAMILY_KINDS);
+    for family in 0..3 {
+        predicted[4 * family] = colour[family];
+    }
+    for rotation in 1..4 {
+        let alone_at = rotation - 1;
+        let pair = [[1, 2], [0, 2], [0, 1]][alone_at];
+        let two = paired(&part(s, pair), &weighed(simd, wf, pair));
+        let one = alone(s[alone_at][alone_at], F::splat(simd, wf[alone_at]));
+        let mean_two = mean_of(wf, &pair);
+        let colours = costs(
+            &laid.paired,
+            n,
+            &read(&two, n, mean_two),
+            mean_two,
+            FAMILY_KINDS,
+        );
+        let lone = costs(
+            &laid.lone,
+            n,
+            &read(&one, n, wf[alone_at]),
+            wf[alone_at],
+            FAMILY_KINDS,
+        );
+        for family in 0..3 {
+            predicted[4 * family + rotation] = colours[family] + lone[family];
+        }
+    }
+    untie(simd, work, group, &mut predicted);
+    offer_whole::<S, KEPT>(simd, work, group, (six_cost, &predicted), &six);
+    settled.to_bitmask()
+}
+
+/// [`whole`] for blocks with alpha, of the scatter matrix `s` of their
+/// four channels and their counts of pixels `n`.
+#[cfg_attr(debug_assertions, inline(never))]
+#[cfg_attr(not(debug_assertions), inline(always))]
+fn free_whole<S: Simd, const KEPT: usize, const AXES: bool>(
+    simd: S,
+    work: &mut Work,
+    group: &[u8],
+    (wf, tuning): (&[f32; 4], &Tuning),
+    n: F<S>,
+    s: &[[F<S>; 4]; 4],
+) -> u64 {
+    let every = [0, 1, 2, 3];
+    let mean = mean_of(wf, &every);
+    let turns = tuning.model_turns;
+    let (six, six_next) = turned::<S, 4>(s, &weighed(simd, wf, every), turns);
+    if AXES {
+        keep_axis(work, group, 0, &six_next, something(six.trace));
+    }
+    let zero = F::splat(simd, 0.0);
+    let no = M::from_bitmask(simd, 0);
+    let mut nexts = [([zero; 3], no); 4];
+    let laid = &CURVES;
+    let six_cost = costs(
+        &laid.six,
+        n,
+        &read(&six, n, mean),
+        mean,
+        [false, true, false, false],
+    )[1];
+    let settled = six_cost.simd_lt(F::splat(simd, tuning.settle));
+    let mut predicted = [F::splat(simd, f32::INFINITY); 12];
+    for rotation in 0..4 {
+        let colours = COLOURS[rotation];
+        let alone_at = ALONE[rotation];
+        let w = weighed(simd, wf, colours);
+        let (three, next) = turned::<S, 3>(&part(s, colours), &w, turns);
+        if AXES {
+            nexts[rotation] = (next, something(three.trace));
+        }
+        let one = alone(s[alone_at][alone_at], F::splat(simd, wf[alone_at]));
+        let mean_three = mean_of(wf, &colours);
+        let colour = costs(
+            &laid.colour,
+            n,
+            &read(&three, n, mean_three),
+            mean_three,
+            FAMILY_KINDS,
+        );
+        let lone = costs(
+            &laid.lone,
+            n,
+            &read(&one, n, wf[alone_at]),
+            wf[alone_at],
+            FAMILY_KINDS,
+        );
+        for family in 0..3 {
+            predicted[4 * family + rotation] = colour[family] + lone[family];
+        }
+    }
+    untie(simd, work, group, &mut predicted);
+    offer_whole::<S, KEPT>(simd, work, group, (six_cost, &predicted), &six);
+    if AXES {
+        // The axis of the colours of the rotation predicted least.
+        let mut padded = [F::splat(simd, f32::INFINITY); 16];
+        padded[..12].copy_from_slice(&predicted);
+        let (choice, _) = least(simd, &padded);
+        let rotation = (choice >> 3) & U::splat(simd, 3);
+        let (mut next, mut some) = nexts[0];
+        for (at, &(other, other_some)) in nexts.iter().enumerate().skip(1) {
+            let here = rotation.simd_eq(U::splat(simd, at as u32));
+            for (next, &other) in next.iter_mut().zip(&other) {
+                *next = pick(here, other, *next);
+            }
+            some = (here & other_some) | (!here & some);
+        }
+        keep_axis(work, group, 1, &next, some);
+        let rotations: [u32; LANES] = rotation.into();
+        for (lane, &at) in group.iter().enumerate() {
+            work.rotation[usize::from(at)] = rotations[lane] as u8;
+        }
+    }
+    settled.to_bitmask()
+}
+
+/// Offers each block of `group` mode 6 at `six_cost`, then modes 5 and 4 at
+/// `predicted`, four rotations a family, in that order, to a new list of
+/// `KEPT`; keeps the lists, and the outline `six` of each block in mode 6's
+/// channels.
+#[cfg_attr(debug_assertions, inline(never))]
+#[cfg_attr(not(debug_assertions), inline(always))]
+fn offer_whole<S: Simd, const KEPT: usize>(
+    simd: S,
+    work: &mut Work,
+    group: &[u8],
+    (six_cost, predicted): (F<S>, &[F<S>; 12]),
+    six: &Outline<S>,
+) {
+    let mut list = Ranked::<S, KEPT>::new(simd);
+    let six_bits = U::splat(simd, u32::from(super::choice(6, 0, 0, false).bits()));
+    list.offer(six_bits, six_cost);
+    for (&bits, &cost) in ROTATED.iter().zip(predicted) {
+        list.offer(U::splat(simd, u32::from(bits)), cost);
+    }
+    list.store(work, group);
+    let trace: [f32; LANES] = six.trace.into();
+    let l1: [f32; LANES] = six.l1.into();
+    let axes: [[f32; LANES]; 4] = [
+        six.axis[0].into(),
+        six.axis[1].into(),
+        six.axis[2].into(),
+        six.axis[3].into(),
+    ];
+    for (lane, &at) in group.iter().enumerate() {
+        let mut axis = [0f32; 4];
+        for (axis, axes) in axis.iter_mut().zip(&axes) {
+            *axis = axes[lane];
+        }
+        work.whole[usize::from(at)] = Principal {
+            trace: trace[lane],
+            l1: l1[lane],
+            axis,
+        };
     }
 }
 
@@ -1851,146 +1922,6 @@ fn whole_numbers<S: Simd>(x: F<S>) -> [u32; LANES] {
     x.to_int::<U<S>>().into()
 }
 
-/// [`whole`] for opaque blocks, of the scatter matrix `s` of their colours
-/// and their counts of pixels `n`.
-#[cfg_attr(debug_assertions, inline(never))]
-#[cfg_attr(not(debug_assertions), inline(always))]
-fn held_whole<S: Simd>(
-    simd: S,
-    work: &mut Work,
-    group: &[u8],
-    wf: &[f32; 4],
-    n: F<S>,
-    s: &[[F<S>; 3]; 3],
-) -> u64 {
-    let colours = [0, 1, 2];
-    let mean = mean_of(wf, &colours);
-    let turns = Tuning::FAST.model_turns;
-    let (six, six_next) = turned::<S, 3>(s, &weighed(simd, wf, colours), turns);
-    keep_axis(work, group, 0, &six_next, something(six.trace));
-    let reading = read(&six, n, mean);
-    let laid = &CURVES;
-    let six_cost = costs(&laid.six, n, &reading, mean, [true, false, false, false])[0];
-    let settled = six_cost.simd_lt(F::splat(simd, FAST.settle));
-    let mut predicted = [F::splat(simd, f32::INFINITY); 16];
-    // Rotation 0's colours are mode 6's, and its lone channel the alpha
-    // held, which is not fitted.
-    let colour = costs(&laid.colour, n, &reading, mean, FAMILY_KINDS);
-    for family in 0..3 {
-        predicted[4 * family] = colour[family];
-    }
-    for rotation in 1..4 {
-        let alone_at = rotation - 1;
-        let pair = [[1, 2], [0, 2], [0, 1]][alone_at];
-        let two = paired(&part(s, pair), &weighed(simd, wf, pair));
-        let one = alone(s[alone_at][alone_at], F::splat(simd, wf[alone_at]));
-        let mean_two = mean_of(wf, &pair);
-        let colours = costs(
-            &laid.paired,
-            n,
-            &read(&two, n, mean_two),
-            mean_two,
-            FAMILY_KINDS,
-        );
-        let lone = costs(
-            &laid.lone,
-            n,
-            &read(&one, n, wf[alone_at]),
-            wf[alone_at],
-            FAMILY_KINDS,
-        );
-        for family in 0..3 {
-            predicted[4 * family + rotation] = colours[family] + lone[family];
-        }
-    }
-    untie(simd, work, group, &mut predicted);
-    let six_bits = U::splat(simd, u32::from(super::choice(6, 0, 0, false).bits()));
-    let mut ranked = Ranked::first(simd, six_bits, six_cost);
-    ranked.offer_rotated(simd, &predicted, least(simd, &predicted));
-    keep(work, group, &ranked, &six);
-    settled.to_bitmask()
-}
-
-/// [`whole`] for blocks with alpha, of the scatter matrix `s` of their
-/// four channels and their counts of pixels `n`.
-#[cfg_attr(debug_assertions, inline(never))]
-#[cfg_attr(not(debug_assertions), inline(always))]
-fn free_whole<S: Simd>(
-    simd: S,
-    work: &mut Work,
-    group: &[u8],
-    wf: &[f32; 4],
-    n: F<S>,
-    s: &[[F<S>; 4]; 4],
-) -> u64 {
-    let every = [0, 1, 2, 3];
-    let mean = mean_of(wf, &every);
-    let turns = Tuning::FAST.model_turns;
-    let (six, six_next) = turned::<S, 4>(s, &weighed(simd, wf, every), turns);
-    keep_axis(work, group, 0, &six_next, something(six.trace));
-    let zero = F::splat(simd, 0.0);
-    let no = M::from_bitmask(simd, 0);
-    let mut nexts = [([zero; 3], no); 4];
-    let laid = &CURVES;
-    let six_cost = costs(
-        &laid.six,
-        n,
-        &read(&six, n, mean),
-        mean,
-        [false, true, false, false],
-    )[1];
-    let settled = six_cost.simd_lt(F::splat(simd, FAST.settle));
-    let mut predicted = [F::splat(simd, f32::INFINITY); 16];
-    for rotation in 0..4 {
-        let colours = COLOURS[rotation];
-        let alone_at = ALONE[rotation];
-        let w = weighed(simd, wf, colours);
-        let (three, next) = turned::<S, 3>(&part(s, colours), &w, turns);
-        nexts[rotation] = (next, something(three.trace));
-        let one = alone(s[alone_at][alone_at], F::splat(simd, wf[alone_at]));
-        let mean_three = mean_of(wf, &colours);
-        let colour = costs(
-            &laid.colour,
-            n,
-            &read(&three, n, mean_three),
-            mean_three,
-            FAMILY_KINDS,
-        );
-        let lone = costs(
-            &laid.lone,
-            n,
-            &read(&one, n, wf[alone_at]),
-            wf[alone_at],
-            FAMILY_KINDS,
-        );
-        for family in 0..3 {
-            predicted[4 * family + rotation] = colour[family] + lone[family];
-        }
-    }
-    untie(simd, work, group, &mut predicted);
-    let six_bits = U::splat(simd, u32::from(super::choice(6, 0, 0, false).bits()));
-    let mut ranked = Ranked::first(simd, six_bits, six_cost);
-    let (choice, cost) = least(simd, &predicted);
-    ranked.offer_rotated(simd, &predicted, (choice, cost));
-    keep(work, group, &ranked, &six);
-    // The axis of the colours of the rotation predicted least.
-    let rotation = (choice >> 3) & U::splat(simd, 3);
-    let (mut next, mut some) = nexts[0];
-    for (at, &(other, other_some)) in nexts.iter().enumerate().skip(1) {
-        let here = rotation.simd_eq(U::splat(simd, at as u32));
-        for (next, &other) in next.iter_mut().zip(&other) {
-            *next = pick(here, other, *next);
-        }
-        some = (here & other_some) | (!here & some);
-    }
-    keep_axis(work, group, 1, &next, some);
-    let rotations: [u32; LANES] = rotation.into();
-    for (lane, &at) in group.iter().enumerate() {
-        work.rotation[usize::from(at)] = rotations[lane] as u8;
-    }
-    settled.to_bitmask()
-}
-
 /// Keeps the `plane`th axis of each block of `group`, `next`, where `some`,
 /// and none otherwise. The first, mode 6's, is kept before the others, and
 /// clears them.
@@ -2015,30 +1946,6 @@ fn keep_axis<S: Simd, const N: usize>(
         }
         let bit = u8::from(some >> lane & 1 != 0) << plane;
         work.kept[at] = if plane == 0 { bit } else { work.kept[at] | bit };
-    }
-}
-
-/// Keeps the choices `ranked` of the blocks of `group`, and the outline
-/// `six` of each in mode 6's channels.
-#[cfg_attr(debug_assertions, inline(never))]
-#[cfg_attr(not(debug_assertions), inline(always))]
-fn keep<S: Simd>(work: &mut Work, group: &[u8], ranked: &Ranked<S>, six: &Outline<S>) {
-    ranked.store(work, group);
-    let trace: [f32; LANES] = six.trace.into();
-    let l1: [f32; LANES] = six.l1.into();
-    let axes: [[f32; LANES]; 4] = [
-        six.axis[0].into(),
-        six.axis[1].into(),
-        six.axis[2].into(),
-        six.axis[3].into(),
-    ];
-    for (lane, &at) in group.iter().enumerate() {
-        let whole = &mut work.whole[usize::from(at)];
-        whole.trace = trace[lane];
-        whole.l1 = l1[lane];
-        for (k, axes) in axes.iter().enumerate() {
-            whole.axis[k] = axes[lane];
-        }
     }
 }
 
@@ -2074,7 +1981,7 @@ fn partition_of<S: Simd, const C: usize>(
     let held = C == 3;
     let zero = F::splat(simd, 0.0);
     let (sum, products) = sums::<S, C>(x);
-    let mut ranked = Ranked::load(simd, work, group);
+    let mut ranked = Ranked::<S, KEPT>::load(simd, work, group);
     let mut channels = [0usize; C];
     for (k, channel) in channels.iter_mut().enumerate() {
         *channel = k;
@@ -2290,6 +2197,36 @@ mod tests {
     /// lanes hold, and to more): on a thread of a large stack, since the
     /// fallback's lanes, one at a time and unoptimised, take far more than a
     /// test thread has.
+    /// A list in the lanes takes no choice predicted as no number, and
+    /// keeps the others as though it had not been offered: at every level.
+    #[test]
+    fn a_list_takes_no_prediction_of_no_number() {
+        for level in crate::level::every_level() {
+            fearless_simd::dispatch!(level, simd => no_number_offered(simd));
+        }
+    }
+
+    /// [`a_list_takes_no_prediction_of_no_number`] with `simd`'s vectors.
+    fn no_number_offered<S: Simd>(simd: S) {
+        let mut list = Ranked::<S, 2>::new(simd);
+        let offers = [
+            (1, f32::NAN),
+            (2, 5.0),
+            (3, f32::NAN),
+            (4, 3.0),
+            (5, 5.0),
+            (6, f32::NAN),
+        ];
+        for (bits, cost) in offers {
+            list.offer(U::splat(simd, bits), F::splat(simd, cost));
+        }
+        let choices: [[u32; LANES]; 2] = [list.choice[0].into(), list.choice[1].into()];
+        let costs: [[f32; LANES]; 2] = [list.cost[0].into(), list.cost[1].into()];
+        // The least first, and of two alike the first offered.
+        assert_eq!(choices, [[4; LANES], [2; LANES]]);
+        assert_eq!(costs, [[3.0; LANES], [5.0; LANES]]);
+    }
+
     #[test]
     fn every_level_makes_the_blocks_of_a_block_at_a_time() {
         std::thread::Builder::new()

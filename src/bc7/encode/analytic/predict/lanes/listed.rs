@@ -186,7 +186,7 @@ impl Estimates for Listed {
         group: &[u8],
         wf: &[f32; 4],
     ) -> u64 {
-        rank::whole::<S, HELD>(simd, work, group, wf)
+        super::whole::<S, HELD, { rank::KEPT }, false>(simd, work, group, wf, &Tuning::DEFAULT)
     }
 
     #[cfg_attr(not(debug_assertions), inline(always))]
