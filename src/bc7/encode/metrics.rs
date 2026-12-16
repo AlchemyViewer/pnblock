@@ -87,6 +87,14 @@ pub const CHROMA: [f64; 2] = [0.5, 0.25];
 /// value, `512^2 / 3`, rounded.
 pub const ALPHA: u32 = 87_381;
 
+/// The most an entry of [`Colour::Rows`]' rows may be either way.
+///
+/// It is over ten times what luma above chroma's take, and far enough under
+/// what the fits' sums of 64 bits hold for any pixels, with colour counted
+/// by what shows. [`Measure::perceptual`]'s rows are within it for weights
+/// up to 256.
+pub const MOST_ROW: u32 = 1 << 12;
+
 /// How colour error is counted.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Colour {
@@ -96,7 +104,8 @@ pub enum Colour {
     /// The sum of the squares of the dot products of `rows` with a texel's
     /// colour differences, and alpha's squared error times `alpha`.
     Rows {
-        /// Three rows over red, green and blue.
+        /// Three rows over red, green and blue, each entry within
+        /// [`MOST_ROW`] either way.
         rows: [[i32; 3]; 3],
         /// Alpha's weight.
         alpha: u32,
@@ -132,7 +141,8 @@ impl Measure {
 
     /// Luma above chroma, with the weights `blue` and `red` on Rec. 709's
     /// two colour differences as the standard scales them, luma's being 1:
-    /// see the module's account.
+    /// see the module's account. Weights up to 256 keep its rows within
+    /// [`MOST_ROW`].
     #[must_use]
     pub fn perceptual(blue: f64, red: f64) -> Self {
         Self {
@@ -154,6 +164,11 @@ impl Measure {
     }
 
     /// The form over red, green, blue and alpha.
+    ///
+    /// # Panics
+    ///
+    /// Where an entry of [`Colour::Rows`]' rows passes [`MOST_ROW`] either
+    /// way.
     fn form(&self) -> [[i64; 4]; 4] {
         let mut form = [[0i64; 4]; 4];
         match self.colour {
@@ -163,6 +178,12 @@ impl Measure {
                 }
             }
             Colour::Rows { rows, alpha } => {
+                assert!(
+                    rows.as_flattened()
+                        .iter()
+                        .all(|entry| entry.unsigned_abs() <= MOST_ROW),
+                    "rows whose entries are within {MOST_ROW} either way"
+                );
                 for (c, line) in form.iter_mut().enumerate().take(3) {
                     for (d, entry) in line.iter_mut().enumerate().take(3) {
                         *entry = rows
@@ -321,7 +342,8 @@ fn shows(pixels: &Pixels<'_>, measure: &Measure, left: usize, top: usize) -> Opt
 ///
 /// # Panics
 ///
-/// Where `rows` reaches past the image.
+/// Where `rows` reaches past the image, or where the measure counts colour
+/// by rows ([`Colour::Rows`]) with an entry past [`MOST_ROW`] either way.
 pub fn encode(
     pixels: Pixels<'_>,
     rows: Range<u32>,
@@ -424,16 +446,18 @@ pub fn encode_default(
 
 /// The error under `measure` of `decoded`, the decode of the image
 /// `pixels` as RGBA8 with rows `4 * width` bytes apart, by the definition:
-/// the sum over its pixels.
+/// the sum over its pixels, held at what a `u64` holds.
 ///
 /// # Panics
 ///
-/// Where `decoded` is shorter than the image.
+/// Where `decoded` is shorter than the image, or where the measure counts
+/// colour by rows ([`Colour::Rows`]) with an entry past [`MOST_ROW`] either
+/// way.
 #[must_use]
 pub fn error(pixels: Pixels<'_>, decoded: &[u8], measure: &Measure) -> u64 {
     let form = measure.form();
     let (width, height) = (pixels.width as usize, pixels.height as usize);
-    let mut error = 0;
+    let mut error = 0u64;
     for top in (0..height).step_by(4) {
         for left in (0..width).step_by(4) {
             let texels = Texels::cut(&pixels, left, top);
@@ -449,7 +473,7 @@ pub fn error(pixels: Pixels<'_>, decoded: &[u8], measure: &Measure) -> u64 {
                 form,
                 visible: shows(&pixels, measure, left, top),
             };
-            error += inner.error(&texels, &block);
+            error = error.saturating_add(inner.error(&texels, &block));
         }
     }
     error

@@ -236,6 +236,9 @@ pub(super) fn shortlist(
         Shortlist::Sign(count) => (true, true, count),
     };
     let count = usize::from(count).min(64);
+    if count == 0 {
+        return 0;
+    }
     let present = stats.mask;
     let at = places(stats, channels, model, outline);
     let mut score = [0f32; 64];

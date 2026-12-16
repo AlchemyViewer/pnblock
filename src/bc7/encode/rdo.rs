@@ -91,11 +91,13 @@ pub struct Rdo {
     /// the uniform metric's units.
     #[cfg(any(feature = "unstable-measure", test))]
     pub smooth: f64,
-    /// What a stretch of repeated bytes costs, in bits.
+    /// What a stretch of repeated bytes costs, in bits: at most
+    /// [`MOST_BITS`].
     pub match_bits: u32,
-    /// What a byte not repeated costs, in bits.
+    /// What a byte not repeated costs, in bits: at most [`MOST_BITS`].
     pub literal_bits: u32,
-    /// The fewest bytes that make a run.
+    /// The fewest bytes that make a run. Under 1 it is 1, and over a
+    /// block's 16 bytes no run is made.
     pub min_match: u8,
     /// Where set, no channel of a pixel may decode further from the pixels
     /// than this, or than the block given did where that is further: a
@@ -109,7 +111,8 @@ pub struct Rdo {
     pub clear_colour_ignored: bool,
     /// Where set, no channel's error in a block may grow past its error in
     /// the block given by more than this share of it: a channel given with
-    /// no error keeps none. A channel of weight 0 is free.
+    /// no error keeps none. A channel of weight 0 is free. A share so large
+    /// that the limit passes what a `u64` holds sets it at that.
     #[cfg(any(feature = "unstable-measure", test))]
     pub slack: Option<f64>,
     /// Where set, how far a block's error may grow.
@@ -146,10 +149,13 @@ pub enum MeanOf {
 /// keeps most of its margin.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Guard {
-    /// The share of the error of the block given that its may grow by.
+    /// The share of the error of the block given that its may grow by. A
+    /// share so large that the limit passes what a `u64` holds sets it at
+    /// that.
     pub growth: f64,
     /// The error, each channel's by its weight, that any block may reach,
-    /// in the uniform metric's units.
+    /// in the uniform metric's units. Read in the weights' units, it is
+    /// held at what a `u64` holds.
     pub floor: u64,
     /// The share of the mean error of the blocks given that any block may
     /// reach.
@@ -241,6 +247,20 @@ pub const WHOLE_ABOVE: usize = 8;
 /// How many kinds there are.
 pub const CANDIDATE_KINDS: usize = 9;
 
+/// The most bits [`Rdo::literal_bits`] and [`Rdo::match_bits`] may be: a
+/// block's size in bits then fits in 32, as sixteen bytes and eight
+/// stretches at most.
+#[cfg_attr(
+    not(any(feature = "unstable-measure", test)),
+    expect(dead_code, reason = "the measuring hooks hold their settings to it")
+)]
+pub const MOST_BITS: u32 = 1 << 24;
+
+/// The longest run a block can hold: its sixteen bytes. A
+/// [`Rdo::min_match`] past it is read as a byte past it, which finds no
+/// run.
+const LONGEST_RUN: u8 = 16;
+
 /// The most the metric's weights may sum to for a block to be rewritten:
 /// a pixel's squared error over its channels then fits in 24 bits, and a
 /// block's under [`BARRED`].
@@ -302,7 +322,7 @@ pub(crate) fn rewrite_below(
             #[cfg(any(feature = "unstable-measure", test))]
             smooth: rdo.smooth * unit,
             guard: rdo.guard.map(|guard| Guard {
-                floor: guard.floor << weigh.shift,
+                floor: guard.floor.saturating_mul(1 << weigh.shift),
                 ..guard
             }),
             ..*rdo
@@ -486,7 +506,9 @@ fn same(a: u128, b: u128) -> u32 {
 /// stretch costs [`Rdo::match_bits`], but one that goes on, and each byte
 /// in none [`Rdo::literal_bits`]. [`sizes`] gives the same in lanes.
 fn size(left: u32, above: u32, carry: Option<Source>, rdo: &Rdo) -> (u32, u32) {
-    let k = u32::from(rdo.min_match.max(1));
+    // A run asked to be longer than a block is asked to be a byte longer,
+    // which no block holds, so every shift stays within a lane's 32 bits.
+    let k = u32::from(rdo.min_match.clamp(1, LONGEST_RUN + 1));
     let cover = |m: u32| {
         let mut run = m;
         for s in 1..k {
@@ -525,7 +547,7 @@ fn sizes<S: Simd>(
     carry: Option<Source>,
     rdo: &Rdo,
 ) -> (U<S>, U<S>) {
-    let k = u32::from(rdo.min_match.max(1));
+    let k = u32::from(rdo.min_match.clamp(1, LONGEST_RUN + 1));
     let cover = |m: U<S>| {
         let mut run = m;
         for s in 1..k {
@@ -1187,15 +1209,23 @@ fn choose<S: Simd>(
     let limits = rdo.slack.map(|slack| -> [u64; 4] {
         core::array::from_fn(|c| {
             let error = u64::from(weights[c]) * given_held.errors[c];
-            error + (error as f64 * slack) as u64
+            error.saturating_add((error as f64 * slack) as u64)
         })
     });
     #[cfg(any(feature = "unstable-measure", test))]
-    let budget = limits.map_or(u64::MAX, |limits| limits.iter().sum());
+    let budget = limits.map_or(u64::MAX, |limits| {
+        limits
+            .iter()
+            .fold(0, |sum: u64, &limit| sum.saturating_add(limit))
+    });
     #[cfg(not(any(feature = "unstable-measure", test)))]
     let budget = u64::MAX;
     let budget = guard.map_or(budget, |(growth, floor)| {
-        budget.min((before + (before as f64 * growth) as u64).max(floor))
+        budget.min(
+            before
+                .saturating_add((before as f64 * growth) as u64)
+                .max(floor),
+        )
     });
     let mut chosen = given_as(before, budget);
 
@@ -2477,6 +2507,9 @@ mod tests {
         }
     }
 
+    /// At every level, for runs of any length a byte can give and bits up
+    /// to [`MOST_BITS`], where a run longer than a block or a shift past a
+    /// lane's width could let the lanes and the scalar code part.
     #[test]
     fn sizes_in_lanes_are_size() {
         let mut seed = 0x0123_4567_89AB_CDEF_u64;
@@ -2486,38 +2519,54 @@ mod tests {
             seed ^= seed << 17;
             seed
         };
-        let level = crate::decode::best();
-        fearless_simd::dispatch!(level, simd => {
-            for min_match in 1..6 {
-                let rdo = Rdo {
-                    min_match,
-                    ..Rdo::new(1.0)
-                };
-                for carry in [None, Some(Source::Left), Some(Source::Above)] {
-                    for _ in 0..64 {
-                        // Runs are likelier than noise gives them.
-                        let masks: [[u32; 16]; 2] = core::array::from_fn(|_| {
-                            core::array::from_fn(|_| {
-                                let (a, b) = (noise(), noise());
-                                ((a | b | (a >> 16)) & 0xFFFF) as u32
-                            })
-                        });
-                        let (bits, trails) = sizes(
-                            simd,
-                            U::from_slice(simd, &masks[0]),
-                            U::from_slice(simd, &masks[1]),
-                            carry,
-                            &rdo,
-                        );
-                        let (bits, trails): ([u32; 16], [u32; 16]) = (bits.into(), trails.into());
-                        for lane in 0..16 {
-                            let want = size(masks[0][lane], masks[1][lane], carry, &rdo);
-                            assert_eq!((bits[lane], trails[lane]), want);
+        let prices = [
+            (16, 8),
+            (MOST_BITS, MOST_BITS),
+            (MOST_BITS, 1),
+            (1, MOST_BITS),
+        ];
+        for level in crate::decode::every_level() {
+            for min_match in (0..=17).chain([31, 32, 33, 64, 200, u8::MAX]) {
+                for (match_bits, literal_bits) in prices {
+                    let rdo = Rdo {
+                        match_bits,
+                        literal_bits,
+                        min_match,
+                        ..Rdo::new(1.0)
+                    };
+                    fearless_simd::dispatch!(level, simd => {
+                        for carry in [None, Some(Source::Left), Some(Source::Above)] {
+                            for _ in 0..16 {
+                                // Runs are likelier than noise gives them.
+                                let masks: [[u32; 16]; 2] = core::array::from_fn(|_| {
+                                    core::array::from_fn(|_| {
+                                        let (a, b) = (noise(), noise());
+                                        ((a | b | (a >> 16)) & 0xFFFF) as u32
+                                    })
+                                });
+                                let (bits, trails) = sizes(
+                                    simd,
+                                    U::from_slice(simd, &masks[0]),
+                                    U::from_slice(simd, &masks[1]),
+                                    carry,
+                                    &rdo,
+                                );
+                                let (bits, trails): ([u32; 16], [u32; 16]) =
+                                    (bits.into(), trails.into());
+                                for lane in 0..16 {
+                                    let want = size(masks[0][lane], masks[1][lane], carry, &rdo);
+                                    assert_eq!(
+                                        (bits[lane], trails[lane]),
+                                        want,
+                                        "{level:?} {rdo:?}"
+                                    );
+                                }
+                            }
                         }
-                    }
+                    });
                 }
             }
-        });
+        }
     }
 
     #[test]

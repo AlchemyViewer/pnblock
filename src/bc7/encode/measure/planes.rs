@@ -175,8 +175,17 @@ impl SubsetPlane {
     /// The squared error of the quick fit under `tuning`, each pixel then
     /// at its nearest index and the stored values searched as `polish`
     /// says.
+    ///
+    /// # Panics
+    ///
+    /// Where the plane's indices are of four bits, as mode 6's are: the
+    /// searches hold two or three.
     #[must_use]
     pub fn quick_polished(&self, tuning: &Tuning, polish: Polish) -> u64 {
+        assert!(
+            self.plane.index_bits <= 3,
+            "a plane with two- or three-bit indices"
+        );
         let fitted = self.quick_fit(tuning);
         let ends = Ends {
             stored: fitted.stored,

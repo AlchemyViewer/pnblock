@@ -29,7 +29,7 @@ pub use crate::bc7::encode::analytic::model::{Curve, KNOTS};
 pub use crate::bc7::encode::analytic::predict::{Form, Shortlist};
 pub use crate::bc7::encode::analytic::{Extremes, Tuning};
 pub use crate::bc7::encode::rdo::{
-    ABOVE, CANDIDATE_KINDS, Guard, KEPT, LEFT, MeanOf, OWN_ABOVE, OWN_LEFT, REFIT_ABOVE,
+    ABOVE, CANDIDATE_KINDS, Guard, KEPT, LEFT, MOST_BITS, MeanOf, OWN_ABOVE, OWN_LEFT, REFIT_ABOVE,
     REFIT_LEFT, Rdo, Tally, WHOLE_ABOVE, WHOLE_LEFT,
 };
 
@@ -311,6 +311,10 @@ fn weights_of(metric: Metric, texels: &Texels) -> [u32; 4] {
 ///
 /// As [`Encoder::encode`], where `blocks` or `pixels` are not of the
 /// image's sizes.
+///
+/// # Panics
+///
+/// Where `rdo` prices a byte or a stretch at more than [`MOST_BITS`].
 pub fn rdo(
     pixels: Pixels<'_>,
     blocks: &mut [u8],
@@ -324,6 +328,10 @@ pub fn rdo(
 /// runs and nothing it writes; none where the machine lacks the level.
 ///
 /// # Errors
+///
+/// As [`rdo`].
+///
+/// # Panics
 ///
 /// As [`rdo`].
 pub fn rdo_at(
@@ -345,6 +353,10 @@ fn rewrite(
     metric: Metric,
     rdo: &Rdo,
 ) -> Result<Tally, Error> {
+    assert!(
+        rdo.literal_bits <= MOST_BITS && rdo.match_bits <= MOST_BITS,
+        "a byte and a stretch priced at {MOST_BITS} bits at most"
+    );
     pixels.read_by_bc7()?;
     let (width, height) = (pixels.width, pixels.height);
     let too_large = Error::TooLarge { width, height };

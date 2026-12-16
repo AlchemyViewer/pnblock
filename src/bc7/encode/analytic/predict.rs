@@ -260,7 +260,8 @@ pub enum Form {
     Spans,
 }
 
-/// Which partitions of two subsets the predictor scores.
+/// Which partitions of two subsets the predictor scores. A count of 0
+/// scores none, so that no choice of two subsets is listed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[cfg_attr(
     not(feature = "unstable-measure"),
