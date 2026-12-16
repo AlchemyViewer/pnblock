@@ -29,10 +29,10 @@ The first release, 0.1.0.
   output's precision, or the nearest float; a signed endpoint of -128 as
   -127. `Profile::Amd` and `Profile::Nvidia` equal a Radeon (RDNA 2) and a
   GeForce RTX 4080 on every value of BC1 to BC5, floats bit for bit,
-  through Vulkan and Direct3D 12; `Profile::Intel` is written from a
-  description of Intel's hardware and is unmeasured. A three-colour BC1
-  block's black is opaque in `Format::Bc1Rgb` and transparent in
-  `Format::Bc1Rgba`.
+  through Vulkan and Direct3D 12, and `Profile::Intel` the integrated
+  graphics of an Alder Lake-N and a Comet Lake through Vulkan on Linux.
+  A three-colour BC1 block's black is opaque in `Format::Bc1Rgb` and
+  transparent in `Format::Bc1Rgba`.
 - BC6H and BC7 decode exactly, as their specifications' integer steps
   give, under every profile: BC6H to `Rgba16f` and `Rgba32f` with alpha
   1.0, a signed value that scales to zero being +0 as graphics hardware

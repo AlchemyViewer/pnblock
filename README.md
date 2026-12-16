@@ -23,8 +23,8 @@ CPU, with the same bytes out on every machine.
   and stride.
 - **Exact by default, or as a GPU decodes:** BC6H and BC7 have one right
   answer and every decoder gives it. BC1 to BC5 leave rounding open, so a
-  `Profile` chooses: the exact value (the default), or what AMD's and
-  NVIDIA's GPUs give, bit for bit.
+  `Profile` chooses: the exact value (the default), or what AMD's,
+  Intel's and NVIDIA's GPUs give, bit for bit.
 - **A BC7 encoder at five efforts,** from 53 ns a block for textures as
   they stream in to an exhaustive search that says what the format can
   do.
@@ -210,9 +210,9 @@ hardware's precision; BC6H and BC7 decode the same under every profile.
 |---|---|---|
 | `Amd` | The Radeon graphics (RDNA 2) of a Ryzen 9 9950X3D, driver 32.0.21045.29003 (Vulkan driver 26.11.2) | Vulkan and Direct3D 12 |
 | `Nvidia` | A GeForce RTX 4080 (Ada), driver 621.14 | Vulkan and Direct3D 12 |
-| `Intel` | Unmeasured: written from a public description of Intel's hardware, with no Intel GPU at hand to check it | |
+| `Intel` | The Intel Graphics of an Alder Lake-N (ADL-N) and the Intel UHD Graphics of a Comet Lake (CML GT2), Mesa 25.0.7 on Linux | Vulkan |
 
-For `Amd` and `Nvidia`, the GPU decoded blocks of BC1 to BC5, unsigned
+For each profile, the GPU decoded blocks of BC1 to BC5, unsigned
 and signed, holding every pair of endpoints with every code; each texel
 was read back as a float and was equal, bit for bit, to the profile's
 decode. AMD's BC4 and BC5 values lie off the 16-bit grid, so `R32f` and

@@ -79,9 +79,11 @@ blocks the tool makes itself: nothing from the machine's files.
 |---|---|---|---|
 | NVIDIA GeForce RTX 4080 (Ada) | 621.14 | Vulkan, Direct3D 12, OpenGL 4.6 | `Nvidia` on every value |
 | AMD Radeon integrated graphics (RDNA 2) of a Ryzen 9 9950X3D | 32.0.21045.29003 (Vulkan 26.11.2) | Vulkan, Direct3D 12 | `Amd` on every value |
+| Intel Graphics (ADL-N) of an Alder Lake-N | Mesa 25.0.7 (Linux) | Vulkan | `Intel` on every value |
+| Intel UHD Graphics (CML GT2) of a Comet Lake | Mesa 25.0.7 (Linux) | Vulkan | `Intel` on every value |
 | Microsoft Basic Render Driver (WARP, software) | 10.0.26100.9818 | Direct3D 12 | none: it truncates where the profiles round |
 
 On all of these, BC6H and BC7 equal pnblock on every value.
 
-No Intel GPU has been measured: `Profile::Intel` is written from a public
-description of Intel's hardware.
+`Profile::Intel` was written from a public description of Intel's
+hardware before any Intel GPU was measured; both measured since equal it.

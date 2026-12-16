@@ -34,13 +34,13 @@
 ///
 /// [`Profile::Amd`] and [`Profile::Nvidia`] were checked on graphics
 /// processors in December 2026, each through Vulkan and through Direct3D
-/// 12. Blocks of BC1, BC2, BC3, BC4 and BC5, unsigned and signed, holding
-/// every pair of endpoints with every code, were decoded by the GPU as
-/// textures. Every texel was read back in a compute shader, as a float,
+/// 12, and [`Profile::Intel`] on two, through Vulkan with Linux's Mesa
+/// driver. Blocks of BC1, BC2, BC3, BC4 and BC5, unsigned and signed,
+/// holding every pair of endpoints with every code, were decoded by the
+/// GPU as textures. Every texel was read back in a compute shader, as a float,
 /// and compared bit for bit with the profile's decode of the same blocks:
 /// BC1 to BC3's as the byte the float holds, BC4's and BC5's as the float
-/// itself. None differed, on either interface. [`Profile::Intel`] is
-/// unmeasured: no Intel GPU was at hand.
+/// itself. None differed, on any of them.
 ///
 /// BC6H and BC7 decode the same under every profile, so the checks need
 /// not cover them: their specifications leave no rounding open.
@@ -55,9 +55,11 @@ pub enum Profile {
     /// rules in full.
     #[default]
     Exact,
-    /// As Intel's graphics processors decode, written from a public
-    /// description of Intel's hardware. It is unmeasured: no Intel GPU
-    /// was at hand to check it.
+    /// As Intel's graphics processors decode: written from a public
+    /// description of Intel's hardware, then checked on the Intel Graphics
+    /// of an Alder Lake-N (ADL-N) and the Intel UHD Graphics of a Comet
+    /// Lake (CML GT2), through Vulkan with Mesa 25.0.7 on Linux, and equal
+    /// to both on every value of BC1 to BC5, floats bit for bit.
     ///
     /// BC1 to BC3's colours widen by repeating their top bits and mix in
     /// eight bits of fixed point, by 85, 171 and 128 in 256, rounded.
