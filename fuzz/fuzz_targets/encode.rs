@@ -12,7 +12,12 @@
 //! blocks and report come again from an encode with a scratch reused from
 //! input to input, of the pixels with every byte outside the image changed,
 //! from bands of block rows encoded each below the last, and at every
-//! instruction set the machine has.
+//! instruction set the machine has. Told each block's choice
+//! (`Encoder::encode_as`), an encode obeys it, whatever it costs, and
+//! reports the blocks it made; told the choices an encode made, it makes
+//! the same blocks and report again, but where an escalation or the pass
+//! for size changed blocks; told one choice too few or too many, it
+//! refuses and writes nothing.
 //!
 //! The input's first sixteen bytes choose the encode: the first, the
 //! image's width in bits 0-4 and the bytes a row's stride runs past it in
@@ -22,8 +27,11 @@
 //! metric in bits 3-4 (uniform, perceptual, weights, weights), the pass
 //! for size in bits 5-6 (none, standard, normal map, none) and exact
 //! extremes in bit 7; the fourth, a threshold in bit 0, an escalation in
-//! bit 1 and its effort in bits 2-4, the alpha counts in bit 5 and the
-//! clear colour ignored in bit 6; the fifth, the threshold; the sixth, the
+//! bit 1 and its effort in bits 2-4, the alpha counts in bit 5, the clear
+//! colour ignored in bit 6 and the told choices in bit 7 (the encode's
+//! own, then the pixels' bytes two at a time, little-endian, modulo the
+//! 285 choices in `Choice::all`'s order); the fifth, the threshold; the
+//! sixth, the
 //! instruction set the scratch's and the bands' encodes are held to in
 //! bits 0-2 (the machine's best, then `Level`'s order), sizes that do not
 //! agree in bits 3-5 (pixels a byte short, a stride a byte short, a block
@@ -46,7 +54,7 @@ use std::collections::HashMap;
 use std::sync::Mutex;
 
 use libfuzzer_sys::fuzz_target;
-use pnblock::bc7::{Block, Encoder, Mode, Rdo, Report, Scratch, Settings};
+use pnblock::bc7::{Block, Choice, Encoder, Mode, Rdo, Report, Scratch, Settings};
 use pnblock::{Effort, Error, Format, Level, Metric, PixelFormat, Pixels, PixelsMut};
 
 const EFFORTS: [Effort; 5] = [
@@ -139,6 +147,61 @@ fn decode(blocks: &[u8], width: u32, height: u32) -> Vec<[u8; 4]> {
     let pixels = PixelsMut::new(&mut out, width, height, 4 * w, PixelFormat::Rgba8);
     pnblock::decode(Format::Bc7, blocks, pixels).expect("the image's own blocks");
     out.as_chunks::<4>().0.to_vec()
+}
+
+/// The error of `blocks` against `rgba`, the pixels of an image `width`
+/// by `height`, as the report counts it under `metric` at `effort`; and the
+/// worst block's.
+fn measured(
+    blocks: &[u8],
+    rgba: &[[u8; 4]],
+    (width, height): (usize, usize),
+    metric: Metric,
+    effort: Effort,
+) -> (u64, u64) {
+    let decoded = decode(blocks, width as u32, height as u32);
+    let across = width.div_ceil(4);
+    let (mut error, mut worst) = (0u64, 0u64);
+    for n in 0..blocks.len() / 16 {
+        let (left, top) = (4 * (n % across), 4 * (n / across));
+        let present: Vec<usize> = (top..height.min(top + 4))
+            .flat_map(|y| (left..width.min(left + 4)).map(move |x| y * width + x))
+            .collect();
+        let opaque = present.iter().all(|&at| rgba[at][3] == 255);
+        let weights = counted(metric, effort, opaque);
+        let mut block = 0u64;
+        for &at in &present {
+            for c in 0..4 {
+                let d = u64::from(rgba[at][c].abs_diff(decoded[at][c]));
+                block += weights[c] * d * d;
+            }
+        }
+        error += block;
+        worst = worst.max(block);
+    }
+    (error, worst)
+}
+
+/// Holds `blocks` to the choices they were told, one a block, and `report`
+/// to their modes.
+fn obeyed(blocks: &[u8], choices: &[Choice], report: &Report, settings: &Settings) {
+    let mut modes = [0u64; 8];
+    for (n, (bytes, &choice)) in blocks.as_chunks::<16>().0.iter().zip(choices).enumerate() {
+        assert_ne!(bytes[0], 0, "block {n} is the reserved one: {settings:?}");
+        let block = Block::parse(bytes).expect("a first byte that is not 0");
+        assert_eq!(block.pack(), Ok(*bytes), "block {n}: {settings:?}");
+        assert_eq!(
+            Choice::of(&block),
+            Some(choice),
+            "block {n} was told {choice:?}: {settings:?}"
+        );
+        modes[usize::from(block.mode.number())] += 1;
+    }
+    assert_eq!(report.blocks(), choices.len() as u64, "{settings:?}");
+    for mode in Mode::ALL {
+        let blocks = modes[usize::from(mode.number())];
+        assert_eq!(report.blocks_of(mode), blocks, "{mode:?}: {settings:?}");
+    }
 }
 
 fuzz_target!(|data: &[u8]| {
@@ -472,4 +535,68 @@ fuzz_target!(|data: &[u8]| {
         let report = at.encode(image, &mut blocks).expect("sizes that agree");
         assert!((blocks, report) == whole, "{level:?}: {settings:?}");
     }
+
+    if asks >> 7 == 0 {
+        return;
+    }
+    // Told the choices the encode made, the same blocks and report again,
+    // but where an escalation or the pass for size changed blocks.
+    let made: Vec<Choice> = whole
+        .0
+        .as_chunks::<16>()
+        .0
+        .iter()
+        .map(|bytes| {
+            let block = Block::parse(bytes).expect("a first byte that is not 0");
+            Choice::of(&block).expect("a block's fields fit its mode")
+        })
+        .collect();
+    let mut blocks = vec![0x3Cu8; expected];
+    let report = encoder
+        .encode_as(image, &made, &mut blocks)
+        .expect("a choice for each block");
+    obeyed(&blocks, &made, &report, &settings);
+    let escalated = settings.escalation().is_some() && settings.threshold().is_some();
+    let rewritten = settings.rdo().is_some() && effort != Effort::Reference;
+    if !escalated && !rewritten {
+        assert!(
+            (blocks, report) == whole,
+            "the encode's choices: {settings:?}"
+        );
+    }
+
+    // Told choices of the input's own, each obeyed, whatever it costs, and
+    // the error the blocks make counted.
+    let all: Vec<Choice> = Choice::all().collect();
+    let told: Vec<Choice> = (0..count)
+        .map(|n| {
+            let at = |i: usize| source[i % source.len()];
+            let pick = u16::from_le_bytes([at(2 * n), at(2 * n + 1)]);
+            all[usize::from(pick) % all.len()]
+        })
+        .collect();
+    let mut blocks = vec![0x3Cu8; expected];
+    let report = encoder
+        .encode_as(image, &told, &mut blocks)
+        .expect("a choice for each block");
+    obeyed(&blocks, &told, &report, &settings);
+    let (error, worst) = measured(&blocks, &rgba, (w, h), metric, effort);
+    assert_eq!(report.error(), error, "told choices: {settings:?}");
+    assert_eq!(report.worst(), worst, "told choices: {settings:?}");
+
+    // One choice too few, or for an image of no blocks one too many,
+    // refused with nothing written.
+    let wrong = if count > 0 {
+        &told[..count - 1]
+    } else {
+        &all[..1]
+    };
+    let mut blocks = vec![0x3Cu8; expected];
+    let result = encoder.encode_as(image, wrong, &mut blocks);
+    let refusal = Error::Choices {
+        expected: count,
+        found: wrong.len(),
+    };
+    assert_eq!(result, Err(refusal), "{settings:?}");
+    assert!(blocks.iter().all(|&byte| byte == 0x3C), "written");
 });
