@@ -55,6 +55,16 @@ pub(crate) struct Moments {
 }
 
 impl Moments {
+    /// The sum of each pixel's `(255 - a)^2`, its alpha `a`: what alpha
+    /// costs a mode that stores none, which decodes it to 255. It is
+    /// `255^2 n - 510 s + q`, from the count, the sum and the sum of
+    /// squares of alpha.
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    pub(crate) fn below_opaque(&self) -> u64 {
+        let squares = u64::from(self.products[PAIR[3][3]]);
+        65_025 * u64::from(self.n) + squares - 510 * u64::from(self.sum[3])
+    }
+
     /// These moments less those of `part`, which is some of the same
     /// pixels: the moments of the rest.
     pub(crate) fn less(&self, part: &Self) -> Self {

@@ -55,13 +55,15 @@ use fearless_simd::u8x64;
 use crate::bc7::block::Mode;
 use crate::bc7::choice::Choice;
 use crate::bc7::encode::Report;
+use crate::bc7::encode::fit::blockwise;
 use crate::bc7::encode::solid;
 use crate::bc7::encode::texels::Texels;
+use crate::bc7::encode::told;
 use crate::pixels::Pixels;
 
 use super::super::bins::{self, Bin, Bins, Estimates};
 use super::super::cut;
-use super::super::kernel::assign::{nearest, part, weighed};
+use super::super::kernel::assign::{Outline, nearest, part, scatter, sums, times, weighed};
 use super::super::kernel::load::{gather, lanes, turn, vector};
 use super::super::kernel::{BATCH, F, LANES, M, U, bit, pick, settle};
 use super::super::lean::Shape;
@@ -76,7 +78,6 @@ use super::{
     Axes, Best, Candidate, Families, List, M1, M3, M4_COLOR_2, M4_COLOR_3, M4_LONE_2, M4_LONE_3,
     M4_PAIR_2, M4_PAIR_3, M5_COLOR, M5_LONE, M5_PAIR, M6, M6_HELD, M7, Model, threes,
 };
-use crate::bc7::encode::grey::{self, Grey};
 #[cfg(any(feature = "unstable-measure", test))]
 use crate::bc7::encode::visible::{Scales, Visible};
 use crate::bc7::encode::weigh::Weigh;
@@ -373,23 +374,10 @@ pub(super) fn encode_in<S: Simd>(
     let mut report = Report::default();
     let mut stats = Stats::EMPTY;
     if weights.contains(&0) {
-        for (n, bytes) in blocks.iter_mut().enumerate() {
-            let texels = Texels::cut(pixels, 4 * (n % across), 4 * (n / across));
-            let fitted = encode_by(&mut stats, &texels, weigh, work.fast(), &FAMILIES);
-            let packed = fitted.block.bytes();
-            debug_assert_eq!(
-                crate::bc7::encode::fit::pack(
-                    &texels,
-                    &fitted.block,
-                    &weigh.at(texels.opaque()).weights
-                ),
-                (packed, fitted.error),
-                "the fit's account against the decoder's"
-            );
-            *bytes = packed;
-            report.count(fitted.block.mode, texels.mask.count_ones(), fitted.error);
-        }
-        return report;
+        let tuning = work.fast();
+        return blockwise(pixels, blocks, (across, weigh, false), |_, texels| {
+            encode_by(&mut stats, texels, weigh, tuning, &FAMILIES)
+        });
     }
     let mut start = 0;
     // The fit's lanes hold its numbers where the weights sum to little.
@@ -778,38 +766,19 @@ fn told_batch<S: Simd>(
         let (mask, solid) = (block.mask, block.solid);
         work.mask[at] = mask;
         work.ruled[at] = true;
-        // The rules, where the choice is theirs.
-        if choice == solid::CHOICE
-            && let Some(color) = solid
-        {
-            let block = solid::block(color);
-            *bytes = block.bytes();
-            report.count(block.mode, mask.count_ones(), 0);
-            continue;
-        }
         // A block of one colour leaves its planes unwritten: they are
-        // written here, for its told choice to be fitted.
+        // written here, for the rules and for its told choice to be fitted.
         if let Some(color) = solid {
             cut::of_one_colour(&mut work.x[at], mask, color);
         }
         let texels = cut::texels_of(&work.x[at], mask);
-        let opaque = texels.opaque();
-        if let Some(grey) = Grey::of(&texels) {
-            if choice.mode() == Mode::ALL[6] {
-                let fitted = grey::fitted(&grey, &weigh.at(opaque).weights).0;
-                *bytes = fitted.block.bytes();
-                report.count(fitted.block.mode, mask.count_ones(), fitted.error);
-                continue;
-            }
-            if choice.mode() == Mode::ALL[3]
-                && choice.partition() == 0
-                && let Some(block) = grey::two(&grey)
-            {
-                *bytes = block.bytes();
-                report.count(block.mode, mask.count_ones(), 0);
-                continue;
-            }
+        // The rules, where the choice is theirs.
+        if let Some(fitted) = told::ruled(&texels, choice, weigh, true) {
+            *bytes = fitted.block.bytes();
+            report.count(fitted.block.mode, mask.count_ones(), fitted.error);
+            continue;
         }
+        let opaque = texels.opaque();
         // The choice's planes, to be fitted in the lanes.
         stats.fill(&texels);
         work.moments[at] = stats.whole;
@@ -994,13 +963,8 @@ fn assembled(work: &Work, at: usize, weigh: &Weigh, job: usize) -> (u16, [u8; 16
         let layout = &LAYOUTS[usize::from((bits & 511) << 1 | held)];
         let mut error = 0;
         if layout.opaque {
-            // A mode that stores no alpha decodes it to 255: the sum of
-            // each pixel's `(255 - a)^2` from the count, the sum and the
-            // sum of squares of the block's alpha.
-            let whole = &work.moments[at];
-            let squares = u64::from(whole.products[PAIR[3][3]]);
-            let below = 65_025 * u64::from(whole.n) + squares - 510 * u64::from(whole.sum[3]);
-            error = u64::from(weights[3]) * below;
+            // A mode that stores no alpha decodes it to 255.
+            error = u64::from(weights[3]) * work.moments[at].below_opaque();
         }
         let planes = usize::from(layout.count);
         for &place in &work.place[next..next + planes] {
@@ -1392,50 +1356,6 @@ fn something<S: Simd>(x: F<S>) -> M<S> {
     !x.simd_le(F::splat(x.simd, 0.0))
 }
 
-/// The sums of `x`'s channels over its pixels, and of the products of
-/// each two: whole numbers, exact in any order.
-#[cfg_attr(debug_assertions, inline(never))]
-#[cfg_attr(not(debug_assertions), inline(always))]
-fn sums<S: Simd, const C: usize>(x: &[[F<S>; 16]; C]) -> ([F<S>; C], [[F<S>; C]; C]) {
-    let simd = x[0][0].simd;
-    let mut sum = [F::splat(simd, 0.0); C];
-    let mut products = [[F::splat(simd, 0.0); C]; C];
-    for c in 0..C {
-        let mut total = x[c][0];
-        for &x in &x[c][1..] {
-            total += x;
-        }
-        sum[c] = total;
-        for d in c..C {
-            let mut total = x[c][0] * x[d][0];
-            for p in 1..16 {
-                total = x[c][p].mul_add(x[d][p], total);
-            }
-            products[c][d] = total;
-            products[d][c] = total;
-        }
-    }
-    (sum, products)
-}
-
-/// The scatter matrix times the count `n` of pixels whose sums are `sum`
-/// and `products`: whole numbers under 2^24, exact, the entries
-/// [`Moments::scatter`](super::Moments::scatter) makes.
-#[cfg_attr(not(debug_assertions), inline(always))]
-fn scatter<S: Simd, const C: usize>(
-    n: F<S>,
-    sum: &[F<S>; C],
-    products: &[[F<S>; C]; C],
-) -> [[F<S>; C]; C] {
-    let mut s = *products;
-    for c in 0..C {
-        for d in 0..C {
-            s[c][d] = n.mul_sub(products[c][d], sum[c] * sum[d]);
-        }
-    }
-    s
-}
-
 /// The mean weight of `channels`, as the predictor reads it: their
 /// weights summed in their order, over their count.
 #[cfg_attr(not(debug_assertions), inline(always))]
@@ -1445,34 +1365,6 @@ fn mean_of(wf: &[f32; 4], channels: &[usize]) -> f32 {
         sum += wf[channel & 3];
     }
     sum / channels.len() as f32
-}
-
-/// A plane's scatter matrix in outline, a lane a plane: [`Principal`].
-#[derive(Clone, Copy)]
-struct Outline<S: Simd> {
-    trace: F<S>,
-    l1: F<S>,
-    axis: [F<S>; 4],
-}
-
-/// The matrix `m` times the vector `v`, each of its entries first by its
-/// weight `w`, in the order the predictor takes them.
-#[cfg_attr(debug_assertions, inline(never))]
-#[cfg_attr(not(debug_assertions), inline(always))]
-fn times<S: Simd, const N: usize>(m: &[[F<S>; N]; N], w: &[F<S>; N], v: &[F<S>; N]) -> [F<S>; N] {
-    let mut scaled = *v;
-    for k in 0..N {
-        scaled[k] = w[k] * v[k];
-    }
-    let mut out = *v;
-    for i in 0..N {
-        let mut total = m[i][0] * scaled[0];
-        for k in 1..N {
-            total += m[i][k] * scaled[k];
-        }
-        out[i] = total;
-    }
-    out
 }
 
 /// [`super::principal_turned`] of the matrix `s` of `N` channels, three

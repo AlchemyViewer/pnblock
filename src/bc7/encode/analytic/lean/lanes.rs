@@ -48,6 +48,7 @@ use crate::bc7::choice::Choice;
 use crate::bc7::encode::Report;
 use crate::bc7::encode::solid;
 use crate::bc7::encode::texels::Texels;
+use crate::bc7::encode::told;
 use crate::bc7::encode::weigh::Weigh;
 use crate::pixels::Pixels;
 use crate::tables;
@@ -66,7 +67,6 @@ use super::super::predict::{FITTED, M0, M2, THIRD};
 use super::super::stats::{SECOND, Stats};
 use super::super::{UNLIMITED, grey_kept, offers_within};
 use super::{Best, Lean, Shape, choice, floats, threes};
-use crate::bc7::encode::grey::{self, Grey};
 
 /// Planes a batch's choices can have: eight a block, which a place is
 /// held within by a mask. A block is fitted as four choices at most (its
@@ -600,36 +600,17 @@ fn told_batch<S: Simd>(
         let (mask, solid) = (block.mask, block.solid);
         work.mask[at] = mask;
         work.ruled[at] = true;
-        // The rules, where the choice is theirs.
-        if choice == solid::CHOICE
-            && let Some(color) = solid
-        {
-            let block = solid::block(color);
-            *bytes = block.bytes();
-            report.count(block.mode, mask.count_ones(), 0);
-            continue;
-        }
         // A block of one colour leaves its planes unwritten: they are
-        // written here, for its told choice to be fitted.
+        // written here, for the rules and for its told choice to be fitted.
         if let Some(color) = solid {
             cut::of_one_colour(&mut work.x[at], mask, color);
         }
         let texels = texels_at(work, at);
-        if let Some(grey) = Grey::of(&texels) {
-            if choice.mode() == Mode::ALL[6] {
-                let fitted = grey::fitted(&grey, &weigh.at(texels.opaque()).weights).0;
-                *bytes = fitted.block.bytes();
-                report.count(fitted.block.mode, mask.count_ones(), fitted.error);
-                continue;
-            }
-            if choice.mode() == Mode::ALL[3]
-                && choice.partition() == 0
-                && let Some(block) = grey::two(&grey)
-            {
-                *bytes = block.bytes();
-                report.count(block.mode, mask.count_ones(), 0);
-                continue;
-            }
+        // The rules, where the choice is theirs.
+        if let Some(fitted) = told::ruled(&texels, choice, weigh, true) {
+            *bytes = fitted.block.bytes();
+            report.count(fitted.block.mode, mask.count_ones(), fitted.error);
+            continue;
         }
         // Alpha held where it counts, at 255 on an opaque block and at 0
         // where every pixel's is, as the batch holds it.

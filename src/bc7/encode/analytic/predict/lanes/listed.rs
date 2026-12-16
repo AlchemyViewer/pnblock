@@ -34,13 +34,14 @@ use fearless_simd::prelude::*;
 
 use crate::bc7::block::Mode;
 use crate::bc7::encode::Report;
+use crate::bc7::encode::fit::blockwise;
 use crate::bc7::encode::texels::Texels;
 use crate::pixels::Pixels;
 
 use super::super::super::bins::Estimates;
 use super::super::super::lean::lanes::{LAYOUTS, Layout};
 use super::super::super::quick::LANE_WEIGHT;
-use super::super::super::stats::{PAIR, Stats};
+use super::super::super::stats::Stats;
 use super::super::super::{DEFAULT, DEFAULT_EXACT, Tuning, encode_by, grey_kept};
 use super::super::Families;
 #[cfg(any(feature = "unstable-measure", test))]
@@ -140,23 +141,10 @@ pub(in super::super) fn encode_in<S: Simd>(
     // The lanes hold the fit's numbers where every weight counts and they
     // sum to little; otherwise a block at a time.
     if weights.contains(&0) || weigh.sum() > LANE_WEIGHT {
-        for (n, bytes) in blocks.iter_mut().enumerate() {
-            let texels = Texels::cut(pixels, 4 * (n % across), 4 * (n / across));
-            let fitted = encode_by(&mut stats, &texels, weigh, default_of(work), &FAMILIES);
-            let packed = fitted.block.bytes();
-            debug_assert_eq!(
-                crate::bc7::encode::fit::pack(
-                    &texels,
-                    &fitted.block,
-                    &weigh.at(texels.opaque()).weights
-                ),
-                (packed, fitted.error),
-                "the fit's account against the decoder's"
-            );
-            *bytes = packed;
-            report.count(fitted.block.mode, texels.mask.count_ones(), fitted.error);
-        }
-        return report;
+        let tuning = default_of(work);
+        return blockwise(pixels, blocks, (across, weigh, false), |_, texels| {
+            encode_by(&mut stats, texels, weigh, tuning, &FAMILIES)
+        });
     }
     let mut start = 0;
     for chunk in blocks.chunks_mut(BATCH) {
@@ -481,10 +469,7 @@ fn below_alpha(
         }
         return below;
     }
-    let whole = &work.moments[at];
-    let squares = u64::from(whole.products[PAIR[3][3]]);
-    let below = 65_025 * u64::from(whole.n) + squares - 510 * u64::from(whole.sum[3]);
-    u64::from(weights[3]) * below
+    u64::from(weights[3]) * work.moments[at].below_opaque()
 }
 
 /// Holds the list made of the `at`th block, whose statistics are `stats`,

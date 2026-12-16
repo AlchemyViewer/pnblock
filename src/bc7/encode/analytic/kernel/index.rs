@@ -15,7 +15,7 @@ use super::{Ends, Planes, pick};
 /// step keeping the upper or the lower half of those left as `x` is over
 /// their middle or not. `T` is one less than a power of two.
 #[cfg_attr(not(debug_assertions), inline(always))]
-fn under_whole<S: Simd, const T: usize>(simd: S, x: I<S>, sorted: &[I<S>; 15]) -> I<S> {
+pub(super) fn under_whole<S: Simd, const T: usize>(simd: S, x: I<S>, sorted: &[I<S>; 15]) -> I<S> {
     let zero = I::splat(simd, 0);
     let mut left = *sorted;
     let mut count = zero;

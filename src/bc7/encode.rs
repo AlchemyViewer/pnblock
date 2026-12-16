@@ -37,6 +37,7 @@ mod solid;
 #[cfg(test)]
 mod tests;
 mod texels;
+mod told;
 #[cfg(any(feature = "unstable-measure", test))]
 mod visible;
 mod weigh;
@@ -930,7 +931,6 @@ impl Encoder {
             });
         }
 
-        let mut report = Report::default();
         let (blocks, _) = blocks.as_chunks_mut::<16>();
         // The lean efforts' vector code, at the machine's best instruction
         // set, runs a loop of its own.
@@ -1034,37 +1034,25 @@ impl Encoder {
         // tuning's curves laid out once.
         let mut stats = analytic::stats::Stats::EMPTY;
         let families = analytic::predict::Families::of(&tuning.model);
-        for (n, bytes) in blocks.iter_mut().enumerate() {
-            let texels = Texels::cut(pixels, 4 * (n % across), 4 * (n / across));
-            // What the block counts by: under a metric that weighs opaque
-            // blocks apart, by whether its pixels are.
-            let weights = &self.weigh.at(texels.opaque()).weights;
-            let fitted = match choices {
-                None if self.settings.effort == Effort::Reference => {
-                    exhaustive::best(&texels, (weights, self.settings.exact_extremes))
+        // The quick fit's error is the decoder's own arithmetic, and needs
+        // no decode to know; the reference effort's is measured.
+        let reference = self.settings.effort == Effort::Reference;
+        let weigh = &self.weigh;
+        Ok(fit::blockwise(
+            pixels,
+            blocks,
+            (across, weigh, reference),
+            |n, texels| match choices {
+                None if reference => {
+                    // What the block counts by: under a metric that weighs
+                    // opaque blocks apart, by whether its pixels are.
+                    let weights = &weigh.at(texels.opaque()).weights;
+                    exhaustive::best(texels, (weights, self.settings.exact_extremes))
                 }
-                None => {
-                    let (weigh, stats) = (&self.weigh, &mut stats);
-                    analytic::encode_by(stats, &texels, weigh, tuning, &families)
-                }
-                Some(choices) => self.fit_as(&texels, choices[n], tuning),
-            };
-            // The quick fit's error is the decoder's own arithmetic, and
-            // needs no decode to know; the reference effort's is measured.
-            let (packed, error) = if self.settings.effort == Effort::Reference {
-                fit::pack(&texels, &fitted.block, weights)
-            } else {
-                (fitted.block.bytes(), fitted.error)
-            };
-            debug_assert_eq!(
-                fit::pack(&texels, &fitted.block, weights),
-                (packed, error),
-                "the fit's account against the decoder's"
-            );
-            *bytes = packed;
-            report.count(fitted.block.mode, texels.mask.count_ones(), error);
-        }
-        Ok(report)
+                None => analytic::encode_by(&mut stats, texels, weigh, tuning, &families),
+                Some(choices) => self.fit_as(texels, choices[n], tuning),
+            },
+        ))
     }
 
     /// The lean effort's tuning, with exact extremes where the settings ask
@@ -1082,37 +1070,17 @@ impl Encoder {
     /// The block for `texels` coded as `choice` says, by the effort's
     /// fitter.
     fn fit_as(&self, texels: &Texels, choice: Choice, tuning: &analytic::Tuning) -> Fitted {
-        let weigh = &self.weigh.at(texels.opaque());
-        // The rule for a block of one colour is the fit of its choice, so
-        // that an encode's own choices make its blocks again.
-        if choice == solid::CHOICE
-            && let Some(color) = texels.solid()
-        {
-            return Fitted {
-                block: solid::block(color),
-                error: 0,
-            };
-        }
-        // Likewise a block of one channel's mode 6 is the rule's, coded as
-        // one channel, and so is a grey block of two values' mode 3 by the
-        // first partition.
-        if self.settings.effort != Effort::Reference
-            && let Some(grey) = grey::Grey::of(texels)
-        {
-            if choice.mode() == Mode::ALL[6] {
-                return grey::fitted(&grey, &weigh.weights).0;
-            }
-            if choice.mode() == Mode::ALL[3]
-                && choice.partition() == 0
-                && let Some(block) = grey::two(&grey)
-            {
-                return Fitted { block, error: 0 };
-            }
+        // A rule's choice is the rule's block, the grey rules at every
+        // effort but the reference, which codes by none.
+        let reference = self.settings.effort == Effort::Reference;
+        if let Some(fitted) = told::ruled(texels, choice, &self.weigh, !reference) {
+            return fitted;
         }
         // The lean efforts' blocks told their choices never come here:
         // their vector code fits them.
         debug_assert!(self.lean().is_none(), "a lean effort's told blocks");
-        if self.settings.effort != Effort::Reference {
+        let weigh = &self.weigh.at(texels.opaque());
+        if !reference {
             let stats = analytic::stats::Stats::of(texels);
             return analytic::fit_chosen_by(texels, &stats, choice, weigh, tuning);
         }

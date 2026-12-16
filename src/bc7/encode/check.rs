@@ -31,7 +31,7 @@ const ALPHA_LANES: u64 = 0x8888;
 
 /// The largest weight whose squared errors a block sums in 32-bit lanes:
 /// sixteen pixels' 255 squared, weighed by it, stay under 2^32.
-const LANE_WEIGHT: u32 = 4096;
+const LANE_CHANNEL_WEIGHT: u32 = 4096;
 
 /// What puts a block over: a pixel the image has that decodes further than
 /// `threshold` from it in a channel of non-zero weight, a channel of
@@ -159,7 +159,7 @@ fn run_in<S: Simd>(
     let zero = u8x16::splat(simd, 0);
     // The weights a pixel's four channels take, of a block with alpha and
     // of an opaque one, where a block's sums fit 32-bit lanes.
-    let fits = |weights: &[u32; 4]| weights.iter().all(|&w| w <= LANE_WEIGHT);
+    let fits = |weights: &[u32; 4]| weights.iter().all(|&w| w <= LANE_CHANNEL_WEIGHT);
     let lanes = (fits(&weigh.weights) && fits(&weigh.opaque)).then(|| {
         [
             u32x4::from_slice(simd, &weigh.weights),

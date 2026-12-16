@@ -269,7 +269,8 @@ pub(in crate::bc7::encode::analytic) fn sums<S: Simd, const C: usize>(
 }
 
 /// The scatter matrix times the count `n` of pixels whose sums are `sum`
-/// and `products`: whole numbers under 2^24, exact.
+/// and `products`: whole numbers under 2^24, exact, the entries
+/// [`Moments::scatter`](super::super::stats::Moments::scatter) makes.
 #[cfg_attr(not(debug_assertions), inline(always))]
 pub(in crate::bc7::encode::analytic) fn scatter<S: Simd, const C: usize>(
     n: F<S>,
@@ -285,7 +286,9 @@ pub(in crate::bc7::encode::analytic) fn scatter<S: Simd, const C: usize>(
     s
 }
 
-/// A plane's scatter matrix in outline, a lane a plane: the lean fit's `Outline`.
+/// A plane's scatter matrix in outline, a lane a plane: the lean fit's
+/// `Outline`, and the predictor's
+/// [`Principal`](super::super::model::Principal).
 #[derive(Clone, Copy)]
 pub(in crate::bc7::encode::analytic) struct Outline<S: Simd> {
     pub(in crate::bc7::encode::analytic) trace: F<S>,
@@ -294,7 +297,8 @@ pub(in crate::bc7::encode::analytic) struct Outline<S: Simd> {
 }
 
 /// The matrix `m` times the vector `v`, each of its entries first by its
-/// weight `w`, in the order the lean fit's `outline_in` takes them.
+/// weight `w`, in the order the lean fit's `outline_in` and the predictor
+/// take them.
 #[cfg_attr(debug_assertions, inline(never))]
 #[cfg_attr(not(debug_assertions), inline(always))]
 pub(in crate::bc7::encode::analytic) fn times<S: Simd, const N: usize>(

@@ -45,10 +45,13 @@ use core::ops::Range;
 
 use crate::bc7::block::{Block, PBits};
 use crate::bc7::choice::Choice;
+use crate::bc7::encode::Report;
 #[cfg(any(feature = "unstable-measure", test))]
 use crate::bc7::encode::plane::weighed::Weighed;
 use crate::bc7::encode::plane::{Fit, Keep, Plane};
 use crate::bc7::encode::texels::Texels;
+use crate::bc7::encode::weigh::Weigh;
+use crate::pixels::Pixels;
 use crate::{reference, tables};
 
 /// A block as fitted to a choice.
@@ -298,6 +301,38 @@ pub(crate) fn pack(texels: &Texels, block: &Block, weights: &[u32; 4]) -> ([u8; 
         unreachable!("a fitted block's fields fit its mode");
     };
     (bytes, texels.error(&reference::texels(&bytes), weights))
+}
+
+/// Encodes the image `pixels` into `blocks`, `across` a row, a block at a
+/// time: each block's pixels cut and fitted by `fit`, which is given the
+/// block's number, and counted in the report by `weigh`'s weights for the
+/// block. A fit's error is its own account, which a build with debug
+/// assertions holds to a decode's; where `measured`, it is a decode's.
+pub(crate) fn blockwise(
+    pixels: &Pixels<'_>,
+    blocks: &mut [[u8; 16]],
+    (across, weigh, measured): (usize, &Weigh, bool),
+    mut fit: impl FnMut(usize, &Texels) -> Fitted,
+) -> Report {
+    let mut report = Report::default();
+    for (n, bytes) in blocks.iter_mut().enumerate() {
+        let texels = Texels::cut(pixels, 4 * (n % across), 4 * (n / across));
+        let fitted = fit(n, &texels);
+        let weights = &weigh.at(texels.opaque()).weights;
+        let (packed, error) = if measured {
+            pack(&texels, &fitted.block, weights)
+        } else {
+            (fitted.block.bytes(), fitted.error)
+        };
+        debug_assert_eq!(
+            pack(&texels, &fitted.block, weights),
+            (packed, error),
+            "the fit's account against the decoder's"
+        );
+        *bytes = packed;
+        report.count(fitted.block.mode, texels.mask.count_ones(), error);
+    }
+    report
 }
 
 /// How a block's error is counted where it is not a weight a channel: a

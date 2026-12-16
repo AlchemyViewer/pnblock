@@ -115,10 +115,7 @@ pub(super) fn fit_in<S: Simd>(
     let mut error = 0;
     if m.alpha_bits == 0 {
         // A mode that stores no alpha decodes it to 255.
-        let whole = &stats.whole;
-        let squares = u64::from(whole.products[9]);
-        let below = 65_025 * u64::from(whole.n) + squares - 510 * u64::from(whole.sum[3]);
-        error = u64::from(weights[3]) * below;
+        error = u64::from(weights[3]) * stats.whole.below_opaque();
     }
     let _ = simd;
     let wf = weigh.floats();

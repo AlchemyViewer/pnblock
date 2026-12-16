@@ -45,6 +45,7 @@ use super::super::lean::Shape;
 use super::super::quick::{SETTING_COUNTS, SETTINGS, WEIGHT_MAGIC};
 use super::super::{Tuning, UNLIMITED, price_in};
 use super::assign::{axis, under};
+use super::index::under_whole;
 use super::round::{Candidates, about, beside, ends_of, least_form, least_pair};
 use super::settle::{Pins, Priced, extremes_of, pins_of};
 use super::solve::clamp;
@@ -415,26 +416,6 @@ fn each_setting<S: Simd, const N: usize, const KIND: usize>(
         totals,
         kept,
     }
-}
-
-/// How many of the `T` whole numbers `sorted`, each at or above the one
-/// before it in every lane, lie under `x`, a lane each: by halves.
-#[cfg_attr(not(debug_assertions), inline(always))]
-fn under_whole<S: Simd, const T: usize>(simd: S, x: I<S>, sorted: &[I<S>; 15]) -> I<S> {
-    let zero = I::splat(simd, 0);
-    let mut left = *sorted;
-    let mut count = zero;
-    let mut span = T;
-    while span > 0 {
-        let half = span / 2;
-        let past = x.simd_gt(left[half]);
-        count += past.select(I::splat(simd, half as i32 + 1), zero);
-        for at in 0..half {
-            left[at] = past.select(left[half + 1 + at], left[at]);
-        }
-        span = half;
-    }
-    count
 }
 
 /// The last indices of the Scaled planes `planes` against their endpoints

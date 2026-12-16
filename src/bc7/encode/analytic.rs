@@ -636,12 +636,8 @@ fn fit_under(
 
     let mut error = 0;
     if m.alpha_bits == 0 {
-        // A mode that stores no alpha decodes it to 255: the sum of each
-        // pixel's `(255 - a)^2` is `255^2 n - 510 s + q`, from the count,
-        // the sum and the sum of squares of the block's alpha.
-        let whole = &stats.whole;
-        let squares = u64::from(whole.products[stats::PAIR[3][3]]);
-        let below = 65_025 * u64::from(whole.n) + squares - 510 * u64::from(whole.sum[3]);
+        // A mode that stores no alpha decodes it to 255.
+        let below = stats.whole.below_opaque();
         error = u64::from(weights[3]) * below;
         debug_assert_eq!(
             below,
