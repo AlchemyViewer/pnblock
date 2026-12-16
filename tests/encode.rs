@@ -1864,6 +1864,241 @@ fn every_machine_makes_the_same_blocks() {
     );
 }
 
+/// A small image of a little of everything, `width` by `height`: a smooth
+/// ramp with a little noise, whose blocks the pass for size takes from one
+/// another, with blocks of other kinds set in it. `kind` gives block `n`
+/// its kind:
+///
+/// 0. the ramp, opaque;
+/// 1. the ramp, cut out: each pixel's alpha 0 or 255;
+/// 2. the ramp under blended alpha, from 255 down;
+/// 3. one colour, the ramp's at the block's first pixel, its alpha 255, 0
+///    and in between by turns;
+/// 4. noise, opaque.
+fn varied(width: u32, height: u32, kind: impl Fn(usize) -> u8) -> Image {
+    let mut image = smooth(width, height, 3);
+    let mut random = Random((u64::from(width) << 32) | u64::from(height));
+    let mut flat = 0;
+    for n in 0..image.blocks() {
+        let pixels = image.block(n);
+        let first = pixels[0].1;
+        let [r, g, b, _] = image.rgba[first..first + 4] else {
+            unreachable!("four bytes a pixel")
+        };
+        let alpha = [255, 0, 96][flat % 3];
+        flat += usize::from(kind(n) == 3);
+        for (place, at) in pixels {
+            let noise = random.next().to_le_bytes();
+            let pixel = &mut image.rgba[at..at + 4];
+            match kind(n) {
+                1 => pixel[3] = if noise[0].is_multiple_of(3) { 0 } else { 255 },
+                2 => pixel[3] = 255 - 12 * place as u8,
+                3 => pixel.copy_from_slice(&[r, g, b, alpha]),
+                4 => pixel.copy_from_slice(&[noise[0], noise[1], noise[2], 255]),
+                _ => {}
+            }
+        }
+    }
+    image
+}
+
+/// The bytes of `report`, for a digest: the error, the worst block's, the
+/// pixels and the blocks of each mode, then each count, a byte that says
+/// whether it was made before its value.
+fn report_bytes(report: &Report) -> Vec<u8> {
+    let (error, worst, pixels, modes) = measured(report);
+    let mut bytes: Vec<u8> = [error, worst, pixels]
+        .into_iter()
+        .chain(modes)
+        .flat_map(u64::to_le_bytes)
+        .collect();
+    let alpha = report.alpha();
+    for count in [
+        report.over(),
+        alpha.map(|alpha| alpha[0]),
+        alpha.map(|alpha| alpha[1]),
+        alpha.map(|alpha| alpha[2]),
+        report.rewritten(),
+    ] {
+        bytes.push(u8::from(count.is_some()));
+        bytes.extend(count.unwrap_or(0).to_le_bytes());
+    }
+    bytes
+}
+
+/// How a case of [`every_machine_makes_the_same_bytes_under_every_setting`]
+/// encodes its image.
+#[derive(Clone, Copy, Debug)]
+enum Call {
+    /// [`Encoder::encode`].
+    Encode,
+    /// [`Encoder::encode_as`], told every 37th choice there is in turn,
+    /// from the one numbered here: every mode, alpha or not.
+    As(usize),
+    /// [`Encoder::encode_below`], a band of a row of blocks at a time.
+    Below,
+}
+
+/// The blocks `encoder` writes of `image` as `call` says, and the bytes
+/// of its report after them.
+fn written(encoder: &Encoder, image: &Image, call: Call) -> Vec<u8> {
+    let (mut blocks, report) = match call {
+        Call::Encode => {
+            let mut blocks = vec![0u8; 16 * image.blocks()];
+            let report = encoder
+                .encode(image.pixels(), &mut blocks)
+                .expect("sizes that agree");
+            (blocks, report)
+        }
+        Call::As(first) => {
+            let all: Vec<Choice> = Choice::all().collect();
+            let told: Vec<Choice> = (0..image.blocks())
+                .map(|k| all[(first + 37 * k) % all.len()])
+                .collect();
+            let mut blocks = vec![0u8; 16 * image.blocks()];
+            let report = encoder
+                .encode_as(image.pixels(), &told, &mut blocks)
+                .expect("sizes that agree");
+            (blocks, report)
+        }
+        Call::Below => banded(image, encoder, 1),
+    };
+    blocks.extend(report_bytes(&report));
+    blocks
+}
+
+/// What every kind of setting makes of a [`varied`] image, blocks and
+/// report alike, as digests: the same on every machine and at every
+/// instruction set, which the tests' runs on other architectures and
+/// without `std` hold. A quick setting's digest is of every quick effort's
+/// bytes in turn, each the same at every level the machine has. The
+/// reference effort, scalar code at every level, encodes a smaller image
+/// of four blocks, once a setting.
+#[test]
+fn every_machine_makes_the_same_bytes_under_every_setting() {
+    type Case = (&'static str, Call, fn(Settings) -> Settings);
+    let quick: [Case; 17] = [
+        ("RDO", Call::Encode, |s| s.with_rdo(Rdo::Standard)),
+        ("RDO for normal maps", Call::Encode, |s| {
+            s.with_rdo(Rdo::NormalMap)
+        }),
+        ("perceptual", Call::Encode, |s| {
+            s.with_metric(Metric::Perceptual)
+        }),
+        ("perceptual, RDO", Call::Encode, |s| {
+            s.with_metric(Metric::Perceptual).with_rdo(Rdo::Standard)
+        }),
+        ("weights", Call::Encode, |s| {
+            s.with_metric(Metric::Weights([3, 5, 1, 2]))
+        }),
+        ("weights, RDO", Call::Encode, |s| {
+            s.with_metric(Metric::Weights([3, 5, 1, 2]))
+                .with_rdo(Rdo::Standard)
+        }),
+        // Weights that sum past 255 over their greatest common divisor.
+        ("weights past 255", Call::Encode, |s| {
+            s.with_metric(Metric::Weights([299, 587, 114, 1000]))
+        }),
+        ("weights far past 255, RDO", Call::Encode, |s| {
+            s.with_metric(Metric::Weights([65535, 7, 4097, 300]))
+                .with_rdo(Rdo::Standard)
+        }),
+        ("weights without alpha", Call::Encode, |s| {
+            s.with_metric(Metric::Weights([3, 5, 1, 0]))
+        }),
+        ("exact extremes", Call::Encode, |s| s.with_exact_extremes()),
+        ("exact extremes, RDO", Call::Encode, |s| {
+            s.with_exact_extremes().with_rdo(Rdo::NormalMap)
+        }),
+        ("escalation", Call::Encode, |s| {
+            s.with_threshold(6).with_escalation(Effort::Default)
+        }),
+        ("escalation, clear colour ignored, RDO", Call::Encode, |s| {
+            s.with_threshold(6)
+                .with_clear_color_ignored()
+                .with_escalation(Effort::Default)
+                .with_rdo(Rdo::Standard)
+        }),
+        ("alpha counts", Call::Encode, |s| {
+            s.with_threshold(16).with_alpha_counts()
+        }),
+        ("told its choices", Call::As(0), |s| {
+            s.with_threshold(8).with_alpha_counts()
+        }),
+        ("told its choices, exact extremes", Call::As(5), |s| {
+            s.with_metric(Metric::Perceptual).with_exact_extremes()
+        }),
+        ("bands below one another", Call::Below, |s| {
+            s.with_metric(Metric::Perceptual)
+                .with_threshold(6)
+                .with_alpha_counts()
+                .with_rdo(Rdo::NormalMap)
+        }),
+    ];
+    let reference: [Case; 3] = [
+        ("reference", Call::Encode, |s| s),
+        ("reference, every other setting", Call::Encode, |s| {
+            s.with_metric(Metric::Perceptual)
+                .with_exact_extremes()
+                .with_threshold(8)
+                .with_alpha_counts()
+                .with_rdo(Rdo::Standard)
+        }),
+        ("reference told its choices", Call::As(208), |s| {
+            s.with_metric(Metric::Weights([3, 5, 1, 2]))
+        }),
+    ];
+    let image = varied(38, 23, |n| [0, 1, 0, 0, 2, 0, 3, 4, 0][n % 9]);
+    let small = varied(7, 7, |n| [1, 3, 2, 4][n]);
+    let mut digests = Vec::new();
+    for (name, call, settings) in quick {
+        let mut all = Vec::new();
+        for effort in QUICK {
+            let settings = settings(Settings::new(effort));
+            let bytes = written(&Encoder::new(settings), &image, call);
+            for level in Level::available() {
+                let encoder = Encoder::at(settings, level).expect("a level the machine has");
+                assert!(
+                    written(&encoder, &image, call) == bytes,
+                    "{name}: {effort:?} at {level:?}"
+                );
+            }
+            all.extend(bytes);
+        }
+        digests.push((name, digest(&all)));
+    }
+    for (name, call, settings) in reference {
+        let encoder = Encoder::new(settings(Settings::new(Effort::Reference)));
+        digests.push((name, digest(&written(&encoder, &small, call))));
+    }
+    let expected: [(&str, u64); 20] = [
+        ("RDO", 0x5092_92ba_20d7_ac64),
+        ("RDO for normal maps", 0xafee_76fc_a869_c1af),
+        ("perceptual", 0xadb5_6638_a2fe_51ff),
+        ("perceptual, RDO", 0x6b5c_b4bb_e478_3028),
+        ("weights", 0x57e1_a63f_113c_6bd2),
+        ("weights, RDO", 0x775c_147d_58e1_def3),
+        ("weights past 255", 0x5f89_f2a2_15be_d6f5),
+        ("weights far past 255, RDO", 0x9955_08ea_96ed_a270),
+        ("weights without alpha", 0xb9bc_2321_27fa_c886),
+        ("exact extremes", 0xe5ae_e780_ab32_5df0),
+        ("exact extremes, RDO", 0x5505_3861_d4e6_f95f),
+        ("escalation", 0x22bb_a437_2cdd_dfb5),
+        (
+            "escalation, clear colour ignored, RDO",
+            0x3ed5_1b19_d5a0_9978,
+        ),
+        ("alpha counts", 0x3523_df56_c356_75fc),
+        ("told its choices", 0x007e_9988_40db_cdc6),
+        ("told its choices, exact extremes", 0x5ad9_c335_dc5a_a0ae),
+        ("bands below one another", 0xf883_e8d2_6268_805e),
+        ("reference", 0x6525_8901_5471_9a1c),
+        ("reference, every other setting", 0x6e78_520a_cb3f_2665),
+        ("reference told its choices", 0x056e_1aa8_fd16_a8ab),
+    ];
+    assert!(digests == expected, "{digests:#x?}");
+}
+
 /// Each quick effort encodes [`mixed_images`] at every level the machine
 /// has within half the stack of a Windows program's main thread, as a
 /// program links the library: the efforts that take their blocks in
@@ -2594,12 +2829,11 @@ fn an_encode_told_its_choices_chooses_none_again() {
     assert_eq!(report.rewritten(), Some(0));
 }
 
-/// `image` encoded with `settings` a band of `rows` block rows at a time,
+/// `image` encoded by `encoder` a band of `rows` block rows at a time,
 /// each below the last: its blocks and the bands' reports merged.
-fn banded(image: &Image, settings: Settings, rows: usize) -> (Vec<u8>, Report) {
+fn banded(image: &Image, encoder: &Encoder, rows: usize) -> (Vec<u8>, Report) {
     const NEW: Scratch = Scratch::new();
     let mut scratch = Box::new(NEW);
-    let encoder = Encoder::new(settings);
     let (width, across) = (image.width as usize, image.across());
     let mut blocks = vec![0u8; 16 * image.blocks()];
     let mut merged = Report::default();
@@ -2648,7 +2882,7 @@ fn bands_below_one_another_write_the_whole_images_blocks() {
                     let whole = encoded(&image, settings);
                     changed += whole.1.rewritten().expect("counted under the pass");
                     for rows in [1, 2] {
-                        let bands = banded(&image, settings, rows);
+                        let bands = banded(&image, &Encoder::new(settings), rows);
                         assert!(bands == whole, "{effort:?} {metric:?} {threshold:?} {rows}");
                     }
                 }
