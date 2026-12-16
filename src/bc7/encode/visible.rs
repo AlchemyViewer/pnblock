@@ -22,10 +22,6 @@ use crate::pixels::{Order, Pixels};
 
 /// How a pixel's colour and alpha are scaled by how much of it shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[cfg_attr(
-    not(any(feature = "unstable-measure", test)),
-    expect(dead_code, reason = "made by the measuring hooks alone so far")
-)]
 pub(crate) enum Visible {
     /// Colour by what shows, alpha in full.
     Linear,

@@ -118,6 +118,7 @@ fn lean_encodes_fit_a_main_threads_stack() {
                         width.div_ceil(4),
                         &Weigh::of(crate::Metric::Uniform, Effort::Default),
                         crate::bc7::encode::visible::Visible::Root,
+                        false,
                     );
                 })
                 .expect("a thread starts")

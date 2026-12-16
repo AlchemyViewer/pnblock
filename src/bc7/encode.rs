@@ -37,6 +37,7 @@ mod solid;
 #[cfg(test)]
 mod tests;
 mod texels;
+#[cfg(any(feature = "unstable-measure", test))]
 mod visible;
 mod weigh;
 

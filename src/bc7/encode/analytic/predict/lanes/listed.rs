@@ -43,8 +43,10 @@ use super::super::super::quick::LANE_WEIGHT;
 use super::super::super::stats::{PAIR, Stats};
 use super::super::super::{DEFAULT, DEFAULT_EXACT, Tuning, encode_by, grey_kept};
 use super::super::Families;
-use super::{BATCH, Binned, LANES, PLANES, Shown, Work, extremes, fit_planes};
-#[cfg(debug_assertions)]
+#[cfg(any(feature = "unstable-measure", test))]
+use super::Shown;
+use super::{BATCH, Binned, LANES, PLANES, Work, extremes, fit_planes};
+#[cfg(all(debug_assertions, any(feature = "unstable-measure", test)))]
 use crate::bc7::encode::visible::Scales;
 use crate::bc7::encode::weigh::Weigh;
 
@@ -120,8 +122,8 @@ pub(super) fn listed_alone(
 /// Encodes the image `pixels` into `blocks`, `across` a row, as
 /// [`Effort::Default`](crate::Effort::Default) does a block at a time,
 /// with its predictor's blocks and the planes of its choices in the lanes
-/// of `simd`'s vectors; where colour counts by what shows
-/// ([`Work::visible`]), each batch's scales made in `shown`.
+/// of `simd`'s vectors; where colour counts by what shows, which only the
+/// measuring hooks ask, each batch's scales made in `shown`.
 #[cfg_attr(not(debug_assertions), inline(always))]
 pub(in super::super) fn encode_in<S: Simd>(
     simd: S,
@@ -129,7 +131,8 @@ pub(in super::super) fn encode_in<S: Simd>(
     pixels: &Pixels<'_>,
     blocks: &mut [[u8; 16]],
     across: usize,
-    (weigh, mut shown): (&Weigh, Option<&mut Shown>),
+    weigh: &Weigh,
+    #[cfg(any(feature = "unstable-measure", test))] mut shown: Option<&mut Shown>,
 ) -> Report {
     let weights = &weigh.weights;
     let mut report = Report::default();
@@ -169,7 +172,9 @@ pub(in super::super) fn encode_in<S: Simd>(
             pixels,
             chunk,
             place,
-            (weigh, shown.as_deref_mut()),
+            weigh,
+            #[cfg(any(feature = "unstable-measure", test))]
+            shown.as_deref_mut(),
             &mut report,
         );
         start += chunk.len();
@@ -219,7 +224,8 @@ pub(super) fn blocks<S: Simd>(
     work: &mut Work,
     stats: &mut Stats,
     out: &mut [[u8; 16]],
-    (weigh, shown): (&Weigh, Option<&Shown>),
+    weigh: &Weigh,
+    #[cfg(any(feature = "unstable-measure", test))] shown: Option<&Shown>,
     report: &mut Report,
 ) {
     let weights = &weigh.weights;
@@ -271,7 +277,16 @@ pub(super) fn blocks<S: Simd>(
             }
             to += 1;
         }
-        fit_planes(simd, work, stats, &binned, (weigh, shown), default_of(work));
+        fit_planes(
+            simd,
+            work,
+            stats,
+            &binned,
+            weigh,
+            #[cfg(any(feature = "unstable-measure", test))]
+            shown,
+            default_of(work),
+        );
         let mut rest = Binned::after(&binned);
         let mut job = 0;
         for at in from..to {
@@ -289,7 +304,14 @@ pub(super) fn blocks<S: Simd>(
                 } else {
                     1
                 };
-                let mut error = below_alpha(work, at, layout, (weights, shown));
+                let mut error = below_alpha(
+                    work,
+                    at,
+                    layout,
+                    weights,
+                    #[cfg(any(feature = "unstable-measure", test))]
+                    shown,
+                );
                 for &place in &work.place[job..job + fitted] {
                     error += u64::from(work.errors[usize::from(place)]);
                 }
@@ -302,7 +324,16 @@ pub(super) fn blocks<S: Simd>(
                 }
             }
         }
-        fit_planes(simd, work, stats, &rest, (weigh, shown), default_of(work));
+        fit_planes(
+            simd,
+            work,
+            stats,
+            &rest,
+            weigh,
+            #[cfg(any(feature = "unstable-measure", test))]
+            shown,
+            default_of(work),
+        );
         // Each block from both sets' planes, as they were added.
         let (mut job, mut later) = (0, binned.jobs);
         for (at, bytes) in out.iter_mut().enumerate().take(to).skip(from) {
@@ -318,7 +349,14 @@ pub(super) fn blocks<S: Simd>(
                 // The choice's planes' places, in the order of its planes,
                 // and its error.
                 let mut places = [0u16; 3];
-                let mut error = below_alpha(work, at, layout, (weights, shown));
+                let mut error = below_alpha(
+                    work,
+                    at,
+                    layout,
+                    weights,
+                    #[cfg(any(feature = "unstable-measure", test))]
+                    shown,
+                );
                 if index == 0 {
                     for (plane, places) in places[..count].iter_mut().enumerate() {
                         *places = work.place[job + plane];
@@ -367,7 +405,7 @@ pub(super) fn blocks<S: Simd>(
                 *bytes = packed.to_le_bytes();
                 (usize::from(bits & 7), best_error)
             };
-            #[cfg(debug_assertions)]
+            #[cfg(all(debug_assertions, any(feature = "unstable-measure", test)))]
             if let Some(shown) = shown
                 && work.scaled[at]
             {
@@ -375,8 +413,11 @@ pub(super) fn blocks<S: Simd>(
             } else {
                 check(work, at, weigh, (*bytes, error));
             }
+            #[cfg(all(debug_assertions, not(any(feature = "unstable-measure", test))))]
+            check(work, at, weigh, (*bytes, error));
             // Under colour by what shows, every block counted in 32nds, as
             // the Scaled ones are.
+            #[cfg(any(feature = "unstable-measure", test))]
             let error = if work.visible.is_some() && !work.scaled[at] {
                 error << (5 - weigh.shift.min(5))
             } else {
@@ -422,11 +463,13 @@ fn below_alpha(
     work: &Work,
     at: usize,
     layout: &Layout,
-    (weights, shown): (&[u32; 4], Option<&Shown>),
+    weights: &[u32; 4],
+    #[cfg(any(feature = "unstable-measure", test))] shown: Option<&Shown>,
 ) -> u64 {
     if !layout.opaque {
         return 0;
     }
+    #[cfg(any(feature = "unstable-measure", test))]
     if let Some(shown) = shown
         && work.scaled[at]
     {
@@ -488,7 +531,7 @@ fn check_list(stats: &Stats, work: &Work, at: usize, weigh: &Weigh) {
 
 /// Holds the error made of the `at`th block, a Scaled one, `made`, to its
 /// decode's, each pixel's channels counted by its scales.
-#[cfg(debug_assertions)]
+#[cfg(all(debug_assertions, any(feature = "unstable-measure", test)))]
 fn check_scaled(work: &Work, at: usize, scales: &Scales, made: ([u8; 16], u64)) {
     let (bytes, error) = made;
     let expected = super::scaled::error_of(&bytes, &work.x[at], scales);

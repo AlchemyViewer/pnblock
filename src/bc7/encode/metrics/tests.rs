@@ -252,65 +252,164 @@ fn every_level_alike() {
     let (width, height) = (64, 28);
     let rgba = cut_out(width, height);
     let pixels = Pixels::rgba8(&rgba, width, height, 4 * width as usize);
-    let across = (width as usize).div_ceil(4);
-    let count = across * (height as usize).div_ceil(4);
     for metric in [Metric::Uniform, Metric::Perceptual] {
         let weigh = Weigh::of(metric, Effort::Default);
         for visible in [Visible::Linear, Visible::Root, Visible::Floor(8)] {
-            let mut first: Option<(Vec<[u8; 16]>, Report)> = None;
-            for level in crate::level::every_level() {
-                let mut blocks = vec![[0u8; 16]; count];
-                let report = analytic::predict::encode_listed_visible(
-                    level,
-                    &pixels,
-                    &mut blocks,
-                    across,
-                    &weigh,
-                    visible,
-                );
-                match &first {
-                    None => first = Some((blocks, report)),
-                    Some(first) => assert!(
-                        first.0 == blocks && first.1 == report,
-                        "{metric:?}, {visible:?}, {level:?}"
-                    ),
-                }
-            }
-            let Some((blocks, report)) = first else {
-                unreachable!("some level");
-            };
-            // Each block's error by its decode: by the scales where some
-            // pixel shows less than in full, and by the metric in 32nds
-            // otherwise.
-            let mut error = 0;
-            let mut scaled = 0;
-            for (n, bytes) in blocks.iter().enumerate() {
-                let (left, top) = (4 * (n % across), 4 * (n / across));
-                let texels = Texels::cut(&pixels, left, top);
-                let decoded = crate::bc7::reference::texels(bytes);
-                let scales = visible.scales(&pixels, left, top);
-                let counted = !texels.opaque() && !scales.full();
-                scaled += usize::from(counted);
-                let weights = weigh.at(texels.opaque()).weights;
-                for (pixel, decoded) in decoded.iter().enumerate() {
-                    let source = texels.rgba[pixel];
-                    for channel in 0..4 {
-                        let d = u64::from(decoded[channel].abs_diff(source[channel]));
-                        let scale = if !counted {
-                            u64::from(weights[channel]) << (5 - weigh.shift.min(5))
-                        } else if channel == 3 {
-                            u64::from(scales.alpha[pixel])
-                        } else {
-                            u64::from(scales.colour[pixel])
-                        };
-                        error += scale * d * d;
-                    }
-                }
-            }
+            let (blocks, report) = alike_at_every_level(&pixels, &weigh, visible, false);
+            let (error, scaled) = error_by_decode(&pixels, &blocks, &weigh, visible);
             assert!(scaled > 0, "some block is fitted with its scales");
             assert_eq!(report.error, error, "{metric:?}, {visible:?}");
         }
     }
+}
+
+/// Under exact extremes, colour counted by what shows keeps every pixel at
+/// an alpha of 0 or 255 of cut-out images, soft and hard, at every
+/// instruction set, the fallback included; it makes the same blocks at
+/// every one, and its error is each block's decode's. On a thread of a
+/// large stack, as the lanes' tests are.
+#[test]
+fn default_by_what_shows_keeps_exact_extremes_at_every_level() {
+    std::thread::Builder::new()
+        .stack_size(256 << 20)
+        .spawn(exact_extremes_kept)
+        .expect("a thread")
+        .join()
+        .expect("no panic");
+}
+
+fn exact_extremes_kept() {
+    let (width, height) = (64, 28);
+    for (name, rgba) in [
+        ("soft", cut_out(width, height)),
+        ("hard", cut_out_hard(width, height)),
+    ] {
+        let pixels = Pixels::rgba8(&rgba, width, height, 4 * width as usize);
+        for metric in [Metric::Uniform, Metric::Perceptual] {
+            let weigh = Weigh::of(metric, Effort::Default);
+            for visible in [Visible::Linear, Visible::Root, Visible::Floor(8)] {
+                let (blocks, report) = alike_at_every_level(&pixels, &weigh, visible, true);
+                let (error, scaled) = error_by_decode(&pixels, &blocks, &weigh, visible);
+                assert!(scaled > 0, "some block is fitted with its scales");
+                assert_eq!(report.error, error, "{name}, {metric:?}, {visible:?}");
+                let mut lost = Vec::new();
+                for (n, bytes) in blocks.iter().enumerate() {
+                    let across = width as usize / 4;
+                    let (left, top) = (4 * (n % across), 4 * (n / across));
+                    let texels = Texels::cut(&pixels, left, top);
+                    let decoded = crate::bc7::reference::texels(bytes);
+                    for (pixel, decoded) in decoded.iter().enumerate() {
+                        let alpha = texels.rgba[pixel][3];
+                        if matches!(alpha, 0 | 255) && decoded[3] != alpha {
+                            lost.push((n, pixel, alpha, decoded[3]));
+                        }
+                    }
+                }
+                assert!(lost.is_empty(), "{name}, {metric:?}, {visible:?}: {lost:?}");
+            }
+        }
+    }
+}
+
+/// An image of `width` by `height` RGBA pixels cut out hard: noise of
+/// every colour, its alpha 0 or 255 in squares of three pixels that cross
+/// the blocks' bounds, and one pixel in eight a little off its square's
+/// end, so that many blocks hold pixels at both ends and beside them.
+fn cut_out_hard(width: u32, height: u32) -> Vec<u8> {
+    let mut pixels = vec![0u8; 4 * (width * height) as usize];
+    let mut state = 7u32;
+    for y in 0..height {
+        for x in 0..width {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let at = 4 * (y * width + x) as usize;
+            let square = (x / 3).wrapping_mul(0x9E37_79B9) ^ (y / 3).wrapping_mul(0x85EB_CA6B);
+            let clear = square.wrapping_mul(0xC2B2_AE35) >> 31 == 0;
+            let alpha = match (clear, state >> 29 == 0) {
+                (true, false) => 0,
+                (true, true) => 2,
+                (false, false) => 255,
+                (false, true) => 253,
+            };
+            let colour = [(state >> 8) as u8, (state >> 16) as u8, (state >> 24) as u8];
+            pixels[at..at + 4].copy_from_slice(&[colour[0], colour[1], colour[2], alpha]);
+        }
+    }
+    pixels
+}
+
+/// The blocks and report of the default effort with colour counted by
+/// what shows as `visible` scales it, and with `exact`, exact extremes, of
+/// the image `pixels`, whose width and height are multiples of four: the
+/// same at every instruction set, the fallback included.
+fn alike_at_every_level(
+    pixels: &Pixels<'_>,
+    weigh: &Weigh,
+    visible: Visible,
+    exact: bool,
+) -> (Vec<[u8; 16]>, Report) {
+    let across = pixels.width as usize / 4;
+    let count = across * (pixels.height as usize / 4);
+    let mut first: Option<(Vec<[u8; 16]>, Report)> = None;
+    for level in crate::level::every_level() {
+        let mut blocks = vec![[0u8; 16]; count];
+        let report = analytic::predict::encode_listed_visible(
+            level,
+            pixels,
+            &mut blocks,
+            across,
+            weigh,
+            visible,
+            exact,
+        );
+        match &first {
+            None => first = Some((blocks, report)),
+            Some(first) => assert!(
+                first.0 == blocks && first.1 == report,
+                "{visible:?}, exact {exact}, {level:?}"
+            ),
+        }
+    }
+    first.unwrap_or_else(|| unreachable!("some level"))
+}
+
+/// The error of `blocks`, the image `pixels` encoded with colour counted
+/// by what shows as `visible` scales it, by each block's decode: by the
+/// scales where some pixel shows less than in full, and by the metric of
+/// `weigh` in 32nds otherwise; and how many blocks are counted by their
+/// scales.
+fn error_by_decode(
+    pixels: &Pixels<'_>,
+    blocks: &[[u8; 16]],
+    weigh: &Weigh,
+    visible: Visible,
+) -> (u64, usize) {
+    let across = pixels.width as usize / 4;
+    let mut error = 0;
+    let mut scaled = 0;
+    for (n, bytes) in blocks.iter().enumerate() {
+        let (left, top) = (4 * (n % across), 4 * (n / across));
+        let texels = Texels::cut(pixels, left, top);
+        let decoded = crate::bc7::reference::texels(bytes);
+        let scales = visible.scales(pixels, left, top);
+        let counted = !texels.opaque() && !scales.full();
+        scaled += usize::from(counted);
+        let weights = weigh.at(texels.opaque()).weights;
+        for (pixel, decoded) in decoded.iter().enumerate() {
+            let source = texels.rgba[pixel];
+            for channel in 0..4 {
+                let d = u64::from(decoded[channel].abs_diff(source[channel]));
+                let scale = if !counted {
+                    u64::from(weights[channel]) << (5 - weigh.shift.min(5))
+                } else if channel == 3 {
+                    u64::from(scales.alpha[pixel])
+                } else {
+                    u64::from(scales.colour[pixel])
+                };
+                error += scale * d * d;
+            }
+        }
+    }
+    (error, scaled)
 }
 
 /// A block whose colour is one value but at one faint pixel, which shows
@@ -359,6 +458,7 @@ fn faint_pixel() {
                     1,
                     &weigh,
                     visible,
+                    false,
                 );
                 let decoded = crate::bc7::reference::texels(&blocks[0]);
                 let mut error = 0u64;

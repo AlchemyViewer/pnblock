@@ -43,7 +43,7 @@ use crate::tables;
 
 use super::super::lean::Shape;
 use super::super::quick::{SETTING_COUNTS, SETTINGS, WEIGHT_MAGIC};
-use super::super::{Tuning, price_in};
+use super::super::{Tuning, UNLIMITED, price_in};
 use super::assign::{axis, under};
 use super::round::{Candidates, about, beside, ends_of, least_form, least_pair};
 use super::settle::{Pins, Priced, extremes_of, pins_of};
@@ -558,7 +558,8 @@ fn cost_at<S: Simd, const N: usize>(
 /// Each pixel at 0 or 255 of `extremes` whose alpha decodes otherwise with
 /// `ends` and `indices`, moved to the first level of least error of those
 /// that keep its alpha, where that error is at most its own and the price,
-/// each channel's by the pixel's scales: the quick fit's step
+/// or wherever one keeps it at a price no error reaches, each channel's by
+/// the pixel's scales: the quick fit's step
 /// ([`settle::priced`](super::settle::priced)) with the scales. Gives the
 /// change in each lane's error, or nothing where no pixel moves.
 #[cfg_attr(debug_assertions, inline(never))]
@@ -582,7 +583,8 @@ fn priced<S: Simd, const N: usize>(
         alpha_high = extremes.alpha[k].select(high, alpha_high);
     }
     let alpha_span = alpha_high - alpha_low;
-    let price = I::splat(simd, extremes.price as i32);
+    let unlimited = extremes.price == UNLIMITED;
+    let price = I::splat(simd, if unlimited { 0 } else { extremes.price as i32 });
     let mut changes = zero;
     let mut moved_any = false;
     let mut rest = extremes.any;
@@ -631,7 +633,12 @@ fn priced<S: Simd, const N: usize>(
                 kept = take.select(I::splat(simd, other as i32), kept);
             }
         }
-        let moved = lost & least.simd_lt(most) & least.simd_le(current + price);
+        let within = if unlimited {
+            lost
+        } else {
+            least.simd_le(current + price)
+        };
+        let moved = lost & least.simd_lt(most) & within;
         moved_any |= moved.to_bitmask() != 0;
         indices[pixel] = moved.select(kept.cast_unsigned(), indices[pixel]);
         changes += moved.select(least - current, zero);
@@ -840,7 +847,9 @@ pub(in crate::bc7::encode::analytic) fn fit<S: Simd, const N: usize, const KIND:
     let extremes = extremes.as_ref();
     let both = (planes, scales);
     let mut fitted = finish::<S, N, KIND>(simd, both, &first, pins.as_ref(), shape, extremes);
-    let margin = tuning.pin_margin;
+    // Pinned, and free where the pinned fit's error is over the free one's
+    // by more than the margin: none under exact extremes, which pin always.
+    let margin = tuning.margin_of();
     if margin != 0 && pins.is_some() {
         let free = finish::<S, N, KIND>(simd, both, &first, None, shape, extremes);
         fitted.keep_free(&free, margin, extremes);

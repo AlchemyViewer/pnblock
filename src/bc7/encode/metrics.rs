@@ -417,7 +417,7 @@ pub fn encode_default(
     };
     let (blocks, _) = blocks.as_chunks_mut::<16>();
     Ok(analytic::predict::encode_listed_visible(
-        level, &pixels, blocks, across, &weigh, visible,
+        level, &pixels, blocks, across, &weigh, visible, false,
     ))
 }
 

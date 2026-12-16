@@ -44,6 +44,7 @@ pub(in crate::bc7::encode::analytic) mod index;
 pub(in crate::bc7::encode::analytic) mod load;
 pub(in crate::bc7::encode::analytic) mod place;
 pub(in crate::bc7::encode::analytic) mod round;
+#[cfg(any(feature = "unstable-measure", test))]
 pub(in crate::bc7::encode::analytic) mod scaled;
 pub(in crate::bc7::encode::analytic) mod settle;
 pub(in crate::bc7::encode::analytic) mod solve;
