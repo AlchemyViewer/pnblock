@@ -662,6 +662,7 @@ fn narrow_in_halves<S: Simd>(simd: S, a: u32x8<S>, b: u32x8<S>) -> u16x16<S> {
     if simd.level().as_avx2().is_some() {
         return x86::pack_unsigned(simd, a, b);
     }
+    let _ = simd;
     let ((a0, a1), (b0, b1)) = (a.split(), b.split());
     a0.combine(b0).narrow(a1.combine(b1))
 }

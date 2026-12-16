@@ -48,7 +48,9 @@
 //! every value of every function inlined into it.
 
 use fearless_simd::prelude::*;
-use fearless_simd::{u8x16, u8x64};
+use fearless_simd::u8x16;
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+use fearless_simd::u8x64;
 
 use crate::bc7::choice::Choice;
 use crate::bc7::encode::Report;
@@ -113,7 +115,9 @@ const _: () = assert!(
 mod fit;
 pub(super) mod listed;
 mod scaled;
-use super::super::lean::lanes::{LAYOUTS, entries};
+use super::super::lean::lanes::LAYOUTS;
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+use super::super::lean::lanes::entries;
 use fit::Job;
 
 /// The tuning's curves, laid out once.

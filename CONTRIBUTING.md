@@ -5,7 +5,10 @@
 The crate builds without `std` and has measuring hooks behind
 `unstable-measure`, which the plain build leaves off, so it is linted four
 ways. Tests build in the `ci` profile, optimised a little, with debug
-assertions and overflow checks on:
+assertions and overflow checks on. Without `std` the tests run as the
+target's instruction sets alone have them, on x86-64 the scalar code, and
+their digests hold it to the same bytes; the encoder's tests run again
+with the measuring hooks, which one of them checks:
 
 ```
 cargo fmt --check
@@ -14,15 +17,35 @@ cargo clippy --all-targets --features unstable-measure -- -D warnings
 cargo clippy --lib --no-default-features -- -D warnings
 cargo clippy --lib --no-default-features --features unstable-measure -- -D warnings
 cargo nextest run --cargo-profile ci
+cargo nextest run --no-default-features --cargo-profile ci
+cargo nextest run --cargo-profile ci --features unstable-measure --test encode
 cargo test --doc --profile ci
 ```
 
-The tests that hold an unoptimised build's stack frames to half a main
-thread's stack run again unoptimised, as a debug build of a program that
-encodes on its main thread is:
+It builds for a target with no operating system, and is linted for
+WebAssembly without its 128-bit SIMD and with it, where the code for
+other architectures is left out:
 
 ```
-cargo nextest run --lib -E 'test(/fit_a_main_threads_stack$/)'
+cargo build --lib --no-default-features --target thumbv7em-none-eabihf
+cargo clippy --lib --no-default-features --target wasm32-unknown-unknown -- -D warnings
+RUSTFLAGS='-C target-feature=+simd128' cargo clippy --lib --no-default-features --target wasm32-unknown-unknown -- -D warnings
+```
+
+The tests that hold an unoptimised build's stack frames to a main
+thread's stack, or half of it, run again unoptimised, as a debug build of
+a program that encodes on its main thread is:
+
+```
+cargo nextest run --lib -E 'test(/main_threads_stack$/)'
+```
+
+The oldest compiler the crate supports, Rust 1.89, checks it with `std`
+and without:
+
+```
+cargo +1.89 check --all-targets
+cargo +1.89 check --all-targets --no-default-features
 ```
 
 The long sweeps, the fast decoder against its reference on four million
@@ -42,6 +65,14 @@ needs a nightly toolchain:
 ```
 cd fuzz
 cargo +nightly fuzz run -O blocks -- -timeout=20 -rss_limit_mb=4096
+```
+
+CI runs each target for 45 seconds from a fixed seed:
+
+```
+for target in bc7 blocks encode; do
+  cargo +nightly fuzz run "$target" -- -max_total_time=45 -seed=1 -timeout=60 -rss_limit_mb=4096
+done
 ```
 
 Each target reads its input as follows:

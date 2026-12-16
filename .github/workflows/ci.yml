@@ -18,7 +18,8 @@ jobs:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
         with:
-          components: rustfmt
+          components: rustfmt, clippy
+          targets: thumbv7em-none-eabihf, wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
       - uses: taiki-e/install-action@v2
         with:
@@ -37,6 +38,16 @@ jobs:
       # run, so it is only built.
       - run: cargo check --manifest-path fuzz/Cargo.toml --locked
       - run: cargo check --manifest-path gpu-check/Cargo.toml --locked
+      # Without `std`, for a target with no operating system, whose
+      # instruction sets are the build's alone: here none of `Level`'s.
+      - run: cargo build --lib --locked --no-default-features --target thumbv7em-none-eabihf
+      # WebAssembly, without its 128-bit SIMD and with it: the code for
+      # other architectures is left out, and so must be anything only that
+      # code uses.
+      - run: cargo clippy --lib --locked --no-default-features --target wasm32-unknown-unknown -- -D warnings
+      - run: cargo clippy --lib --locked --no-default-features --target wasm32-unknown-unknown -- -D warnings
+        env:
+          RUSTFLAGS: -C target-feature=+simd128
       - run: cargo doc --no-deps --locked
         env:
           RUSTDOCFLAGS: -D warnings
@@ -69,12 +80,20 @@ jobs:
       # tests build in the ci profile (Cargo.toml), optimised a little,
       # with debug assertions and overflow checks on.
       - run: cargo nextest run --locked --no-fail-fast --cargo-profile ci
+      # Without `std` the crate cannot ask the machine for its instruction
+      # sets and takes the target's, on x86-64 none of `Level`'s: the
+      # tests' digests hold the scalar code to the bytes every level makes.
+      - if: matrix.os == 'ubuntu-latest'
+        run: cargo nextest run --locked --no-fail-fast --no-default-features --cargo-profile ci
+      # The encoder's tests again with the measuring hooks, which one of
+      # them holds to the pass for size's blocks.
+      - run: cargo nextest run --locked --no-fail-fast --cargo-profile ci --features unstable-measure --test encode
       - run: cargo test --doc --locked --profile ci
-      # The tests that hold an unoptimised build's stack frames to half a
-      # main thread's stack mean nothing optimised, which gives smaller
-      # frames: they run again unoptimised, as a debug build of a program
-      # that encodes on its main thread is.
-      - run: cargo nextest run --lib --locked --no-fail-fast -E 'test(/fit_a_main_threads_stack$/)'
+      # The tests that hold an unoptimised build's stack frames to a main
+      # thread's stack, or half of it, mean nothing optimised, which gives
+      # smaller frames: they run again unoptimised, as a debug build of a
+      # program that encodes on its main thread is.
+      - run: cargo nextest run --lib --locked --no-fail-fast -E 'test(/main_threads_stack$/)'
 
   msrv:
     name: MSRV
@@ -86,6 +105,7 @@ jobs:
           toolchain: "1.89"
       - uses: Swatinem/rust-cache@v2
       - run: cargo check --all-targets --locked
+      - run: cargo check --all-targets --locked --no-default-features
 
   long:
     name: Long tests
@@ -143,12 +163,12 @@ jobs:
         working-directory: fuzz
       - run: cargo fuzz build --target "$FUZZ_TARGET"
       # Each target mutates for 45 seconds from a fixed seed. A target that
-      # fails leaves the other to run, and the step fails at the end; a
+      # fails leaves the others to run, and the step fails at the end; a
       # failing input is kept as an artifact of the run.
       - name: Run each target briefly
         run: |
           failed=0
-          for target in bc7 blocks; do
+          for target in bc7 blocks encode; do
             cargo fuzz run --target "$FUZZ_TARGET" "$target" -- \
               -max_total_time=45 -seed=1 -timeout=60 -rss_limit_mb=4096 || failed=1
           done
