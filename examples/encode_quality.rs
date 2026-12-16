@@ -1,32 +1,61 @@
 //! Encodes PNG files to BC7 and prints what came of each: the time,
-//! megapixels a second, PSNR against the pixels handed in, the worst block
-//! and the count of blocks by mode.
+//! megapixels a second and microseconds a block, PSNR against the pixels
+//! handed in, the worst block and the count of blocks by mode.
 //!
 //! ```text
-//! cargo run --release -p pnblock --example encode_quality -- [--effort E] [--crop N] [--mode M] [--weights R,G,B,A] FILE.png...
+//! cargo run --release -p pnblock --example encode_quality -- [OPTION...] FILE.png...
 //! ```
 //!
-//! `--effort` is `fast`, `default` or `reference` (the reference unless
-//! told). `--crop N` takes the middle N by N pixels of a larger image,
-//! since the reference effort takes milliseconds a block. `--mode M` codes every
-//! block in mode M alone, at its best partition or rotation, in place of
-//! the search of all eight (an image with alpha takes modes 4 to 7 only).
-//! `--weights` sets what a unit of squared error counts for in each
-//! channel; `1,1,1,0` says alpha is not looked at, which frees an opaque
-//! block's P-bits. An image with an alpha channel is encoded from RGBA,
-//! one without from RGB. PSNR is over the colour channels, and over alpha apart where
+//! - `--effort E`: `fastest`, `faster`, `fast`, `default` or `reference`
+//!   (the reference unless told).
+//! - `--metric M`: `uniform` (unless told) or `perceptual`.
+//! - `--weights R,G,B,A`: the metric of those weights, what a unit of
+//!   squared error counts for in each channel; `1,1,1,0` says alpha is not
+//!   looked at, which frees an opaque block's P-bits. It takes the place of
+//!   `--metric`.
+//! - `--threshold N`: counts the blocks that decode further than N (0 to
+//!   255) from the pixels in a channel the metric weighs, in a column
+//!   headed `over`.
+//! - `--rdo R`: chooses the blocks again for their size after a
+//!   compressor, `standard` or `normal-map`, and counts those it changed
+//!   in a column headed `rewritten`.
+//! - `--exact-extremes`: every pixel whose alpha is 0 or 255 decodes to
+//!   exactly that.
+//! - `--crop N`: takes the middle N by N pixels of a larger image, since
+//!   the reference effort takes milliseconds a block.
+//! - `--mode M`: codes every block in mode M alone, at its best partition
+//!   or rotation by squared error, in place of the search of all eight (an
+//!   image with alpha takes modes 4 to 7 only). Its choices are kept as
+//!   they are, so it takes neither `--metric perceptual` nor `--rdo`.
+//!
+//! An unknown switch or value is refused with a message saying what it
+//! takes. An image with an alpha channel is encoded from RGBA, one without
+//! from RGB. PSNR is over the colour channels, and over alpha apart where
 //! there is one; the error is measured here by decoding the blocks, and
-//! checked against the encoder's own report. The last column is a digest
+//! checked against the encoder's own report except under the perceptual
+//! metric, whose weights are the encoder's own. The last column is a digest
 //! of the blocks (FNV-1a, 64 bits), to compare builds and machines by: the
 //! same pixels make the same bytes everywhere. Pin the process to a core
 //! before believing the times.
 
+use std::ffi::OsString;
 use std::fs::File;
 use std::io::BufReader;
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
 use std::time::Instant;
 
-use pnblock::bc7::{Block, Choice, Encoder, Mode, Report, Settings};
+use pnblock::bc7::{Block, Choice, Encoder, Mode, Rdo, Report, Settings};
 use pnblock::{Decoder, Effort, Format, Metric, PixelFormat, Pixels, PixelsMut};
+
+/// What the example is run with, for its errors and `--help`.
+const USAGE: &str = "usage: encode_quality [--effort fastest|faster|fast|default|reference] \
+                     [--metric uniform|perceptual | --weights R,G,B,A] [--threshold N] \
+                     [--rdo standard|normal-map] [--exact-extremes] [--crop N] [--mode M] \
+                     FILE.png...";
+
+/// The widest a file's name is shown, in characters.
+const NAME: usize = 28;
 
 /// An image as RGBA, and whether its file had an alpha channel.
 struct Image {
@@ -36,7 +65,7 @@ struct Image {
     alpha: bool,
 }
 
-fn load(path: &str) -> Result<Image, String> {
+fn load(path: &Path) -> Result<Image, String> {
     let file = File::open(path).map_err(|e| e.to_string())?;
     let mut decoder = png::Decoder::new(BufReader::new(file));
     decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
@@ -161,49 +190,211 @@ fn encode_in_mode(
         .expect("sizes that agree")
 }
 
-fn main() {
+/// What the example was asked to do.
+struct Options {
+    settings: Settings,
+    /// The weights the error is measured by here, as the metric's own;
+    /// none under the perceptual metric, whose weights are the encoder's.
+    weights: Option<[u16; 4]>,
+    side: Option<u32>,
+    mode: Option<Mode>,
+    files: Vec<PathBuf>,
+}
+
+/// The effort named `name`.
+fn effort_named(name: &str) -> Option<Effort> {
+    Some(match name {
+        "fastest" => Effort::Fastest,
+        "faster" => Effort::Faster,
+        "fast" => Effort::Fast,
+        "default" => Effort::Default,
+        "reference" => Effort::Reference,
+        _ => return None,
+    })
+}
+
+/// The value given after `switch`, read by `read`, or a message saying
+/// what the switch takes.
+fn value<T>(
+    args: &mut impl Iterator<Item = OsString>,
+    switch: &str,
+    takes: &str,
+    read: impl FnOnce(&str) -> Option<T>,
+) -> Result<T, String> {
+    let given = args
+        .next()
+        .ok_or_else(|| format!("{switch} takes {takes}"))?;
+    given
+        .to_str()
+        .and_then(read)
+        .ok_or_else(|| format!("{switch} takes {takes}, not {:?}", given.to_string_lossy()))
+}
+
+/// The options `args` give, none where they ask for the usage alone.
+fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Option<Options>, String> {
+    const EFFORTS: &str = "fastest, faster, fast, default or reference";
+    let mut effort = Effort::Reference;
+    let mut metric = None;
+    let mut threshold = None;
+    let mut rdo = None;
+    let mut exact = false;
     let mut side = None;
     let mut mode = None;
-    let mut weights = [1u16; 4];
-    let mut effort = Effort::Reference;
     let mut files = Vec::new();
-    let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
-        match arg.as_str() {
-            "--crop" => side = Some(args.next().and_then(|v| v.parse().ok()).expect("a size")),
-            "--mode" => {
-                let number = args.next().and_then(|v| v.parse().ok()).expect("a mode");
-                mode = Some(Mode::new(number).expect("a mode from 0 to 7"));
-            }
+        let Some(switch) = arg.to_str().filter(|arg| arg.starts_with('-')) else {
+            files.push(PathBuf::from(arg));
+            continue;
+        };
+        let set = match switch {
             "--effort" => {
-                effort = match args.next().as_deref() {
-                    Some("fast") => Effort::Fast,
-                    Some("default") => Effort::Default,
-                    Some("reference") => Effort::Reference,
-                    _ => panic!("--effort takes fast, default or reference"),
-                };
+                effort = value(&mut args, switch, EFFORTS, effort_named)?;
+                None
             }
-            "--weights" => {
-                let list = args.next().expect("four weights");
-                let given: Vec<u16> = list.split(',').filter_map(|w| w.parse().ok()).collect();
-                weights = given.try_into().expect("four weights, as 1,1,1,0");
+            "--metric" => Some(value(
+                &mut args,
+                switch,
+                "uniform or perceptual",
+                |name| match name {
+                    "uniform" => Some(Metric::Uniform),
+                    "perceptual" => Some(Metric::Perceptual),
+                    _ => None,
+                },
+            )?),
+            "--weights" => Some(value(
+                &mut args,
+                switch,
+                "four weights, as 1,1,1,0",
+                |list| {
+                    let given: Option<Vec<u16>> = list.split(',').map(|w| w.parse().ok()).collect();
+                    given?.try_into().ok().map(Metric::Weights)
+                },
+            )?),
+            "--threshold" => {
+                let takes = "a number from 0 to 255";
+                threshold = Some(value(&mut args, switch, takes, |n| n.parse().ok())?);
+                None
             }
-            _ => files.push(arg),
+            "--rdo" => {
+                let takes = "standard or normal-map";
+                rdo = Some(value(&mut args, switch, takes, |name| match name {
+                    "standard" => Some(Rdo::Standard),
+                    "normal-map" => Some(Rdo::NormalMap),
+                    _ => None,
+                })?);
+                None
+            }
+            "--exact-extremes" => {
+                exact = true;
+                None
+            }
+            "--crop" => {
+                let takes = "a side of 1 pixel or more";
+                let read = |n: &str| n.parse().ok().filter(|&n: &u32| n > 0);
+                side = Some(value(&mut args, switch, takes, read)?);
+                None
+            }
+            "--mode" => {
+                let takes = "a mode from 0 to 7";
+                let read = |n: &str| n.parse().ok().and_then(Mode::new);
+                mode = Some(value(&mut args, switch, takes, read)?);
+                None
+            }
+            "--help" | "-h" => return Ok(None),
+            _ => return Err(format!("there is no switch {switch}")),
+        };
+        if let Some(set) = set {
+            if metric.is_some() {
+                return Err("--metric and --weights each set the metric: give one".to_string());
+            }
+            metric = Some(set);
         }
     }
-    let settings = Settings::new(effort).with_metric(Metric::Weights(weights));
+    let metric = metric.unwrap_or(Metric::Uniform);
+    if mode.is_some() && metric == Metric::Perceptual {
+        return Err("--mode keeps each block's best by squared error, which \
+                    --metric perceptual does not count: leave one out"
+            .to_string());
+    }
+    if mode.is_some() && rdo.is_some() {
+        return Err("--rdo changes no block of those --mode chooses: leave one out".to_string());
+    }
+    if files.is_empty() {
+        return Err("no PNG file given".to_string());
+    }
+    let mut settings = Settings::new(effort).with_metric(metric);
+    if let Some(threshold) = threshold {
+        settings = settings.with_threshold(threshold);
+    }
+    if let Some(rdo) = rdo {
+        settings = settings.with_rdo(rdo);
+    }
+    if exact {
+        settings = settings.with_exact_extremes();
+    }
+    let weights = match metric {
+        Metric::Uniform => Some([1; 4]),
+        Metric::Weights(weights) => Some(weights),
+        _ => None,
+    };
+    Ok(Some(Options {
+        settings,
+        weights,
+        side,
+        mode,
+        files,
+    }))
+}
+
+/// The columns the settings add: the blocks over the threshold and those
+/// the pass for size rewrote, where the settings ask for them.
+fn counts(settings: &Settings, over: &str, rewritten: &str) -> String {
+    let over = if settings.threshold().is_some() {
+        format!(" {over:>6}")
+    } else {
+        String::new()
+    };
+    let rewritten = if settings.rdo().is_some() {
+        format!(" {rewritten:>9}")
+    } else {
+        String::new()
+    };
+    over + &rewritten
+}
+
+fn main() -> ExitCode {
+    let options = match parse(std::env::args_os().skip(1)) {
+        Ok(Some(options)) => options,
+        Ok(None) => {
+            println!("{USAGE}");
+            return ExitCode::SUCCESS;
+        }
+        Err(error) => {
+            eprintln!("encode_quality: {error}\n{USAGE}");
+            return ExitCode::from(2);
+        }
+    };
+    let Options {
+        settings,
+        weights,
+        side,
+        mode,
+        files,
+    } = options;
     let encoder = Encoder::new(settings);
     let decoder = Decoder::new();
+    println!("{settings:?}");
     println!(
-        "{:<28} {:>9} {:>8} {:>9} {:>8} {:>8} {:>8} {:>7}  {:<36} digest",
+        "{:<NAME$} {:>9} {:>8} {:>9} {:>8} {:>8} {:>8} {:>7}{}  {:<36} digest",
         "file",
         "size",
         "seconds",
         "MP/s",
-        "ms/block",
+        "µs/block",
         "PSNR",
         "alpha",
         "worst",
+        counts(&settings, "over", "rewritten"),
         "blocks by mode, 0 to 7"
     );
     let mut all = Report::default();
@@ -212,7 +403,7 @@ fn main() {
         let image = match load(path) {
             Ok(image) => image,
             Err(error) => {
-                println!("{path}: {error}");
+                println!("{}: {error}", path.display());
                 continue;
             }
         };
@@ -239,7 +430,10 @@ fn main() {
             None => encoder
                 .encode(pixels, &mut blocks)
                 .expect("sizes that agree"),
-            Some(mode) => encode_in_mode(&encoder, &image, mode, weights, &mut blocks),
+            Some(mode) => {
+                let weights = weights.expect("weights of the metric --mode takes");
+                encode_in_mode(&encoder, &image, mode, weights, &mut blocks)
+            }
         };
         let seconds = began.elapsed().as_secs_f64();
 
@@ -261,21 +455,33 @@ fn main() {
                 *(if channel < 3 { &mut color } else { &mut alpha }) += d * d;
             }
         }
-        let mut weighted = 0u64;
-        let pairs = image.rgba.as_chunks::<4>().0.iter();
-        for (from, to) in pairs.zip(decoded.as_chunks::<4>().0.iter()) {
-            for channel in 0..4 {
-                let d = u64::from(from[channel].abs_diff(to[channel]));
-                weighted += u64::from(weights[channel]) * d * d;
+        if let Some(weights) = weights {
+            let mut weighted = 0u64;
+            let pairs = image.rgba.as_chunks::<4>().0.iter();
+            for (from, to) in pairs.zip(decoded.as_chunks::<4>().0.iter()) {
+                for channel in 0..4 {
+                    let d = u64::from(from[channel].abs_diff(to[channel]));
+                    weighted += u64::from(weights[channel]) * d * d;
+                }
             }
+            assert_eq!(report.error(), weighted, "the report against a decode");
         }
-        assert_eq!(report.error(), weighted, "the report against a decode");
         assert_eq!(report.pixels(), u64::from(width) * u64::from(height));
 
         let megapixels = f64::from(width) * f64::from(height) / 1e6;
-        let name = std::path::Path::new(path)
+        let counted = counts(
+            &settings,
+            &report.over().to_string(),
+            &report.rewritten().to_string(),
+        );
+        // The name cut to its first characters, never inside one.
+        let name: String = path
             .file_name()
-            .map_or(path.as_str(), |name| name.to_str().unwrap_or(path));
+            .unwrap_or(path.as_os_str())
+            .to_string_lossy()
+            .chars()
+            .take(NAME)
+            .collect();
         let modes: Vec<String> = Mode::ALL
             .iter()
             .map(|&mode| report.blocks_of(mode).to_string())
@@ -286,15 +492,16 @@ fn main() {
             format!("{:>8}", "-")
         };
         println!(
-            "{:<28} {:>9} {:>8.1} {:>9.5} {:>8.3} {:>8.2} {} {:>7}  {:<36} {:016x}",
-            &name[..name.len().min(28)],
+            "{:<NAME$} {:>9} {:>8.3} {:>9.5} {:>8.3} {:>8.2} {} {:>7}{}  {:<36} {:016x}",
+            name,
             format!("{width}x{height}"),
             seconds,
             megapixels / seconds,
-            1e3 * seconds / count as f64,
+            1e6 * seconds / count as f64,
             psnr(color, 3 * report.pixels()),
             alpha_psnr,
             report.worst(),
+            counted,
             modes.join(" "),
             digest(&blocks),
         );
@@ -304,21 +511,28 @@ fn main() {
         all_alpha += alpha;
     }
     if files.len() > 1 && all.blocks() != 0 {
+        let counted = counts(
+            &settings,
+            &all.over().to_string(),
+            &all.rewritten().to_string(),
+        );
         let modes: Vec<String> = Mode::ALL
             .iter()
             .map(|&mode| all.blocks_of(mode).to_string())
             .collect();
         println!(
-            "{:<28} {:>9} {:>8.1} {:>9.5} {:>8.3} {:>8.2} {:>8.2} {:>7}  {}",
+            "{:<NAME$} {:>9} {:>8.3} {:>9.5} {:>8.3} {:>8.2} {:>8.2} {:>7}{}  {}",
             "all, by summed error",
             "",
             all_seconds,
             all.pixels() as f64 / 1e6 / all_seconds,
-            1e3 * all_seconds / all.blocks() as f64,
+            1e6 * all_seconds / all.blocks() as f64,
             psnr(all_color, 3 * all.pixels()),
             psnr(all_alpha, all.pixels()),
             all.worst(),
+            counted,
             modes.join(" "),
         );
     }
+    ExitCode::SUCCESS
 }
