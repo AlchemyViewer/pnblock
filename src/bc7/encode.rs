@@ -987,8 +987,7 @@ impl Encoder {
     ///
     /// Its working memory is on the stack, as for an encode without a
     /// [`Scratch`]. In an optimised x86-64 build it takes about 200 KB of stack
-    /// at its peak, and about 520 KB at [`Effort::Fastest`] and
-    /// [`Effort::Faster`] at [`Level::Sse4_2`].
+    /// at its peak.
     ///
     /// # Errors
     ///

@@ -496,6 +496,7 @@ fn blocks<S: Simd>(
 /// as mode 3's first partition. Otherwise the choice's quick fit under
 /// `tuning`, its planes fitted in the lanes with the rest, which hold the
 /// weights `weigh` ([`tells_in_lanes`]).
+#[cfg_attr(not(debug_assertions), inline(always))]
 pub(super) fn told_in<S: Simd>(
     simd: S,
     work: &mut Work,

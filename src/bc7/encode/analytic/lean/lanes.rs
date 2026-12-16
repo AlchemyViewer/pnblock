@@ -212,6 +212,11 @@ pub(super) fn encode_in<S: Simd>(
 /// the rule's block: one colour as the solid block's choice, one channel as
 /// mode 6, and two greys as mode 3's first partition. Otherwise the
 /// choice's lean fit, its planes fitted in the lanes with the rest.
+///
+/// Inlined, as [`encode_in`] is, into the instruction set's code: a frame of
+/// its own is built without the level's instructions, and each vector
+/// operation becomes a call whose operands take the stack.
+#[cfg_attr(not(debug_assertions), inline(always))]
 pub(super) fn told_in<S: Simd>(
     simd: S,
     work: &mut Work,
