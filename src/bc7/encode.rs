@@ -460,36 +460,48 @@ impl Settings {
     }
 }
 
-/// What an encode did: the error of its blocks as they decode, and how
-/// many it coded in each mode.
+/// What an encode did: the error of its blocks as they decode, how many it
+/// coded in each mode, and what else its settings ask counted.
 ///
 /// The error is squared error against the image's pixels, each channel's
 /// counted by the encoder's [`Metric`], of every block as it decodes.
 /// Pixels a block at the image's edge has beyond the image are
-/// not counted. Reports of separate bands of an image add up with
-/// [`Report::merge`].
+/// not counted. Its unit is the metric's: a unit of a channel's 8-bit
+/// value squared under [`Metric::Uniform`], that times each channel's
+/// weight under [`Metric::Weights`], and 32nds of it by the effort's own
+/// weights under [`Metric::Perceptual`]. A report does not say which: the
+/// errors of reports made under two metrics, two sets of weights or, under
+/// [`Metric::Perceptual`], two efforts are in units of their own, and
+/// neither compare nor add up.
+///
+/// Reports of separate bands of an image add up with [`Report::merge`].
+/// The default report is that of no blocks, which counts nothing and
+/// merges into any other as nothing.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Report {
     error: u64,
     worst: u64,
     pixels: u64,
     modes: [u64; 8],
-    /// The blocks over the settings' threshold.
-    over: u64,
-    /// The pixels with alpha 0, 255 and between.
-    alpha: [u64; 3],
-    /// The blocks the settings' pass for size changed.
-    rewritten: u64,
+    /// The blocks over the settings' threshold; none without one.
+    over: Option<u64>,
+    /// The pixels with alpha 0, 255 and between; none where the settings
+    /// do not ask for them.
+    alpha: Option<[u64; 3]>,
+    /// The blocks the settings' pass for size changed; none without one.
+    rewritten: Option<u64>,
 }
 
 impl Report {
-    /// The squared error of every block, summed.
+    /// The squared error of every block, summed, in the metric's unit
+    /// ([`Report`] says which).
     #[must_use]
     pub const fn error(&self) -> u64 {
         self.error
     }
 
-    /// The squared error of the block that has most.
+    /// The squared error of the block that has most, in the metric's unit
+    /// ([`Report`] says which).
     #[must_use]
     pub const fn worst(&self) -> u64 {
         self.worst
@@ -512,26 +524,29 @@ impl Report {
     /// the pixels ([`Settings::with_threshold`]), the colour of clear
     /// pixels left out where the settings say so
     /// ([`Settings::with_clear_color_ignored`]), after any are encoded
-    /// again ([`Settings::with_escalation`]); 0 where no threshold was set.
+    /// again ([`Settings::with_escalation`]); none where no threshold was
+    /// set, and `Some(0)` where one was and no block is over it.
     #[must_use]
-    pub const fn over(&self) -> u64 {
+    pub const fn over(&self) -> Option<u64> {
         self.over
     }
 
     /// The pixels the image has with alpha 0, with alpha 255 and with
     /// alpha between, in that order ([`Settings::with_alpha_counts`]); an
-    /// image of three bytes a pixel has every one at 255. Zeros where the
+    /// image of three bytes a pixel has every one at 255. None where the
     /// settings do not ask for them.
     #[must_use]
-    pub const fn alpha(&self) -> [u64; 3] {
+    pub const fn alpha(&self) -> Option<[u64; 3]> {
         self.alpha
     }
 
     /// The blocks that choosing them again for their size changed
     /// ([`Settings::with_rdo`]): those written other than the effort made
-    /// them. 0 where the settings do not ask for it.
+    /// them. None where the settings do not ask for it, and `Some(0)` where
+    /// they do and no block changed, as at [`Effort::Reference`] or in
+    /// [`Encoder::encode_as`], which choose none again.
     #[must_use]
-    pub const fn rewritten(&self) -> u64 {
+    pub const fn rewritten(&self) -> Option<u64> {
         self.rewritten
     }
 
@@ -543,18 +558,30 @@ impl Report {
 
     /// Adds what `other` reports to this: the blocks of two encodes as
     /// those of one.
+    ///
+    /// The errors add up where both reports are in one unit: made under
+    /// one metric, its weights and, under [`Metric::Perceptual`], one
+    /// effort ([`Report`]). Nothing checks that they are.
+    ///
+    /// A count ([`Report::over`], [`Report::alpha`], [`Report::rewritten`])
+    /// of the two is their sum where both counted it, and none where either
+    /// has blocks it did not count: of those blocks it is not known. A
+    /// report of no blocks, as the default one, leaves none uncounted, so
+    /// reports merged one by one into a default one count what they would
+    /// together.
     pub fn merge(&mut self, other: &Self) {
+        let empty = [self.blocks() == 0, other.blocks() == 0];
         self.error = self.error.saturating_add(other.error);
         self.worst = self.worst.max(other.worst);
         self.pixels += other.pixels;
         for (count, other) in self.modes.iter_mut().zip(other.modes) {
             *count += other;
         }
-        self.over += other.over;
-        for (count, other) in self.alpha.iter_mut().zip(other.alpha) {
-            *count += other;
-        }
-        self.rewritten += other.rewritten;
+        self.over = sum([self.over, other.over], empty, |a, b| a + b);
+        self.alpha = sum([self.alpha, other.alpha], empty, |a, b| {
+            [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
+        });
+        self.rewritten = sum([self.rewritten, other.rewritten], empty, |a, b| a + b);
     }
 
     /// Counts one block of `mode` with `pixels` of the image's pixels and
@@ -564,6 +591,27 @@ impl Report {
         self.worst = self.worst.max(error);
         self.pixels += u64::from(pixels);
         self.modes[usize::from(mode.number())] += 1;
+    }
+
+    /// This report, set to count what `settings` ask counted, each from 0,
+    /// and nothing else.
+    fn counting(mut self, settings: &Settings) -> Self {
+        self.over = settings.threshold.map(|_| 0);
+        self.alpha = settings.alpha_counts.then_some([0; 3]);
+        self.rewritten = settings.rdo.map(|_| 0);
+        self
+    }
+}
+
+/// The count of two reports' blocks together, given `counts`, each
+/// report's, and `empty`, whether each has no blocks: their sum where both
+/// counted it, the one's where the other has no blocks, and none otherwise.
+fn sum<T>(counts: [Option<T>; 2], empty: [bool; 2], add: impl FnOnce(T, T) -> T) -> Option<T> {
+    match (counts, empty) {
+        ([Some(a), Some(b)], _) => Some(add(a, b)),
+        ([a, None], [_, true]) => a,
+        ([None, b], [true, _]) => b,
+        _ => None,
     }
 }
 
@@ -836,7 +884,9 @@ impl Encoder {
         mut scratch: Option<&mut Scratch>,
         above: &[[u8; 16]],
     ) -> Result<Report, Error> {
-        let mut report = self.encode_blocks(pixels, choices, blocks, scratch.as_deref_mut())?;
+        let mut report = self
+            .encode_blocks(pixels, choices, blocks, scratch.as_deref_mut())?
+            .counting(&self.settings);
         // An image of no pixels has no blocks to encode again, choose
         // again or count: the passes below read its rows, and it has none.
         if blocks.is_empty() {
@@ -861,7 +911,7 @@ impl Encoder {
         if rewrite {
             let (blocks, _) = blocks.as_chunks_mut::<16>();
             self.rewrite(pixels, blocks, above, &mut report);
-            report.over = 0;
+            report.over = report.over.map(|_| 0);
         }
         let checks = check::Checks {
             limit: limit.filter(|_| !again || rewrite),
@@ -927,7 +977,7 @@ impl Encoder {
         let tally = rdo::rewrite_below(level, pixels, blocks, above, &self.weigh, &pass);
         report.error = tally.error_after;
         report.worst = tally.worst_after;
-        report.rewritten = tally.rewritten;
+        report.rewritten = Some(tally.rewritten);
         report.modes = [0; 8];
         for block in blocks.iter() {
             report.modes[block[0].trailing_zeros() as usize] += 1;

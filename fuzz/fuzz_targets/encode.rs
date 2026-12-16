@@ -14,7 +14,7 @@
 //! from bands of block rows encoded each below the last, and at every
 //! instruction set the machine has. Told each block's choice
 //! (`Encoder::encode_as`), an encode obeys it, whatever it costs, and
-//! reports the blocks it made; told the choices an encode made, it makes
+//! reports the blocks it made, with the counts its settings ask for; told the choices an encode made, it makes
 //! the same blocks and report again, but where an escalation or the pass
 //! for size changed blocks; told one choice too few or too many, it
 //! refuses and writes nothing.
@@ -150,36 +150,41 @@ fn decode(blocks: &[u8], width: u32, height: u32) -> Vec<[u8; 4]> {
 }
 
 /// The error of `blocks` against `rgba`, the pixels of an image `width`
-/// by `height`, as the report counts it under `metric` at `effort`; and the
-/// worst block's.
+/// by `height`, as the report counts it under `settings`; the worst
+/// block's; and the blocks over the settings' threshold, where they set
+/// one.
 fn measured(
     blocks: &[u8],
     rgba: &[[u8; 4]],
     (width, height): (usize, usize),
-    metric: Metric,
-    effort: Effort,
-) -> (u64, u64) {
+    settings: &Settings,
+) -> (u64, u64, Option<u64>) {
     let decoded = decode(blocks, width as u32, height as u32);
     let across = width.div_ceil(4);
-    let (mut error, mut worst) = (0u64, 0u64);
+    let (mut error, mut worst, mut over) = (0u64, 0u64, 0u64);
     for n in 0..blocks.len() / 16 {
         let (left, top) = (4 * (n % across), 4 * (n / across));
         let present: Vec<usize> = (top..height.min(top + 4))
             .flat_map(|y| (left..width.min(left + 4)).map(move |x| y * width + x))
             .collect();
         let opaque = present.iter().all(|&at| rgba[at][3] == 255);
-        let weights = counted(metric, effort, opaque);
-        let mut block = 0u64;
+        let weights = counted(settings.metric(), settings.effort(), opaque);
+        let (mut block, mut far) = (0u64, false);
         for &at in &present {
+            let (pixel, decoded) = (rgba[at], decoded[at]);
             for c in 0..4 {
-                let d = u64::from(rgba[at][c].abs_diff(decoded[at][c]));
+                let d = u64::from(pixel[c].abs_diff(decoded[c]));
                 block += weights[c] * d * d;
+                let seen = c == 3 || !(settings.clear_color_ignored() && pixel[3] == 0);
+                let beyond = settings.threshold().is_some_and(|t| d > u64::from(t));
+                far |= weights[c] != 0 && seen && beyond;
             }
         }
         error += block;
         worst = worst.max(block);
+        over += u64::from(far);
     }
-    (error, worst)
+    (error, worst, settings.threshold().map(|_| over))
 }
 
 /// Holds `blocks` to the choices they were told, one a block, and `report`
@@ -453,20 +458,15 @@ fuzz_target!(|data: &[u8]| {
         let blocks = modes[usize::from(mode.number())];
         assert_eq!(report.blocks_of(mode), blocks, "{mode:?}: {settings:?}");
     }
-    let over = if settings.threshold().is_some() {
-        over
-    } else {
-        0
-    };
+    // Counted where the settings ask, if only to 0, and none otherwise.
+    let over = settings.threshold().map(|_| over);
     assert_eq!(report.over(), over, "{settings:?}");
-    let alpha = if settings.alpha_counts() {
-        alpha
-    } else {
-        [0; 3]
-    };
+    let alpha = settings.alpha_counts().then_some(alpha);
     assert_eq!(report.alpha(), alpha, "{settings:?}");
-    if settings.rdo().is_none() || effort == Effort::Reference {
-        assert_eq!(report.rewritten(), 0, "{settings:?}");
+    if settings.rdo().is_none() {
+        assert_eq!(report.rewritten(), None, "{settings:?}");
+    } else if effort == Effort::Reference {
+        assert_eq!(report.rewritten(), Some(0), "{settings:?}");
     } else {
         // The blocks the pass wrote other than the effort made them.
         let mut made = vec![0u8; blocks.len()];
@@ -480,7 +480,7 @@ fuzz_target!(|data: &[u8]| {
             .zip(made.as_chunks::<16>().0)
             .filter(|(a, b)| a != b)
             .count();
-        assert_eq!(report.rewritten(), changed as u64, "{settings:?}");
+        assert_eq!(report.rewritten(), Some(changed as u64), "{settings:?}");
     }
 
     // With a scratch from the inputs before, held to the level chosen, of
@@ -520,7 +520,12 @@ fuzz_target!(|data: &[u8]| {
         merged.merge(&report);
         top += rows;
     }
-    assert!((blocks, merged) == whole, "bands of {band}: {settings:?}");
+    // An image of no rows has no bands: merging none counts nothing,
+    // where its own encode counts what the settings ask.
+    assert!(
+        h == 0 || (blocks, merged) == whole,
+        "bands of {band}: {settings:?}"
+    );
 
     // At every instruction set the machine has, but the best, at which the
     // first encode ran.
@@ -566,7 +571,9 @@ fuzz_target!(|data: &[u8]| {
     }
 
     // Told choices of the input's own, each obeyed, whatever it costs, and
-    // the error the blocks make counted.
+    // the error the blocks make counted. The counts are those the settings
+    // ask for: the pixels' alpha as the encode's own, and none of the
+    // blocks chosen again for its size.
     let all: Vec<Choice> = Choice::all().collect();
     let told: Vec<Choice> = (0..count)
         .map(|n| {
@@ -580,9 +587,13 @@ fuzz_target!(|data: &[u8]| {
         .encode_as(image, &told, &mut blocks)
         .expect("a choice for each block");
     obeyed(&blocks, &told, &report, &settings);
-    let (error, worst) = measured(&blocks, &rgba, (w, h), metric, effort);
+    let (error, worst, over) = measured(&blocks, &rgba, (w, h), &settings);
     assert_eq!(report.error(), error, "told choices: {settings:?}");
     assert_eq!(report.worst(), worst, "told choices: {settings:?}");
+    assert_eq!(report.over(), over, "told choices: {settings:?}");
+    let (alpha, rewritten) = (whole.1.alpha(), settings.rdo().map(|_| 0));
+    assert_eq!(report.alpha(), alpha, "told choices: {settings:?}");
+    assert_eq!(report.rewritten(), rewritten, "told choices: {settings:?}");
 
     // One choice too few, or for an image of no blocks one too many,
     // refused with nothing written.

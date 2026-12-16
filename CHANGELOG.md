@@ -89,12 +89,19 @@ The first release, 0.1.0.
   for each effort.
 - The `Report` holds the error of the blocks as they decode, the worst
   block and the number of blocks in each mode, and can be merged across
-  bands.
+  bands. The error is in the metric's own unit, and the report doesn't
+  record the metric. Reports made under different metrics, different
+  weights, or different efforts under `Metric::Perceptual` can't be
+  compared or added up.
 - `Settings::with_threshold` counts the blocks that decode further than a
   threshold from their pixels, and `Settings::with_escalation` re-encodes
   those at another effort. `Settings::with_clear_color_ignored` leaves
   the colour of clear pixels out of the threshold, and
   `Settings::with_alpha_counts` counts the pixels' alpha by class.
+  `Report::over` and `Report::alpha` return the counts. Each is `None`
+  when the settings don't ask for it, so `Some(0)` always means a count
+  was made. A merged report gives `None` if some of its blocks weren't
+  counted.
 - `Settings::with_exact_extremes` decodes every pixel whose alpha is 0 or
   255 to exactly that, at every effort: for alpha testing, for telling
   clear pixels from opaque ones, and for premultiplied edges.
@@ -105,7 +112,8 @@ The first release, 0.1.0.
   and `Rdo::NormalMap` uses `Fastest`'s at every effort, which keeps more
   of a normal map's angles. A row of blocks the encode made exact is left
   as it is, and so is a block of one colour. A block with alpha is never
-  coded in a mode that stores none.
+  coded in a mode that stores none. `Report::rewritten` counts the blocks
+  the pass changed, and is `None` without the pass.
 - `Encoder::encode_with` keeps the encoder's working memory in a
   `Scratch` from one encode to the next, instead of on the stack. In an
   optimised x86-64 build, an encode then takes about 90 KB of stack at

@@ -1236,7 +1236,7 @@ fn checks_count_what_the_blocks_decode_to_and_change_nothing() {
                 let report = Encoder::new(settings)
                     .encode(image.pixels(), &mut plain)
                     .expect("sizes that agree");
-                assert_eq!((report.over(), report.alpha()), (0, [0; 3]));
+                assert_eq!((report.over(), report.alpha()), (None, None));
                 for threshold in [0, 8, 16] {
                     let checked = settings.with_threshold(threshold).with_alpha_counts();
                     let mut blocks = vec![0u8; plain.len()];
@@ -1251,7 +1251,7 @@ fn checks_count_what_the_blocks_decode_to_and_change_nothing() {
                     let (over, alpha) = counted(image, &blocks, weights, threshold);
                     assert_eq!(
                         (with.over(), with.alpha()),
-                        (over, alpha),
+                        (Some(over), Some(alpha)),
                         "{effort:?}, weights {weights:?}, over {threshold}"
                     );
                     for level in Level::available() {
@@ -1265,6 +1265,54 @@ fn checks_count_what_the_blocks_decode_to_and_change_nothing() {
             }
         }
     }
+}
+
+/// A count of reports merged is known where every block in them was
+/// counted: their sum where each counted it or has no blocks, and none
+/// where one has blocks it did not count. The default report is that of
+/// no blocks, which merging leaves out.
+#[test]
+fn merged_reports_count_what_every_block_was_counted_for() {
+    let image = Image::made(64, 64, 2, 4, 11);
+    let plain = Settings::new(Effort::Fast);
+    let asked = plain
+        .with_threshold(0)
+        .with_alpha_counts()
+        .with_rdo(Rdo::Standard);
+    let (_, counted) = encoded(&image, asked);
+    let (_, uncounted) = encoded(&image, plain);
+    assert!(counted.over().is_some_and(|n| n > 0));
+    assert!(counted.rewritten().is_some_and(|n| n > 0));
+    let counts = |report: &Report| (report.over(), report.alpha(), report.rewritten());
+    let mut merged = Report::default();
+    assert_eq!(counts(&merged), (None, None, None));
+    merged.merge(&counted);
+    assert_eq!(merged, counted);
+    merged.merge(&counted);
+    let twice = |n: u64| 2 * n;
+    assert_eq!(
+        counts(&merged),
+        (
+            counted.over().map(twice),
+            counted.alpha().map(|alpha| alpha.map(twice)),
+            counted.rewritten().map(twice)
+        )
+    );
+    // An image of no pixels has no blocks to leave uncounted.
+    let empty = Pixels::rgba8(&[], 0, 0, 0);
+    let nothing = Encoder::new(plain)
+        .encode(empty, &mut [])
+        .expect("no blocks");
+    let before = counts(&merged);
+    merged.merge(&nothing);
+    assert_eq!(counts(&merged), before);
+    // Blocks not counted leave the sum unknown, merged either way.
+    merged.merge(&uncounted);
+    assert_eq!(counts(&merged), (None, None, None));
+    let mut merged = uncounted;
+    merged.merge(&counted);
+    assert_eq!(counts(&merged), (None, None, None));
+    assert_eq!(merged.error(), counted.error() + uncounted.error());
 }
 
 /// Pixels of three bytes count every pixel at alpha 255, and reports of
@@ -1287,7 +1335,7 @@ fn rgb_pixels_are_all_opaque_and_bands_add_their_counts() {
     let whole = encoder
         .encode(Pixels::rgb8(&rgb, 37, 29, 3 * 37), &mut blocks)
         .expect("sizes that agree");
-    assert_eq!(whole.alpha(), [0, 37 * 29, 0]);
+    assert_eq!(whole.alpha(), Some([0, 37 * 29, 0]));
     let mut merged = Report::default();
     for top in (0..29u32).step_by(8) {
         let rows = 8.min(29 - top);
@@ -1360,7 +1408,7 @@ fn blocks_over_the_threshold_are_encoded_again_and_kept_where_better() {
                 let report = Encoder::new(settings.with_escalation(up))
                     .encode(image.pixels(), &mut blocks)
                     .expect("sizes that agree");
-                assert!(blocks == plain && report.over() == 0, "no threshold");
+                assert!(blocks == plain && report.over().is_none(), "no threshold");
                 let decoded = decode(&plain, image.width, image.height);
                 let before = errors(image, &decoded, wide);
                 for (threshold, clear) in [(0, false), (16, false), (16, true)] {
@@ -1379,7 +1427,7 @@ fn blocks_over_the_threshold_are_encoded_again_and_kept_where_better() {
                     assert!(alone == plain, "counting changes no block");
                     assert_eq!(
                         report.over(),
-                        over.iter().filter(|&&o| o).count() as u64,
+                        Some(over.iter().filter(|&&o| o).count() as u64),
                         "{effort:?}, over {threshold}, clear {clear}"
                     );
                     let escalated = counted.with_escalation(up);
@@ -1404,7 +1452,7 @@ fn blocks_over_the_threshold_are_encoded_again_and_kept_where_better() {
                     let still = over_each(image, &decoded, weights, threshold, clear);
                     assert_eq!(
                         report.over(),
-                        still.iter().filter(|&&o| o).count() as u64,
+                        Some(still.iter().filter(|&&o| o).count() as u64),
                         "{effort:?} to {up:?}, over {threshold}"
                     );
                     for level in Level::available() {
@@ -1723,7 +1771,8 @@ fn an_image_of_no_pixels_takes_no_blocks() {
 
 /// An image of no pixels takes no blocks under every setting, whatever
 /// the settings ask beside the blocks (a threshold, an escalation, the
-/// counts of alpha, the pass for size), through every way to encode.
+/// counts of alpha, the pass for size), through every way to encode, and
+/// counts what the settings ask at 0.
 #[test]
 fn an_image_of_no_pixels_takes_no_blocks_under_every_setting() {
     const NEW: Scratch = Scratch::new();
@@ -1744,8 +1793,16 @@ fn an_image_of_no_pixels_takes_no_blocks_under_every_setting() {
             let encoder = Encoder::new(settings);
             for (width, height) in [(0, 0), (0, 7), (7, 0)] {
                 let pixels = Pixels::rgba8(&[], width, height, 0);
-                let none = Ok(Report::default());
-                assert_eq!(encoder.encode(pixels, &mut []), none, "{settings:?}");
+                // No block, and what the settings ask counted, at 0.
+                let none = encoder.encode(pixels, &mut []).expect("no blocks");
+                assert_eq!(
+                    (none.error(), none.worst(), none.pixels(), none.blocks()),
+                    (0, 0, 0, 0)
+                );
+                assert_eq!(none.over(), settings.threshold().map(|_| 0));
+                assert_eq!(none.alpha(), settings.alpha_counts().then_some([0; 3]));
+                assert_eq!(none.rewritten(), settings.rdo().map(|_| 0));
+                let none = Ok(none);
                 assert_eq!(
                     encoder.encode_with(&mut scratch, pixels, &mut []),
                     none,
@@ -1856,6 +1913,13 @@ fn encoded(image: &Image, settings: Settings) -> (Vec<u8>, Report) {
     (blocks, report)
 }
 
+/// What `report` measured, apart from the counts its settings ask for: the
+/// error, the worst block's, the pixels and the blocks of each mode.
+fn measured(report: &Report) -> (u64, u64, u64, [u64; 8]) {
+    let modes = Mode::ALL.map(|mode| report.blocks_of(mode));
+    (report.error(), report.worst(), report.pixels(), modes)
+}
+
 /// Blocks chosen again for their size are reported as they decode, under
 /// each metric, and the report counts those that differ from the effort's
 /// own; every level writes the same blocks and report.
@@ -1895,7 +1959,11 @@ fn a_pass_for_size_reports_the_blocks_it_writes() {
                     .zip(blocks.as_chunks::<16>().0)
                     .filter(|(a, b)| a != b)
                     .count();
-                assert_eq!(report.rewritten(), changed as u64, "{effort:?} {metric:?}");
+                assert_eq!(
+                    report.rewritten(),
+                    Some(changed as u64),
+                    "{effort:?} {metric:?}"
+                );
                 for level in Level::available() {
                     let encoder = Encoder::at(rdo, level).expect("a level it has");
                     let mut at = vec![0u8; blocks.len()];
@@ -1910,16 +1978,17 @@ fn a_pass_for_size_reports_the_blocks_it_writes() {
     // Noise with a price on size: some blocks change.
     let image = Image::made(64, 64, 2, 4, 11);
     let (_, report) = encoded(&image, Settings::new(Effort::Fast).with_rdo(Rdo::Standard));
-    assert!(report.rewritten() > 0);
+    assert!(report.rewritten().is_some_and(|n| n > 0));
     // Without the pass nothing is counted.
     let (_, report) = encoded(&image, Settings::new(Effort::Fast));
-    assert_eq!(report.rewritten(), 0);
+    assert_eq!(report.rewritten(), None);
 }
 
 /// The pass for normal maps takes the quickest effort's trade at every
 /// effort: at that effort it writes the same blocks as the effort's own,
-/// at the others it chooses apart from it, and the reference effort has
-/// none.
+/// at the others it chooses apart from it, and at the reference effort,
+/// which chooses no block again, it writes the blocks it would without and
+/// counts none changed.
 #[test]
 fn the_pass_for_normal_maps_takes_the_quickest_efforts_trade() {
     let mut apart = 0;
@@ -1938,10 +2007,10 @@ fn the_pass_for_normal_maps_takes_the_quickest_efforts_trade() {
     assert!(apart > 0);
     let image = Image::made(8, 8, 0, 0, 1);
     let reference = Settings::new(Effort::Reference);
-    assert_eq!(
-        encoded(&image, reference.with_rdo(Rdo::NormalMap)),
-        encoded(&image, reference)
-    );
+    let (blocks, report) = encoded(&image, reference.with_rdo(Rdo::NormalMap));
+    let plain = encoded(&image, reference);
+    assert_eq!((blocks, measured(&report)), (plain.0, measured(&plain.1)));
+    assert_eq!(report.rewritten(), Some(0));
 }
 
 /// An image the encode makes exact keeps every block through the pass for
@@ -1973,7 +2042,7 @@ fn a_pass_for_size_leaves_an_image_made_exact() {
             assert_eq!(report.error(), 0, "{effort:?} {metric:?}");
             let (blocks, report) = encoded(&image, settings.with_rdo(Rdo::Standard));
             assert_eq!(blocks, plain, "{effort:?} {metric:?}");
-            assert_eq!(report.rewritten(), 0);
+            assert_eq!(report.rewritten(), Some(0));
         }
     }
 }
@@ -2030,7 +2099,10 @@ fn a_pass_for_size_leaves_a_block_of_one_colour_as_it_is() {
                 let (plain, _) = encoded(&image, settings);
                 for rdo in [Rdo::Standard, Rdo::NormalMap] {
                     let (blocks, report) = encoded(&image, settings.with_rdo(rdo));
-                    assert!(report.rewritten() > 0, "{effort:?} {metric:?} {rdo:?}");
+                    assert!(
+                        report.rewritten().is_some_and(|n| n > 0),
+                        "{effort:?} {metric:?} {rdo:?}"
+                    );
                     let decoded = decode(&blocks, image.width, image.height);
                     for &n in &flat {
                         assert_eq!(
@@ -2072,7 +2144,10 @@ fn a_pass_for_size_codes_a_block_with_alpha_in_a_mode_with_alpha() {
                 }
                 for rdo in [Rdo::Standard, Rdo::NormalMap] {
                     let (blocks, report) = encoded(&image, settings.with_rdo(rdo));
-                    assert!(report.rewritten() > 0, "{effort:?} {exact} {rdo:?}");
+                    assert!(
+                        report.rewritten().is_some_and(|n| n > 0),
+                        "{effort:?} {exact} {rdo:?}"
+                    );
                     let mode = |n: usize| blocks[16 * n].trailing_zeros();
                     for &n in &soft {
                         assert!(
@@ -2135,25 +2210,38 @@ fn a_threshold_caps_the_pass_for_size() {
                     assert!(is <= was.max(6), "block {n}: {was} to {is}");
                     over += u64::from(is > 6);
                 }
-                assert_eq!(after.over(), over);
+                assert_eq!(after.over(), Some(over));
                 assert!(after.over() <= before.over());
             }
         }
     }
 }
 
-/// An encode told its choices obeys them and chooses no block again.
+/// An encode told its choices obeys them, and neither encodes a block over
+/// the threshold again nor chooses one again for its size; it counts what
+/// its settings ask, the blocks over as they decode and the pixels' alpha,
+/// and none rewritten.
 #[test]
 fn an_encode_told_its_choices_chooses_none_again() {
     let image = Image::made(40, 36, 0, 5, 12);
-    let settings = Settings::new(Effort::Fast);
-    let (plain, _) = encoded(&image, settings);
+    let settings = Settings::new(Effort::Fast)
+        .with_threshold(0)
+        .with_alpha_counts();
+    let (plain, counted) = encoded(&image, settings);
+    assert!(counted.over().is_some_and(|n| n > 0));
+    let told = settings
+        .with_escalation(Effort::Default)
+        .with_rdo(Rdo::Standard);
     let mut blocks = vec![0u8; plain.len()];
-    let report = Encoder::new(settings.with_rdo(Rdo::Standard))
+    let report = Encoder::new(told)
         .encode_as(image.pixels(), &choices(&plain), &mut blocks)
         .expect("sizes that agree");
     assert_eq!(blocks, plain);
-    assert_eq!(report.rewritten(), 0);
+    assert_eq!(
+        (report.over(), report.alpha()),
+        (counted.over(), counted.alpha())
+    );
+    assert_eq!(report.rewritten(), Some(0));
 }
 
 /// `image` encoded with `settings` a band of `rows` block rows at a time,
@@ -2208,7 +2296,7 @@ fn bands_below_one_another_write_the_whole_images_blocks() {
                 let mut changed = 0;
                 for image in mixed_images() {
                     let whole = encoded(&image, settings);
-                    changed += whole.1.rewritten();
+                    changed += whole.1.rewritten().expect("counted under the pass");
                     for rows in [1, 2] {
                         let bands = banded(&image, settings, rows);
                         assert!(bands == whole, "{effort:?} {metric:?} {threshold:?} {rows}");
@@ -2279,7 +2367,7 @@ fn a_row_above_of_another_width_is_refused() {
 
 /// Without the pass for size a band encodes as it does alone, whatever lies
 /// above it; and the reference effort has no pass, so with it the blocks
-/// are those without.
+/// and what they measure are those without, and none is counted changed.
 #[test]
 fn without_a_pass_the_row_above_is_not_read() {
     const NEW: Scratch = Scratch::new();
@@ -2300,7 +2388,8 @@ fn without_a_pass_the_row_above_is_not_read() {
         &image,
         Settings::new(Effort::Reference).with_rdo(Rdo::Standard),
     );
-    assert_eq!(plain, rdo);
+    assert_eq!((plain.0, measured(&plain.1)), (rdo.0, measured(&rdo.1)));
+    assert_eq!(rdo.1.rewritten(), Some(0));
 }
 
 /// The measuring hook, given an encode's blocks and the pass's own

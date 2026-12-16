@@ -346,20 +346,23 @@ fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Option<Options>, St
     }))
 }
 
-/// The columns the settings add: the blocks over the threshold and those
-/// the pass for size rewrote, where the settings ask for them.
-fn counts(settings: &Settings, over: &str, rewritten: &str) -> String {
-    let over = if settings.threshold().is_some() {
-        format!(" {over:>6}")
-    } else {
-        String::new()
-    };
-    let rewritten = if settings.rdo().is_some() {
-        format!(" {rewritten:>9}")
-    } else {
-        String::new()
-    };
-    over + &rewritten
+/// The headings of the columns the settings add: the blocks over the
+/// threshold and those the pass for size rewrote, where the settings ask
+/// for them.
+fn headings(settings: &Settings) -> String {
+    let over = settings.threshold().map(|_| format!(" {:>6}", "over"));
+    let rewritten = settings.rdo().map(|_| format!(" {:>9}", "rewritten"));
+    over.unwrap_or_default() + &rewritten.unwrap_or_default()
+}
+
+/// Those columns of `report`, which counts what its settings ask for
+/// ([`headings`]).
+fn counts(report: &Report) -> String {
+    let over = report.over().map(|over| format!(" {over:>6}"));
+    let rewritten = report
+        .rewritten()
+        .map(|rewritten| format!(" {rewritten:>9}"));
+    over.unwrap_or_default() + &rewritten.unwrap_or_default()
 }
 
 fn main() -> ExitCode {
@@ -394,7 +397,7 @@ fn main() -> ExitCode {
         "PSNR",
         "alpha",
         "worst",
-        counts(&settings, "over", "rewritten"),
+        headings(&settings),
         "blocks by mode, 0 to 7"
     );
     let mut all = Report::default();
@@ -469,11 +472,7 @@ fn main() -> ExitCode {
         assert_eq!(report.pixels(), u64::from(width) * u64::from(height));
 
         let megapixels = f64::from(width) * f64::from(height) / 1e6;
-        let counted = counts(
-            &settings,
-            &report.over().to_string(),
-            &report.rewritten().to_string(),
-        );
+        let counted = counts(&report);
         // The name cut to its first characters, never inside one.
         let name: String = path
             .file_name()
@@ -511,11 +510,7 @@ fn main() -> ExitCode {
         all_alpha += alpha;
     }
     if files.len() > 1 && all.blocks() != 0 {
-        let counted = counts(
-            &settings,
-            &all.over().to_string(),
-            &all.rewritten().to_string(),
-        );
+        let counted = counts(&all);
         let modes: Vec<String> = Mode::ALL
             .iter()
             .map(|&mode| all.blocks_of(mode).to_string())

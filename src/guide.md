@@ -187,7 +187,7 @@ fn smaller(
     let report = Encoder::new(settings.with_rdo(Rdo::Standard))
         .encode(pixels, &mut fewer)
         .unwrap();
-    if report.rewritten() == 0 {
+    if report.rewritten() == Some(0) {
         return pack(&plain);
     }
     let (plain, fewer) = (pack(&plain), pack(&fewer));

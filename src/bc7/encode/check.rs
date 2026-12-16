@@ -81,11 +81,13 @@ pub(super) fn check(
                     None,
                     &mut decoded,
                 );
-                report.over += u64::from(over.count_ones());
+                if let Some(count) = &mut report.over {
+                    *count += u64::from(over.count_ones());
+                }
             }
         }
-        if let Some(alpha) = alpha {
-            for (to, from) in report.alpha.iter_mut().zip(alpha) {
+        if let (Some(alpha), Some(counts)) = (alpha, &mut report.alpha) {
+            for (to, from) in counts.iter_mut().zip(alpha) {
                 *to += from;
             }
         }

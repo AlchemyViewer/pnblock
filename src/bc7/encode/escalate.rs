@@ -132,7 +132,7 @@ impl Encoder {
         }
         escalation.again(blocks, scratch, report);
         report.worst = escalation.worst;
-        report.over += escalation.over;
+        report.over = report.over.map(|over| over + escalation.over);
     }
 }
 
