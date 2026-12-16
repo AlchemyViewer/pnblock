@@ -14,6 +14,7 @@
 use fearless_simd::prelude::*;
 
 use crate::bc7::block::PBits;
+use crate::bc7::encode::scalar::{interpolate, widen};
 use crate::bc7::encode::visible::Scales as Block;
 use crate::bc7::encode::weigh::Weigh;
 use crate::bptc;
@@ -182,7 +183,7 @@ fn plane_error(
     shape: Shape,
 ) -> u64 {
     let paired = shape.p != PBits::None;
-    let precision = u32::from(shape.bits) + u32::from(paired);
+    let precision = shape.bits + u8::from(paired);
     let wide = |end: usize, k: usize| -> u32 {
         let code = u32::from(stored[end][k]);
         let code = if paired {
@@ -190,7 +191,7 @@ fn plane_error(
         } else {
             code
         };
-        (code << (8 - precision)) | (code >> (2 * precision - 8))
+        widen(code, precision)
     };
     let weights = bptc::weights(shape.index_bits);
     let count = usize::from(job.spec().count);
@@ -202,7 +203,7 @@ fn plane_error(
         let w = u32::from(weights[usize::from(indices[pixel])]);
         for k in 0..count {
             let channel = job.channel(k);
-            let decoded = ((64 - w) * wide(0, k) + w * wide(1, k) + 32) >> 6;
+            let decoded = interpolate(wide(0, k), wide(1, k), w);
             let difference = u64::from(decoded.abs_diff(u32::from(x[channel][pixel])));
             let scale = if channel == 3 {
                 scales.alpha[pixel]

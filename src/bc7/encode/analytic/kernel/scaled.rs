@@ -44,7 +44,7 @@ use crate::bptc;
 use super::super::{Tuning, UNLIMITED, price_in};
 use super::assign::{axis, under};
 use super::index::under_whole;
-use super::layout::{SETTING_COUNTS, SETTINGS, Shape, WEIGHT_MAGIC};
+use super::layout::{SETTING_COUNTS, SETTINGS, Shape};
 use super::round::{Candidates, about, beside, ends_of, least_form, least_pair};
 use super::settle::{Pins, Priced, extremes_of, pins_of};
 use super::solve::clamp;
@@ -237,15 +237,13 @@ fn spread<S: Simd, const N: usize>(
         for (middle, pair) in middles.iter_mut().zip(levels.windows(2)) {
             *middle = from + reach * F::splat(simd, f32::from(pair[0] + pair[1]) / 128.0);
         }
-        let top = I::splat(simd, levels.len() as i32 - 1);
-        let magic = I::splat(simd, WEIGHT_MAGIC[usize::from(index_bits - 2) % 3]);
         for (weight, &at) in weight.iter_mut().zip(&at) {
             let count = if index_bits == 3 {
                 under::<S, 7>(simd, at, &middles)
             } else {
                 under::<S, 15>(simd, at, &middles)
             };
-            *weight = ((((count << 7) + top) * magic) >> 16).to_float::<F<S>>();
+            *weight = level_weight(count, index_bits).to_float::<F<S>>();
         }
     }
     (weight, flat)
@@ -455,9 +453,7 @@ fn corrected<S: Simd, const N: usize>(
             count += 1;
         }
     }
-    let magic = I::splat(simd, WEIGHT_MAGIC[usize::from(index_bits - 2) % 3]);
     let topv = I::splat(simd, top);
-    let half_step = I::splat(simd, 32);
     let mut indices = [U::splat(simd, 0); 16];
     let mut total = zero;
     for pixel in 0..16 {
@@ -495,14 +491,14 @@ fn corrected<S: Simd, const N: usize>(
         let beyond = odd ^ past;
         let level = past.select(topv - folded, folded);
         let other = beyond.select((level + one).min(topv), (level - one).max(zero));
-        let near = (((level << 7) + topv) * magic) >> 16;
-        let far = (((other << 7) + topv) * magic) >> 16;
+        let near = level_weight(level, index_bits);
+        let far = level_weight(other, index_bits);
         let (mut least, mut error) = (zero, zero);
         let (mut least_counted, mut error_counted) = (zero, zero);
         for k in 0..N {
             let x = planes.x[k][pixel].to_int::<I<S>>();
-            let a = from[k] + ((near * span[k] + half_step) >> 6) - x;
-            let b = from[k] + ((far * span[k] + half_step) >> 6) - x;
+            let a = decode(from[k], span[k], near) - x;
+            let b = decode(from[k], span[k], far) - x;
             let (a, b) = (a * a, b * b);
             least += chooser[k] * a;
             error += chooser[k] * b;
@@ -685,10 +681,7 @@ fn one_value<S: Simd, const N: usize, const KIND: usize>(
     for setting in settings {
         let (p0, p1) = (usize::from(setting[0] & 1), usize::from(setting[1] & 1));
         for (level, &w) in levels[..levels.len() / 2].iter().enumerate() {
-            let (w0, w1) = (
-                I::splat(simd, 64 - i32::from(w)),
-                I::splat(simd, i32::from(w)),
-            );
+            let w = I::splat(simd, i32::from(w));
             let mut total = zero;
             let mut dead = none;
             let mut pair = [[U::splat(simd, 0); N]; 2];
@@ -699,7 +692,7 @@ fn one_value<S: Simd, const N: usize, const KIND: usize>(
                 let (mut under, mut over) = (low[0], high[0]);
                 for (l, h) in [(0, 0), (0, 1), (1, 0), (1, 1)] {
                     let (e0, e1) = (low[2 * l + 1].cast_signed(), high[2 * h + 1].cast_signed());
-                    let decoded = (w0 * e0 + w1 * e1 + I::splat(simd, 32)) >> 6;
+                    let decoded = decode(e0, e1 - e0, w);
                     let difference = (decoded - value[k]).abs();
                     let allowed = !exact[k] | difference.simd_eq(zero);
                     let better = allowed & difference.simd_lt(nearest);

@@ -381,10 +381,7 @@ pub(in crate::bc7::encode::analytic) fn one_value<S: Simd, const N: usize, const
     for setting in settings {
         let (p0, p1) = (usize::from(setting[0] & 1), usize::from(setting[1] & 1));
         for (level, &w) in levels[..levels.len() / 2].iter().enumerate() {
-            let (w0, w1) = (
-                I::splat(simd, 64 - i32::from(w)),
-                I::splat(simd, i32::from(w)),
-            );
+            let w = I::splat(simd, i32::from(w));
             let mut total = zero;
             let mut dead = none;
             let mut pair = [[U::splat(simd, 0); N]; 2];
@@ -394,7 +391,7 @@ pub(in crate::bc7::encode::analytic) fn one_value<S: Simd, const N: usize, const
                 let (mut under, mut over) = (low[0], high[0]);
                 for (l, h) in [(0, 0), (0, 1), (1, 0), (1, 1)] {
                     let (e0, e1) = (low[2 * l + 1].cast_signed(), high[2 * h + 1].cast_signed());
-                    let decoded = (w0 * e0 + w1 * e1 + I::splat(simd, 32)) >> 6;
+                    let decoded = decode(e0, e1 - e0, w);
                     let difference = (decoded - value[k]).abs();
                     let allowed = !exact[k] | difference.simd_eq(zero);
                     let better = allowed & difference.simd_lt(nearest);

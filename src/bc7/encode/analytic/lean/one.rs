@@ -11,6 +11,7 @@ use fearless_simd::{Level, dispatch, f32x16, mask32x16};
 use crate::bc7::block::{Block, PBits};
 use crate::bc7::choice::Choice;
 use crate::bc7::encode::fit::Fitted;
+use crate::bc7::encode::scalar::interpolate;
 use crate::bc7::encode::weigh::Weigh;
 use crate::bptc;
 
@@ -623,7 +624,7 @@ fn priced<const N: usize>(
             let mut cost = 0;
             let mut exact = true;
             for (c, &channel) in channels.iter().enumerate() {
-                let decoded = ((64 - w) * ends[0][c] + w * ends[1][c] + 32) >> 6;
+                let decoded = interpolate(ends[0][c], ends[1][c], w);
                 exact &= c != at || decoded == i32::from(alpha);
                 let off = u64::from(decoded.abs_diff(i32::from(stats.x[channel & 3][pixel])));
                 cost += u64::from(weights[channel & 3]) * off * off;

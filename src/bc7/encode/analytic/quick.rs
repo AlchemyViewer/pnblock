@@ -120,6 +120,7 @@ mod tests;
 use core::hint::select_unpredictable;
 
 use crate::bc7::block::PBits;
+use crate::bc7::encode::scalar::{self, interpolate};
 use crate::bptc;
 
 use super::kernel::layout::{LANE_WEIGHT, SETTING_COUNTS, SETTINGS, WEIGHT_MAGIC};
@@ -128,10 +129,10 @@ use super::model::principal;
 use super::stats::{PAIR, Stats};
 use super::{Extremes, Tuning, UNLIMITED, price_in};
 
-/// A value of `precision` bits as the decoder widens it to eight: the bits
-/// at the top, and the top bits again in what is left.
+/// A value of `precision` bits as the decoder widens it to eight
+/// ([`scalar::widen`]), as a signed number; `code` is never negative.
 const fn widen(code: i32, precision: u8) -> i32 {
-    (code << (8 - precision)) | (code >> (2 * precision - 8))
+    scalar::widen(code as u32, precision) as i32
 }
 
 /// The mean of the pixels `moments` are of, each channel rounded to the
@@ -813,7 +814,7 @@ impl Plane<'_> {
                         u32::from(ends.wide[0][channel]),
                         u32::from(ends.wide[1][channel]),
                     );
-                    let decoded = (((64 - w) * low + w * high + 32) >> 6) as u8;
+                    let decoded = interpolate(low, high, w) as u8;
                     exact &= channel != self.keep.at || decoded == alpha;
                     let difference = u64::from(decoded.abs_diff(values[source][pixel]));
                     error += u64::from(self.weight[source]) * difference * difference;
@@ -2146,7 +2147,7 @@ impl Plane<'_> {
                     continue;
                 }
                 let w = u32::from(weights[usize::from(indices[pixel])]);
-                let decoded = (((64 - w) * low + w * high + 32) >> 6) as u8;
+                let decoded = interpolate(low, high, w) as u8;
                 let difference = u64::from(decoded.abs_diff(value));
                 total += weight * difference * difference;
             }
@@ -2174,7 +2175,7 @@ impl Plane<'_> {
                     let mut nearest = u64::MAX;
                     for (l, h) in [(0, 0), (0, 1), (1, 0), (1, 1)] {
                         let (e0, e1) = (u32::from(low[l].1), u32::from(high[h].1));
-                        let decoded = (((64 - w) * e0 + w * e1 + 32) >> 6) as u8;
+                        let decoded = interpolate(e0, e1, w) as u8;
                         let difference = u64::from(decoded.abs_diff(value[channel]));
                         // Exact extremes take only an alpha that decodes
                         // to the subset's own.
@@ -2449,7 +2450,7 @@ impl Plane<'_> {
                         u32::from(ends.wide[0][channel]),
                         u32::from(ends.wide[1][channel]),
                     );
-                    let decoded = (((64 - w) * low + w * high + 32) >> 6) as u8;
+                    let decoded = interpolate(low, high, w) as u8;
                     exact &= channel != at || decoded == alpha;
                     let difference = u64::from(decoded.abs_diff(values[source][pixel]));
                     error += u64::from(self.weight[source]) * difference * difference;
@@ -2495,7 +2496,7 @@ impl Plane<'_> {
                 continue;
             }
             let w = u32::from(weights[usize::from(fitted.indices[pixel])]);
-            let decoded = (((64 - w) * low + w * high + 32) >> 6) as u8;
+            let decoded = interpolate(low, high, w) as u8;
             lost += u64::from(decoded != alpha);
         }
         lost

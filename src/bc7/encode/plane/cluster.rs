@@ -117,6 +117,7 @@ mod tests;
 
 use super::{Ends, Fit, Keep, Plane, Sums, spread};
 use crate::bc7::block::PBits;
+use crate::bc7::encode::scalar::interpolate;
 use crate::bptc;
 use polish::Polish;
 
@@ -590,7 +591,7 @@ impl Plane {
             let high = self.widened(ends.stored[1][channel], ends.p[1]) as u32;
             for (entry, &w) in palette.iter_mut().zip(bptc::weights(2)) {
                 let w = u32::from(w);
-                entry[channel] = (((64 - w) * low + w * high + 32) >> 6) as u8;
+                entry[channel] = interpolate(low, high, w) as u8;
             }
         }
         let weight = self.weight.map(u64::from);

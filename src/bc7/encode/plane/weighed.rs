@@ -84,6 +84,7 @@ mod tests;
 use super::{
     Ends, Fit, INSETS, NEAR, Plane, Pool, REFINED, ROUNDS, STARTS, STEPS, TURNS, Top, round,
 };
+use crate::bc7::encode::scalar::interpolate;
 use crate::bptc;
 
 /// The maths of 64-bit floats that `core` lacks: the processor's where the
@@ -919,7 +920,7 @@ impl Weighed {
             let e0 = i64::from(plane.widen(low, p[0]));
             for high in self.other_ends(low, w, p, aim) {
                 let e1 = i64::from(plane.widen(high, p[1]));
-                let d = (((64 - w) * e0 + w * e1 + 32) >> 6) - x;
+                let d = interpolate(e0, e1, w) - x;
                 let error = if weight == 0 {
                     i128::from(d * d)
                 } else {
@@ -973,7 +974,7 @@ impl Weighed {
                 let e0 = i64::from(plane.widen(low, p[0]));
                 for high in self.other_ends(low, w, p, aim[c]) {
                     let e1 = i64::from(plane.widen(high, p[1]));
-                    let decoded = ((64 - w) * e0 + w * e1 + 32) >> 6;
+                    let decoded = interpolate(e0, e1, w);
                     let slot = &mut made[decoded as usize];
                     if slot.is_none() {
                         *slot = Some((low, high));

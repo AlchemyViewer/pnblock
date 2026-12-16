@@ -50,6 +50,7 @@ use fearless_simd::{Level, dispatch, mask8x64, mask16x32, u8x16, u8x64, u16x8, u
 
 use crate::bc7::block::{Block, Mode};
 use crate::bc7::encode::fit::Fitted;
+use crate::bc7::encode::scalar::interpolate;
 use crate::bc7::encode::texels::Texels;
 
 /// The weights of mode 6's sixteen indices, of 64.
@@ -439,7 +440,7 @@ fn moved(
             for pixel in 0..16 {
                 if mask >> pixel & 1 != 0 {
                     let w = u32::from(WEIGHTS[usize::from(indices[pixel] & 15)]);
-                    let level = ((64 - w) * u32::from(a) + w * u32::from(b) + 32) >> 6;
+                    let level = interpolate(u32::from(a), u32::from(b), w);
                     let value = i32::from(values[pixel]) + i32::from(by);
                     let d = value.abs_diff(level as i32);
                     error += d * d;

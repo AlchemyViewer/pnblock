@@ -7,6 +7,7 @@ use super::super::super::UNLIMITED;
 use super::super::{F, I, LANES, U};
 use super::Priced;
 
+use crate::bc7::encode::scalar::interpolate;
 use crate::bptc;
 
 /// [`super::priced`] a lane at a time, each pixel's error in 64 bits, as
@@ -57,8 +58,7 @@ pub(in crate::bc7::encode::analytic) fn priced_alone<S: Simd, const N: usize>(
     }
     let (index_bits, price) = (extremes.shape.index_bits, extremes.price);
     let weights = bptc::weights(index_bits);
-    let decode =
-        |w: i32, k: usize, lane: usize| ((64 - w) * low[k][lane] + w * high[k][lane] + 32) >> 6;
+    let decode = |w: i32, k: usize, lane: usize| interpolate(low[k][lane], high[k][lane], w);
     let mut changes = [[0i32; LANES]; N];
     let mut moved = false;
     for lane in 0..LANES {

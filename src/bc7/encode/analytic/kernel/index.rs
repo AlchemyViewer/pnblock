@@ -6,8 +6,8 @@ use super::{F, I, M, U};
 
 use crate::bptc;
 
-use super::layout::{ROUND, WEIGHT_MAGIC};
-use super::{Ends, Planes, pick};
+use super::layout::ROUND;
+use super::{Ends, Planes, decode, level_weight, pick};
 
 /// How many of the `T` whole numbers `sorted`, each at or above the one
 /// before it in every lane, lie under `x`, a lane each: by halves, each
@@ -92,7 +92,6 @@ pub(in crate::bc7::encode::analytic) fn corrected<S: Simd, const N: usize>(
         "a point or a midpoint a level but the last"
     );
     let (middle, wide) = (length << 6, (length << 7) + one);
-    let magic = I::splat(simd, WEIGHT_MAGIC[usize::from(index_bits - 2) % 3]);
     let topv = I::splat(simd, top);
     let mut indices = [U::splat(simd, 0); 16];
     let mut total = zero;
@@ -114,14 +113,13 @@ pub(in crate::bc7::encode::analytic) fn corrected<S: Simd, const N: usize>(
         let other = beyond.select((level + one).min(topv), (level - one).max(zero));
         // Each one's weight by the format's rounding, and its error as it
         // decodes.
-        let near = (((level << 7) + topv) * magic) >> 16;
-        let far = (((other << 7) + topv) * magic) >> 16;
-        let half_step = I::splat(simd, 32);
+        let near = level_weight(level, index_bits);
+        let far = level_weight(other, index_bits);
         let (mut least, mut error) = (zero, zero);
         for k in 0..N {
             let x = planes.x[k][pixel].to_int::<I<S>>();
-            let a = from[k] + ((near * span[k] + half_step) >> 6) - x;
-            let b = from[k] + ((far * span[k] + half_step) >> 6) - x;
+            let a = decode(from[k], span[k], near) - x;
+            let b = decode(from[k], span[k], far) - x;
             if unit {
                 least += a * a;
                 error += b * b;

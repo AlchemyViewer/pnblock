@@ -152,6 +152,7 @@ pub(crate) mod cluster;
 mod tests;
 
 use crate::bc7::block::PBits;
+use crate::bc7::encode::scalar::{self, interpolate};
 use crate::bptc;
 
 // The fit under a form across the channels. No effort fits by it yet: it
@@ -203,10 +204,10 @@ const STEPS: [(i16, i16); 8] = [
     (1, -1),
 ];
 
-/// A value of `precision` bits as the decoder widens it to eight: the bits
-/// at the top, and the top bits again in what is left.
+/// A value of `precision` bits as the decoder widens it to eight
+/// ([`scalar::widen`]).
 const fn spread(code: u16, precision: u8) -> u8 {
-    ((code << (8 - precision)) | (code >> (2 * precision - 8))) as u8
+    scalar::widen(code as u32, precision) as u8
 }
 
 /// For a precision of 5 to 8 bits and each value of eight, the nearest
@@ -538,7 +539,7 @@ impl Plane {
         let mut column = [0; 16];
         for (value, &w) in column.iter_mut().zip(bptc::weights(self.index_bits)) {
             let w = u32::from(w);
-            *value = (((64 - w) * u32::from(low) + w * u32::from(high) + 32) >> 6) as u8;
+            *value = interpolate(u32::from(low), u32::from(high), w) as u8;
         }
         column
     }
@@ -827,7 +828,7 @@ impl Plane {
                         };
                         for high in [high, high + u8::from(high < self.most())] {
                             let e1 = i64::from(self.widen(high, p[1]));
-                            let decoded = ((64 - w) * e0 + w * e1 + 32) >> 6;
+                            let decoded = interpolate(e0, e1, w);
                             let error = if channel == self.keep.at
                                 && (x == 0 || x == 255)
                                 && decoded != x

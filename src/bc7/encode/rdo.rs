@@ -67,6 +67,7 @@ use fearless_simd::prelude::*;
 use fearless_simd::{Level, mask16x16, mask32x16, u8x16, u16x16, u32x8, u32x16};
 
 use crate::bc7::block::Block;
+use crate::bc7::encode::scalar;
 use crate::bc7::encode::texels::Texels;
 use crate::bc7::encode::weigh::Weigh;
 use crate::bc7::tables;
@@ -1759,13 +1760,11 @@ fn refit_ends(block: &Block, texels: &Texels, weights: &[u32; 4]) -> Block {
 /// one, that widens nearest `value`, and what it widens to.
 fn round(value: f64, width: u8, p: Option<u8>) -> (u8, u8) {
     let widen = |s: u8| {
-        let mut wide = (u16::from(s) << (8 - width)) & 0xFF;
-        let mut precision = width;
-        if let Some(p) = p {
-            wide |= u16::from(p) << (7 - width);
-            precision += 1;
-        }
-        (wide | wide >> precision) as u8
+        let (code, precision) = match p {
+            Some(p) => (u32::from(s) << 1 | u32::from(p), width + 1),
+            None => (u32::from(s), width),
+        };
+        scalar::widen(code, precision) as u8
     };
     let most = (1u16 << width) - 1;
     // Rounded half up: the value is never negative.

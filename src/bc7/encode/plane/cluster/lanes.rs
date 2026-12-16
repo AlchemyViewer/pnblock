@@ -47,6 +47,7 @@ use fearless_simd::{f32x16, f64x8, i32x16};
 
 use super::{Best, CUTS, How, MOST_KEPT, Polish, ROOM, Scored};
 use crate::bc7::encode::plane::{Ends, Fit, NEAR, Plane};
+use crate::bc7::encode::scalar::interpolate;
 use crate::bptc;
 
 type F<S> = f32x16<S>;
@@ -190,7 +191,7 @@ fn assign<S: Simd>(simd: S, plane: &Plane, ends: &Ends) -> Fit {
         let high = plane.widened(ends.stored[1][channel], ends.p[1]);
         for (entry, &w) in palette.iter_mut().zip(bptc::weights(2)) {
             let w = i64::from(w);
-            entry[channel] = (((64 - w) * low + w * high + 32) >> 6) as i32;
+            entry[channel] = interpolate(low, high, w) as i32;
         }
     }
     let columns = columns(simd, plane);
@@ -301,7 +302,7 @@ fn part_of<S: Simd>(
     let mut part = [I::splat(simd, 0); 4];
     for (part, &w) in part.iter_mut().zip(bptc::weights(2)) {
         let w = i64::from(w);
-        let difference = I::splat(simd, (((64 - w) * e0 + w * e1 + 32) >> 6) as i32) - column;
+        let difference = I::splat(simd, interpolate(e0, e1, w) as i32) - column;
         *part = weight * (difference * difference);
     }
     part

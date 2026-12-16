@@ -8,9 +8,9 @@ use crate::bptc;
 
 use super::super::Tuning;
 use super::super::stats::SECOND;
-use super::layout::{ROUND, WEIGHT_MAGIC};
+use super::layout::ROUND;
 use super::solve::clamp;
-use super::{Planes, pick};
+use super::{Planes, level_weight, pick};
 
 /// The first assignment of sixteen planes, a lane a plane: the count of
 /// each subset's pixels, each channel's sum over them, each pixel's weight,
@@ -125,15 +125,13 @@ pub(in crate::bc7::encode::analytic) fn spread<S: Simd, const N: usize>(
         for (middle, pair) in middles.iter_mut().zip(levels.windows(2)) {
             *middle = from + reach * F::splat(simd, f32::from(pair[0] + pair[1]) / 128.0);
         }
-        let top = I::splat(simd, levels.len() as i32 - 1);
-        let magic = I::splat(simd, WEIGHT_MAGIC[usize::from(index_bits - 2) % 3]);
         for (weight, &at) in weight.iter_mut().zip(&at) {
             let count = if index_bits == 3 {
                 under::<S, 7>(simd, at, &middles)
             } else {
                 under::<S, 15>(simd, at, &middles)
             };
-            *weight = ((((count << 7) + top) * magic) >> 16).to_float::<F<S>>();
+            *weight = level_weight(count, index_bits).to_float::<F<S>>();
         }
     }
     Assigned {

@@ -33,6 +33,7 @@ pub mod measure;
 pub mod metrics;
 mod plane;
 mod rdo;
+mod scalar;
 mod solid;
 #[cfg(test)]
 mod tests;
