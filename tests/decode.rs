@@ -627,7 +627,7 @@ fn one_block(format: Format, block: &[u8], pixels: PixelFormat) -> Vec<u8> {
 }
 
 #[test]
-fn bc1_has_four_colours_where_the_first_endpoint_is_greater_and_three_and_black_otherwise() {
+fn bc1_has_four_colors_where_the_first_endpoint_is_greater_and_three_and_black_otherwise() {
     // Pure red and pure blue, each row's codes 0, 1, 2 and 3.
     let (red, blue) = (0xF800u16.to_le_bytes(), 0x001Fu16.to_le_bytes());
     let four = [red[0], red[1], blue[0], blue[1], 0xE4, 0xE4, 0xE4, 0xE4];

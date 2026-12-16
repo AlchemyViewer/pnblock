@@ -1538,7 +1538,7 @@ fn make_lists(sample: &Sample, args: &Args) -> Vec<Lists> {
 /// listed, and roughly what fitting the list costs.
 #[derive(Clone, Copy, Default)]
 struct Left {
-    colour: f64,
+    color: f64,
     alpha: f64,
     regret: f64,
     cost: f64,
@@ -1546,7 +1546,7 @@ struct Left {
 
 impl Left {
     fn add(&mut self, other: &Self) {
-        self.colour += other.colour;
+        self.color += other.color;
         self.alpha += other.alpha;
         self.regret += other.regret;
         self.cost += other.cost;
@@ -1661,7 +1661,7 @@ fn left_of(
         }
     }
     Left {
-        colour: f64::from(kept.quick - kept.alpha),
+        color: f64::from(kept.quick - kept.alpha),
         alpha: f64::from(kept.alpha),
         regret: f64::from(kept.quick - least),
         cost: f64::from(cost) / 100.0,
@@ -1747,7 +1747,7 @@ fn account(
     let cost: f64 = by.iter().map(|left| left.cost).sum::<f64>() / cases.len() as f64;
     let (mut over, mut summed, mut worst, mut past) = (0.0, [0.0; 3], [0f64; 3], 0);
     for (t, (now, then)) in by.iter().zip(base).enumerate() {
-        let mut losses = vec![(usize::from(!opaque[t]), loss(now.colour, then.colour))];
+        let mut losses = vec![(usize::from(!opaque[t]), loss(now.color, then.color))];
         if !opaque[t] {
             losses.push((2, loss(now.alpha, then.alpha)));
         }
@@ -1956,8 +1956,8 @@ fn lists(args: &Args) {
                 format!(
                     "{t} {} {} {} {} {} {}\n",
                     u8::from(opaque[t]),
-                    then.colour,
-                    now.colour,
+                    then.color,
+                    now.color,
                     then.alpha,
                     now.alpha,
                     now.cost,

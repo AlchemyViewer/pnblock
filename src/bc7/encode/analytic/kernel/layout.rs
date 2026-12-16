@@ -303,8 +303,8 @@ const fn planes(choice: Choice, held: bool) -> Plan {
             }
         };
         let anchors = bptc::anchors(m.subsets, partition);
-        let colours = m.alpha_bits == 0 || held;
-        let count = if colours { 3 } else { 4 };
+        let colors = m.alpha_bits == 0 || held;
+        let count = if colors { 3 } else { 4 };
         let kind = kind_of(count, &shape);
         let mut subset = 0;
         while subset < m.subsets as usize {
@@ -332,7 +332,7 @@ const fn planes(choice: Choice, held: bool) -> Plan {
     let alpha = if rotation == 0 { 3 } else { rotation - 1 };
     let (narrow, wide) = (m.index_bits, m.index_bits2);
     let swapped = choice.index_selector();
-    let colour_shape = Shape {
+    let color_shape = Shape {
         bits: m.color_bits,
         p: PBits::None,
         held: false,
@@ -344,12 +344,12 @@ const fn planes(choice: Choice, held: bool) -> Plan {
         held: false,
         index_bits: if swapped { narrow } else { wide },
     };
-    let mut colour = Spec {
+    let mut color = Spec {
         subset: 0,
         channels: [source[0], source[1], source[2], 0],
         slots: [0, 1, 2, 0],
         count: 3,
-        kind: kind_of(3, &colour_shape),
+        kind: kind_of(3, &color_shape),
         mask: u16::MAX,
         anchor: 0,
         secondary: swapped,
@@ -361,12 +361,12 @@ const fn planes(choice: Choice, held: bool) -> Plan {
             1 => [0, 2],
             _ => [0, 1],
         };
-        colour.channels = [source[slots[0]], source[slots[1]], 0, 0];
-        colour.slots = [slots[0], slots[1], 0, 0];
-        colour.count = 2;
-        colour.kind = kind_of(2, &colour_shape);
+        color.channels = [source[slots[0]], source[slots[1]], 0, 0];
+        color.slots = [slots[0], slots[1], 0, 0];
+        color.count = 2;
+        color.kind = kind_of(2, &color_shape);
     }
-    plan.specs[0] = colour;
+    plan.specs[0] = color;
     plan.count = 1;
     if !(held && alpha == 3) {
         plan.specs[1] = Spec {

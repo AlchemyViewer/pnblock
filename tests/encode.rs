@@ -459,7 +459,7 @@ struct Header {
     /// The effort that encodes again, in `Effort`'s order.
     escalation: Option<u8>,
     alpha_counts: bool,
-    clear_colour_ignored: bool,
+    clear_color_ignored: bool,
     /// Whether `encode_as` is checked, told the encode's own choices and
     /// then choices read from the pixels' bytes.
     told: bool,
@@ -486,7 +486,7 @@ impl Header {
                 | u8::from(self.escalation.is_some()) << 1
                 | self.escalation.unwrap_or(0) << 2
                 | u8::from(self.alpha_counts) << 5
-                | u8::from(self.clear_colour_ignored) << 6
+                | u8::from(self.clear_color_ignored) << 6
                 | u8::from(self.told) << 7,
             self.threshold.unwrap_or(0),
             self.level | self.fault << 3 | self.extra << 6,
@@ -551,7 +551,7 @@ fn headers() -> impl Strategy<Value = Header> {
             threshold,
             escalation,
             alpha_counts,
-            clear_colour_ignored: clear,
+            clear_color_ignored: clear,
             told,
             level,
             fault,
@@ -815,7 +815,7 @@ proptest! {
     /// stays grey, and two colours alike stay alike, whatever the rest of
     /// the block holds, at every quick effort.
     #[test]
-    fn colours_equal_on_every_pixel_decode_equal(
+    fn colors_equal_on_every_pixel_decode_equal(
         image in images(13),
         tie in 0..4u8,
         effort in 0..QUICK.len(),
@@ -964,13 +964,13 @@ proptest! {
 }
 
 #[test]
-fn a_block_of_one_colour_comes_back_exactly_and_always_as_the_same_bytes() {
+fn a_block_of_one_color_comes_back_exactly_and_always_as_the_same_bytes() {
     for effort in EFFORTS {
-        a_block_of_one_colour_comes_back_exactly(effort);
+        a_block_of_one_color_comes_back_exactly(effort);
     }
 }
 
-fn a_block_of_one_colour_comes_back_exactly(effort: Effort) {
+fn a_block_of_one_color_comes_back_exactly(effort: Effort) {
     let encoder = Encoder::new(Settings::new(effort));
     // The channels are coded apart, so every value of each beside a few
     // of the others is every case there is.
@@ -2661,7 +2661,7 @@ fn smooth(width: u32, height: u32, noise: u64) -> Image {
 /// in rows whose other blocks it takes from their neighbours, under every
 /// metric and trade: it decodes to its colour exactly, as the same bytes.
 #[test]
-fn a_pass_for_size_leaves_a_block_of_one_colour_as_it_is() {
+fn a_pass_for_size_leaves_a_block_of_one_color_as_it_is() {
     for noise in [3, 8] {
         let mut image = smooth(98, 66, noise);
         // Every third block of one colour: its first pixel's.
@@ -2669,9 +2669,9 @@ fn a_pass_for_size_leaves_a_block_of_one_colour_as_it_is() {
         for &n in &flat {
             let pixels = image.block(n);
             let first = pixels[0].1;
-            let colour: [u8; 4] = image.rgba[first..first + 4].try_into().expect("a pixel");
+            let color: [u8; 4] = image.rgba[first..first + 4].try_into().expect("a pixel");
             for &(_, at) in &pixels {
-                image.rgba[at..at + 4].copy_from_slice(&colour);
+                image.rgba[at..at + 4].copy_from_slice(&color);
             }
         }
         for effort in QUICK {
@@ -2755,11 +2755,11 @@ fn a_pass_for_size_codes_a_block_with_alpha_in_a_mode_with_alpha() {
 
 /// The furthest any pixel of block `n` of `image` decodes from it in a
 /// channel a threshold counts under the uniform metric, colour left out
-/// of a pixel whose alpha is 0 where `clear_colour_ignored`.
-fn furthest(image: &Image, decoded: &[u8], n: usize, clear_colour_ignored: bool) -> u8 {
+/// of a pixel whose alpha is 0 where `clear_color_ignored`.
+fn furthest(image: &Image, decoded: &[u8], n: usize, clear_color_ignored: bool) -> u8 {
     let mut furthest = 0;
     for (_, at) in image.block(n) {
-        let clear = clear_colour_ignored && image.rgba[at + 3] == 0;
+        let clear = clear_color_ignored && image.rgba[at + 3] == 0;
         for channel in (0..4).filter(|&c| c == 3 || !clear) {
             furthest = furthest.max(image.rgba[at + channel].abs_diff(decoded[at + channel]));
         }
@@ -2773,10 +2773,10 @@ fn furthest(image: &Image, decoded: &[u8], n: usize, clear_colour_ignored: bool)
 #[test]
 fn a_threshold_caps_the_pass_for_size() {
     for image in mixed_images() {
-        for clear_colour_ignored in [false, true] {
+        for clear_color_ignored in [false, true] {
             for escalation in [None, Some(Effort::Default)] {
                 let mut settings = Settings::new(Effort::Fastest).with_threshold(6);
-                if clear_colour_ignored {
+                if clear_color_ignored {
                     settings = settings.with_clear_color_ignored();
                 }
                 if let Some(effort) = escalation {
@@ -2790,8 +2790,8 @@ fn a_threshold_caps_the_pass_for_size() {
                 );
                 let mut over = 0;
                 for n in 0..image.blocks() {
-                    let was = furthest(&image, &plain, n, clear_colour_ignored);
-                    let is = furthest(&image, &decoded, n, clear_colour_ignored);
+                    let was = furthest(&image, &plain, n, clear_color_ignored);
+                    let is = furthest(&image, &decoded, n, clear_color_ignored);
                     assert!(is <= was.max(6), "block {n}: {was} to {is}");
                     over += u64::from(is > 6);
                 }

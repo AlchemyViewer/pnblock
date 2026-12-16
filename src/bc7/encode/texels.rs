@@ -115,13 +115,13 @@ impl Texels {
 
     /// Whether the pixels the image has take at most two colours, their
     /// alpha apart.
-    pub(crate) fn two_colours(&self) -> bool {
+    pub(crate) fn two_colors(&self) -> bool {
         let mut present = self.present().map(|texel| [texel[0], texel[1], texel[2]]);
         let Some(first) = present.next() else {
             return true;
         };
         let mut second = None;
-        present.all(|colour| colour == first || *second.get_or_insert(colour) == colour)
+        present.all(|color| color == first || *second.get_or_insert(color) == color)
     }
 
     /// The one colour of the block, where every pixel the image has is the

@@ -893,7 +893,7 @@ pub(in crate::bc7::encode::analytic) const FITTED: [Curve; KINDS] = [
 pub(crate) struct Families {
     /// The colours of three channels in modes 5, 4 with two-bit indices and
     /// 4 with three.
-    pub(super) colour: Laid,
+    pub(super) color: Laid,
     /// The same with alpha held among them: two channels.
     pub(super) paired: Laid,
     /// Their lone channels, in the same order: mode 5's, and mode 4's with
@@ -909,7 +909,7 @@ impl Families {
     /// The curves of `model`, one for each kind, laid out.
     pub(crate) const fn of(model: &[Curve; KINDS]) -> Self {
         Self {
-            colour: Laid::of(model, [M5_COLOR, M4_COLOR_2, M4_COLOR_3, M5_COLOR]),
+            color: Laid::of(model, [M5_COLOR, M4_COLOR_2, M4_COLOR_3, M5_COLOR]),
             paired: Laid::of(model, [M5_PAIR, M4_PAIR_2, M4_PAIR_3, M5_PAIR]),
             lone: Laid::of(model, [M5_LONE, M4_LONE_3, M4_LONE_2, M5_LONE]),
             two: Laid::of(model, [M1, M3, M7, M7]),

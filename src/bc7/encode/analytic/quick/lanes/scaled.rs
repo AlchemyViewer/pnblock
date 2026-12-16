@@ -123,7 +123,7 @@ pub(in crate::bc7::encode::analytic) fn error_of(
             let scale = if channel == 3 {
                 scales.alpha[pixel]
             } else {
-                scales.colour[pixel]
+                scales.color[pixel]
             };
             error += u64::from(scale) * difference * difference;
         }
@@ -135,12 +135,12 @@ pub(in crate::bc7::encode::analytic) fn error_of(
 /// of each plane's channels is alpha.
 #[cfg_attr(not(debug_assertions), inline(always))]
 fn scales_of<S: Simd, const N: usize>(simd: S, shown: &Shown, jobs: &[Job; LANES]) -> Scales<S, N> {
-    let mut colour = [&shown[0].colour; LANES];
+    let mut color = [&shown[0].color; LANES];
     let mut alpha = [&shown[0].alpha; LANES];
     let mut is_alpha = [0u16; N];
     for (lane, job) in jobs.iter().enumerate() {
         let scales = &shown[usize::from(job.block)];
-        colour[lane] = &scales.colour;
+        color[lane] = &scales.color;
         alpha[lane] = &scales.alpha;
         for (k, is_alpha) in is_alpha.iter_mut().enumerate() {
             if job.channel(k) == 3 {
@@ -153,7 +153,7 @@ fn scales_of<S: Simd, const N: usize>(simd: S, shown: &Shown, jobs: &[Job; LANES
         *mask = M::from_bitmask(simd, u64::from(bits));
     }
     Scales {
-        colour: lanes(simd, colour),
+        color: lanes(simd, color),
         alpha: lanes(simd, alpha),
         is_alpha: masks,
     }
@@ -208,7 +208,7 @@ fn plane_error(
             let scale = if channel == 3 {
                 scales.alpha[pixel]
             } else {
-                scales.colour[pixel]
+                scales.color[pixel]
             };
             error += u64::from(scale) * difference * difference;
         }

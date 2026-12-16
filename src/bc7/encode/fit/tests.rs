@@ -25,18 +25,18 @@ fn blocks() -> impl Strategy<Value = Texels> {
         (any::<[[u8; 4]; 2]>(), any::<u16>()).prop_map(|(two, mask)| {
             core::array::from_fn(|pixel| two[usize::from(mask >> pixel & 1)])
         }),
-        (any::<[[u8; 3]; 16]>(), any::<u16>(), any::<u8>()).prop_map(|(colour, mask, edge)| {
+        (any::<[[u8; 3]; 16]>(), any::<u16>(), any::<u8>()).prop_map(|(color, mask, edge)| {
             core::array::from_fn(|pixel| {
                 let alpha = if mask >> pixel & 1 == 0 {
                     0
                 } else {
                     edge | 0x80
                 };
-                let [r, g, b] = colour[pixel];
+                let [r, g, b] = color[pixel];
                 [r, g, b, alpha]
             })
         }),
-        any::<[[u8; 3]; 16]>().prop_map(|colour| colour.map(|[r, g, b]| [r, g, b, 255])),
+        any::<[[u8; 3]; 16]>().prop_map(|color| color.map(|[r, g, b]| [r, g, b, 255])),
     ];
     let mask = prop_oneof![4 => Just(u16::MAX), 1 => 1..=u16::MAX];
     (rgba, mask).prop_map(|(mut rgba, mask)| {
@@ -114,7 +114,7 @@ proptest! {
     }
 
     #[test]
-    fn colour_that_never_shows_changes_no_block(
+    fn color_that_never_shows_changes_no_block(
         texels in blocks(),
         choice in choices(),
         rows in any::<[[i8; 3]; 3]>(),

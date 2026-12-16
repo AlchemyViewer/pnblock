@@ -50,7 +50,7 @@ pub(crate) struct Work {
     /// unless its own block is better and of another mode ([`grey_kept`]).
     pub(in crate::bc7::encode::analytic) grey: [u64; BATCH],
     /// Whether each block has alpha and pixels of at most two colours
-    /// ([`Tuning::two_colours`]).
+    /// ([`Tuning::two_colors`]).
     pub(in crate::bc7::encode::analytic) two: [bool; BATCH],
     /// Each block's colours equal to another on every pixel
     /// ([`Moments::tied`]).

@@ -1027,7 +1027,7 @@ impl Encoder {
         let again = choices.is_none() && self.settings.escalation.is_some();
         let limit = self.settings.threshold.map(|threshold| check::Limit {
             threshold,
-            clear_colour_ignored: self.settings.clear_color_ignored,
+            clear_color_ignored: self.settings.clear_color_ignored,
         });
         if let (true, Some(limit)) = (again, limit) {
             let (blocks, _) = blocks.as_chunks_mut::<16>();
@@ -1091,7 +1091,7 @@ impl Encoder {
         // band below the row above writes what the whole image does.
         let pass = rdo::Rdo {
             cap: self.settings.threshold,
-            clear_colour_ignored: self.settings.clear_color_ignored,
+            clear_color_ignored: self.settings.clear_color_ignored,
             guard: Some(rdo::Guard {
                 growth: 1.0,
                 floor: 4,

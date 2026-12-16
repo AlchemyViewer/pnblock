@@ -7,7 +7,7 @@ use std::vec::Vec;
 use fearless_simd::prelude::*;
 use fearless_simd::{Level, dispatch};
 
-use super::{Amd, Colours, Ends, Exact, Intel, Nvidia, image, palette_bytes};
+use super::{Amd, Colors, Ends, Exact, Intel, Nvidia, image, palette_bytes};
 use crate::bc7::block::tests::Random;
 use crate::format::Format;
 use crate::pixels::PixelFormat;
@@ -118,7 +118,7 @@ fn alike(format: Format, blocks: &[u8], across: usize) {
 
 /// A colour block of `color0` and `color1` whose rows each have codes 0
 /// to 3, shifted by `turn` places.
-fn colour(color0: u16, color1: u16, turn: u8) -> [u8; 8] {
+fn color(color0: u16, color1: u16, turn: u8) -> [u8; 8] {
     let row = (0..4).fold(0u8, |row, x| row | ((x + turn) % 4) << (2 * x));
     let [a, b] = color0.to_le_bytes();
     let [c, d] = color1.to_le_bytes();
@@ -138,35 +138,35 @@ fn colour(color0: u16, color1: u16, turn: u8) -> [u8; 8] {
 /// ways round, so that each appears with four colours and with three;
 /// and every first endpoint against itself and its neighbours, `step`
 /// apart.
-fn colours(step: usize) -> Vec<[u8; 8]> {
+fn colors(step: usize) -> Vec<[u8; 8]> {
     let mut blocks = Vec::new();
     // Red's lowest bit, set in one endpoint and clear in the other, makes
     // that one the greater where red is otherwise equal: green's and
     // blue's pairs both ways round in either shape.
     let red = pack(1, 0, 0);
     for (_, _, _, _, color0, color1) in every_pair() {
-        blocks.push(colour(color0, color1, 0));
-        blocks.push(colour(color0 | red, color1 & !red, 1));
-        blocks.push(colour(color0 & !red, color1 | red, 2));
+        blocks.push(color(color0, color1, 0));
+        blocks.push(color(color0 | red, color1 & !red, 1));
+        blocks.push(color(color0 & !red, color1 | red, 2));
     }
     for color0 in (0..=u16::MAX).step_by(step) {
         for color1 in [color0.wrapping_sub(1), color0, color0.wrapping_add(1)] {
-            blocks.push(colour(color0, color1, (color0 % 4) as u8));
+            blocks.push(color(color0, color1, (color0 % 4) as u8));
         }
     }
     blocks
 }
 
-/// `colours` as blocks of `format`, each with an alpha block before it
+/// `colors` as blocks of `format`, each with an alpha block before it
 /// where the format has one: for BC2 every alpha in every place, for BC3
 /// every pair of alpha endpoints `step` apart in turn, with every code.
-fn blocks(format: Format, colours: &[[u8; 8]], step: usize) -> Vec<u8> {
+fn blocks(format: Format, colors: &[[u8; 8]], step: usize) -> Vec<u8> {
     let mut all = Vec::new();
     let pairs: Vec<(u8, u8)> = (0..=255u8)
         .step_by(step)
         .flat_map(|a| (0..=255u8).step_by(step).map(move |b| (a, b)))
         .collect();
-    for (n, colour) in colours.iter().enumerate() {
+    for (n, color) in colors.iter().enumerate() {
         match format {
             Format::Bc2 => {
                 let turn = n as u64 % 16;
@@ -187,26 +187,26 @@ fn blocks(format: Format, colours: &[[u8; 8]], step: usize) -> Vec<u8> {
             }
             _ => {}
         }
-        all.extend_from_slice(colour);
+        all.extend_from_slice(color);
     }
     all
 }
 
 /// The palette of `C` in lanes for the colour block `bytes`, as bytes.
-fn in_lanes<C: Colours, S: Simd>(
+fn in_lanes<C: Colors, S: Simd>(
     simd: S,
     bytes: &[u8; 8],
     three: bool,
     transparent: bool,
 ) -> [u8; 16] {
-    *palette_bytes(C::colours(simd, Ends::read(bytes, three, transparent))).as_array()
+    *palette_bytes(C::colors(simd, Ends::read(bytes, three, transparent))).as_array()
 }
 
 /// Holds every palette of `C` in lanes, for every pair of each channel's
 /// stored values, in each shape, to the reference colours of `profile`, at
 /// every level the host has. The reference's are made outside the vector
 /// code's instruction set.
-fn palettes_in_lanes<C: Colours>(profile: Profile) {
+fn palettes_in_lanes<C: Colors>(profile: Profile) {
     for level in host_levels() {
         for (a, b, bits, channel, color0, color1) in every_pair() {
             let mut bytes = [0; 8];
@@ -214,7 +214,7 @@ fn palettes_in_lanes<C: Colours>(profile: Profile) {
             bytes[2..4].copy_from_slice(&color1.to_le_bytes());
             for (three, transparent) in [(false, false), (true, false), (true, true)] {
                 let four = !three || color0 > color1;
-                let mut expected = palette::colours(profile, color0, color1, four);
+                let mut expected = palette::colors(profile, color0, color1, four);
                 if !four && !transparent {
                     // An opaque black.
                     expected[3][3] = 255;
@@ -244,9 +244,9 @@ fn every_pair_of_endpoints_and_every_code_decodes_as_the_reference() {
     // An unoptimised build's vector code takes many times an optimised
     // one's.
     let step = if cfg!(debug_assertions) { 61 } else { 1 };
-    let colours = colours(step);
+    let colors = colors(step);
     for format in FORMATS {
-        let blocks = blocks(format, &colours, step.min(7));
+        let blocks = blocks(format, &colors, step.min(7));
         let count = blocks.len() / format.block_bytes();
         // As many blocks across as divide the count.
         let across = (1..=64)

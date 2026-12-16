@@ -121,7 +121,7 @@ pub(super) fn rotations(
     // whether it has three channels, and of the lone plane, which costs
     // nothing where it is not fitted: each read once for the kinds of both
     // modes.
-    let mut colours = [Reading::default(); 4];
+    let mut colors = [Reading::default(); 4];
     let mut three = [false; 4];
     let mut lone = [Reading::NONE; 4];
     let mut fitted = [false; 4];
@@ -150,7 +150,7 @@ pub(super) fn rotations(
         } else {
             0.0
         };
-        colours[rotation] = model.read(n, channels, &outline, span);
+        colors[rotation] = model.read(n, channels, &outline, span);
         three[rotation] = count == 3;
         let alone = source[3];
         if !(held && alone == 3) && weights[alone] != 0 {
@@ -172,7 +172,7 @@ pub(super) fn rotations(
         (modes[1], 4, false, M4_COLOR_2, M4_LONE_3),
         (modes[1], 4, true, M4_COLOR_3, M4_LONE_2),
     ];
-    for (wanted, mode, selector, colour, alone) in families {
+    for (wanted, mode, selector, color, alone) in families {
         if !wanted {
             continue;
         }
@@ -181,11 +181,11 @@ pub(super) fn rotations(
                 continue;
             }
             let kind = if three[rotation] {
-                colour
+                color
             } else {
-                pair_of(colour)
+                pair_of(color)
             };
-            let (a, first) = model.cost_of(kind, &colours[rotation]);
+            let (a, first) = model.cost_of(kind, &colors[rotation]);
             let (b, second) = model.cost_of(alone, &lone[rotation]);
             let predicted = if fitted[rotation] { a + b } else { a };
             let second = if fitted[rotation] { second } else { none };
@@ -219,14 +219,14 @@ pub(super) fn lean<const HELD: bool, const UNIT: bool, const FULL: bool, S: Sink
     // The colours of each rotation, and the channel it puts alone. Held
     // alpha is left out of the colours, and is never alone: rotation 0
     // has no lone plane.
-    const COLOURS: [&[usize]; 4] = [&[0, 1, 2], &[3, 1, 2], &[0, 3, 2], &[0, 1, 3]];
-    const HELD_COLOURS: [&[usize]; 4] = [&[0, 1, 2], &[1, 2], &[0, 2], &[0, 1]];
+    const COLORS: [&[usize]; 4] = [&[0, 1, 2], &[3, 1, 2], &[0, 3, 2], &[0, 1, 3]];
+    const HELD_COLORS: [&[usize]; 4] = [&[0, 1, 2], &[1, 2], &[0, 2], &[0, 1]];
     const ALONE: [usize; 4] = [3, 0, 1, 2];
     let nf = n_of::<FULL>(n);
     let read = |channels: &[usize], outline: &Principal| {
         read_at::<UNIT, FULL>(model, n, channels, outline)
     };
-    let colours: [&[usize]; 4] = if HELD { HELD_COLOURS } else { COLOURS };
+    let colors: [&[usize]; 4] = if HELD { HELD_COLORS } else { COLORS };
     // Each plane's outline, from the matrix's entries, the channels known.
     let outline_1 = |c: usize| fixed::<1, UNIT>(model, scatter, [c]);
     let outline_2 = |c: usize, d: usize| fixed::<2, UNIT>(model, scatter, [c, d]);
@@ -258,7 +258,7 @@ pub(super) fn lean<const HELD: bool, const UNIT: bool, const FULL: bool, S: Sink
     };
     let readings: [(f32, f32, Place); 8] = core::array::from_fn(|plane| {
         if plane < 4 {
-            read(colours[plane], &outlines[plane])
+            read(colors[plane], &outlines[plane])
         } else {
             read(&[ALONE[plane - 4]], &outlines[plane])
         }
@@ -280,19 +280,19 @@ pub(super) fn lean<const HELD: bool, const UNIT: bool, const FULL: bool, S: Sink
     let wanted = [modes[0], modes[1], modes[1]];
     let mut predicted = [f32::INFINITY; 12];
     for rotation in 0..4 {
-        let colours = if HELD && rotation != 0 {
+        let colors = if HELD && rotation != 0 {
             &laid.paired
         } else {
-            &laid.colour
+            &laid.color
         };
-        let colour = colours.costs::<UNIT>(nf, readings[rotation]);
+        let color = colors.costs::<UNIT>(nf, readings[rotation]);
         let fitted = !HELD || rotation != 0;
         let lone = laid.lone.costs::<UNIT>(nf, readings[4 + rotation]);
         for family in 0..3 {
             let both = if fitted {
-                colour[family] + lone[family]
+                color[family] + lone[family]
             } else {
-                colour[family]
+                color[family]
             };
             let offered = wanted[family] && !parts(tied, rotation);
             predicted[4 * family + rotation] = if offered { both } else { f32::INFINITY };
@@ -328,7 +328,7 @@ pub(super) fn lean<const HELD: bool, const UNIT: bool, const FULL: bool, S: Sink
         }
         return;
     }
-    for (at, &(wanted, mode, selector, colour, alone)) in families.iter().enumerate() {
+    for (at, &(wanted, mode, selector, color, alone)) in families.iter().enumerate() {
         if !wanted {
             continue;
         }
@@ -337,16 +337,16 @@ pub(super) fn lean<const HELD: bool, const UNIT: bool, const FULL: bool, S: Sink
                 continue;
             }
             let kind = if HELD && rotation != 0 {
-                pair_of(colour)
+                pair_of(color)
             } else {
-                colour
+                color
             };
             let fitted = !HELD || rotation != 0;
             sink.offer(
                 choice(mode, 0, rotation as u8, selector),
                 predicted[4 * at + rotation],
                 || {
-                    let first = part(kind, rotation, colours[rotation]);
+                    let first = part(kind, rotation, colors[rotation]);
                     let second = if fitted {
                         part(alone, 4 + rotation, &[ALONE[rotation]])
                     } else {

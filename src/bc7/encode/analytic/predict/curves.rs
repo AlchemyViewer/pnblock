@@ -619,8 +619,8 @@ pub(super) fn same(a: &[usize], b: &[usize]) -> bool {
 
 /// The kind of a colour plane of two channels, alpha held among them, for
 /// the kind of the same plane of three.
-pub(super) const fn pair_of(colour: usize) -> usize {
-    match colour {
+pub(super) const fn pair_of(color: usize) -> usize {
+    match color {
         M5_COLOR => M5_PAIR,
         M4_COLOR_2 => M4_PAIR_2,
         _ => M4_PAIR_3,

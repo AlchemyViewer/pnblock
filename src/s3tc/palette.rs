@@ -31,7 +31,7 @@ pub(crate) const fn wide(color: u16) -> [u32; 4] {
 /// otherwise the endpoints, their midpoint and transparent black, which
 /// BC1 without alpha shows opaque. BC2's and BC3's blocks are always
 /// `four`, and BC1's where `color0 > color1`.
-pub(crate) fn colours(profile: Profile, color0: u16, color1: u16, four: bool) -> [[u8; 4]; 4] {
+pub(crate) fn colors(profile: Profile, color0: u16, color1: u16, four: bool) -> [[u8; 4]; 4] {
     let (stored0, stored1) = (fields(color0), fields(color1));
     let (e0, e1) = (wide(color0), wide(color1));
     let mut out = [[0; 4]; 4];

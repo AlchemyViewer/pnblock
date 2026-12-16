@@ -217,12 +217,12 @@ fn subsets<S: Simd>(
         }
     }
     let anchors = bptc::anchors(m.subsets, partition);
-    let colours = m.alpha_bits == 0 || held;
+    let colors = m.alpha_bits == 0 || held;
     let mut error = 0;
     for subset in 0..usize::from(m.subsets) {
         let (mask, moments) = (masks[subset], &moments[subset]);
         let axis = axes[subset];
-        let planed = if colours {
+        let planed = if colors {
             plane::<S, 3>(pass, moments, mask, [0, 1, 2], shape, axis)
         } else {
             plane::<S, 4>(pass, moments, mask, [0, 1, 2, 3], shape, axis)
@@ -233,7 +233,7 @@ fn subsets<S: Simd>(
             block.endpoints[subset][0][3] = most;
             block.endpoints[subset][1][3] = most;
         }
-        let slots: &[usize] = if colours { &[0, 1, 2] } else { &[0, 1, 2, 3] };
+        let slots: &[usize] = if colors { &[0, 1, 2] } else { &[0, 1, 2, 3] };
         let anchor = usize::from(anchors[subset % 3] & 15);
         put(
             block,
@@ -272,7 +272,7 @@ fn dual<S: Simd>(
     let alpha = if rotation == 0 { 3 } else { rotation - 1 };
     let (narrow, wide) = (m.index_bits, m.index_bits2);
     let swapped = choice.index_selector();
-    let colour_shape = Shape {
+    let color_shape = Shape {
         bits: m.color_bits,
         p: PBits::None,
         held: false,
@@ -297,13 +297,13 @@ fn dual<S: Simd>(
             _ => [0, 1],
         };
         let channels = [source[slots[0]], source[slots[1]]];
-        let planed = plane::<S, 2>(pass, whole, u16::MAX, channels, colour_shape, None);
+        let planed = plane::<S, 2>(pass, whole, u16::MAX, channels, color_shape, None);
         put(
             block,
             0,
             &slots,
             &planed,
-            &colour_shape,
+            &color_shape,
             0,
             u16::MAX,
             swapped,
@@ -312,13 +312,13 @@ fn dual<S: Simd>(
     } else {
         let channels = [source[0], source[1], source[2]];
         let axis = if held { known.whole } else { None };
-        let planed = plane::<S, 3>(pass, whole, u16::MAX, channels, colour_shape, axis);
+        let planed = plane::<S, 3>(pass, whole, u16::MAX, channels, color_shape, axis);
         put(
             block,
             0,
             &[0, 1, 2],
             &planed,
-            &colour_shape,
+            &color_shape,
             0,
             u16::MAX,
             swapped,

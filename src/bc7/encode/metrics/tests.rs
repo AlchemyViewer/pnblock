@@ -22,7 +22,7 @@ fn cut_out(width: u32, height: u32) -> Vec<u8> {
             let at = 4 * (y * width + x) as usize;
             let distance = ((f64::from(x) - cx).powi(2) + (f64::from(y) - cy).powi(2)).sqrt();
             let alpha = ((radius - distance) * 96.0).clamp(0.0, 255.0) as u8;
-            let colour = if alpha == 0 {
+            let color = if alpha == 0 {
                 [(state >> 8) as u8, (state >> 16) as u8, (state >> 24) as u8]
             } else {
                 [
@@ -31,7 +31,7 @@ fn cut_out(width: u32, height: u32) -> Vec<u8> {
                     (60 + 3 * (x + y)) as u8,
                 ]
             };
-            pixels[at..at + 4].copy_from_slice(&[colour[0], colour[1], colour[2], alpha]);
+            pixels[at..at + 4].copy_from_slice(&[color[0], color[1], color[2], alpha]);
         }
     }
     pixels
@@ -73,7 +73,7 @@ fn luma_is_the_standards_and_a_grey_error_has_no_chroma() {
 }
 
 #[test]
-fn the_rows_are_the_standards_luma_and_colour_differences() {
+fn the_rows_are_the_standards_luma_and_color_differences() {
     // Against the definition in real numbers, over many differences: within
     // what rounding the rows to whole numbers leaves.
     let (blue, red) = (0.3, 0.6);
@@ -337,8 +337,8 @@ fn cut_out_hard(width: u32, height: u32) -> Vec<u8> {
                 (false, false) => 255,
                 (false, true) => 253,
             };
-            let colour = [(state >> 8) as u8, (state >> 16) as u8, (state >> 24) as u8];
-            pixels[at..at + 4].copy_from_slice(&[colour[0], colour[1], colour[2], alpha]);
+            let color = [(state >> 8) as u8, (state >> 16) as u8, (state >> 24) as u8];
+            pixels[at..at + 4].copy_from_slice(&[color[0], color[1], color[2], alpha]);
         }
     }
     pixels
@@ -410,7 +410,7 @@ fn error_by_decode(
                 } else if channel == 3 {
                     u64::from(scales.alpha[pixel])
                 } else {
-                    u64::from(scales.colour[pixel])
+                    u64::from(scales.color[pixel])
                 };
                 error += scale * d * d;
             }
@@ -437,7 +437,7 @@ fn faint_pixel() {
     let weigh = Weigh::of(Metric::Uniform, Effort::Default);
     let mut wrong = Vec::new();
     for a in 0..=255u8 {
-        let colour = [a, 255 - a, a.wrapping_mul(7)];
+        let color = [a, 255 - a, a.wrapping_mul(7)];
         // Opaque but at the four pixels of the bottom right, whose alpha of
         // 5 leaves the corner's square seeing only 5: its colour shows by a
         // 32nd or so, and its red is a code off.
@@ -445,7 +445,7 @@ fn faint_pixel() {
         for y in 0..4usize {
             for x in 0..4usize {
                 let at = 4 * (4 * y + x);
-                one[at..at + 3].copy_from_slice(&colour);
+                one[at..at + 3].copy_from_slice(&color);
                 one[at + 3] = if x <= 1 || y <= 1 { 255 } else { 5 };
                 if x == 3 && y == 3 {
                     one[at] = if a < 255 { a + 1 } else { 254 };
@@ -475,7 +475,7 @@ fn faint_pixel() {
                         let scale = if channel == 3 {
                             scales.alpha[pixel]
                         } else {
-                            scales.colour[pixel]
+                            scales.color[pixel]
                         };
                         error += u64::from(scale) * d * d;
                     }

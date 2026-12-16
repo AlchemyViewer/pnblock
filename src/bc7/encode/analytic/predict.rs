@@ -610,7 +610,7 @@ impl Axes {
     }
 
     /// The axis kept for the plane of `channels` that the fit of `choice`
-    /// makes of its subset `subset`, the colours where `colours` (or every
+    /// makes of its subset `subset`, the colours where `colors` (or every
     /// channel the mode fits as one), under `tuning`; nothing where none
     /// is kept for it, or the fit's turns are not the model's and one.
     pub(crate) fn of(
@@ -618,7 +618,7 @@ impl Axes {
         tuning: &Tuning,
         choice: Choice,
         subset: usize,
-        colours: bool,
+        colors: bool,
         channels: &[usize],
     ) -> Option<[f32; 4]> {
         if u16::from(tuning.fit_turns) != u16::from(tuning.model_turns) + 1 {
@@ -626,7 +626,7 @@ impl Axes {
         }
         let at = match choice.mode().number() {
             6 => Self::WHOLE,
-            4 | 5 if colours => Self::ROTATION + usize::from(choice.rotation() & 3),
+            4 | 5 if colors => Self::ROTATION + usize::from(choice.rotation() & 3),
             1 | 3 | 7 if choice.partition() == self.partition => Self::SUBSET + (subset & 1),
             _ => return None,
         };

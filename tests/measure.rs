@@ -5,7 +5,7 @@
 
 use pnblock::bc7::{Choice, Encoder, Mode, Settings};
 use pnblock::measure::{self, Guard, MOST_BITS, Polish, Rdo, Shortlist, Tuning};
-use pnblock::metrics::{self, ALPHA, Colour, LUMA, MOST_ROW, Measure};
+use pnblock::metrics::{self, ALPHA, Color, LUMA, MOST_ROW, Measure};
 use pnblock::{Effort, Format, Level, Metric, PixelFormat, Pixels, PixelsMut};
 
 /// An image of `width` by `height` RGBA pixels as hard on the arithmetic as
@@ -108,11 +108,11 @@ fn rows_at_their_bound_encode_and_measure_without_overflow() {
     let rows = [[most; 3], [most, -most, most], [-most, most, most]];
     let measures = [
         Measure {
-            colour: Colour::Rows { rows, alpha: ALPHA },
+            color: Color::Rows { rows, alpha: ALPHA },
             visible: false,
         },
         Measure {
-            colour: Colour::Rows { rows, alpha: ALPHA },
+            color: Color::Rows { rows, alpha: ALPHA },
             visible: true,
         },
         Measure::perceptual(256.0, 256.0).visible(),
@@ -147,7 +147,7 @@ fn rows_at_their_bound_encode_and_measure_without_overflow() {
         .map(|&v| if v < 128 { 255 } else { 0 })
         .collect();
     let measure = Measure {
-        colour: Colour::Rows {
+        color: Color::Rows {
             rows,
             alpha: u32::MAX,
         },
@@ -162,7 +162,7 @@ fn an_encode_refuses_rows_past_their_bound() {
     let rgba = photo(4, 4);
     let pixels = Pixels::rgba8(&rgba, 4, 4, 16);
     let measure = Measure {
-        colour: Colour::Rows {
+        color: Color::Rows {
             rows: [LUMA, [MOST_ROW as i32 + 1, 0, 0], [0; 3]],
             alpha: ALPHA,
         },
@@ -177,7 +177,7 @@ fn a_measure_refuses_rows_past_their_bound() {
     let rgba = photo(4, 4);
     let pixels = Pixels::rgba8(&rgba, 4, 4, 16);
     let measure = Measure {
-        colour: Colour::Rows {
+        color: Color::Rows {
             rows: [LUMA, [0; 3], [0, -(MOST_ROW as i32) - 1, 0]],
             alpha: ALPHA,
         },

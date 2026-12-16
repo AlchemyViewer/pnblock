@@ -750,7 +750,7 @@ fn the_quick_fit_of_a_gradient_is_near_the_gradient() {
 }
 
 #[test]
-fn two_colours_along_a_partition_are_fitted_as_two_subsets_of_one_value() {
+fn two_colors_along_a_partition_are_fitted_as_two_subsets_of_one_value() {
     let Some(mode) = Mode::new(1) else {
         unreachable!()
     };
@@ -777,24 +777,24 @@ fn two_colours_along_a_partition_are_fitted_as_two_subsets_of_one_value() {
 
 /// Under Fast's tuning a block with alpha whose pixels take two colours at
 /// most, alpha apart, is fitted in mode 4 as well as its list
-/// ([`Tuning::two_colours`]): never worse than its list alone, and better on
+/// ([`Tuning::two_colors`]): never worse than its list alone, and better on
 /// some; an opaque block, or one of three colours, is the block its list
 /// makes.
 #[test]
-fn a_block_with_alpha_of_two_colours_is_fitted_in_mode_4_as_well() {
+fn a_block_with_alpha_of_two_colors_is_fitted_in_mode_4_as_well() {
     let alone = Tuning {
-        two_colours: false,
+        two_colors: false,
         ..Tuning::FAST
     };
     let mut random = Random(17);
     let mut better = 0;
     for case in 0..3000u32 {
-        let colours: [[u8; 3]; 3] =
+        let colors: [[u8; 3]; 3] =
             core::array::from_fn(|_| core::array::from_fn(|_| random.next() as u8));
         let count = case % 3 + 1;
         let levels = [0, 255, random.next() as u8, random.next() as u8];
         let rgba: [[u8; 4]; 16] = core::array::from_fn(|_| {
-            let [r, g, b] = colours[(random.next() % count) as usize];
+            let [r, g, b] = colors[(random.next() % count) as usize];
             let a = if case % 7 == 0 {
                 255
             } else {
@@ -809,7 +809,7 @@ fn a_block_with_alpha_of_two_colours_is_fitted_in_mode_4_as_well() {
         for weights in [[1; 4], [3, 5, 1, 2]] {
             let with = encode(&texels, &weights, &Tuning::FAST);
             let without = encode(&texels, &weights, &alone);
-            if texels.two_colours() && !texels.opaque() {
+            if texels.two_colors() && !texels.opaque() {
                 assert!(with.error <= without.error, "case {case}, {weights:?}");
                 better += usize::from(with.error < without.error);
             } else {
@@ -921,8 +921,8 @@ fn every_lead_keeps_the_encoders_promises() {
 }
 
 #[test]
-fn three_colours_in_a_partition_into_three_are_found_by_two_splits() {
-    let colours = [
+fn three_colors_in_a_partition_into_three_are_found_by_two_splits() {
+    let colors = [
         [10u8, 10, 10, 255],
         [120, 130, 110, 255],
         [250, 240, 245, 255],
@@ -931,7 +931,7 @@ fn three_colours_in_a_partition_into_three_are_found_by_two_splits() {
         let subsets = bptc::partition(3, partition);
         let mut rgba = [[0u8; 4]; 16];
         for (texel, &subset) in rgba.iter_mut().zip(subsets) {
-            *texel = colours[usize::from(subset)];
+            *texel = colors[usize::from(subset)];
         }
         let texels = Texels {
             rgba,
@@ -1647,12 +1647,12 @@ fn a_block_with_alpha_checks_as_many_choices_as_its_own_count() {
 /// Many partitions of such a block are predicted alike, which is where the
 /// order of choices alike shows.
 fn alike(kind: u32, random: &mut Random) -> Texels {
-    let colours: [[u8; 4]; 3] = core::array::from_fn(|_| {
-        let mut colour: [u8; 4] = core::array::from_fn(|_| random.next() as u8);
+    let colors: [[u8; 4]; 3] = core::array::from_fn(|_| {
+        let mut color: [u8; 4] = core::array::from_fn(|_| random.next() as u8);
         if kind.is_multiple_of(2) {
-            colour[3] = 255;
+            color[3] = 255;
         }
-        colour
+        color
     });
     let mut rgba = [[0u8; 4]; 16];
     for (pixel, texel) in rgba.iter_mut().enumerate() {
@@ -1664,7 +1664,7 @@ fn alike(kind: u32, random: &mut Random) -> Texels {
             3 => (x + y) % 2,
             _ => usize::from(pixel == 5) + usize::from(pixel == 15),
         };
-        *texel = colours[at % 3];
+        *texel = colors[at % 3];
     }
     Texels {
         rgba,

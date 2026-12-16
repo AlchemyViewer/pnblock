@@ -1,7 +1,7 @@
 //! The palettes against a second statement of their rules, over every
 //! pair of endpoint values of each channel's width.
 
-use super::colours;
+use super::colors;
 use crate::profile::Profile;
 
 /// An RGB565 colour of its three fields.
@@ -51,10 +51,10 @@ pub(crate) fn every_pair() -> impl Iterator<Item = (u32, u32, u32, usize, u16, u
 }
 
 #[test]
-fn the_exact_colours_are_the_widened_endpoints_and_their_thirds_or_midpoint() {
+fn the_exact_colors_are_the_widened_endpoints_and_their_thirds_or_midpoint() {
     for (a, b, bits, channel, color0, color1) in every_pair() {
         for four in [true, false] {
-            let found = colours(Profile::Exact, color0, color1, four);
+            let found = colors(Profile::Exact, color0, color1, four);
             let expected = exact(a, b, bits, four);
             for code in 0..4 {
                 assert_eq!(
@@ -64,7 +64,7 @@ fn the_exact_colours_are_the_widened_endpoints_and_their_thirds_or_midpoint() {
                 );
             }
             // Alpha: opaque, but for the black of three colours.
-            let alpha = found.map(|colour| colour[3]);
+            let alpha = found.map(|color| color[3]);
             assert_eq!(alpha, [255, 255, 255, if four { 255 } else { 0 }]);
             if !four {
                 assert_eq!(found[3], [0; 4]);
@@ -82,12 +82,12 @@ fn a_channel_of_one_value_decodes_to_its_widened_value_at_every_code() {
             } else {
                 pack(0, v, 0)
             };
-            let found = colours(Profile::Exact, color, color, true);
+            let found = colors(Profile::Exact, color, color, true);
             let channel = usize::from(bits == 6);
             assert!(
                 found
                     .iter()
-                    .all(|colour| u32::from(colour[channel]) == widened(v, bits))
+                    .all(|color| u32::from(color[channel]) == widened(v, bits))
             );
         }
     }
@@ -143,19 +143,19 @@ fn vendor(profile: Profile, a: u32, b: u32, bits: u32, four: bool, code: usize) 
 const VENDORS: [Profile; 3] = [Profile::Intel, Profile::Amd, Profile::Nvidia];
 
 #[test]
-fn the_vendors_colours_are_their_rules_as_described() {
+fn the_vendors_colors_are_their_rules_as_described() {
     for profile in VENDORS {
         for (a, b, bits, channel, color0, color1) in every_pair() {
             for four in [true, false] {
-                let found = colours(profile, color0, color1, four);
-                for (code, colour) in found.iter().enumerate() {
+                let found = colors(profile, color0, color1, four);
+                for (code, color) in found.iter().enumerate() {
                     assert_eq!(
-                        u32::from(colour[channel]),
+                        u32::from(color[channel]),
                         vendor(profile, a, b, bits, four, code),
                         "{profile:?} {bits}-bit {a}/{b}, four {four}, code {code}"
                     );
                 }
-                let alpha = found.map(|colour| colour[3]);
+                let alpha = found.map(|color| color[3]);
                 assert_eq!(alpha, [255, 255, 255, if four { 255 } else { 0 }]);
             }
         }
@@ -163,7 +163,7 @@ fn the_vendors_colours_are_their_rules_as_described() {
 }
 
 #[test]
-fn every_profiles_colours_lie_within_the_tolerance_of_the_exact_values() {
+fn every_profiles_colors_lie_within_the_tolerance_of_the_exact_values() {
     // Less than a level plus 3% of the larger difference of the endpoints,
     // as stored or widened, from the exact value of the widened ones.
     for profile in VENDORS {
@@ -174,7 +174,7 @@ fn every_profiles_colours_lie_within_the_tolerance_of_the_exact_values() {
                 .abs()
                 .max((ea - eb).abs() / 255.0);
             for four in [true, false] {
-                let found = colours(profile, color0, color1, four);
+                let found = colors(profile, color0, color1, four);
                 let exact = if four {
                     [ea, eb, (2.0 * ea + eb) / 3.0, (ea + 2.0 * eb) / 3.0]
                 } else {

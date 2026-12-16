@@ -47,7 +47,7 @@ fn halves(format: Format, bytes: &[u8; 16]) -> [[u16; 4]; 16] {
 }
 
 #[test]
-fn a_block_of_one_colour_in_mode_3_decodes_to_its_unquantized_value() {
+fn a_block_of_one_color_in_mode_3_decodes_to_its_unquantized_value() {
     // Mode 3: one subset, ten bits an endpoint, untransformed. Red at its
     // largest, green at 0, blue at 512, both ends alike.
     let ends = [(1023, 10), (0, 10), (512, 10)];

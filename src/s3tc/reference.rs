@@ -18,16 +18,16 @@ use crate::rgtc;
 /// top left: three-colour where its first endpoint is not the greater and
 /// `three` allows, its fourth colour then black, transparent where
 /// `transparent`.
-fn colour(profile: Profile, bytes: &[u8; 8], three: bool, transparent: bool) -> [[u8; 4]; 16] {
+fn color(profile: Profile, bytes: &[u8; 8], three: bool, transparent: bool) -> [[u8; 4]; 16] {
     let color0 = u16::from_le_bytes([bytes[0], bytes[1]]);
     let color1 = u16::from_le_bytes([bytes[2], bytes[3]]);
     let four = !three || color0 > color1;
-    let mut colours = palette::colours(profile, color0, color1, four);
+    let mut colors = palette::colors(profile, color0, color1, four);
     if !four && !transparent {
-        colours[3][3] = 255;
+        colors[3][3] = 255;
     }
     let codes = u32::from_le_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]);
-    core::array::from_fn(|pixel| colours[(codes >> (2 * pixel)) as usize & 3])
+    core::array::from_fn(|pixel| colors[(codes >> (2 * pixel)) as usize & 3])
 }
 
 /// The sixteen alphas of a BC2 block's first eight bytes: four bits each,
@@ -46,11 +46,11 @@ fn interpolated(profile: Profile, bytes: &[u8; 8]) -> [u8; 16] {
 
 /// The sixteen pixels of a block of `format`, BC1 to BC3, RGBA.
 pub(crate) fn texels(profile: Profile, format: Format, bytes: &[u8]) -> [[u8; 4]; 16] {
-    let (alpha, colours) = bytes.split_at(bytes.len() - 8);
-    let colours: &[u8; 8] = colours.try_into().expect("a colour block is eight bytes");
+    let (alpha, colors) = bytes.split_at(bytes.len() - 8);
+    let colors: &[u8; 8] = colors.try_into().expect("a colour block is eight bytes");
     match format {
-        Format::Bc1Rgb => colour(profile, colours, true, false),
-        Format::Bc1Rgba => colour(profile, colours, true, true),
+        Format::Bc1Rgb => color(profile, colors, true, false),
+        Format::Bc1Rgba => color(profile, colors, true, true),
         _ => {
             let alpha: &[u8; 8] = alpha.try_into().expect("an alpha block is eight bytes");
             let alpha = if format == Format::Bc2 {
@@ -58,7 +58,7 @@ pub(crate) fn texels(profile: Profile, format: Format, bytes: &[u8]) -> [[u8; 4]
             } else {
                 interpolated(profile, alpha)
             };
-            let mut pixels = colour(profile, colours, false, false);
+            let mut pixels = color(profile, colors, false, false);
             for (pixel, alpha) in pixels.iter_mut().zip(alpha) {
                 pixel[3] = alpha;
             }

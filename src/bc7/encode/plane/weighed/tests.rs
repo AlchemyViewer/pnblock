@@ -97,9 +97,9 @@ fn pixels() -> impl Strategy<Value = Vec<[u8; 4]>> {
 /// the fourth alone with `alpha`.
 fn form_of(rows: [[i8; 3]; 3], alpha: u16, channels: usize) -> ([[i64; 4]; 4], [bool; 4]) {
     let mut form = [[0i64; 4]; 4];
-    let colours = channels.min(3);
-    for c in 0..colours {
-        for d in 0..colours {
+    let colors = channels.min(3);
+    for c in 0..colors {
+        for d in 0..colors {
             form[c][d] = rows
                 .iter()
                 .map(|row| i64::from(row[c]) * i64::from(row[d]))

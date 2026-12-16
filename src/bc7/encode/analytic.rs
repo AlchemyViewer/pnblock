@@ -189,14 +189,14 @@ pub struct Tuning {
     /// alpha apart, is fitted in mode 4 with no rotation and the index
     /// selector clear as well as the choices fitted for it, where they do
     /// not include that choice.
-    pub two_colours: bool,
+    pub two_colors: bool,
 }
 
 /// What a block with alpha of at most two colours is fitted as beside its
-/// choices ([`Tuning::two_colours`]): mode 4 with no rotation and the index
+/// choices ([`Tuning::two_colors`]): mode 4 with no rotation and the index
 /// selector clear, which often holds such a block's colours exactly, as the
 /// model, reading only spreads, does not foresee.
-pub(crate) const TWO_COLOURS: Choice = {
+pub(crate) const TWO_COLORS: Choice = {
     let Some(mode) = Mode::new(4) else {
         unreachable!()
     };
@@ -223,21 +223,21 @@ pub(crate) const EXACT_CHOICES: [Choice; 3] = {
     ) else {
         unreachable!()
     };
-    [wide, five, TWO_COLOURS]
+    [wide, five, TWO_COLORS]
 };
 
 /// The choices of [`EXACT_CHOICES`] that `tuning` adds, in order, to the
 /// choices `listed` of a block whose extremes it keeps: those not listed,
 /// while the list holds fewer than the choices fitted for a block with
 /// alpha and three more, or one more where a block of two colours may
-/// have taken it ([`Tuning::two_colours`]): Fast's lanes hold three
+/// have taken it ([`Tuning::two_colors`]): Fast's lanes hold three
 /// choices of a block with alpha, of two planes each. Nothing where the
 /// tuning does not keep extremes exactly.
 pub(crate) fn exact_offers(tuning: &Tuning, listed: &[u16]) -> ([Choice; 3], usize) {
     if tuning.extremes != Extremes::Exact {
         return (EXACT_CHOICES, 0);
     }
-    let room = tuning.checked_for(false) + if tuning.two_colours { 1 } else { 3 };
+    let room = tuning.checked_for(false) + if tuning.two_colors { 1 } else { 3 };
     offers_within(room, listed)
 }
 
@@ -418,7 +418,7 @@ impl Tuning {
         alpha_weight: 1,
         pin_margin: 1,
         extreme_price: 1,
-        two_colours: false,
+        two_colors: false,
     };
 
     /// What [`Effort::Fast`](super::Effort::Fast) uses: the two choices
@@ -461,7 +461,7 @@ impl Tuning {
     /// at the median, and codes a near-exact cut-out 2.7 dB nearer.
     ///
     /// A block with alpha whose pixels take two colours at most is fitted
-    /// in mode 4 as well ([`Tuning::two_colours`]), which the model, reading
+    /// in mode 4 as well ([`Tuning::two_colors`]), which the model, reading
     /// only spreads, rarely lists. On a texture of flat colours under soft
     /// alpha that took colour PSNR from 72.0 to 93.7 dB and alpha's from
     /// 61.0 to 63.8, and on another colour from 82.0 dB to exact; on the
@@ -494,7 +494,7 @@ impl Tuning {
         split: false,
         pin_margin: 1,
         extreme_price: 16,
-        two_colours: true,
+        two_colors: true,
         ..Self::DEFAULT
     };
 
@@ -651,7 +651,7 @@ fn fit_under(
         }
     }
 
-    let colours = Layer {
+    let colors = Layer {
         slots: [0, 1, 2, 3],
         count: 3,
         bits: m.color_bits,
@@ -660,7 +660,7 @@ fn fit_under(
     };
     let (layers, count) = if m.index_bits2 == 0 {
         let count = if m.alpha_bits == 0 { 3 } else { 4 };
-        ([Layer { count, ..colours }, colours], 1)
+        ([Layer { count, ..colors }, colors], 1)
     } else {
         // The primary indices take the colours and the secondary the lone
         // channel, or the other way about under the index selector.
@@ -673,12 +673,12 @@ fn fit_under(
             index_bits: if swapped { narrow } else { wide },
             secondary: !swapped,
         };
-        let colours = Layer {
+        let colors = Layer {
             index_bits: if swapped { wide } else { narrow },
             secondary: swapped,
-            ..colours
+            ..colors
         };
-        ([colours, lone], 2)
+        ([colors, lone], 2)
     };
 
     // Each subset's pixels, a bit each, and its anchor.
@@ -741,8 +741,8 @@ fn fit_under(
             continue;
         }
         let channels = &plane.channels[..plane.count];
-        let colours = count == 1 || plane_at & 1 == 0;
-        let axis = axes.of(tuning, choice, subset, colours, channels);
+        let colors = count == 1 || plane_at & 1 == 0;
+        let axis = axes.of(tuning, choice, subset, colors, channels);
         let fitted = plane.fit_along(tuning, axis);
         // The anchor's index is stored without its top bit, which must
         // be clear: where it is set, the plane's two ends change places
@@ -1066,18 +1066,18 @@ fn opaque(stats: &Stats) -> bool {
 }
 
 /// Whether `texels`, whose statistics are `stats`, are fitted as
-/// [`TWO_COLOURS`] after the choices `listed` ([`Tuning::two_colours`]): a
+/// [`TWO_COLORS`] after the choices `listed` ([`Tuning::two_colors`]): a
 /// block with alpha of at most two colours whose list lacks it.
-pub(crate) fn also_two_colours(
+pub(crate) fn also_two_colors(
     texels: &Texels,
     stats: &Stats,
     tuning: &Tuning,
     mut listed: impl Iterator<Item = Choice>,
 ) -> bool {
-    tuning.two_colours
+    tuning.two_colors
         && !opaque(stats)
-        && texels.two_colours()
-        && listed.all(|choice| choice != TWO_COLOURS)
+        && texels.two_colors()
+        && listed.all(|choice| choice != TWO_COLORS)
 }
 
 /// Whether some pixel the image has in the block has an alpha of 0 or
@@ -1122,13 +1122,13 @@ fn order(choice: Choice, stats: &Stats, weights: &[u32; 4]) -> [u8; 3] {
         let scatter = u64::from(stats.whole.scatter(channel, channel).unsigned_abs());
         u64::from(weights[channel]) * scatter
     };
-    let mut colours = 0;
+    let mut colors = 0;
     for channel in 0..4 {
         if channel != lone && !(held && channel == 3) {
-            colours += trace(channel);
+            colors += trace(channel);
         }
     }
-    if 3 * trace(lone) > colours {
+    if 3 * trace(lone) > colors {
         [1, 0, 2]
     } else {
         IN_ORDER
@@ -1304,7 +1304,7 @@ fn encode_filled(
     let mut one = [Candidate::NONE];
     let mut many;
     let out: &mut [Candidate] =
-        if size == 1 && !tuning.two_colours && tuning.extremes != Extremes::Exact {
+        if size == 1 && !tuning.two_colors && tuning.extremes != Extremes::Exact {
             &mut one
         } else {
             many = [Candidate::NONE; Tuning::MOST_CHECKED + 3];
@@ -1322,8 +1322,8 @@ fn encode_filled(
         &mut out[..size],
         &mut axes,
     );
-    if also_two_colours(texels, stats, tuning, out[..count].iter().map(|c| c.choice)) {
-        out[count].choice = TWO_COLOURS;
+    if also_two_colors(texels, stats, tuning, out[..count].iter().map(|c| c.choice)) {
+        out[count].choice = TWO_COLORS;
         count += 1;
     }
     // Under exact extremes, a block with alpha at 0 or 255 is offered

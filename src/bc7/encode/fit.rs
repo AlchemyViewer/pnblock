@@ -381,31 +381,31 @@ impl Measure {
             let d: [i64; 4] = core::array::from_fn(|c| {
                 i64::from(decoded[pixel][c]) - i64::from(texels.rgba[pixel][c])
             });
-            let mut colour = 0;
+            let mut color = 0;
             for c in 0..3 {
                 for e in 0..3 {
-                    colour += self.form[c][e] * d[c] * d[e];
+                    color += self.form[c][e] * d[c] * d[e];
                 }
             }
             let alpha = self.form[3][3] * d[3] * d[3];
             let (shows, whole) = self
                 .visible
                 .map_or((1, 1), |visible| (i64::from(visible[pixel]), 255));
-            error += (shows * colour + whole * alpha) as u64;
+            error += (shows * color + whole * alpha) as u64;
         }
         error
     }
 }
 
 /// The mean of `pixels`, each channel rounded to the nearest whole number:
-/// a channel marked in `colour` with each pixel taken as many times as
+/// a channel marked in `color` with each pixel taken as many times as
 /// `shows` says, where any shows.
 #[cfg(any(feature = "unstable-measure", test))]
-fn seen_mean(pixels: &[[u8; 4]], shows: &[u32], colour: &[bool; 4]) -> [u8; 4] {
+fn seen_mean(pixels: &[[u8; 4]], shows: &[u32], color: &[bool; 4]) -> [u8; 4] {
     let seen: u64 = shows.iter().map(|&s| u64::from(s)).sum();
     let count = pixels.len().max(1) as u64;
     core::array::from_fn(|channel| {
-        let weigh = colour[channel] && seen != 0;
+        let weigh = color[channel] && seen != 0;
         let (sum, total) = pixels
             .iter()
             .zip(shows)
@@ -517,7 +517,7 @@ fn formed(
             }
         })
     });
-    let colour = holds.map(|channel| channel < 3);
+    let color = holds.map(|channel| channel < 3);
     let shows: [u32; 16] = visible.map_or([1; 16], |visible| visible.map(u32::from));
     // Alpha is held only where it counts.
     let opaque = texels.opaque() && form[3][3] != 0;
@@ -579,7 +579,7 @@ fn formed(
             count += 1;
         }
     }
-    let whole = seen_mean(&real[..count], &seen[..count], &colour);
+    let whole = seen_mean(&real[..count], &seen[..count], &color);
     let subset_of = bptc::partition(m.subsets, choice.partition());
 
     for subset in 0..m.subsets {
@@ -604,7 +604,7 @@ fn formed(
         // lacks: the mean of the colours as much as each shows.
         let seen: [u32; 16] =
             core::array::from_fn(|at| if counted { shows[members[at]] } else { 1 });
-        let toward = seen_mean(&source[..n], &seen[..n], &colour);
+        let toward = seen_mean(&source[..n], &seen[..n], &color);
 
         let mut laid: [Option<Laid>; 2] = [None, None];
         for (layer, laid) in layers.iter().zip(&mut laid) {
@@ -645,7 +645,7 @@ fn formed(
                     }
                 })
             });
-            let scaled = core::array::from_fn(|c| c < channels && colour[slots[c]]);
+            let scaled = core::array::from_fn(|c| c < channels && color[slots[c]]);
             let mut weighed = Weighed::new(plane, plane_form, scaled);
             for (scale, &pixel) in weighed.scale.iter_mut().zip(&members[..count]) {
                 *scale = shows[pixel];

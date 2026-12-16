@@ -212,7 +212,7 @@ mod tests {
     }
 
     #[test]
-    fn the_unit_is_the_power_of_two_nearest_the_colours_mean() {
+    fn the_unit_is_the_power_of_two_nearest_the_colors_mean() {
         let unit = |weights: [u16; 4]| {
             let weigh = Weigh::of(Metric::Weights(weights), Effort::Default);
             (weigh.weights, weigh.shift, weigh.factor)

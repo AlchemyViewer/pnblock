@@ -188,7 +188,7 @@ fn pack565(r: u16, g: u16, b: u16) -> u16 {
 
 /// A colour block with the endpoints `c0` and `c1`, whose rows of texels
 /// take codes 0, 1, 2 and 3.
-fn colour(c0: u16, c1: u16) -> [u8; 8] {
+fn color(c0: u16, c1: u16) -> [u8; 8] {
     let [a, b] = c0.to_le_bytes();
     let [c, d] = c1.to_le_bytes();
     [a, b, c, d, 0xE4, 0xE4, 0xE4, 0xE4]
@@ -197,20 +197,20 @@ fn colour(c0: u16, c1: u16) -> [u8; 8] {
 /// Every pair of values of each channel width, in both orders, with every
 /// code: the other channels held at 0 or their top, or at 1 to tell the
 /// pair apart when its values are equal.
-fn colour_blocks() -> Vec<[u8; 8]> {
+fn color_blocks() -> Vec<[u8; 8]> {
     let mut out = Vec::new();
     for a in 0..32 {
         for b in 0..32 {
-            out.push(colour(pack565(a, 63, 31), pack565(b, 0, 0)));
-            out.push(colour(pack565(a, 0, 0), pack565(b, 63, 31)));
-            out.push(colour(pack565(1, 0, a), pack565(0, 0, b)));
-            out.push(colour(pack565(0, 0, a), pack565(1, 0, b)));
+            out.push(color(pack565(a, 63, 31), pack565(b, 0, 0)));
+            out.push(color(pack565(a, 0, 0), pack565(b, 63, 31)));
+            out.push(color(pack565(1, 0, a), pack565(0, 0, b)));
+            out.push(color(pack565(0, 0, a), pack565(1, 0, b)));
         }
     }
     for a in 0..64 {
         for b in 0..64 {
-            out.push(colour(pack565(1, a, 0), pack565(0, b, 0)));
-            out.push(colour(pack565(0, a, 0), pack565(1, b, 0)));
+            out.push(color(pack565(1, a, 0), pack565(0, b, 0)));
+            out.push(color(pack565(0, a, 0), pack565(1, b, 0)));
         }
     }
     out
@@ -257,25 +257,25 @@ fn random_blocks(count: usize, size: usize, mut state: u64) -> Vec<u8> {
 fn cases() -> Vec<Case> {
     use pnblock::{Format as P, PixelFormat as Px};
     use wgpu::TextureFormat as F;
-    let colours = colour_blocks();
-    let bc1: Vec<u8> = colours.iter().flatten().copied().collect();
+    let colors = color_blocks();
+    let bc1: Vec<u8> = colors.iter().flatten().copied().collect();
     // Every alpha nibble, over every colour.
     let mut bc2 = Vec::new();
-    for c in &colours {
+    for c in &colors {
         bc2.extend_from_slice(&[0x10, 0x32, 0x54, 0x76, 0x98, 0xBA, 0xDC, 0xFE]);
         bc2.extend_from_slice(c);
     }
     // Every alpha pair and code over one colour block, then every colour
     // over opaque alpha.
     let mut bc3 = Vec::new();
-    let fixed = colour(pack565(0, 0, 0), pack565(31, 63, 31));
+    let fixed = color(pack565(0, 0, 0), pack565(31, 63, 31));
     for e0 in 0..=255u8 {
         for e1 in 0..=255u8 {
             bc3.extend_from_slice(&channel(e0, e1));
             bc3.extend_from_slice(&fixed);
         }
     }
-    for c in &colours {
+    for c in &colors {
         bc3.extend_from_slice(&[255, 255, 0, 0, 0, 0, 0, 0]);
         bc3.extend_from_slice(c);
     }

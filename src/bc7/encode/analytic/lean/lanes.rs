@@ -274,7 +274,7 @@ fn told_batch<S: Simd>(
         // A block of one colour leaves its planes unwritten: they are
         // written here, for the rules and for its told choice to be fitted.
         if let Some(color) = solid {
-            cut::of_one_colour(&mut work.x[at], mask, color);
+            cut::of_one_color(&mut work.x[at], mask, color);
         }
         let texels = texels_at(work, at);
         // The rules, where the choice is theirs.
@@ -888,9 +888,9 @@ fn held_estimate<S: Simd>(
     s: &[[F<S>; 3]; 3],
 ) -> u64 {
     let count = Count::of(n);
-    let colours = [0, 1, 2];
+    let colors = [0, 1, 2];
     let mean = (wf[0] + wf[1] + wf[2]) / 3.0;
-    let six = outline::<S, 3>(s, &weighed(simd, wf, colours), lean.turns);
+    let six = outline::<S, 3>(s, &weighed(simd, wf, colors), lean.turns);
     let read = reading(&six, &count, mean);
     let six_cost = costs(
         &CURVES.six,
@@ -907,11 +907,11 @@ fn held_estimate<S: Simd>(
     // held. Mode 4 as on a block with alpha where alpha is held at 0.
     let four = if clear { lean.four_alpha } else { lean.four };
     let kinds = [true, four, four, false];
-    let colour = costs(&CURVES.colour, count.n, &read, mean, kinds);
-    ranked.offer(Ranked::one(simd, choice(5, 0, 0, false)), colour[0]);
+    let color = costs(&CURVES.color, count.n, &read, mean, kinds);
+    ranked.offer(Ranked::one(simd, choice(5, 0, 0, false)), color[0]);
     if four {
-        ranked.offer(Ranked::one(simd, choice(4, 0, 0, false)), colour[1]);
-        ranked.offer(Ranked::one(simd, choice(4, 0, 0, true)), colour[2]);
+        ranked.offer(Ranked::one(simd, choice(4, 0, 0, false)), color[1]);
+        ranked.offer(Ranked::one(simd, choice(4, 0, 0, true)), color[2]);
     }
     for rotation in 1..4u8 {
         let alone = usize::from(rotation - 1);
@@ -986,12 +986,12 @@ fn free_estimate<S: Simd>(
         let alone = (rotation + 3) % 4;
         let mut source = [0usize, 1, 2, 3];
         source.swap(3, alone);
-        let colours = [source[0], source[1], source[2]];
-        let three = outline::<S, 3>(&part(s, colours), &weighed(simd, wf, colours), lean.turns);
+        let colors = [source[0], source[1], source[2]];
+        let three = outline::<S, 3>(&part(s, colors), &weighed(simd, wf, colors), lean.turns);
         let one = outline::<S, 1>(&part(s, [alone]), &weighed(simd, wf, [alone]), lean.turns);
-        let mean_three = (wf[colours[0]] + wf[colours[1]] + wf[colours[2]]) / 3.0;
-        let colour = costs(
-            &CURVES.colour,
+        let mean_three = (wf[colors[0]] + wf[colors[1]] + wf[colors[2]]) / 3.0;
+        let color = costs(
+            &CURVES.color,
             count.n,
             &reading(&three, &count, mean_three),
             mean_three,
@@ -1009,11 +1009,11 @@ fn free_estimate<S: Simd>(
         // instruction set.
         let parts = parts[rotation];
         let rotation = rotation as u8;
-        let five = pick(parts, infinity, colour[0] + lone[0]);
+        let five = pick(parts, infinity, color[0] + lone[0]);
         ranked.offer(Ranked::one(simd, choice(5, 0, rotation, false)), five);
         if four {
-            let two = pick(parts, infinity, colour[1] + lone[1]);
-            let three = pick(parts, infinity, colour[2] + lone[2]);
+            let two = pick(parts, infinity, color[1] + lone[1]);
+            let three = pick(parts, infinity, color[2] + lone[2]);
             ranked.offer(Ranked::one(simd, choice(4, 0, rotation, false)), two);
             ranked.offer(Ranked::one(simd, choice(4, 0, rotation, true)), three);
         }

@@ -56,7 +56,7 @@ use super::{Ends, F, Fits, I, M, Pack, Planes, U, decode, level_weight, pick};
 /// where it is alpha.
 #[derive(Clone, Copy)]
 pub(in crate::bc7::encode::analytic) struct Scales<S: Simd, const N: usize> {
-    pub(in crate::bc7::encode::analytic) colour: [F<S>; 16],
+    pub(in crate::bc7::encode::analytic) color: [F<S>; 16],
     pub(in crate::bc7::encode::analytic) alpha: [F<S>; 16],
     pub(in crate::bc7::encode::analytic) is_alpha: [M<S>; N],
 }
@@ -65,23 +65,23 @@ impl<S: Simd, const N: usize> Scales<S, N> {
     /// The scale of the channel `k` of the pixel `pixel`.
     #[cfg_attr(not(debug_assertions), inline(always))]
     fn at(&self, k: usize, pixel: usize) -> F<S> {
-        pick(self.is_alpha[k], self.alpha[pixel], self.colour[pixel])
+        pick(self.is_alpha[k], self.alpha[pixel], self.color[pixel])
     }
 
     /// The lanes whose plane holds alpha and colour both.
     #[cfg_attr(not(debug_assertions), inline(always))]
     fn mixed(&self) -> M<S> {
-        let simd = self.colour[0].simd;
+        let simd = self.color[0].simd;
         let none = M::from_bitmask(simd, 0);
         if N == 1 {
             return none;
         }
-        let (mut alpha, mut colour) = (none, none);
+        let (mut alpha, mut color) = (none, none);
         for &is_alpha in &self.is_alpha {
             alpha |= is_alpha;
-            colour |= !is_alpha;
+            color |= !is_alpha;
         }
-        alpha & colour
+        alpha & color
     }
 
     /// The scales the fit is made with, of the pixels `keep` holds: each
@@ -89,19 +89,19 @@ impl<S: Simd, const N: usize> Scales<S, N> {
     /// colour that never shows, each 1.
     #[cfg_attr(not(debug_assertions), inline(always))]
     fn fitted(&self, keep: &[M<S>; 16]) -> Self {
-        let simd = self.colour[0].simd;
+        let simd = self.color[0].simd;
         let zero = F::splat(simd, 0.0);
         let one = F::splat(simd, 1.0);
-        let (mut colour, mut alpha) = (zero, zero);
+        let (mut color, mut alpha) = (zero, zero);
         for (pixel, &keep) in keep.iter().enumerate() {
-            colour += pick(keep, self.colour[pixel], zero);
+            color += pick(keep, self.color[pixel], zero);
             alpha += pick(keep, self.alpha[pixel], zero);
         }
-        let (no_colour, no_alpha) = (colour.simd_eq(zero), alpha.simd_eq(zero));
+        let (no_color, no_alpha) = (color.simd_eq(zero), alpha.simd_eq(zero));
         let mut fitted = *self;
         for (pixel, &keep) in keep.iter().enumerate() {
             let ones = pick(keep, one, zero);
-            fitted.colour[pixel] = pick(no_colour, ones, pick(keep, self.colour[pixel], zero));
+            fitted.color[pixel] = pick(no_color, ones, pick(keep, self.color[pixel], zero));
             fitted.alpha[pixel] = pick(no_alpha, ones, pick(keep, self.alpha[pixel], zero));
         }
         fitted
@@ -267,7 +267,7 @@ fn solve<S: Simd, const N: usize>(
     // squares: whole numbers under 2^24, exact.
     let mut kinds = [[zero; 3]; 2];
     for pixel in 0..16 {
-        for (kind, scale) in [scales.colour[pixel], scales.alpha[pixel]]
+        for (kind, scale) in [scales.color[pixel], scales.alpha[pixel]]
             .into_iter()
             .enumerate()
         {

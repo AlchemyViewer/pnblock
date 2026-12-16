@@ -108,11 +108,11 @@ pub struct Rdo {
     /// block within it stays within it, and one past it goes no further.
     /// Only the channels the weights count are held, as a threshold counts
     /// them, and of a pixel whose alpha is 0 only alpha where
-    /// [`Rdo::clear_colour_ignored`] is set.
+    /// [`Rdo::clear_color_ignored`] is set.
     pub cap: Option<u8>,
     /// Whether [`Rdo::cap`] leaves out the colour of pixels whose alpha is
     /// 0.
-    pub clear_colour_ignored: bool,
+    pub clear_color_ignored: bool,
     /// Where set, no channel's error in a block may grow past its error in
     /// the block given by more than this share of it: a channel given with
     /// no error keeps none. A channel of weight 0 is free. A share so large
@@ -179,7 +179,7 @@ impl Rdo {
             literal_bits: 8,
             min_match: 4,
             cap: None,
-            clear_colour_ignored: false,
+            clear_color_ignored: false,
             #[cfg(any(feature = "unstable-measure", test))]
             slack: None,
             guard: None,
@@ -1076,12 +1076,12 @@ const ALL: u64 = u64::MAX;
 /// The bytes of `texels`' pixels, a bit each in the order of the pixels'
 /// channels, that [`Rdo::cap`] holds: those of the channels `weights`
 /// count, and of a pixel whose alpha is 0 only alpha where
-/// `clear_colour_ignored`.
-fn counted(texels: &Texels, weights: &[u32; 4], clear_colour_ignored: bool) -> u64 {
+/// `clear_color_ignored`.
+fn counted(texels: &Texels, weights: &[u32; 4], clear_color_ignored: bool) -> u64 {
     let mut bits = 0;
     for (p, pixel) in texels.rgba.iter().enumerate() {
         for (c, &weight) in weights.iter().enumerate() {
-            let clear = clear_colour_ignored && c < 3 && pixel[3] == 0;
+            let clear = clear_color_ignored && c < 3 && pixel[3] == 0;
             if weight != 0 && !clear {
                 bits |= 1 << (4 * p + c);
             }
@@ -1198,7 +1198,7 @@ fn choose<S: Simd>(
     // What the block given decodes to says what a candidate must keep.
     let counted = rdo
         .cap
-        .map(|_| counted(texels, weights, rdo.clear_colour_ignored));
+        .map(|_| counted(texels, weights, rdo.clear_color_ignored));
     let given_held = held(simd, &given, texels, counted.unwrap_or(ALL));
     let caps = rdo.cap.zip(counted).and_then(|(cap, counted)| {
         let limit = cap.max(given_held.furthest);
@@ -2030,12 +2030,12 @@ mod tests {
         let pixels = Pixels::rgba8(&data, width as u32, height as u32, 4 * width);
         let across = width.div_ceil(4);
         let weights = [2, 0, 1, 1];
-        for clear_colour_ignored in [false, true] {
+        for clear_color_ignored in [false, true] {
             let mut blocks = encoded(&pixels, Effort::Fast);
             let given = blocks.clone();
             let rdo = Rdo {
                 cap: Some(10),
-                clear_colour_ignored,
+                clear_color_ignored,
                 ..Rdo::new(1e6)
             };
             let level = crate::decode::best();
@@ -2044,7 +2044,7 @@ mod tests {
             let mut past = 0;
             for (n, (old, new)) in given.iter().zip(&blocks).enumerate() {
                 let texels = Texels::cut(&pixels, 4 * (n % across), 4 * (n / across));
-                let held = counted(&texels, &weights, clear_colour_ignored);
+                let held = counted(&texels, &weights, clear_color_ignored);
                 let (old, new) = (
                     crate::bc7::reference::texels(old),
                     crate::bc7::reference::texels(new),

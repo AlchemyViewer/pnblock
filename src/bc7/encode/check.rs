@@ -35,12 +35,12 @@ const LANE_CHANNEL_WEIGHT: u32 = 4096;
 
 /// What puts a block over: a pixel the image has that decodes further than
 /// `threshold` from it in a channel of non-zero weight, a channel of
-/// colour only where the pixel's alpha is not 0 or `clear_colour_ignored`
+/// colour only where the pixel's alpha is not 0 or `clear_color_ignored`
 /// is not set.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Limit {
     pub(crate) threshold: u8,
-    pub(crate) clear_colour_ignored: bool,
+    pub(crate) clear_color_ignored: bool,
 }
 
 /// What a check counts.
@@ -157,7 +157,7 @@ fn run_in<S: Simd>(
     if limit.is_some() {
         crate::bc7::fast::image(level, run, wide, 4, decoded, 4 * wide, PixelFormat::Rgba8);
     }
-    let clear_colour_ignored = limit.is_some_and(|l| l.clear_colour_ignored);
+    let clear_color_ignored = limit.is_some_and(|l| l.clear_color_ignored);
     let zero = u8x16::splat(simd, 0);
     // The weights a pixel's four channels take, of a block with alpha and
     // of an opaque one, where a block's sums fit 32-bit lanes.
@@ -233,7 +233,7 @@ fn run_in<S: Simd>(
                 let diff =
                     simd.saturating_sub_u8x16(*row, got) | simd.saturating_sub_u8x16(got, *row);
                 let mut beyond = diff.simd_gt(limit).to_bitmask();
-                if clear_colour_ignored {
+                if clear_color_ignored {
                     // Each clear pixel's alpha bit, moved down to its
                     // red's and spread over its red, green and blue.
                     let clear = row.simd_eq(zero).to_bitmask() & ALPHA_LANES;
@@ -300,7 +300,7 @@ fn alone(
     for p in (0..16).filter(|&p| texels.has(p)) {
         let from = (p / 4) * stride + at + 4 * (p % 4);
         let got = &decoded[from..from + 4];
-        let seen = if limit.clear_colour_ignored && texels.rgba[p][3] == 0 {
+        let seen = if limit.clear_color_ignored && texels.rgba[p][3] == 0 {
             3..4
         } else {
             0..4
@@ -399,10 +399,10 @@ mod tests {
             {
                 let limit = Limit {
                     threshold,
-                    clear_colour_ignored: clear,
+                    clear_color_ignored: clear,
                 };
                 let mut want = vec![false; count];
-                let mut colour_alone = vec![false; count];
+                let mut color_alone = vec![false; count];
                 for (n, off) in want.iter_mut().enumerate() {
                     let (bx, by) = (4 * (n % across), 4 * (n / across));
                     for y in by..(by + 4).min(height as usize) {
@@ -418,7 +418,7 @@ mod tests {
                                 |c: usize| weights[c] != 0 && src[c].abs_diff(got[c]) > threshold;
                             let hidden = clear && src[3] == 0;
                             *off |= (0..4).any(|c| beyond(c) && !(hidden && c < 3));
-                            colour_alone[n] |= hidden && (0..3).any(beyond);
+                            color_alone[n] |= hidden && (0..3).any(beyond);
                         }
                     }
                 }
@@ -477,7 +477,7 @@ mod tests {
                     );
                 }
                 assert!(want.iter().any(|&o| o) || threshold == 20);
-                clear_left_out |= want.iter().zip(&colour_alone).any(|(&o, &c)| c && !o);
+                clear_left_out |= want.iter().zip(&color_alone).any(|(&o, &c)| c && !o);
             }
         }
         assert!(

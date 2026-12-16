@@ -23,7 +23,7 @@ use super::{
 /// planes to read: what both lanes' estimates read.
 pub(in crate::bc7::encode::analytic) static CURVES: Curves = Curves {
     six: columns([M6_HELD, M6, M6_HELD, M6]),
-    colour: columns([M5_COLOR, M4_COLOR_2, M4_COLOR_3, M5_COLOR]),
+    color: columns([M5_COLOR, M4_COLOR_2, M4_COLOR_3, M5_COLOR]),
     paired: columns([M5_PAIR, M4_PAIR_2, M4_PAIR_3, M5_PAIR]),
     lone: columns([M5_LONE, M4_LONE_3, M4_LONE_2, M5_LONE]),
     two: columns([M1, M3, M7, M7]),
@@ -34,7 +34,7 @@ pub(in crate::bc7::encode::analytic) static CURVES: Curves = Curves {
 /// [`Families`](super::Families), and modes 0 and 2.
 pub(in crate::bc7::encode::analytic) struct Curves {
     pub(in crate::bc7::encode::analytic) six: Columns,
-    pub(in crate::bc7::encode::analytic) colour: Columns,
+    pub(in crate::bc7::encode::analytic) color: Columns,
     pub(in crate::bc7::encode::analytic) paired: Columns,
     pub(in crate::bc7::encode::analytic) lone: Columns,
     pub(in crate::bc7::encode::analytic) two: Columns,

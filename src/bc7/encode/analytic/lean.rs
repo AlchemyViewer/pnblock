@@ -705,9 +705,9 @@ fn decide_held<S: Simd>(
     let count = Count::of(whole.n);
     let entries = scatter(whole);
     let tied = whole.tied();
-    let colours = [0, 1, 2];
+    let colors = [0, 1, 2];
     let mean = (wf[0] + wf[1] + wf[2]) / 3.0;
-    let six = outline_in::<3>(&entries, colours, wf, lean.turns);
+    let six = outline_in::<3>(&entries, colors, wf, lean.turns);
     known.whole = Some(six.axis);
     let read = reading(&six, count, mean);
     let mut best = Best::of(FAMILIES.six.costs::<false>(count.n, read)[0]);
@@ -715,7 +715,7 @@ fn decide_held<S: Simd>(
     // Rotation 0's colours are mode 6's, and its lone channel the alpha
     // held.
     let four = if clear { lean.four_alpha } else { lean.four };
-    let costs = FAMILIES.colour.costs::<false>(count.n, read);
+    let costs = FAMILIES.color.costs::<false>(count.n, read);
     best.offer(choice(5, 0, 0, false), costs[0]);
     if four {
         best.offer(choice(4, 0, 0, false), costs[1]);
@@ -745,12 +745,12 @@ fn decide_held<S: Simd>(
     if settled {
         return best;
     }
-    let partition = sign_partition::<S, 3>(simd, stats, xf, colours, wf, &six.axis);
+    let partition = sign_partition::<S, 3>(simd, stats, xf, colors, wf, &six.axis);
     let second = subset(stats, xf, SECOND[usize::from(partition)]);
     let first = whole.less(&second);
     let outlines = [
-        outline::<3>(&first, colours, wf, lean.turns),
-        outline::<3>(&second, colours, wf, lean.turns),
+        outline::<3>(&first, colors, wf, lean.turns),
+        outline::<3>(&second, colors, wf, lean.turns),
     ];
     let mut cost = [0f32; 4];
     let laid = if clear { &THREE } else { &FAMILIES.two };
@@ -811,7 +811,7 @@ fn decide_alpha<S: Simd>(
         source.swap(3, alone);
         let three = outline_in::<3>(&entries, [source[0], source[1], source[2]], wf, lean.turns);
         let one = outline_in::<1>(&entries, [alone], wf, lean.turns);
-        let colours = FAMILIES.colour.costs::<false>(
+        let colors = FAMILIES.color.costs::<false>(
             count.n,
             reading(
                 &three,
@@ -826,10 +826,10 @@ fn decide_alpha<S: Simd>(
             continue;
         }
         let rotation = rotation as u8;
-        best.offer(choice(5, 0, rotation, false), colours[0] + lone[0]);
+        best.offer(choice(5, 0, rotation, false), colors[0] + lone[0]);
         if lean.four_alpha {
-            best.offer(choice(4, 0, rotation, false), colours[1] + lone[1]);
-            best.offer(choice(4, 0, rotation, true), colours[2] + lone[2]);
+            best.offer(choice(4, 0, rotation, false), colors[1] + lone[1]);
+            best.offer(choice(4, 0, rotation, true), colors[2] + lone[2]);
         }
     }
     if settled {
@@ -914,16 +914,16 @@ fn threes<S: Simd>(
     best: &mut Best,
 ) {
     let simd = xf[0].simd;
-    let colours = [0, 1, 2];
+    let colors = [0, 1, 2];
     let present = stats.mask;
-    let upper = sign::<S, 3>(simd, stats, xf, colours, wf, axis);
+    let upper = sign::<S, 3>(simd, stats, xf, colors, wf, axis);
     let lower = present & !upper;
     if upper == 0 || lower == 0 {
         return;
     }
     let spread = |moments: &Moments| {
         let mut sum = 0.0;
-        for channel in colours {
+        for channel in colors {
             sum += wf[channel] * moments.scatter(channel, channel) as f32;
         }
         sum / moments.n as f32
@@ -939,7 +939,7 @@ fn threes<S: Simd>(
         return;
     }
     let mut bright = [0u32; 16];
-    for channel in colours {
+    for channel in colors {
         for (bright, &x) in bright.iter_mut().zip(&stats.x[channel]) {
             *bright += u32::from(x);
         }
@@ -958,7 +958,7 @@ fn threes<S: Simd>(
     let mut near_light = 0u16;
     for pixel in 0..16 {
         let (mut to_light, mut to_dark) = (0.0, 0.0);
-        for channel in colours {
+        for channel in colors {
             let x = &stats.x[channel];
             let (a, b) = (
                 f32::from(x[pixel]) - f32::from(x[light]),
@@ -980,7 +980,7 @@ fn threes<S: Simd>(
         let zero = stats.whole.less(&one).less(&two);
         let mut cost = 0.0;
         for moments in [&zero, &one, &two] {
-            let outline = outline::<3>(moments, colours, wf, lean.turns);
+            let outline = outline::<3>(moments, colors, wf, lean.turns);
             let count = Count::of(moments.n);
             let part = THREE.costs::<false>(count.n, reading(&outline, count, mean))[lane];
             cost += pick(moments.n != 0, part, 0.0);

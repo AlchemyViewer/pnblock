@@ -87,7 +87,7 @@ pub const CHROMA: [f64; 2] = [0.5, 0.25];
 /// value, `512^2 / 3`, rounded.
 pub const ALPHA: u32 = 87_381;
 
-/// The most an entry of [`Colour::Rows`]' rows may be either way.
+/// The most an entry of [`Color::Rows`]' rows may be either way.
 ///
 /// It is over ten times what luma above chroma's take, and far enough under
 /// what the fits' sums of 64 bits hold for any pixels, with colour counted
@@ -97,7 +97,7 @@ pub const MOST_ROW: u32 = 1 << 12;
 
 /// How colour error is counted.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Colour {
+pub enum Color {
     /// Each channel's squared error times its weight: red, green, blue and
     /// alpha, as [`Metric::Weights`](crate::Metric::Weights) counts it.
     Weights([u16; 4]),
@@ -116,7 +116,7 @@ pub enum Colour {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Measure {
     /// How colour error is counted.
-    pub colour: Colour,
+    pub color: Color,
     /// Whether colour error is counted by how much of it can show: see the
     /// module's account.
     pub visible: bool,
@@ -125,14 +125,14 @@ pub struct Measure {
 impl Measure {
     /// Squared error, every channel alike.
     pub const UNIFORM: Self = Self {
-        colour: Colour::Weights([1; 4]),
+        color: Color::Weights([1; 4]),
         visible: false,
     };
 
     /// Luma above chroma, with the weights [`CHROMA`] tuned on SSIMULACRA 2:
     /// [`Measure::perceptual`] of them.
     pub const PERCEPTUAL: Self = Self {
-        colour: Colour::Rows {
+        color: Color::Rows {
             rows: [LUMA, [-42, -139, 181], [128, -116, -12]],
             alpha: ALPHA,
         },
@@ -146,7 +146,7 @@ impl Measure {
     #[must_use]
     pub fn perceptual(blue: f64, red: f64) -> Self {
         Self {
-            colour: Colour::Rows {
+            color: Color::Rows {
                 rows: perceptual_rows(blue, red),
                 alpha: ALPHA,
             },
@@ -167,17 +167,17 @@ impl Measure {
     ///
     /// # Panics
     ///
-    /// Where an entry of [`Colour::Rows`]' rows passes [`MOST_ROW`] either
+    /// Where an entry of [`Color::Rows`]' rows passes [`MOST_ROW`] either
     /// way.
     fn form(&self) -> [[i64; 4]; 4] {
         let mut form = [[0i64; 4]; 4];
-        match self.colour {
-            Colour::Weights(weights) => {
+        match self.color {
+            Color::Weights(weights) => {
                 for (c, weight) in weights.into_iter().enumerate() {
                     form[c][c] = i64::from(weight);
                 }
             }
-            Colour::Rows { rows, alpha } => {
+            Color::Rows { rows, alpha } => {
                 assert!(
                     rows.as_flattened()
                         .iter()
@@ -343,7 +343,7 @@ fn shows(pixels: &Pixels<'_>, measure: &Measure, left: usize, top: usize) -> Opt
 /// # Panics
 ///
 /// Where `rows` reaches past the image, or where the measure counts colour
-/// by rows ([`Colour::Rows`]) with an entry past [`MOST_ROW`] either way.
+/// by rows ([`Color::Rows`]) with an entry past [`MOST_ROW`] either way.
 pub fn encode(
     pixels: Pixels<'_>,
     rows: Range<u32>,
@@ -451,7 +451,7 @@ pub fn encode_default(
 /// # Panics
 ///
 /// Where `decoded` is shorter than the image, or where the measure counts
-/// colour by rows ([`Colour::Rows`]) with an entry past [`MOST_ROW`] either
+/// colour by rows ([`Color::Rows`]) with an entry past [`MOST_ROW`] either
 /// way.
 #[must_use]
 pub fn error(pixels: Pixels<'_>, decoded: &[u8], measure: &Measure) -> u64 {

@@ -144,7 +144,7 @@ fn whole_rows<S: Simd>(
 /// image has are `mask`, which [`block`] leaves unwritten: the colour, and
 /// nothing where the image lacks the pixel. For a block told a choice that
 /// is fitted.
-pub(super) fn of_one_colour(x: &mut [[u8; 16]; 4], mask: u16, color: [u8; 4]) {
+pub(super) fn of_one_color(x: &mut [[u8; 16]; 4], mask: u16, color: [u8; 4]) {
     for (channel, x) in x.iter_mut().enumerate() {
         for (pixel, x) in x.iter_mut().enumerate() {
             *x = if mask >> pixel & 1 != 0 {
@@ -242,7 +242,7 @@ pub(super) fn tied_of<S: Simd>(planes: &[u8x16<S>; 4], mask: u16) -> u8 {
 /// two colours, their alpha apart: those like the first, and those like the
 /// first of the rest. The block's planes are `planes`, stored as `x`.
 #[cfg_attr(not(debug_assertions), inline(always))]
-pub(super) fn two_colours<S: Simd>(
+pub(super) fn two_colors<S: Simd>(
     simd: S,
     x: &[[u8; 16]; 4],
     planes: &[u8x16<S>; 4],

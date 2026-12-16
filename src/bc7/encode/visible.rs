@@ -36,14 +36,14 @@ pub(crate) enum Visible {
 /// block in rows from the top.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Scales {
-    pub(crate) colour: [u8; 16],
+    pub(crate) color: [u8; 16],
     pub(crate) alpha: [u8; 16],
 }
 
 impl Scales {
     /// Every pixel shown in full.
     pub(crate) const FULL: Self = Self {
-        colour: [32; 16],
+        color: [32; 16],
         alpha: [32; 16],
     };
 
@@ -129,7 +129,7 @@ impl Visible {
             }
         }
         let mut scales = Scales {
-            colour: [0; 16],
+            color: [0; 16],
             alpha: [0; 16],
         };
         for pixel in 0..16 {
@@ -140,7 +140,7 @@ impl Visible {
             let v = across[row][column]
                 .max(across[row + 1][column])
                 .max(across[row + 2][column]);
-            (scales.colour[pixel], scales.alpha[pixel]) = self.of(v);
+            (scales.color[pixel], scales.alpha[pixel]) = self.of(v);
         }
         scales
     }
@@ -206,7 +206,7 @@ mod tests {
                             (0, 0)
                         };
                         assert_eq!(
-                            (scales.colour[pixel], scales.alpha[pixel]),
+                            (scales.color[pixel], scales.alpha[pixel]),
                             expected,
                             "{kind:?} at {x}, {y}"
                         );

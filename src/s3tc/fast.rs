@@ -7,7 +7,7 @@
 //!
 //! 1. **The palette.** Its four colours are made in sixteen 16-bit lanes,
 //!    a colour's four channels to four lanes, by the profile's arithmetic:
-//!    a [`Colours`], which the kernels take as a type parameter. The
+//!    a [`Colors`], which the kernels take as a type parameter. The
 //!    scalar part, a block ahead, reads the endpoints and the block's shape
 //!    (four colours, or three and black), which picks a row of the
 //!    profile's weights; the lanes widen each endpoint's fields to eight
@@ -89,12 +89,12 @@ impl Ends {
 
 /// A profile's palette of a colour block, in sixteen 16-bit lanes, a
 /// colour's red, green, blue and alpha to four, the colour of code 0
-/// first: what [`palette::colours`](super::palette::colours) gives for the
+/// first: what [`palette::colors`](super::palette::colors) gives for the
 /// profile, with the black of an opaque three-colour block's alpha 255,
 /// each value in its lane's low byte. The fast kernels take one as a type
 /// parameter, and each profile is compiled on its own.
-pub(crate) trait Colours: Copy {
-    fn colours<S: Simd>(simd: S, ends: Ends) -> u16x16<S>;
+pub(crate) trait Colors: Copy {
+    fn colors<S: Simd>(simd: S, ends: Ends) -> u16x16<S>;
 }
 
 /// What widens an endpoint's fields in a palette's 16-bit lanes, a
@@ -277,7 +277,7 @@ const fn shapes(thirds: [u16; 2], half: u16, shift: u32) -> [Affine; 3] {
 
 /// The palette `rows` gives for the block `ends`.
 #[inline(always)]
-fn affine_colours<S: Simd>(simd: S, ends: Ends, rows: &[Affine; 3]) -> u16x16<S> {
+fn affine_colors<S: Simd>(simd: S, ends: Ends, rows: &[Affine; 3]) -> u16x16<S> {
     let f = &rows[ends.shape % 3];
     let (_, first) = widen(simd, ends.color0);
     let (_, second) = widen(simd, ends.color1);
@@ -294,10 +294,10 @@ static EXACT: [Affine; 3] = shapes([0, 0], 0, 0);
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Exact;
 
-impl Colours for Exact {
+impl Colors for Exact {
     #[inline(always)]
-    fn colours<S: Simd>(simd: S, ends: Ends) -> u16x16<S> {
-        affine_colours(simd, ends, &EXACT)
+    fn colors<S: Simd>(simd: S, ends: Ends) -> u16x16<S> {
+        affine_colors(simd, ends, &EXACT)
     }
 }
 
@@ -308,10 +308,10 @@ static INTEL: [Affine; 3] = shapes([85, 171], 128, 8);
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Intel;
 
-impl Colours for Intel {
+impl Colors for Intel {
     #[inline(always)]
-    fn colours<S: Simd>(simd: S, ends: Ends) -> u16x16<S> {
-        affine_colours(simd, ends, &INTEL)
+    fn colors<S: Simd>(simd: S, ends: Ends) -> u16x16<S> {
+        affine_colors(simd, ends, &INTEL)
     }
 }
 
@@ -322,10 +322,10 @@ static AMD: [Affine; 3] = shapes([21, 43], 32, 6);
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Amd;
 
-impl Colours for Amd {
+impl Colors for Amd {
     #[inline(always)]
-    fn colours<S: Simd>(simd: S, ends: Ends) -> u16x16<S> {
-        affine_colours(simd, ends, &AMD)
+    fn colors<S: Simd>(simd: S, ends: Ends) -> u16x16<S> {
+        affine_colors(simd, ends, &AMD)
     }
 }
 
@@ -415,9 +415,9 @@ static NVIDIA: [Nv; 3] = [nv(0), nv(1), nv(2)];
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Nvidia;
 
-impl Colours for Nvidia {
+impl Colors for Nvidia {
     #[inline(always)]
-    fn colours<S: Simd>(simd: S, ends: Ends) -> u16x16<S> {
+    fn colors<S: Simd>(simd: S, ends: Ends) -> u16x16<S> {
         let f = &NVIDIA[ends.shape % 3];
         let (field0, first) = widen(simd, ends.color0);
         let (field1, second) = widen(simd, ends.color1);
@@ -498,7 +498,7 @@ static PICKS: [[Pick; 2]; 2] = [
 /// The four rows of a block's pixels, RGBA8 or BGRA8 as `pick` orders
 /// them, from its colour block in `block` and its palette's bytes.
 #[inline(always)]
-fn colour_rows<S: Simd>(simd: S, block: u8x16<S>, pick: &Pick, palette: u8x16<S>) -> u8x64<S> {
+fn color_rows<S: Simd>(simd: S, block: u8x16<S>, pick: &Pick, palette: u8x16<S>) -> u8x64<S> {
     let pairs: u16x32<S> = u8x64::block_splat(block)
         .swizzle_dyn_within_blocks(u8x64::load_array_ref(simd, &pick.from))
         .bitcast();
@@ -596,11 +596,11 @@ fn spread_alpha<S: Simd>(simd: S, alpha: u8x16<S>) -> u8x64<S> {
         & u8x64::load_array_ref(simd, &ALPHAS.keep)
 }
 
-/// The rows `colours` with their alpha bytes in place of `alpha`'s.
+/// The rows `colors` with their alpha bytes in place of `alpha`'s.
 #[inline(always)]
-fn with_alpha<S: Simd>(simd: S, colours: u8x64<S>, alpha: u8x64<S>) -> u8x64<S> {
-    let colour = u32x16::splat(simd, 0x00FF_FFFF).bitcast::<u8x64<S>>();
-    (colours & colour) | alpha
+fn with_alpha<S: Simd>(simd: S, colors: u8x64<S>, alpha: u8x64<S>) -> u8x64<S> {
+    let color = u32x16::splat(simd, 0x00FF_FFFF).bitcast::<u8x64<S>>();
+    (colors & color) | alpha
 }
 
 /// BC1, with alpha or without, to RGBA8 or BGRA8.
@@ -608,10 +608,10 @@ fn with_alpha<S: Simd>(simd: S, colours: u8x64<S>, alpha: u8x64<S>) -> u8x64<S> 
 struct Bc1<C> {
     pick: &'static Pick,
     transparent: bool,
-    colours: PhantomData<C>,
+    colors: PhantomData<C>,
 }
 
-impl<C: Colours> Kernel<8, 16> for Bc1<C> {
+impl<C: Colors> Kernel<8, 16> for Bc1<C> {
     type Parsed = Ends;
     type Row<S: Simd> = u8x16<S>;
 
@@ -622,8 +622,8 @@ impl<C: Colours> Kernel<8, 16> for Bc1<C> {
 
     #[inline(always)]
     fn rows<S: Simd>(self, simd: S, bytes: &[u8; 8], parsed: Ends) -> [u8x16<S>; 4] {
-        let palette = palette_bytes(C::colours(simd, parsed));
-        split_rows(colour_rows(simd, block8(simd, bytes), self.pick, palette))
+        let palette = palette_bytes(C::colors(simd, parsed));
+        split_rows(color_rows(simd, block8(simd, bytes), self.pick, palette))
     }
 
     #[inline(always)]
@@ -641,10 +641,10 @@ impl<C: Colours> Kernel<8, 16> for Bc1<C> {
 #[derive(Clone, Copy)]
 struct Bc2<C> {
     pick: &'static Pick,
-    colours: PhantomData<C>,
+    colors: PhantomData<C>,
 }
 
-impl<C: Colours> Kernel<16, 16> for Bc2<C> {
+impl<C: Colors> Kernel<16, 16> for Bc2<C> {
     type Parsed = Ends;
     type Row<S: Simd> = u8x16<S>;
 
@@ -656,9 +656,9 @@ impl<C: Colours> Kernel<16, 16> for Bc2<C> {
     #[inline(always)]
     fn rows<S: Simd>(self, simd: S, bytes: &[u8; 16], parsed: Ends) -> [u8x16<S>; 4] {
         let block = u8x16::load_array_ref(simd, bytes);
-        let palette = palette_bytes(C::colours(simd, parsed));
-        let colours = colour_rows(simd, block, self.pick, palette);
-        split_rows(with_alpha(simd, colours, explicit(simd, block)))
+        let palette = palette_bytes(C::colors(simd, parsed));
+        let colors = color_rows(simd, block, self.pick, palette);
+        split_rows(with_alpha(simd, colors, explicit(simd, block)))
     }
 
     #[inline(always)]
@@ -679,7 +679,7 @@ struct Bc3<C, A> {
     palettes: PhantomData<(C, A)>,
 }
 
-impl<C: Colours, A: channel::Palette> Kernel<16, 16> for Bc3<C, A> {
+impl<C: Colors, A: channel::Palette> Kernel<16, 16> for Bc3<C, A> {
     type Parsed = (Ends, channel::Ends);
     type Row<S: Simd> = u8x16<S>;
 
@@ -699,11 +699,11 @@ impl<C: Colours, A: channel::Palette> Kernel<16, 16> for Bc3<C, A> {
         (parsed, alpha): (Ends, channel::Ends),
     ) -> [u8x16<S>; 4] {
         let block = u8x16::load_array_ref(simd, bytes);
-        let palette = palette_bytes(C::colours(simd, parsed));
-        let colours = colour_rows(simd, block, self.pick, palette);
+        let palette = palette_bytes(C::colors(simd, parsed));
+        let colors = color_rows(simd, block, self.pick, palette);
         let alpha = A::alpha(simd, alpha);
         let alpha = look8(low_bytes(alpha, alpha), codes_at_top(simd, block, &TOP[0]));
-        split_rows(with_alpha(simd, colours, spread_alpha(simd, alpha)))
+        split_rows(with_alpha(simd, colors, spread_alpha(simd, alpha)))
     }
 
     #[inline(always)]
@@ -756,7 +756,7 @@ type Image<'a> = (
 );
 
 /// [`image`] by the colours `C` and BC3's alpha by `A`.
-fn image_by<C: Colours, A: channel::Palette>(
+fn image_by<C: Colors, A: channel::Palette>(
     (level, format, pixels, blocks, width, height, out, stride): Image<'_>,
 ) {
     let bgra = usize::from(pixels == PixelFormat::Bgra8);
@@ -765,14 +765,14 @@ fn image_by<C: Colours, A: channel::Palette>(
             let kernel = Bc1::<C> {
                 pick: &PICKS[0][bgra],
                 transparent: format == Format::Bc1Rgba,
-                colours: PhantomData,
+                colors: PhantomData,
             };
             run(level, kernel, blocks, width, height, out, stride);
         }
         Format::Bc2 => {
             let kernel = Bc2::<C> {
                 pick: &PICKS[1][bgra],
-                colours: PhantomData,
+                colors: PhantomData,
             };
             run(level, kernel, blocks, width, height, out, stride);
         }

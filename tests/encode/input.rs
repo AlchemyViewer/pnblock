@@ -429,25 +429,25 @@ pub(crate) fn check(data: &[u8]) {
             );
         }
         // A block of one colour.
-        let colour = rgba[present[0]];
-        if present.iter().all(|&at| rgba[at] == colour) {
+        let color = rgba[present[0]];
+        if present.iter().all(|&at| rgba[at] == color) {
             for &at in &present {
                 assert_eq!(
-                    decoded[at], colour,
+                    decoded[at], color,
                     "block {n} is of one colour: {settings:?}"
                 );
             }
-            let same = *solid.entry(colour).or_insert_with(|| {
+            let same = *solid.entry(color).or_insert_with(|| {
                 let one = Encoder::new(Settings::new(Effort::Fastest));
                 let mut bytes = [0u8; 16];
-                let pixels = Pixels::rgba8(&colour, 1, 1, 4);
+                let pixels = Pixels::rgba8(&color, 1, 1, 4);
                 one.encode_with(scratch, pixels, &mut bytes)
                     .expect("a pixel");
                 bytes
             });
             assert_eq!(
                 *bytes, same,
-                "block {n} of one colour {colour:?}: {settings:?}"
+                "block {n} of one colour {color:?}: {settings:?}"
             );
         }
     }

@@ -810,9 +810,9 @@ mod tests {
                     ..one
                 };
                 let green = dispatch!(levels[0], simd => code(simd, &alone, &weights));
-                let colours = u64::from(weights[0] + weights[1] + weights[2]);
+                let colors = u64::from(weights[0] + weights[1] + weights[2]);
                 assert!(
-                    coded.error <= green.error / u64::from(weights[1]) * colours,
+                    coded.error <= green.error / u64::from(weights[1]) * colors,
                     "{texels:?}"
                 );
             }

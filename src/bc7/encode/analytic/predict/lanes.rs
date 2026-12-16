@@ -76,7 +76,7 @@ use super::super::quick::lanes::{
 use super::super::quick::lanes::{Shown, scaled};
 use super::super::stats::{Moments, PAIR, SECOND, Stats};
 use super::super::{
-    FAST, IN_ORDER, TWO_COLOURS, Tuning, encode_by, exact_offers, fit_under, grey_kept,
+    FAST, IN_ORDER, TWO_COLORS, Tuning, encode_by, exact_offers, fit_under, grey_kept,
 };
 use super::{Axes, Best, Candidate, Families, List, Model, threes};
 use crate::bc7::encode::weigh::Weigh;
@@ -110,7 +110,7 @@ const _: () = assert!(
 
 // A batch's choices leave a group's room in the planes' places: two a
 // block of three planes at most, or for a block with alpha, whose choices
-// have two at most, three ([`Tuning::two_colours`]).
+// have two at most, three ([`Tuning::two_colors`]).
 const _: () = assert!(
     2 * 3 * BATCH <= PLANES - LANES && Tuning::FAST.checked as usize <= 2,
     "a batch's planes and a group past them"
@@ -126,17 +126,17 @@ static FAMILIES: Families = Families::of(&Tuning::FAST.model);
 
 /// The colours of each rotation of a block with alpha, and the channel it
 /// puts alone.
-const COLOURS: [[usize; 3]; 4] = [[0, 1, 2], [3, 1, 2], [0, 3, 2], [0, 1, 3]];
+const COLORS: [[usize; 3]; 4] = [[0, 1, 2], [3, 1, 2], [0, 3, 2], [0, 1, 3]];
 const ALONE: [usize; 4] = [3, 0, 1, 2];
 
 /// The keys the axes are kept with ([`Axes`]): of the channels of a block
 /// with alpha and of an opaque one, and of each rotation's colours.
 const WHOLE_KEYS: [u16; 2] = [Axes::key(&[0, 1, 2, 3]), Axes::key(&[0, 1, 2])];
-const COLOUR_KEYS: [u16; 4] = [
-    Axes::key(&COLOURS[0]),
-    Axes::key(&COLOURS[1]),
-    Axes::key(&COLOURS[2]),
-    Axes::key(&COLOURS[3]),
+const COLOR_KEYS: [u16; 4] = [
+    Axes::key(&COLORS[0]),
+    Axes::key(&COLORS[1]),
+    Axes::key(&COLORS[2]),
+    Axes::key(&COLORS[3]),
 ];
 
 /// Each kind a family of modes 5 and 4 is read as: mode 5's, and mode 4's
@@ -300,7 +300,7 @@ fn batch<S: Simd, const LISTED: bool>(
             }
         } else {
             work.two[at] =
-                FAST.two_colours && !opaque && cut::two_colours(simd, &work.x[at], &planes, mask);
+                FAST.two_colors && !opaque && cut::two_colors(simd, &work.x[at], &planes, mask);
         }
         bins.add(if opaque { Bin::Held } else { Bin::Free }, at);
     }
@@ -426,8 +426,8 @@ fn blocks<S: Simd>(
         // A block with alpha of two colours fitted as one more choice, as
         // the encode a block at a time fits it.
         let fitted = usize::from(work.listed_count[at]);
-        if work.two[at] && !work.listed[at][..fitted].contains(&TWO_COLOURS.bits()) {
-            work.listed[at][fitted % Tuning::MOST_CHECKED] = TWO_COLOURS.bits();
+        if work.two[at] && !work.listed[at][..fitted].contains(&TWO_COLORS.bits()) {
+            work.listed[at][fitted % Tuning::MOST_CHECKED] = TWO_COLORS.bits();
             work.listed_count[at] += 1;
         }
         // Under exact extremes, a block with alpha at 0 or 255 offered
@@ -566,7 +566,7 @@ fn told_batch<S: Simd>(
         // A block of one colour leaves its planes unwritten: they are
         // written here, for the rules and for its told choice to be fitted.
         if let Some(color) = solid {
-            cut::of_one_colour(&mut work.x[at], mask, color);
+            cut::of_one_color(&mut work.x[at], mask, color);
         }
         let texels = cut::texels_of(&work.x[at], mask);
         // The rules, where the choice is theirs.
@@ -798,7 +798,7 @@ fn axes_of<'a>(axes: &'a mut Axes, work: &Work, at: usize, choice: Choice) -> &'
                 keep_for_fit(axes, work, at, (Axes::ROTATION, 0), whole);
             } else if !held && rotation == usize::from(work.rotation[at]) {
                 let place = (Axes::ROTATION + rotation, 1);
-                keep_for_fit(axes, work, at, place, COLOUR_KEYS[rotation]);
+                keep_for_fit(axes, work, at, place, COLOR_KEYS[rotation]);
             }
         }
         1 | 3 | 7 if choice.partition() == work.partition[at] => {
@@ -1251,9 +1251,9 @@ fn held_whole<S: Simd, const KEPT: usize, const AXES: bool>(
     n: F<S>,
     s: &[[F<S>; 3]; 3],
 ) -> u64 {
-    let colours = [0, 1, 2];
-    let mean = mean_of(wf, &colours);
-    let (six, six_next) = turned::<S, 3>(s, &weighed(simd, wf, colours), tuning.model_turns);
+    let colors = [0, 1, 2];
+    let mean = mean_of(wf, &colors);
+    let (six, six_next) = turned::<S, 3>(s, &weighed(simd, wf, colors), tuning.model_turns);
     if AXES {
         keep_axis(work, group, 0, &six_next, something(six.trace));
     }
@@ -1264,9 +1264,9 @@ fn held_whole<S: Simd, const KEPT: usize, const AXES: bool>(
     let mut predicted = [F::splat(simd, f32::INFINITY); 12];
     // Rotation 0's colours are mode 6's, and its lone channel the alpha
     // held, which is not fitted.
-    let colour = costs(&laid.colour, n, &reading, mean, FAMILY_KINDS);
+    let color = costs(&laid.color, n, &reading, mean, FAMILY_KINDS);
     for family in 0..3 {
-        predicted[4 * family] = colour[family];
+        predicted[4 * family] = color[family];
     }
     for rotation in 1..4 {
         let alone_at = rotation - 1;
@@ -1274,7 +1274,7 @@ fn held_whole<S: Simd, const KEPT: usize, const AXES: bool>(
         let two = paired(&part(s, pair), &weighed(simd, wf, pair));
         let one = alone(s[alone_at][alone_at], F::splat(simd, wf[alone_at]));
         let mean_two = mean_of(wf, &pair);
-        let colours = costs(
+        let colors = costs(
             &laid.paired,
             n,
             &read(&two, n, mean_two),
@@ -1289,7 +1289,7 @@ fn held_whole<S: Simd, const KEPT: usize, const AXES: bool>(
             FAMILY_KINDS,
         );
         for family in 0..3 {
-            predicted[4 * family + rotation] = colours[family] + lone[family];
+            predicted[4 * family + rotation] = colors[family] + lone[family];
         }
     }
     untie(simd, work, group, &mut predicted);
@@ -1330,17 +1330,17 @@ fn free_whole<S: Simd, const KEPT: usize, const AXES: bool>(
     let settled = six_cost.simd_lt(F::splat(simd, tuning.settle));
     let mut predicted = [F::splat(simd, f32::INFINITY); 12];
     for rotation in 0..4 {
-        let colours = COLOURS[rotation];
+        let colors = COLORS[rotation];
         let alone_at = ALONE[rotation];
-        let w = weighed(simd, wf, colours);
-        let (three, next) = turned::<S, 3>(&part(s, colours), &w, turns);
+        let w = weighed(simd, wf, colors);
+        let (three, next) = turned::<S, 3>(&part(s, colors), &w, turns);
         if AXES {
             nexts[rotation] = (next, something(three.trace));
         }
         let one = alone(s[alone_at][alone_at], F::splat(simd, wf[alone_at]));
-        let mean_three = mean_of(wf, &colours);
-        let colour = costs(
-            &laid.colour,
+        let mean_three = mean_of(wf, &colors);
+        let color = costs(
+            &laid.color,
             n,
             &read(&three, n, mean_three),
             mean_three,
@@ -1354,7 +1354,7 @@ fn free_whole<S: Simd, const KEPT: usize, const AXES: bool>(
             FAMILY_KINDS,
         );
         for family in 0..3 {
-            predicted[4 * family + rotation] = colour[family] + lone[family];
+            predicted[4 * family + rotation] = color[family] + lone[family];
         }
     }
     untie(simd, work, group, &mut predicted);
