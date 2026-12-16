@@ -121,6 +121,7 @@ use core::hint::select_unpredictable;
 use crate::bc7::block::PBits;
 use crate::tables;
 
+#[cfg(any(feature = "unstable-measure", test))]
 use super::model::principal;
 use super::stats::{PAIR, Stats};
 use super::{Extremes, Tuning, UNLIMITED, price_in};
@@ -612,6 +613,7 @@ impl Keep {
     }
 
     /// Whether `ends` decode alpha as the subset needs.
+    #[cfg(any(feature = "unstable-measure", test))]
     fn kept(&self, ends: &Ends) -> bool {
         if !self.active() {
             return true;
@@ -960,6 +962,7 @@ impl Plane<'_> {
     }
 
     /// The form of `ends` under `sums`, each channel's by its weight.
+    #[cfg(any(feature = "unstable-measure", test))]
     fn form(&self, sums: &Sums, sum: &[i64; 4], ends: &Ends) -> f32 {
         let mut total = 0.0;
         for (channel, &source) in self.channels().iter().enumerate() {
@@ -975,6 +978,7 @@ impl Plane<'_> {
     /// Each pixel's weight is 0 outside the mask, so that each sum is over
     /// all sixteen lanes. Every sum fits 32 bits: `W1` is at most 1,024,
     /// `W2` 65,536 and each `w * x` 261,120.
+    #[cfg(any(feature = "unstable-measure", test))]
     fn sums(&self, indices: &[u8; 16], mask: u16, sum: &[i64; 4]) -> Sums {
         match self.count {
             1 => self.sums_of::<1>(indices, mask, mask.count_ones(), sum),
@@ -1050,6 +1054,7 @@ impl Plane<'_> {
     /// setting that cannot reach the alpha exact extremes pin is no fit at
     /// all: its form is the greatest number, and its endpoints whatever
     /// they were when that was found.
+    #[cfg(any(feature = "unstable-measure", test))]
     fn solve(&self, sums: &Sums, sum: &[i64; 4]) -> ([(Ends, f32); 4], usize) {
         match self.count {
             1 => self.solve_of::<1>(sums, sum),
@@ -1060,6 +1065,7 @@ impl Plane<'_> {
     }
 
     /// [`Plane::solve`] for a plane of `N` channels.
+    #[cfg(any(feature = "unstable-measure", test))]
     #[inline(always)]
     fn solve_of<const N: usize>(&self, sums: &Sums, sum: &[i64; 4]) -> ([(Ends, f32); 4], usize) {
         let targets = sums.targets_of::<N>(sum);
@@ -1922,6 +1928,7 @@ impl Plane<'_> {
     /// pixel's product with it times sixteen and its number added, so that
     /// one least and one greatest of whole numbers find both pixels, the
     /// lower-numbered of the least alike and the higher of the greatest.
+    #[cfg(any(feature = "unstable-measure", test))]
     fn extremes(
         &self,
         at: &[f32; 16],
@@ -2293,17 +2300,20 @@ impl Plane<'_> {
                 };
             }
         }
+        // Any other way is the tools' alone.
+        #[cfg(any(feature = "unstable-measure", test))]
+        if !quick_way(tuning) {
+            return self.general(tuning);
+        }
+        debug_assert!(quick_way(tuning), "an effort's tuning");
         // Both efforts' way: one first assignment, solved once, and the
         // last indices corrected, in fixed counts of channels and levels.
-        if quick_way(tuning) {
-            return match self.count {
-                1 => self.small::<1>(tuning, None),
-                2 => self.small::<2>(tuning, None),
-                3 => self.small::<3>(tuning, axis),
-                _ => self.small::<4>(tuning, axis),
-            };
+        match self.count {
+            1 => self.small::<1>(tuning, None),
+            2 => self.small::<2>(tuning, None),
+            3 => self.small::<3>(tuning, axis),
+            _ => self.small::<4>(tuning, axis),
         }
-        self.general(tuning)
     }
 
     /// [`Plane::fit`] for a plane of `N` channels,
@@ -2513,7 +2523,8 @@ impl Plane<'_> {
     }
 
     /// [`Plane::fit`] under any tuning, a plane of any shape: see the
-    /// module's account of how.
+    /// module's account of how. Only the tools' tunings fit by it.
+    #[cfg(any(feature = "unstable-measure", test))]
     fn general(&self, tuning: &Tuning) -> Fitted {
         let mask = self.mask & self.stats.mask;
         let moments = self.stats.moments(mask);

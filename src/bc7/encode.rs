@@ -839,7 +839,9 @@ impl Encoder {
                 floor: 4,
                 mean: 1.0,
             }),
+            #[cfg(any(feature = "unstable-measure", test))]
             afresh: true,
+            #[cfg(any(feature = "unstable-measure", test))]
             mean_of: rdo::MeanOf::Row,
             ..rdo::Rdo::new(lambda)
         };
@@ -1045,7 +1047,7 @@ impl Encoder {
                     let (weigh, stats) = (&self.weigh, &mut stats);
                     analytic::encode_by(stats, &texels, weigh, tuning, &families)
                 }
-                Some(choices) => self.fit_as(&texels, choices[n], tuning, level),
+                Some(choices) => self.fit_as(&texels, choices[n], tuning),
             };
             // The quick fit's error is the decoder's own arithmetic, and
             // needs no decode to know; the reference effort's is measured.
@@ -1079,13 +1081,7 @@ impl Encoder {
 
     /// The block for `texels` coded as `choice` says, by the effort's
     /// fitter.
-    fn fit_as(
-        &self,
-        texels: &Texels,
-        choice: Choice,
-        tuning: &analytic::Tuning,
-        level: fearless_simd::Level,
-    ) -> Fitted {
+    fn fit_as(&self, texels: &Texels, choice: Choice, tuning: &analytic::Tuning) -> Fitted {
         let weigh = &self.weigh.at(texels.opaque());
         // The rule for a block of one colour is the fit of its choice, so
         // that an encode's own choices make its blocks again.
@@ -1113,11 +1109,9 @@ impl Encoder {
                 return Fitted { block, error: 0 };
             }
         }
-        let lean = self.lean();
-        if let Some(lean) = lean {
-            let stats = analytic::stats::Stats::of(texels);
-            return analytic::lean::fit_chosen(&stats, choice, weigh, lean, level);
-        }
+        // The lean efforts' blocks told their choices never come here:
+        // their vector code fits them.
+        debug_assert!(self.lean().is_none(), "a lean effort's told blocks");
         if self.settings.effort != Effort::Reference {
             let stats = analytic::stats::Stats::of(texels);
             return analytic::fit_chosen_by(texels, &stats, choice, weigh, tuning);

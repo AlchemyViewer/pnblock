@@ -73,6 +73,11 @@ use crate::pixels::Pixels;
 use crate::tables;
 
 /// How [`rdo`](super::measure::rdo) weighs error against size.
+///
+/// An encode's pass smooths nothing, gives no slack, starts each row
+/// afresh and takes the guard's mean of the row's own blocks: the
+/// settings that do otherwise are built for the measuring tool and the
+/// tests alone.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Rdo {
     /// The squared error, each channel's by its weight, that a bit saved
@@ -82,6 +87,7 @@ pub struct Rdo {
     /// summed, at which the lambda is halved: it is scaled by the variance
     /// over the variance plus this. Zero holds it the same everywhere. In
     /// the uniform metric's units.
+    #[cfg(any(feature = "unstable-measure", test))]
     pub smooth: f64,
     /// What a stretch of repeated bytes costs, in bits.
     pub match_bits: u32,
@@ -102,26 +108,23 @@ pub struct Rdo {
     /// Where set, no channel's error in a block may grow past its error in
     /// the block given by more than this share of it: a channel given with
     /// no error keeps none. A channel of weight 0 is free.
+    #[cfg(any(feature = "unstable-measure", test))]
     pub slack: Option<f64>,
     /// Where set, how far a block's error may grow.
     pub guard: Option<Guard>,
     /// Whether each row of blocks starts afresh: its first block has no
     /// block before it and no run to go on from, so a row depends on the
     /// row above alone, as where rows are encoded a band at a time.
+    #[cfg(any(feature = "unstable-measure", test))]
     pub afresh: bool,
     /// The blocks whose mean error [`Guard::mean`] is of.
+    #[cfg(any(feature = "unstable-measure", test))]
     pub mean_of: MeanOf,
 }
 
 /// The blocks given whose mean error [`Guard::mean`] reads.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[cfg_attr(
-    not(any(feature = "unstable-measure", test)),
-    expect(
-        dead_code,
-        reason = "the measuring tool and the tests choose the others"
-    )
-)]
+#[cfg(any(feature = "unstable-measure", test))]
 pub enum MeanOf {
     /// Every block of the image.
     Image,
@@ -158,15 +161,19 @@ impl Rdo {
     pub const fn new(lambda: f64) -> Self {
         Self {
             lambda,
+            #[cfg(any(feature = "unstable-measure", test))]
             smooth: 0.0,
             match_bits: 16,
             literal_bits: 8,
             min_match: 4,
             cap: None,
             clear_colour_ignored: false,
+            #[cfg(any(feature = "unstable-measure", test))]
             slack: None,
             guard: None,
+            #[cfg(any(feature = "unstable-measure", test))]
             afresh: false,
+            #[cfg(any(feature = "unstable-measure", test))]
             mean_of: MeanOf::Image,
         }
     }
@@ -290,6 +297,7 @@ pub(crate) fn rewrite_below(
         let unit = f64::from(1u32 << weigh.shift);
         let rdo = Rdo {
             lambda: rdo.lambda * unit,
+            #[cfg(any(feature = "unstable-measure", test))]
             smooth: rdo.smooth * unit,
             guard: rdo.guard.map(|guard| Guard {
                 floor: guard.floor << weigh.shift,
@@ -332,8 +340,16 @@ fn rewrite_in<S: Simd>(
             .sum()
     };
     let meant = rdo.guard.is_some_and(|guard| guard.mean > 0.0);
+    // Each row afresh, as an encode's pass always is; the measuring tool
+    // may carry a row's last run into the next.
+    #[cfg(any(feature = "unstable-measure", test))]
+    let afresh = rdo.afresh;
+    #[cfg(not(any(feature = "unstable-measure", test)))]
+    let afresh = true;
+    #[cfg(any(feature = "unstable-measure", test))]
     let image = (meant && rdo.mean_of == MeanOf::Image).then(|| given(blocks, (0, blocks.len())));
     // The error and the blocks of the rows so far, for a running mean.
+    #[cfg(any(feature = "unstable-measure", test))]
     let mut so_far = (0u64, 0usize);
     let mut guard = None;
     let mut tally = Tally::default();
@@ -346,6 +362,16 @@ fn rewrite_in<S: Simd>(
         if n % across == 0 {
             let end = (n + across).min(blocks.len());
             exact = (n..end).all(|k| given(blocks, (k, k + 1)) == 0);
+            // The mean of the row's own blocks, as an encode's pass takes
+            // it, or, for the measuring tool, of every block or the rows so
+            // far.
+            #[cfg(not(any(feature = "unstable-measure", test)))]
+            let (sum, count) = if meant {
+                (given(blocks, (n, end)), end - n)
+            } else {
+                (0, 1)
+            };
+            #[cfg(any(feature = "unstable-measure", test))]
             let (sum, count) = match (meant, rdo.mean_of, image) {
                 (false, ..) => (0, 1),
                 (true, MeanOf::Image, Some(sum)) => (sum, blocks.len()),
@@ -359,13 +385,13 @@ fn rewrite_in<S: Simd>(
                 let mean = sum as f64 / count.max(1) as f64;
                 (guard.growth, guard.floor.max((mean * guard.mean) as u64))
             });
-            if rdo.afresh {
+            if afresh {
                 carry = None;
             }
         }
         let texels = Texels::cut(pixels, 4 * (n % across), 4 * (n / across));
         let weights = weigh.at(texels.opaque()).weights;
-        let first = rdo.afresh && n % across == 0;
+        let first = afresh && n % across == 0;
         let window = Window {
             left: n
                 .checked_sub(1)
@@ -968,6 +994,7 @@ impl Chosen {
 
 /// The variance of `texels`' pixels the image has, each channel's by its
 /// weight, summed over the channels.
+#[cfg(any(feature = "unstable-measure", test))]
 fn variance(texels: &Texels, weights: &[u32; 4]) -> f64 {
     let n = f64::from(texels.mask.count_ones());
     let mut sum = [0.0f64; 4];
@@ -986,6 +1013,7 @@ fn variance(texels: &Texels, weights: &[u32; 4]) -> f64 {
 
 /// The lambda for `texels`: [`Rdo::lambda`], scaled down where the pixels
 /// vary little where [`Rdo::smooth`] says so.
+#[cfg(any(feature = "unstable-measure", test))]
 fn lambda_of(rdo: &Rdo, texels: &Texels, weights: &[u32; 4]) -> f64 {
     if rdo.smooth > 0.0 {
         let variance = variance(texels, weights);
@@ -1118,7 +1146,11 @@ fn choose<S: Simd>(
     let bits = u128::from_le_bytes(given);
     let (left, above) = window.same(bits);
     let (size, trail) = size(left, above, window.carry, rdo);
+    #[cfg(any(feature = "unstable-measure", test))]
     let lambda = lambda_of(rdo, texels, weights);
+    // An encode's pass smooths nothing.
+    #[cfg(not(any(feature = "unstable-measure", test)))]
+    let lambda = rdo.lambda;
     let given_as = |before: u64, budget: u64| Chosen {
         bits,
         cost: before as f64 + lambda * f64::from(size),
@@ -1147,14 +1179,19 @@ fn choose<S: Simd>(
     let own = Table::new(simd, &parsed, bits, &target);
     // The block given is never barred: its error is the table's.
     let before = own.sum(&indices_of(&parsed));
-    // Each channel's budget, and their sum, which bounds the whole error.
+    // Each channel's budget, and their sum, which bounds the whole error:
+    // none in an encode's pass, which gives no slack.
+    #[cfg(any(feature = "unstable-measure", test))]
     let limits = rdo.slack.map(|slack| -> [u64; 4] {
         core::array::from_fn(|c| {
             let error = u64::from(weights[c]) * given_held.errors[c];
             error + (error as f64 * slack) as u64
         })
     });
+    #[cfg(any(feature = "unstable-measure", test))]
     let budget = limits.map_or(u64::MAX, |limits| limits.iter().sum());
+    #[cfg(not(any(feature = "unstable-measure", test)))]
+    let budget = u64::MAX;
     let budget = guard.map_or(budget, |(growth, floor)| {
         budget.min((before + (before as f64 * growth) as u64).max(floor))
     });
@@ -1165,7 +1202,9 @@ fn choose<S: Simd>(
         rdo,
         lambda,
         texels,
+        #[cfg(any(feature = "unstable-measure", test))]
         weights,
+        #[cfg(any(feature = "unstable-measure", test))]
         limits,
     };
     // The block before, and then the block above, unless it is the same;
@@ -1215,15 +1254,18 @@ struct Search<'a> {
     rdo: &'a Rdo,
     lambda: f64,
     texels: &'a Texels,
+    #[cfg(any(feature = "unstable-measure", test))]
     weights: &'a [u32; 4],
     /// Each channel's most error, by its weight, where [`Rdo::slack`] is
     /// set.
+    #[cfg(any(feature = "unstable-measure", test))]
     limits: Option<[u64; 4]>,
 }
 
 impl Search<'_> {
     /// Whether the candidate `bits` keeps each channel's error within its
     /// budget.
+    #[cfg(any(feature = "unstable-measure", test))]
     #[inline(always)]
     fn within<S: Simd>(&self, simd: S, bits: u128) -> bool {
         let Some(limits) = self.limits else {
@@ -1406,6 +1448,7 @@ impl Search<'_> {
                 }
                 let wide = bytes(takes[lane]);
                 let bits = (near & !wide) | (theirs & wide);
+                #[cfg(any(feature = "unstable-measure", test))]
                 if !self.within(simd, bits) {
                     continue;
                 }

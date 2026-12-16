@@ -20,7 +20,7 @@
 //! 3. **The fit.** Each choice to fit is cut into its planes, and the
 //!    planes are binned by how they are stored: their count of channels,
 //!    bits, P-bits and index bits. Each bin's planes are fitted sixteen at
-//!    a time, a plane a lane, by the same steps as [`super::plane`], and
+//!    a time, a plane a lane, by the same steps as `one::plane`, and
 //!    each is put into its choice's block as it is fitted. At a price on
 //!    alpha's extremes ([`Lean::price`]), a pixel at 0 or 255 whose alpha
 //!    decodes otherwise is moved to a level that keeps it: each pixel's
@@ -198,7 +198,7 @@ pub(in crate::bc7::encode::analytic) struct Spec {
     pub(in crate::bc7::encode::analytic) anchors: u16,
 }
 
-/// The planes of a choice, as [`super::subsets`] and [`super::dual`] fit
+/// The planes of a choice, as `one::subsets` and `one::dual` fit
 /// them, in their order, and the block's bits that are no plane's: its
 /// mode, partition, rotation and index selection, and alpha held at 255.
 #[derive(Clone, Copy, Debug)]
@@ -542,7 +542,7 @@ pub(super) fn encode_in<S: Simd>(
 
 /// [`encode_in`] for blocks told their choices, `told` a block: each
 /// block coded as its choice says, as an encode told its choices codes it a
-/// block at a time ([`super::fit_chosen`]). Where the choice is a rule's,
+/// block at a time (`fit_chosen`). Where the choice is a rule's,
 /// the rule's block: one colour as the solid block's choice, one channel as
 /// mode 6, and two greys as mode 3's first partition. Otherwise the
 /// choice's lean fit, its planes fitted in the lanes with the rest.
@@ -1707,7 +1707,7 @@ impl Best {
 }
 
 /// Fits the planes `group` of `work`, the first `count` of them, all of
-/// `N` channels stored as `shape`, a lane a plane: [`super::plane`] in
+/// `N` channels stored as `shape`, a lane a plane: `one::plane` in
 /// every lane.
 #[cfg_attr(debug_assertions, inline(never))]
 #[cfg_attr(not(debug_assertions), inline(always))]
@@ -1941,7 +1941,7 @@ pub(crate) static PLACES: [[[u8; 16]; 3]; 1024] = {
 /// `indices` and their `errors` by channel, each channel's weighed by `w`
 /// (one total where every weight is 1, `unit`; in 32-bit lanes where the
 /// weights allow, `narrow`). The fields go where
-/// `super::put` puts them: where the anchor's index has its top bit set,
+/// `one::put` puts them: where the anchor's index has its top bit set,
 /// the ends change places and every index turns about, which decodes the
 /// same. A plane of no pixel has no ends, its P-bits held as its shape
 /// holds them, its indices nothing, and no error.
