@@ -210,9 +210,11 @@
 //! build's target has: build for the instruction set that is wanted. The
 //! encoder writes the same bytes with it and without.
 //!
-//! `unstable-measure` exposes hooks into the analytical encoder (its
-//! predictions, its quick fit and its constants) for this repository's
-//! own tools, outside semantic versioning.
+//! `unstable-measure` exposes hooks into the encoder (the analytical
+//! efforts' predictions, fits and constants, the pass for size's model,
+//! and encodes under other measures of error, in `measure` and
+//! `metrics`) for this repository's own tools, outside semantic
+//! versioning: they may change or go in any release.
 //!
 //! The crate has no `unsafe` code, starts no threads and allocates nothing.
 #![doc = include_str!("guide.md")]

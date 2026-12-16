@@ -3,7 +3,8 @@
 //!
 //! Where the other analytical efforts rank their choices and fit them by a
 //! fit that decodes as it goes, this path decides from a few closed-form
-//! estimates and fits once, deciding nothing by a decode:
+//! estimates and fits each choice it keeps once, deciding nothing by a
+//! decode:
 //!
 //! - **Estimates.** The block's scatter matrix gives mode 6's estimate,
 //!   and the planes of each rotation of modes 5 and 4 are parts of the same
@@ -14,13 +15,20 @@
 //!   modes 1 and 3 (or 7, on a block with alpha) are estimated from them.
 //!   Each estimate is the model's ([`super::model`]): what no line reaches,
 //!   and a cost a pixel read from a curve of the spread.
-//! - **One fit.** The choice estimated best is fitted once: each plane's
-//!   pixels spread over the levels along its axis, one least-squares solve
-//!   for the endpoints, each rounded to the nearest value stored, and each
-//!   index by one multiplication and a rounding of the pixel's place on the
-//!   line between the endpoints as stored.
-//! - **The error.** The block's squared error is measured once, at the end,
-//!   from the indices kept, for the [report](crate::Report).
+//! - **The fits.** The choice estimated best is fitted, and a few more
+//!   where the block asks for them, four at most: on a block with alpha,
+//!   the next estimated best ([`Lean::checks_alpha`]); where
+//!   [`Lean::margin`] asks, an opaque block's second where it is estimated
+//!   near its first; mode 6 on an opaque block whose colours tie
+//!   ([`Moments::tied`](super::stats::Moments::tied)); and under exact
+//!   extremes, the choices that keep them. Each is fitted once: each
+//!   plane's pixels spread over the levels along its axis, one
+//!   least-squares solve for the endpoints, each rounded to the nearest
+//!   value stored, and each index by one multiplication and a rounding of
+//!   the pixel's place on the line between the endpoints as stored.
+//! - **The error.** Each fit's squared error is measured from the indices
+//!   it keeps, and the block of the least is written, its error going to
+//!   the [report](crate::Report).
 //!
 //! Every block is what [`fit_chosen`] makes of the choice it was coded by,
 //! so an encode's own choices make its blocks again.
@@ -28,17 +36,18 @@
 //! # Vectors
 //!
 //! An encode runs with blocks in vector lanes, sixteen at a time
-//! ([`lanes`]); this module's own passes, with a block's pixels in the
-//! lanes, fit one block to a choice it is told ([`fit_chosen`]), and the
-//! tests hold the two alike. Both are vector code of 32-bit floats through
-//! `fearless_simd`, at the best instruction set the machine has. Every lane
-//! holds a whole number, or one of a few bits past the point, exactly, and
-//! every float the passes make is so: a rounding is by adding and taking
-//! away a float whose last bit is a unit, and a sum of whole numbers under
-//! 2^24 is exact in any order. So every instruction set, and the scalar
-//! fallback, makes the same numbers and the same blocks. Where a sum is not
-//! of whole numbers, it is made from sums that are, in scalar code in a
-//! fixed order.
+//! ([`lanes`]), blocks told their choices included; this module's own
+//! passes, with a block's pixels in the lanes, fit one block to a choice
+//! ([`fit_chosen`]), and the tests and builds with debug assertions hold
+//! the two alike. Both are vector code of 32-bit floats through
+//! `fearless_simd`, at the best instruction set the machine has. A sum of
+//! whole numbers under 2^24 is exact in any order, and a rounding is by
+//! adding and taking away a float whose last bit is a unit. What is not a
+//! whole number, an axis or a pixel's place along it, is made by the same
+//! operations in the same order in every lane, none fused, so it rounds
+//! alike. So every instruction set, and the scalar fallback, makes the same
+//! numbers and the same blocks. Where a sum is not of whole numbers, it is
+//! made from sums that are, in scalar code in a fixed order.
 
 use core::hint::select_unpredictable;
 

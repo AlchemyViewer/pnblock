@@ -1622,12 +1622,11 @@ fn a_block_with_alpha_checks_as_many_choices_as_its_own_count() {
         checked_alpha: 4,
         ..Tuning::DEFAULT
     };
-    let each = |checked| Tuning {
-        checked,
-        checked_alpha: 0,
-        ..mixed
-    };
-    let (two, four) = (each(2), each(4));
+    // Copies changed in place: Rust 1.89 fails to compile the same as a
+    // closure that builds them.
+    let (mut two, mut four) = (mixed, mixed);
+    (two.checked, two.checked_alpha) = (2, 0);
+    (four.checked, four.checked_alpha) = (4, 0);
     let mut apart = [false; 2];
     for kind in 0..200 {
         let texels = made(kind, &mut random);

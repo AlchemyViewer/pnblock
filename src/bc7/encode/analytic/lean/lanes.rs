@@ -8,9 +8,9 @@
 //!
 //! 1. **The batch.** Up to [`BATCH`] blocks are cut from the image, their
 //!    channels laid out as planes. A block of one colour is coded by rule
-//!    and goes no further; the rest are put in two bins, the opaque blocks
-//!    whose alpha is held and the others, since the two are estimated as
-//!    different choices.
+//!    and goes no further; the rest are put in three bins ([`Bin`]): the
+//!    blocks whose alpha is held at 255, those whose alpha is held at 0,
+//!    and the others, since each is estimated as different choices.
 //! 2. **The estimates.** For sixteen blocks of a bin at a time, each
 //!    channel's sixteen pixels are turned so that a vector holds one pixel
 //!    of every block, and the block's sums, scatter matrix, axes and
@@ -68,12 +68,11 @@ use super::super::{UNLIMITED, grey_kept, offers_within};
 use super::{Best, Lean, Shape, choice, floats, threes};
 use crate::bc7::encode::grey::{self, Grey};
 
-/// Planes a batch's choices can have: a block whose alpha is held is
-/// fitted as one choice, of at most three subsets, and one with alpha as
-/// at most three, each of at most two planes, or four under exact extremes
-/// ([`offers_within`]); eight a block, which a place is held within by a
-/// mask.
-const PLANES: usize = (6 * BATCH).next_power_of_two();
+/// Planes a batch's choices can have: eight a block, which a place is
+/// held within by a mask. A block is fitted as four choices at most (its
+/// best, the next where the effort asks, mode 6 where its colours tie,
+/// and under exact extremes those that keep them, [`offers_within`]).
+const PLANES: usize = 8 * BATCH;
 
 const _: () = assert!(PLANES >= 8 * BATCH, "four choices of two planes a block");
 

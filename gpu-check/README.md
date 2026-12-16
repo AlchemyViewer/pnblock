@@ -20,13 +20,13 @@ it gives RGBA8 (BC1 to BC3 and BC7), and bit for bit where it gives floats
 
 ## Running it
 
-It is not part of the pnj2k workspace: it has its own lockfile, as the fuzz
-targets do, so its GPU stack stays out of the main builds. It runs through
-wgpu on Vulkan, Metal, Direct3D 12 and OpenGL, wherever the adapter has BC
-textures and compute shaders.
+It is a workspace of its own, not part of pnblock's: it has its own
+lockfile, as the fuzz targets do, so its GPU stack stays out of the main
+builds. It runs through wgpu on Vulkan, Metal, Direct3D 12 and OpenGL,
+wherever the adapter has BC textures and compute shaders.
 
 ```sh
-cargo run --release --manifest-path crates/pnblock/gpu-check/Cargo.toml
+cargo run --release --manifest-path gpu-check/Cargo.toml
 ```
 
 - **Which adapters.** By default every adapter on every backend is checked.
@@ -62,7 +62,7 @@ A report for a GPU not yet measured is welcome. Run the tool and keep its
 output:
 
 ```sh
-cargo run --release --manifest-path crates/pnblock/gpu-check/Cargo.toml > gpu-check.txt
+cargo run --release --manifest-path gpu-check/Cargo.toml > gpu-check.txt
 ```
 
 The first line holds the commit the tool was built at. Attach the output to

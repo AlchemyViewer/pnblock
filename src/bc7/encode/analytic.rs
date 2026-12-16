@@ -9,15 +9,20 @@
 //! them what each choice would cost; [the predictor](predict) lists the
 //! best few choices by that; and [the quick fit](quick) codes the block as
 //! each of them, knowing as it goes the error of the block as it decodes.
-//! The best of those is kept. It is scalar here, written in the order
-//! vector code will keep.
+//! The best of those is kept. That is the scalar form, which encodes a
+//! block at a time; [`predict`]'s lanes run the same steps on sixteen
+//! blocks or planes at a time, and [`lean`] is
+//! [`Effort::Fastest`](super::Effort::Fastest)'s and
+//! [`Effort::Faster`](super::Effort::Faster)'s estimate and fit.
 //!
 //! # The floor
 //!
-//! No block is worse than the plainest there is ([`plain`]): mode 6, each
-//! channel's least and greatest value as the endpoints. The quick fit of
-//! mode 6 tries those endpoints first and keeps them unless it finds
-//! better, so where mode 6 is on the list the floor holds already. Where
+//! Where a tuning asks for it ([`Tuning::floor`], which no effort's does
+//! today), no block is worse than the plainest there is ([`plain`]):
+//! mode 6, each channel's least and greatest value as the endpoints. The
+//! quick fit of mode 6 tries those endpoints first and keeps them unless
+//! it finds better, so where mode 6 is on the list the floor holds
+//! already. Where
 //! it is not, the plainest block's error is taken, and if the list's best
 //! is worse, mode 6 is fitted in its place. Where alpha's ends are pinned
 //! ([`Extremes`]) the quick fit of mode 6 may not start from the plainest
@@ -73,8 +78,9 @@ pub struct Tuning {
     /// The model's curve for each kind of plane it predicts, in the order
     /// of the kinds in the predictor's module.
     pub model: [Curve; KINDS],
-    /// The modes predicted, a bit each: bit 6 for mode 6. Modes 0 and 2
-    /// are never predicted.
+    /// The modes predicted, a bit each: bit 6 for mode 6. Modes 0 and 2,
+    /// of three subsets, are predicted for the partitions into three that
+    /// [`Tuning::split`] says.
     pub modes: u8,
     /// Which partitions of two subsets are scored.
     pub shortlist: Shortlist,
@@ -825,8 +831,9 @@ fn mode_6() -> Choice {
 /// two endpoints, both P-bits set, and each pixel at the index that
 /// decodes nearest it; or nothing, as soon as its error reaches `bound`.
 ///
-/// It is the floor under every effort: no block an encode writes has more
-/// error than this one. `stats` are those of `texels`. Each pixel's index
+/// It is the floor a tuning can hold an encode to ([`Tuning::floor`]): no
+/// block such an encode writes has more error than this one. `stats` are
+/// those of `texels`. Each pixel's index
 /// is found as the quick fit finds its last ones, from the level nearest
 /// its projection outward, which is the index trying every level gives.
 #[cfg_attr(

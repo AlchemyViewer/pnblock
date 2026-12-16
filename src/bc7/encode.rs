@@ -91,7 +91,9 @@ pub enum Effort {
     /// The prediction and the fit run as vector code, sixteen blocks or
     /// sixteen planes of them at a time, at the machine's best instruction
     /// set or the one the encoder is held to, and make the same blocks at
-    /// every one.
+    /// every one. Weights that the vector code does not hold
+    /// ([`Metric::Weights`]) are fitted, or fitted and predicted, a block
+    /// at a time instead: the same blocks, more slowly.
     Fast,
     /// The few choices a block's statistics predict best, of every
     /// partition, each fitted in closed form as [`Effort::Fast`] fits one,
@@ -100,7 +102,9 @@ pub enum Effort {
     /// The prediction and the fit run as vector code, sixteen blocks or
     /// planes of the blocks' choices at a time, at the machine's best
     /// instruction set or the one the encoder is held to, and make the same
-    /// blocks at every one.
+    /// blocks at every one. Weights that the vector code does not hold
+    /// ([`Metric::Weights`]) are predicted and fitted a block at a time
+    /// instead: the same blocks, more slowly.
     Default,
     /// Everything: every mode a block's alpha allows, every partition,
     /// every rotation and index selection, each fitted by least squares,
@@ -138,6 +142,12 @@ pub enum Metric {
     /// an image without any is not. An opaque block is then no longer
     /// held opaque: its alpha may decode to 254, and its colours gain the
     /// low bit that holding it costs them in modes 6 and 7.
+    ///
+    /// [`Effort::Fast`] and [`Effort::Default`] hold weights in their
+    /// vector code where none is 0 and they sum to 255 or less over their
+    /// greatest common divisor. Any other weights, `[1, 1, 1, 0]` or
+    /// `[299, 587, 114, 1000]` say, take them to code that encodes a block
+    /// at a time: the same blocks, more slowly.
     Weights([u16; 4]),
     /// Squared error weighed for colour as it is seen: in a block whose
     /// pixels are all opaque, red, green and blue each by a weight of its
@@ -239,7 +249,9 @@ impl Settings {
     /// [`Report::over`] counts those where a pixel the image has differs
     /// from its decode by more than `threshold` in a channel the metric
     /// weighs. A block's pixels past the image's edge are not looked at.
-    /// It changes no block.
+    /// It changes no block itself: an escalation
+    /// ([`Settings::with_escalation`]) encodes those over it again, and
+    /// the pass for size ([`Settings::with_rdo`]) is held by it.
     ///
     /// Every channel the metric weighs counts, alpha too: under the uniform
     /// metric an image of RGB, taken as alpha 255, counts an alpha that
@@ -262,8 +274,8 @@ impl Settings {
     /// leaves as few over as [`Effort::Default`] alone in a fraction of its
     /// time, as only the blocks over are encoded again. On a set of
     /// textures with a threshold of 16, 1.5% of the blocks were over after
-    /// [`Effort::Fastest`]; encoding them again took the encode from 81 to
-    /// 112 ns a block held to AVX2, a fifth of [`Effort::Default`]'s 524,
+    /// [`Effort::Fastest`]; encoding them again took the encode from 82 to
+    /// 110 ns a block held to AVX2, a fifth of [`Effort::Default`]'s 499,
     /// and left fewer over than it.
     ///
     /// Without a threshold it changes nothing, and an effort no higher
@@ -284,7 +296,9 @@ impl Settings {
     /// [`Report::over`] and for an escalation
     /// ([`Settings::with_escalation`]). The error the report sums still
     /// counts every channel, and no block changes but those an escalation
-    /// encodes again.
+    /// encodes again or the pass for size ([`Settings::with_rdo`]),
+    /// which the threshold holds as it holds the blocks over it, chooses
+    /// again.
     ///
     /// It suits a viewer that premultiplies alpha, or that does not filter
     /// across pixels whose alpha is 0, where their colour never shows; one
@@ -354,8 +368,13 @@ impl Settings {
     /// it that was within it, nor further past it than it was, in the
     /// channels it counts. A row of blocks the encode made exact, every
     /// block of it, is left as it is, so an image it made exact stays
-    /// exact. The report is of the blocks written, and counts those the
-    /// pass changed ([`Report::rewritten`]).
+    /// exact. In any other row a block may decode as far from its pixels
+    /// as the guard allows, whatever the encode made of it: a block of one
+    /// colour may decode a little off that colour, and take bytes made
+    /// beside it, and a block whose alpha lies between 0 and 255 may take
+    /// a mode that stores no alpha, decoding its alpha at 255. The report
+    /// is of the blocks written, and counts those the pass changed
+    /// ([`Report::rewritten`]).
     ///
     /// On the textures the [guide](crate#a-disk-cache) gives figures for,
     /// each texture's blocks packed as one frame at Zstandard's level 3,
@@ -622,10 +641,11 @@ impl Encoder {
     /// else.
     ///
     /// No block is the reserved one, whose first byte is 0. A block whose
-    /// pixels are all opaque decodes opaque at every pixel, unless the
-    /// [`Metric`] gives alpha no weight, and only such a block is coded in
-    /// modes 0 to 3, which store no alpha. A block of one colour decodes
-    /// to it exactly, and one colour always makes the same bytes.
+    /// pixels are all opaque decodes opaque at every pixel the image has,
+    /// unless the [`Metric`] gives alpha no weight. Without the pass for
+    /// size ([`Settings::with_rdo`]), only such a block is coded in modes
+    /// 0 to 3, which store no alpha, and a block of one colour decodes to
+    /// it exactly, one colour always making the same bytes.
     ///
     /// # Errors
     ///
@@ -699,12 +719,17 @@ impl Encoder {
     /// in the order of the blocks.
     ///
     /// Each block is fitted to its choice as the encoder's effort fits:
-    /// in closed form for [`Effort::Fast`] and [`Effort::Default`], by a
-    /// search for [`Effort::Reference`]. A choice is obeyed, whatever it
-    /// costs. A block with alpha that is told a mode without any decodes
-    /// opaque, and the report counts the error. The choices of the blocks
-    /// an encode made (each is [`Choice::of`] the block) make the same
-    /// blocks again with the same settings.
+    /// once, along each plane's axis, for [`Effort::Fastest`] and
+    /// [`Effort::Faster`]; in closed form for [`Effort::Fast`] and
+    /// [`Effort::Default`]; by a search for [`Effort::Reference`]. A choice
+    /// is obeyed, whatever it costs. A block with alpha that is told a mode
+    /// without any decodes opaque, and the report counts the error. No
+    /// block is encoded again ([`Settings::with_escalation`]) or chosen
+    /// again for its size ([`Settings::with_rdo`]). The choices of the
+    /// blocks an encode made (each is [`Choice::of`] the block) make the
+    /// same blocks again with the same settings, but for blocks that an
+    /// escalation or the pass for size changed: those are fitted to their
+    /// choice as the effort fits any.
     ///
     /// # Errors
     ///
@@ -735,6 +760,11 @@ impl Encoder {
     ) -> Result<Report, Error> {
         let mut report =
             self.encode_blocks(pixels, choices, blocks, tuning, scratch.as_deref_mut())?;
+        // An image of no pixels has no blocks to encode again, choose
+        // again or count: the passes below read its rows, and it has none.
+        if blocks.is_empty() {
+            return Ok(report);
+        }
         // Encoding the blocks over again holds each to the pixels, and
         // counts those still over.
         let again = choices.is_none() && self.settings.escalation.is_some();

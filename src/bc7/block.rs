@@ -473,14 +473,20 @@ impl Block {
     /// Panics if `pixel` is over 15.
     #[must_use]
     pub fn subset(&self, pixel: usize) -> usize {
-        usize::from(tables::partition(self.mode.subsets(), self.partition & 63)[pixel])
+        usize::from(tables::partition(self.mode.subsets(), self.partition_cut())[pixel])
+    }
+
+    /// The partition cut to the bits the mode stores of it, as the decoder
+    /// reads it: a power of two of them, 1, 16 or 64.
+    fn partition_cut(&self) -> u8 {
+        self.partition & (self.mode.partitions() - 1)
     }
 
     /// The pixel that is the anchor of `subset`, whose index is stored a
     /// bit short. A subset the mode lacks has pixel 0.
     #[must_use]
     pub fn anchor(&self, subset: usize) -> usize {
-        let anchors = tables::anchors(self.mode.subsets(), self.partition & 63);
+        let anchors = tables::anchors(self.mode.subsets(), self.partition_cut());
         usize::from(anchors.get(subset).copied().unwrap_or(0))
     }
 
@@ -508,7 +514,8 @@ impl Block {
     /// An endpoint as the decoder interpolates it, each channel widened to
     /// eight bits: the stored bits at the top, the P-bit under them where
     /// the mode has one, and the top bits again in what is left. A mode
-    /// that stores no alpha has 255.
+    /// that stores no alpha has 255. Where the mode stores one P-bit a
+    /// subset ([`PBits::Subset`]), both ends take the first end's.
     ///
     /// # Panics
     ///
@@ -516,7 +523,11 @@ impl Block {
     #[must_use]
     pub fn endpoint(&self, subset: usize, end: usize) -> [u8; 4] {
         let m = self.mode.info();
-        let p = u16::from(self.p_bits[subset][end] & 1);
+        let stored = match self.mode.p_bits() {
+            PBits::Subset => 0,
+            PBits::None | PBits::Endpoint => end,
+        };
+        let p = u16::from(self.p_bits[subset][stored] & 1);
         core::array::from_fn(|channel| {
             let width = m.channel_bits(channel);
             if width == 0 {
@@ -548,7 +559,7 @@ impl Block {
         let second = (&self.indices2, m.index_bits2);
         let (color, alpha) = if m.index_bits2 == 0 {
             (first, first)
-        } else if self.index_selector {
+        } else if self.index_selector && self.mode.selects_indices() {
             (second, first)
         } else {
             (first, second)

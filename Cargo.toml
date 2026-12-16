@@ -9,12 +9,18 @@ repository = "https://github.com/AlchemyViewer/pnblock"
 readme = "README.md"
 keywords = ["bcn", "bc7", "bc6h", "dxt", "texture"]
 categories = ["graphics", "compression", "no-std"]
-# The fuzz targets and the GPU check are packages of their own, which a
-# package leaves out; the rest here is the repository's, not the crate's.
-exclude = ["/.github", "/deny.toml", "/tools"]
-# Not for crates.io until it encodes at speed: the release is a later
-# phase.
-publish = false
+# What the package holds, and nothing else: whatever else the repository's
+# folder has (its CI, its tools, notes kept beside it untracked) stays
+# out. The fuzz targets and the GPU check are packages of their own.
+include = [
+    "/src",
+    "/tests",
+    "/examples",
+    "/README.md",
+    "/CHANGELOG.md",
+    "/LICENSE-APACHE",
+    "/LICENSE-MIT",
+]
 
 [package.metadata.docs.rs]
 all-features = true
@@ -25,8 +31,9 @@ default = ["std"]
 # Finds the instruction sets of the machine it runs on. Without it the
 # crate is `no_std` and decodes with what the build's target has.
 std = ["fearless_simd/std"]
-# Hooks into the analytical encoder (its predictions, its quick fit, its
-# constants) for the repository's own tools, outside semantic versioning.
+# Hooks into the encoder (the analytical efforts' predictions, fits and
+# constants, the pass for size's model, encodes under other measures of
+# error) for the repository's own tools, outside semantic versioning.
 unstable-measure = []
 
 [dependencies]
@@ -110,33 +117,31 @@ too_long_first_doc_paragraph = "warn"
 
 # Opted out of, each for the reason given.
 
-# The codec's arithmetic moves between the widths the standard gives its
-# fields and the widths the kernels work in; where a conversion can fail on
-# input, the code checks it with `try_from`.
+# The codecs' arithmetic moves between the widths the specifications give
+# their fields and the widths the kernels work in; where a conversion can
+# fail on input, the code checks it with `try_from`.
 cast_possible_truncation = "allow"
 cast_possible_wrap = "allow"
 cast_precision_loss = "allow"
 cast_sign_loss = "allow"
-# The standard's parameter names (XRsiz, SPcod, CEpoc) are prose in a doc
-# comment, not code.
+# Names of formats, processors and methods (FourCC, AArch64, GeForce,
+# SplitMix64) are prose in a doc comment, not code.
 doc_markdown = "allow"
 # `fearless_simd::dispatch!` compiles a kernel for an instruction set only
 # where every function on its path is inlined into it.
 inline_always = "allow"
-# The maths keeps the standard's names: a, b, c, d, i, j, x, y.
+# The maths keeps the specifications' names and least squares': a, b, n,
+# w, x, y.
 many_single_char_names = "allow"
 similar_names = "allow"
-# The errors discarded are `TryFromIntError`, `ParseIntError` and
-# `Utf8Error`, each replaced by a message that says more.
-map_err_ignore = "allow"
-# Transitive: cbindgen's dependencies, in xtask alone, disagree about syn.
-multiple_crate_versions = "allow"
-# Options and codestream flags are independent switches, not states.
+# A tuning's and a tool's options are independent switches, not states.
 struct_excessive_bools = "allow"
-# A coding pass or a packet reader is one long function by the standard's
-# own flow charts; splitting it at 100 lines would hide the correspondence.
+# A kernel, a fit or a decoder's pass is one sequence of steps in the order
+# its numbers are made; splitting it at 100 lines would hide that order.
 too_many_lines = "allow"
-# Box and tag types are written, and passed, as `b"jp2h"`.
+# Small rows of tables (a plane's `Shape`, a fit's `Job`, a block's
+# endpoints) are passed as the references the tables give, as the larger
+# rows beside them are.
 trivially_copy_pass_by_ref = "allow"
 
 [lints.rustdoc]

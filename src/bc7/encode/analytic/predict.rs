@@ -7,8 +7,10 @@
 //!
 //! # Families
 //!
-//! Six of the eight modes are predicted; the two of three subsets, 0 and
-//! 2, are for slower efforts. Modes 0 to 3 store no alpha and decode it as
+//! Every mode is predicted; the two of three subsets, 0 and 2, for every
+//! partition into three or for one each, found by splitting the block
+//! twice ([`Tuning::split`](super::Tuning::split)). Modes 0 to 3 store no
+//! alpha and decode it as
 //! 255, so they are only for opaque blocks; mode 7 is only for blocks with
 //! alpha, since on an opaque one it holds alpha with half its colour bits.
 //!
@@ -477,7 +479,7 @@ pub(crate) const FITTED: [Curve; KINDS] = [
             211.54234, 456.0213, 607.42163, 809.49097,
         ],
     },
-    // Mode 0, which no effort predicts yet: searched alone, every other kind held.
+    // Mode 0: searched alone, every other kind held.
     Curve {
         line: 1.0,
         cost: [

@@ -32,8 +32,12 @@ pub enum Format {
     Bc1Rgba,
     /// BC2: BC1's colours with four bits of alpha a pixel, sixteen bytes.
     Bc2,
-    /// BC3: BC1's colours with alpha as a [`Format::Bc4Unorm`] block,
-    /// sixteen bytes.
+    /// BC3: BC1's colours with alpha laid out as a [`Format::Bc4Unorm`]
+    /// block, sixteen bytes. The alpha decodes as a BC4 block's channel
+    /// does to [`PixelFormat::R8`](crate::PixelFormat::R8) under
+    /// [`Profile::Exact`](crate::Profile::Exact) and
+    /// [`Profile::Amd`](crate::Profile::Amd); under the others, by the
+    /// vendor's own arithmetic for BC3's alpha ([`Profile`](crate::Profile)).
     Bc3,
     /// BC4, unsigned: one channel, two 8-bit endpoints and three bits a
     /// pixel, eight bytes.

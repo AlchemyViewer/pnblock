@@ -1644,6 +1644,51 @@ fn an_image_of_no_pixels_takes_no_blocks() {
     assert_eq!(report.blocks(), 0);
 }
 
+/// An image of no pixels takes no blocks under every setting, whatever
+/// the settings ask beside the blocks (a threshold, an escalation, the
+/// counts of alpha, the pass for size), through every way to encode.
+#[test]
+fn an_image_of_no_pixels_takes_no_blocks_under_every_setting() {
+    const NEW: Scratch = Scratch::new();
+    let mut scratch = Box::new(NEW);
+    for effort in EFFORTS {
+        let plain = Settings::new(effort);
+        for settings in [
+            plain,
+            plain.with_threshold(8),
+            plain.with_threshold(8).with_escalation(Effort::Default),
+            plain.with_threshold(8).with_clear_colour_ignored(),
+            plain.with_alpha_counts(),
+            plain.with_exact_extremes(),
+            plain.with_metric(Metric::Perceptual),
+            plain.with_rdo(Rdo::Capped),
+            plain.with_rdo(Rdo::NormalMap).with_threshold(8),
+        ] {
+            let encoder = Encoder::new(&settings);
+            for (width, height) in [(0, 0), (0, 7), (7, 0)] {
+                let pixels = Pixels::rgba8(&[], width, height, 0);
+                let none = Ok(Report::default());
+                assert_eq!(encoder.encode(pixels, &mut []), none, "{settings:?}");
+                assert_eq!(
+                    encoder.encode_with(&mut scratch, pixels, &mut []),
+                    none,
+                    "{settings:?}"
+                );
+                assert_eq!(
+                    encoder.encode_below(&mut scratch, pixels, &[], &mut []),
+                    none,
+                    "{settings:?}"
+                );
+                assert_eq!(
+                    encoder.encode_as(pixels, &[], &mut []),
+                    none,
+                    "{settings:?}"
+                );
+            }
+        }
+    }
+}
+
 #[test]
 fn an_image_past_what_can_be_addressed_is_refused() {
     let pixels = Pixels::rgba8(&[], u32::MAX, u32::MAX, 0);

@@ -10,8 +10,8 @@
 //! hooks on one block take sixteen pixels as RGBA in rows from the top
 //! left.
 //!
-//! [`rdo`] is a prototype of rate-distortion optimisation for a cache of
-//! blocks kept after a compressor, for the cache's measuring tool.
+//! [`rdo`] runs the pass for size ([`Settings::with_rdo`](crate::Settings::with_rdo))
+//! under settings of the caller's, for the cache's measuring tool.
 
 use crate::bc7::choice::Choice;
 use crate::bc7::encode::analytic::predict::{Candidate, MOST};

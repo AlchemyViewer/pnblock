@@ -2,9 +2,9 @@
 # For viewers and games
 
 A program that streams textures and keeps them as BC7 has three choices
-to make: the effort to encode with as textures load, how to make their
-mip levels, and what to do with textures whose alpha is tested rather
-than blended. The figures here are from one thread of a Zen 5 desktop,
+to make: the effort to encode with as textures load, whether to make the
+blocks it keeps on disk smaller, and what to do with textures whose alpha
+is tested rather than blended. The figures here are from one thread of a Zen 5 desktop,
 on 44 textures from a virtual world's asset cache (58 megapixels, 18 of
 them with alpha), and from the reference set of colour, normal and
 material textures this crate is measured on.
@@ -21,9 +21,8 @@ material textures this crate is measured on.
 The scores are the medians over the 26 textures without alpha; the order
 is the same on those with alpha and on the reference set.
 
-- **`Fastest` for textures as they stream in.** It keeps the encode
-  beside the decode: pnj2k's decode to BC7, with every mip level, takes
-  1.31 times as long as its decode to RGBA8 of the same texture.
+- **`Fastest` for textures as they stream in,** where the encode runs
+  beside the decode of each texture as it loads.
 - **`Faster` when there is time to spare,** as on a thread that encodes
   again the textures in view: 1.5 times `Fastest`'s time for 0.5 dB.
 - **`Fast` for blocks written once and loaded many times,** as in a disk
@@ -40,7 +39,7 @@ working memory in a [`Scratch`](crate::Scratch) between calls
 block then takes tens of nanoseconds rather than hundreds.
 
 Two counts tell a program what it has after an encode, at about 10 ns a
-block, and change no block.
+block, and change no block themselves.
 [`Settings::with_threshold`](crate::Settings::with_threshold) counts the
 blocks where a pixel decodes further from the image than the threshold
 in a channel the metric weighs ([`Report::over`](crate::Report::over)), so
@@ -155,64 +154,16 @@ fn smaller(
 
 Most caches can skip that and take the blocks with the pass.
 
-## Box mips or wavelet mips
-
-pnj2k's decode to BC7 makes each mip level below the first the rounded
-mean of each two by two pixels of the level above (`MipFilter::Box`, its
-default): a GPU's box mips. They look alike whatever made the first
-level, and they are what pnj2k's `bc7::encode_image` makes from pixels,
-so a texture made from a codestream and the same texture made from pixels
-share their mips. The means are vector code: on 36 material textures of
-1024 and 2048 pixels a side, lossless and lossy, a decode to BC7 with
-every mip took 0.997 to 1.002 times as long as with wavelet mips, by
-class.
-
-A JPEG 2000 codestream also holds its image at each resolution its
-transform makes, usually down to a 32nd of the whole, and the decode can
-take the levels it has from those as it makes them (`MipFilter::Wavelet`).
-They are the codec's own low-pass filter, sharper than a mean, with a
-little ringing at hard edges. Each sample of a resolution sits on a pixel
-of the level above, where a box mip's sits between two, so level `m` lies
-(2^m - 1) / 2 pixels of the first level up and to the left of a box mip:
-a quarter of its own pixel at level 1, nearly half by level 5. A renderer
-that blends between levels shows detail moving a little as the level
-changes. On those textures wavelet mips scored 30 to 50 dB against box
-mips of the source, where BC7 took box mips to 40 to 59 dB; held to means
-centred where the wavelet's samples sit, a lossy texture's deepest levels
-rose from 22 to 39 dB. Below the codestream's lowest resolution, a level
-is the mean of the one above with either filter.
-
 ## Alpha-tested textures
 
-A mean thins a cutout. Level by level, the share of pixels that pass an
-alpha test changes, so foliage, fences and hair fade or thicken in the
-distance. On the 16 of those 40 textures with alpha, the levels of 16
-pixels a side and more were up to 26 points from level 0's share passing
-a test at 64, 128 or 192, with either filter.
-
-pnj2k's `Mips::coverage(cutoff)` scales each level's alpha below the
-first so that the share passing a test at `cutoff` is level 0's, as near
-as a scale of its alpha can bring it: on those levels, within 2.8 points.
-The smallest levels are as near as their few pixels allow. It costs 0.98
-to 1.07 times a decode to BC7 without it (1.14 on a texture that decodes
-in under a millisecond), and holds the levels below the first whole until
-level 0 is done, a third more of level 0's RGBA8. Give it the cutoff the
-renderer tests against, 128 for a test at one half, and leave it off for
-alpha that is blended.
-
-Set the cutoff, and the clear-colour switch below, from the material's
-alpha mode alone, and only where its alpha is opacity. Alpha that is
-data, such as gloss, an emissive mask or a specular map's environment
-strength, must get neither: a cutoff of 128 raised a legacy normal map's
-mean gloss at 16 pixels a side from 88 to 95, and an emissive mask's mean
-at 32 pixels by 70%, and the switch leaves the colour of a mask's zeros,
-which show, out of the threshold.
-
 BC7 keeps alpha 0 and 255 exact in nearly every pixel. On the first
-cache's 18 textures with alpha, `Fastest` and `Faster` moved 0.03% of all pixels off
-an exact 255 and under 0.01% off an exact 0; `Fast` and `Default` moved
-0.07 to 0.10% off 255 and 0.06 to 0.08% off 0. A threshold count tells
-where a block's alpha moved further than a renderer can bear.
+cache's 18 textures with alpha, `Fastest` and `Faster` moved 0.03% of all
+pixels off an exact 255 and under 0.01% off an exact 0; `Fast` and
+`Default` moved 0.07 to 0.10% off 255 and 0.06 to 0.08% off 0. A
+threshold count tells where a block's alpha moved further than a renderer
+can bear, and
+[`Settings::with_exact_extremes`](crate::Settings::with_exact_extremes)
+keeps every such pixel exact, at every effort.
 
 A texture's clear pixels often hold colour that nothing shows, whatever
 the tool that made it left there. The threshold counts that colour as it
@@ -228,3 +179,8 @@ at the edges of what it draws, and should leave it counted. Over the 44
 and the reference set, it took the textures with more than 1% of their
 blocks over 16 from 15 to 14 at `Fastest`, and from 11 to 10 escalating
 to `Default`.
+
+Set the switch from the material's alpha mode alone, and only where its
+alpha is opacity. Alpha that is data, such as gloss, an emissive mask or
+a specular map's environment strength, must not get it: it leaves the
+colour of a mask's zeros, which show, out of the threshold.

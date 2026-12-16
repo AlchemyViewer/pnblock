@@ -144,7 +144,7 @@ proptest! {
     fn any_fields_pack_or_are_refused(block in any_fields()) {
         // Out of range, a field is cut to its width by the decoder and
         // named by the packer; neither panics.
-        let _ = block.decode();
+        prop_assert_eq!(block.decode(), cut(block).decode());
         let mut ordered = block;
         ordered.order_anchors();
         match block.pack() {
