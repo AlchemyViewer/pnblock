@@ -6,7 +6,7 @@ use fearless_simd::prelude::*;
 
 use super::{F, I, M, U};
 
-use crate::block::PBits;
+use crate::bc7::block::PBits;
 use crate::tables;
 
 use super::super::UNLIMITED;

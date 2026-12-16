@@ -47,7 +47,7 @@
 use fearless_simd::prelude::*;
 use fearless_simd::{i32x16, u8x16};
 
-use crate::block::PBits;
+use crate::bc7::block::PBits;
 
 use super::super::super::kernel::place::fields;
 use super::super::super::kernel::{self, Fits, Planes, Quick};

@@ -32,7 +32,7 @@
 //!   [`Decoder::with_profile`] sets whose arithmetic BC1 to BC5 follow.
 //! - [`Encoder`] turns pixels into rows of BC7 blocks: RGBA8, BGRA8 or RGB8
 //!   ([`Pixels`]) at any width and height. What decides how a block is
-//!   coded makes a [`Choice`] (a mode, and its partition, or its rotation
+//!   coded makes a [`bc7::Choice`] (a mode, and its partition, or its rotation
 //!   and index selection), and one fitter obeys it:
 //!   [`Encoder::encode`] decides for itself and
 //!   [`Encoder::encode_as`] is told. The [`Report`] holds the error of
@@ -48,12 +48,12 @@
 //!   nothing it writes. [`Encoder::encode_with`] keeps the vector code's
 //!   working memory in a [`Scratch`] from one encode to the next, for
 //!   callers that encode small images or a band of rows at a time.
-//! - [`block::Block`] holds a BC7 block's fields, with
-//!   [`parse`](block::Block::parse) and [`pack`](block::Block::pack)
+//! - [`bc7::Block`] holds a BC7 block's fields, with
+//!   [`parse`](bc7::Block::parse) and [`pack`](bc7::Block::pack)
 //!   between them and the sixteen bytes.
 //!
 //! ```
-//! use pnblock::block::{Block, Mode};
+//! use pnblock::bc7::{Block, Mode};
 //! use pnblock::{Format, PixelFormat, PixelsMut};
 //!
 //! // A block of mode 6 whose two endpoints are one colour: seven bits a
@@ -233,7 +233,7 @@ compile_error!("pnblock builds for little-endian targets only");
 extern crate std;
 
 mod bc6h;
-mod bc7;
+pub mod bc7;
 mod decode;
 mod error;
 mod format;
@@ -243,9 +243,6 @@ mod profile;
 mod rgtc;
 mod s3tc;
 
-pub use bc7::block;
-#[doc(inline)]
-pub use bc7::choice::Choice;
 #[cfg(feature = "unstable-measure")]
 #[cfg_attr(docsrs, doc(cfg(feature = "unstable-measure")))]
 pub use bc7::encode::measure;

@@ -46,7 +46,7 @@ use std::collections::HashMap;
 use std::sync::Mutex;
 
 use libfuzzer_sys::fuzz_target;
-use pnblock::block::{Block, Mode};
+use pnblock::bc7::{Block, Mode};
 use pnblock::{
     Effort, Encoder, Error, Format, Level, Metric, PixelFormat, Pixels, PixelsMut, Rdo, Report,
     Scratch, Settings,

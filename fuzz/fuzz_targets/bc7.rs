@@ -15,7 +15,7 @@
 mod held;
 
 use libfuzzer_sys::fuzz_target;
-use pnblock::block::{Block, Mode};
+use pnblock::bc7::{Block, Mode};
 use pnblock::{Decoder, Format, Level, PixelFormat, PixelsMut};
 
 /// The fast decoder as it makes itself, and held to each instruction set

@@ -1,7 +1,7 @@
 //! The decoder through the crate's own interface: the sizes it checks,
 //! and every decoder alike for any blocks, size, stride and format.
 
-use pnblock::block::Block;
+use pnblock::bc7::Block;
 use pnblock::{Decoder, Error, Format, Level, PixelFormat, PixelsMut, Profile};
 use proptest::prelude::*;
 

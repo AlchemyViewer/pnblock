@@ -48,9 +48,9 @@
 use fearless_simd::prelude::*;
 use fearless_simd::{Level, dispatch, mask8x64, mask16x32, u8x16, u8x64, u16x8, u16x32};
 
+use crate::bc7::block::{Block, Mode};
 use crate::bc7::encode::fit::Fitted;
 use crate::bc7::encode::texels::Texels;
-use crate::block::{Block, Mode};
 
 /// The weights of mode 6's sixteen indices, of 64.
 const WEIGHTS: [u8; 16] = [0, 4, 9, 13, 17, 21, 26, 30, 34, 38, 43, 47, 51, 55, 60, 64];

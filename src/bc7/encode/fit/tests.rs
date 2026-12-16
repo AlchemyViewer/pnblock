@@ -5,7 +5,7 @@
 use proptest::prelude::*;
 
 use super::*;
-use crate::block::Mode;
+use crate::bc7::block::Mode;
 
 /// Blocks of every kind the measures care for: noise, a ramp, two colours,
 /// and cut-outs whose clear pixels hold colour of their own.

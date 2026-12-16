@@ -7,8 +7,8 @@ use std::vec::Vec;
 use fearless_simd::{Level, dispatch};
 
 use super::{decode, image, shuffles};
-use crate::block::tests::{Random, random_fields};
-use crate::block::{Block, Mode};
+use crate::bc7::block::tests::{Random, random_fields};
+use crate::bc7::block::{Block, Mode};
 use crate::pixels::PixelFormat;
 use crate::reference;
 

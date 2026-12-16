@@ -12,11 +12,11 @@
 //! first: they are the cheapest to fit, and a good block early lets a
 //! partition's fit stop at the first subset that already costs more.
 
+use crate::bc7::block::Mode;
 use crate::bc7::choice::Choice;
 use crate::bc7::encode::fit::{self, Fitted};
 use crate::bc7::encode::solid;
 use crate::bc7::encode::texels::Texels;
-use crate::block::Mode;
 
 /// The order the modes are searched in. Of two choices as good, the one
 /// whose mode is earlier here is kept.

@@ -114,12 +114,12 @@ use std::fs::File;
 use std::io::{BufReader, BufWriter, Read, Write};
 use std::time::Instant;
 
-use pnblock::block::{Block, Mode};
+use pnblock::bc7::{Block, Choice, Mode};
 use pnblock::measure::{
     self, CHOICES, Cluster, Curve, Extremes, Form, KINDS, KNOTS, MOST_KEPT, Polish, Ranked,
     Shortlist, SubsetPlane, Tuning,
 };
-use pnblock::{Choice, Effort, Encoder, Level, Metric, Pixels, Settings};
+use pnblock::{Effort, Encoder, Level, Metric, Pixels, Settings};
 
 /// A block's sixteen pixels as RGBA, in rows from the top left.
 type Rgba = [[u8; 4]; 16];

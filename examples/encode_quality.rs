@@ -25,10 +25,9 @@ use std::fs::File;
 use std::io::BufReader;
 use std::time::Instant;
 
-use pnblock::block::{Block, Mode};
+use pnblock::bc7::{Block, Choice, Mode};
 use pnblock::{
-    Choice, Decoder, Effort, Encoder, Format, Metric, PixelFormat, Pixels, PixelsMut, Report,
-    Settings,
+    Decoder, Effort, Encoder, Format, Metric, PixelFormat, Pixels, PixelsMut, Report, Settings,
 };
 
 /// An image as RGBA, and whether its file had an alpha channel.

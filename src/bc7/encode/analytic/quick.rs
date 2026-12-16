@@ -118,7 +118,7 @@ mod tests;
 
 use core::hint::select_unpredictable;
 
-use crate::block::PBits;
+use crate::bc7::block::PBits;
 use crate::tables;
 
 use super::model::principal;

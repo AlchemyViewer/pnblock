@@ -572,7 +572,7 @@ impl Weighed {
     /// can store with any P-bit, as the sums see it.
     fn rank(&self, sums: &Sums) -> i64 {
         let plane = &self.plane;
-        let precision = plane.bits + u8::from(plane.p != crate::block::PBits::None);
+        let precision = plane.bits + u8::from(plane.p != crate::bc7::block::PBits::None);
         let near = &NEAR[usize::from(precision) - 5];
         let shift = self.shift(sums);
         let mut e = [[0i64; 4]; 2];

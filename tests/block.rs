@@ -2,7 +2,7 @@
 //! pack to themselves, any fields in range pack and parse to themselves,
 //! and no fields at all make the packer or the decoder panic.
 
-use pnblock::block::{Block, Mode, PBits};
+use pnblock::bc7::{Block, Mode, PBits};
 use pnblock::{Decoder, Format, PixelFormat, PixelsMut};
 use proptest::prelude::*;
 

@@ -41,14 +41,14 @@
 use fearless_simd::prelude::*;
 use fearless_simd::{u8x16, u8x64};
 
+#[cfg(debug_assertions)]
+use crate::bc7::block::Block;
+use crate::bc7::block::{Mode, PBits};
 use crate::bc7::choice::Choice;
 use crate::bc7::encode::Report;
 use crate::bc7::encode::solid;
 use crate::bc7::encode::texels::Texels;
 use crate::bc7::encode::weigh::Weigh;
-#[cfg(debug_assertions)]
-use crate::block::Block;
-use crate::block::{Mode, PBits};
 use crate::pixels::Pixels;
 use crate::tables;
 

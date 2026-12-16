@@ -21,8 +21,8 @@
 //! observation ("BC7 optimal solid-color blocks", 2024); the statement
 //! of the rule here is the crate's plan's, and the proof is the test.
 
+use crate::bc7::block::{Block, Mode};
 use crate::bc7::choice::Choice;
-use crate::block::{Block, Mode};
 
 /// The choice the rule codes by: mode 5 with no rotation.
 pub(crate) const CHOICE: Choice = match Choice::new(mode(), 0, 0, false) {

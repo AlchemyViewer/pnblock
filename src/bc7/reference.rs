@@ -10,7 +10,7 @@
 //! chapter says hardware should; it allows an alpha of 255 there too, and
 //! this decoder gives 0.
 
-use crate::block::Block;
+use crate::bc7::block::Block;
 use crate::decode::walk;
 use crate::pixels::PixelFormat;
 

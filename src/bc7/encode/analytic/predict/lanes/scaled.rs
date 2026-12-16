@@ -13,9 +13,9 @@
 
 use fearless_simd::prelude::*;
 
+use crate::bc7::block::PBits;
 use crate::bc7::encode::visible::Scales as Block;
 use crate::bc7::encode::weigh::Weigh;
-use crate::block::PBits;
 use crate::tables;
 
 use super::super::super::Tuning;

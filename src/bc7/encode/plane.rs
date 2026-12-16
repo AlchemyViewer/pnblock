@@ -151,7 +151,7 @@ pub(crate) mod cluster;
 #[cfg(test)]
 mod tests;
 
-use crate::block::PBits;
+use crate::bc7::block::PBits;
 use crate::tables;
 
 // The fit under a form across the channels. No effort fits by it yet: it

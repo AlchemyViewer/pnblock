@@ -54,6 +54,7 @@ use core::hint::select_unpredictable;
 use fearless_simd::prelude::*;
 use fearless_simd::{Level, dispatch, f32x16, mask32x16};
 
+use crate::bc7::block::{Block, Mode, PBits};
 use crate::bc7::choice::Choice;
 use crate::bc7::encode::Report;
 use crate::bc7::encode::fit::Fitted;
@@ -62,7 +63,6 @@ use crate::bc7::encode::solid;
 #[cfg(test)]
 use crate::bc7::encode::texels::Texels;
 use crate::bc7::encode::weigh::Weigh;
-use crate::block::{Block, Mode, PBits};
 use crate::pixels::Pixels;
 use crate::tables;
 

@@ -11,7 +11,7 @@ use super::{decode, image, singles};
 use crate::bc6h::fields::Fields;
 use crate::bc6h::reference::{self, single};
 use crate::bc6h::tables::MODES;
-use crate::block::tests::Random;
+use crate::bc7::block::tests::Random;
 use crate::fast::shuffles;
 use crate::pixels::PixelFormat;
 

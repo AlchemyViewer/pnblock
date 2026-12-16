@@ -14,9 +14,7 @@
 //! endpoints widened to eight bits, each pixel interpolated between its
 //! subset's two by the weight of its index, and the rotation last.
 //!
-//! The module holds BC7 alone. Other block formats (BC4 and BC5 are
-//! planned) get modules of their own beside the tables and the decoders,
-//! which are likewise a format each.
+//! The public [`bc7`](crate::bc7) module gives its types.
 
 #[cfg(test)]
 pub(crate) mod tests;

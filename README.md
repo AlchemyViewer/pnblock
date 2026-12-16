@@ -150,7 +150,7 @@ channel (`Metric::Weights`); or colour as it is seen, for colour textures
   compressor, for blocks kept in a compressed cache: 4 to 14% smaller
   after Zstandard.
 
-`Encoder::encode_as` encodes each block as a `Choice` says;
+`Encoder::encode_as` encodes each block as a `bc7::Choice` says;
 `Encoder::encode_with` keeps the encoder's working memory in a `Scratch`
 between calls; and `Encoder::encode_below` encodes a band of rows below
 the one above it, so that bands write the whole image's blocks.
@@ -223,11 +223,11 @@ on any GPU, and says how to send in one not yet measured.
 
 ### BC7 blocks by hand
 
-`block::Block` holds a BC7 block's fields, with `parse` and `pack`
+`bc7::Block` holds a BC7 block's fields, with `parse` and `pack`
 between them and its sixteen bytes:
 
 ```rust
-use pnblock::block::{Block, Mode};
+use pnblock::bc7::{Block, Mode};
 use pnblock::{Format, PixelFormat, PixelsMut};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {

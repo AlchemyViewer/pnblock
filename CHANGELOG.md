@@ -46,10 +46,10 @@ The first release, 0.1.0.
   `DXGI_FORMAT` (DDS), and `from_dds_four_cc` and `to_dds_four_cc` for
   older DDS files' FourCCs; `Transfer` says whether a code is a format's
   sRGB form, which a decode leaves to the caller.
-- `block::Block` holds a BC7 block's fields, with `Block::parse` and
-  `Block::pack` between them and its sixteen bytes. `Choice` says how a
-  block is coded: its mode, and the mode's partition, or its rotation and
-  index selection.
+- The `bc7` module holds BC7's block types. `bc7::Block` holds a block's
+  fields, with `Block::parse` and `Block::pack` between them and its
+  sixteen bytes, and `bc7::Choice` says how a block is coded: its mode,
+  and the mode's partition, or its rotation and index selection.
 - `Encoder` encodes RGBA8, BGRA8 or RGB8 pixels (`Pixels`) into BC7
   blocks at any width and height, at five efforts (`Effort`): `Fastest`
   and `Faster` estimate each block's choice from a few closed forms of

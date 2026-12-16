@@ -52,11 +52,11 @@ use fearless_simd::u8x16;
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 use fearless_simd::u8x64;
 
+use crate::bc7::block::Mode;
 use crate::bc7::choice::Choice;
 use crate::bc7::encode::Report;
 use crate::bc7::encode::solid;
 use crate::bc7::encode::texels::Texels;
-use crate::block::Mode;
 use crate::pixels::Pixels;
 
 use super::super::bins::{self, Bin, Bins, Estimates};

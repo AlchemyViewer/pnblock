@@ -5,10 +5,10 @@ use std::format;
 use std::vec;
 use std::vec::Vec;
 
+use crate::bc7::block::Mode;
 use crate::bc7::choice::Choice;
 use crate::bc7::encode::weigh::Weigh;
 use crate::bc7::encode::{Effort, Encoder, Settings};
-use crate::block::Mode;
 use crate::pixels::Pixels;
 
 /// Half the stack of a Windows program's main thread.

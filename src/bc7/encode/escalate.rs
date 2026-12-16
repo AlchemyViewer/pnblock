@@ -20,7 +20,7 @@ use super::check::{self, RUN};
 use super::texels::Texels;
 use super::weigh::Weigh;
 use super::{Encoder, Report, Scratch, Settings};
-use crate::block::Mode;
+use crate::bc7::block::Mode;
 use crate::pixels::Pixels;
 
 /// The most blocks encoded again at a time: few enough that their pixels

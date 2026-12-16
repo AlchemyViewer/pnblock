@@ -15,7 +15,7 @@
 
 use core::fmt;
 
-use crate::block::{Block, Mode};
+use crate::bc7::block::{Block, Mode};
 
 /// How a block is to be coded: its mode, and the mode's partition, or its
 /// rotation and index selector.

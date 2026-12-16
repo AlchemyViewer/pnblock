@@ -1,8 +1,8 @@
 //! The quick fit's parts, each held to what its derivation says of it.
 
 use super::*;
+use crate::bc7::block::{Block, Mode};
 use crate::bc7::encode::texels::Texels;
-use crate::block::{Block, Mode};
 
 /// Numbers that look random, the same on every run.
 struct Random(u64);

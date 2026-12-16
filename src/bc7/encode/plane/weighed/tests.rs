@@ -8,8 +8,8 @@ use std::vec::Vec;
 use proptest::prelude::*;
 
 use super::*;
+use crate::bc7::block::PBits;
 use crate::bc7::encode::plane::Keep;
-use crate::block::PBits;
 
 /// The shapes of plane the modes have: channels, stored bits, P-bits,
 /// whether those are held at 1, and index bits.

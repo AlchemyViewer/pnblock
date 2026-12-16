@@ -8,7 +8,7 @@ use fearless_simd::prelude::*;
 use fearless_simd::{Level, dispatch};
 
 use super::{Amd, Colours, Ends, Exact, Intel, Nvidia, image, palette_bytes};
-use crate::block::tests::Random;
+use crate::bc7::block::tests::Random;
 use crate::format::Format;
 use crate::pixels::PixelFormat;
 use crate::profile::Profile;

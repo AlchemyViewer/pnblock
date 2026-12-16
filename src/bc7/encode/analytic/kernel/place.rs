@@ -4,7 +4,7 @@
 use fearless_simd::prelude::*;
 use fearless_simd::{u8x16, u64x8};
 
-use crate::block::PBits;
+use crate::bc7::block::PBits;
 
 use super::super::lean::Shape;
 use super::{M, U, bit};

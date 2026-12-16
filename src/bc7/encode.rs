@@ -40,8 +40,8 @@ mod texels;
 mod visible;
 mod weigh;
 
+use crate::bc7::block::Mode;
 use crate::bc7::choice::Choice;
-use crate::block::Mode;
 use crate::decode::Level;
 use crate::error::Error;
 use crate::pixels::Pixels;

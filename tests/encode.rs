@@ -10,10 +10,10 @@
 //! default efforts take microseconds, and every promise is held for them
 //! on many more images.
 
-use pnblock::block::{Block, Mode};
+use pnblock::bc7::{Block, Choice, Mode};
 use pnblock::{
-    Choice, Decoder, Effort, Encoder, Error, Format, Level, Metric, PixelFormat, Pixels, PixelsMut,
-    Rdo, Report, Scratch, Settings,
+    Decoder, Effort, Encoder, Error, Format, Level, Metric, PixelFormat, Pixels, PixelsMut, Rdo,
+    Report, Scratch, Settings,
 };
 use proptest::prelude::*;
 

@@ -43,12 +43,12 @@ mod tests;
 
 use core::ops::Range;
 
+use crate::bc7::block::{Block, PBits};
 use crate::bc7::choice::Choice;
 #[cfg(any(feature = "unstable-measure", test))]
 use crate::bc7::encode::plane::weighed::Weighed;
 use crate::bc7::encode::plane::{Fit, Keep, Plane};
 use crate::bc7::encode::texels::Texels;
-use crate::block::{Block, PBits};
 use crate::{reference, tables};
 
 /// A block as fitted to a choice.

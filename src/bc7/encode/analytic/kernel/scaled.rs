@@ -38,7 +38,7 @@
 
 use fearless_simd::prelude::*;
 
-use crate::block::PBits;
+use crate::bc7::block::PBits;
 use crate::tables;
 
 use super::super::lean::Shape;

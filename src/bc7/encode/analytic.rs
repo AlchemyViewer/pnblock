@@ -46,13 +46,13 @@ mod tests;
 
 use core::hint::select_unpredictable;
 
+use crate::bc7::block::{Block, Mode, PBits};
 use crate::bc7::choice::Choice;
 use crate::bc7::encode::fit::Fitted;
 use crate::bc7::encode::grey::{self, Grey};
 use crate::bc7::encode::solid;
 use crate::bc7::encode::texels::Texels;
 use crate::bc7::encode::weigh::Weigh;
-use crate::block::{Block, Mode, PBits};
 use crate::tables;
 
 use model::Curve;

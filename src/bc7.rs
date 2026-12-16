@@ -1,12 +1,26 @@
-//! BC7, the BPTC chapter's format of RGBA8 blocks: its tables, a block's
-//! fields, its decoders, and its encoder.
+//! BC7, the BPTC chapter's format of RGBA8 blocks: one block's fields,
+//! [`Block`], and how a block is coded, [`Choice`].
+//!
+//! [`Block::parse`] reads a block's fields from its sixteen bytes and
+//! [`Block::pack`] writes them back; [`Block::decode`] is the
+//! specification's decoder for one block. A [`Choice`] is a mode, and the
+//! mode's partition or its rotation and index selection: what an
+//! [`Encoder`](crate::Encoder) decides for each block, and what
+//! [`Encoder::encode_as`](crate::Encoder::encode_as) is told. Whole images
+//! of BC7 decode with [`decode`](crate::decode) as
+//! [`Format::Bc7`](crate::Format::Bc7).
+//!
+//! A format's block types live in a module named for it, as BC7's do here.
 
-pub mod block;
+pub(crate) mod block;
 pub(crate) mod choice;
 pub(crate) mod encode;
 pub(crate) mod fast;
 pub(crate) mod reference;
 pub(crate) mod tables;
+
+pub use block::{Block, Mode, PBits, PackError};
+pub use choice::Choice;
 
 use crate::pixels::PixelFormat;
 

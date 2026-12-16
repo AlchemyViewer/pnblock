@@ -88,9 +88,9 @@ use super::model::{
     principal_of, principal_turned, principals, root_above, scatter, something, step,
 };
 use super::stats::{Moments, PAIR, SECOND, Seconds, Stats, parts};
+use crate::bc7::block::Mode;
 use crate::bc7::encode::Report;
 use crate::bc7::encode::weigh::Weigh;
-use crate::block::Mode;
 use crate::pixels::Pixels;
 
 mod lanes;

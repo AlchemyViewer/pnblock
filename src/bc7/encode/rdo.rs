@@ -62,9 +62,9 @@
 use fearless_simd::prelude::*;
 use fearless_simd::{Level, mask16x16, mask32x16, u8x16, u16x16, u32x8, u32x16};
 
+use crate::bc7::block::Block;
 use crate::bc7::encode::texels::Texels;
 use crate::bc7::encode::weigh::Weigh;
-use crate::block::Block;
 use crate::pixels::Pixels;
 use crate::tables;
 
@@ -2485,7 +2485,7 @@ mod tests {
     #[test]
     fn refit_reaches_the_least_squares_of_exact_indices() {
         // A block of mode 6 that decodes exactly is refitted to itself.
-        let mut block = Block::new(crate::block::Mode::new(6).unwrap());
+        let mut block = Block::new(crate::bc7::block::Mode::new(6).unwrap());
         block.endpoints[0] = [[10, 20, 30, 127], [100, 90, 80, 127]];
         block.p_bits[0] = [1, 1];
         for (pixel, index) in block.indices.iter_mut().enumerate() {

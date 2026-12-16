@@ -5,7 +5,7 @@ use fearless_simd::prelude::*;
 
 use super::{F, I, M, U};
 
-use crate::block::PBits;
+use crate::bc7::block::PBits;
 
 use super::super::lean::Shape;
 use super::super::quick::{SETTING_COUNTS, SETTINGS};

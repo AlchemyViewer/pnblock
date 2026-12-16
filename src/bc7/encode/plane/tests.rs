@@ -148,7 +148,7 @@ fn near_holds_the_nearest_value_each_precision_widens_to() {
 
 #[test]
 fn a_stored_value_widens_as_the_decoder_widens_it() {
-    use crate::block::{Block, Mode};
+    use crate::bc7::block::{Block, Mode};
     // Through a block of each mode: the plane's widening against the
     // block's own.
     for mode in Mode::ALL {

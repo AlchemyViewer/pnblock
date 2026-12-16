@@ -116,7 +116,7 @@ pub(crate) mod polish;
 mod tests;
 
 use super::{Ends, Fit, Keep, Plane, Sums, spread};
-use crate::block::PBits;
+use crate::bc7::block::PBits;
 use crate::tables;
 use polish::Polish;
 

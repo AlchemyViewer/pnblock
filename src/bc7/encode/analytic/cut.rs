@@ -6,11 +6,11 @@
 use fearless_simd::prelude::*;
 use fearless_simd::u8x16;
 
+use crate::bc7::block::Mode;
 use crate::bc7::encode::Report;
 use crate::bc7::encode::grey::{self, Grey};
 use crate::bc7::encode::texels::Texels;
 use crate::bc7::encode::weigh::Weigh;
-use crate::block::Mode;
 use crate::pixels::{Order, Pixels};
 
 use super::stats::tied;

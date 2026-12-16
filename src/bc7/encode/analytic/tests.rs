@@ -9,11 +9,11 @@ use super::model::{Curve, KNOTS, principal};
 use super::predict::{self, Candidate, Form, MOST, Shortlist};
 use super::stats::{Moments, PAIR, SECOND, Stats};
 use super::{Extremes, Tuning, encode, fit, plain, plain_every};
+use crate::bc7::block::{Block, Mode};
 use crate::bc7::choice::Choice;
 use crate::bc7::encode::fit::pack;
 use crate::bc7::encode::texels::Texels;
 use crate::bc7::encode::weigh::Weigh;
-use crate::block::{Block, Mode};
 use crate::tables;
 
 /// Numbers that look random, the same on every run.

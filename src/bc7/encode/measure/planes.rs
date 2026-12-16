@@ -4,6 +4,7 @@
 //! the quick fit, plane by plane.
 
 use crate::Level;
+use crate::bc7::block::PBits;
 use crate::bc7::choice::Choice;
 use crate::bc7::encode::Metric;
 use crate::bc7::encode::analytic::Tuning;
@@ -12,7 +13,6 @@ use crate::bc7::encode::analytic::stats::Stats;
 use crate::bc7::encode::plane::cluster::polish;
 use crate::bc7::encode::plane::{Ends, Keep, Plane, cluster};
 use crate::bc7::encode::texels::Texels;
-use crate::block::PBits;
 use crate::tables;
 
 /// The most cuts [`Cluster::kept`] can be.

@@ -32,9 +32,9 @@ pub(super) mod rank;
 
 use fearless_simd::prelude::*;
 
+use crate::bc7::block::Mode;
 use crate::bc7::encode::Report;
 use crate::bc7::encode::texels::Texels;
-use crate::block::Mode;
 use crate::pixels::Pixels;
 
 use super::super::super::bins::Estimates;
