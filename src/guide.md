@@ -10,19 +10,20 @@ decisions to make:
 - what to do with textures whose alpha is tested rather than blended
   ([alpha-tested textures](#alpha-tested-textures)).
 
-The figures in this guide were measured on one thread of a Zen 5
-desktop. They cover 44 textures from a virtual world's asset cache (58
-megapixels in all, 18 of the textures with alpha), and the reference set
-of colour, normal and material textures this crate is measured on.
+The figures in this guide were measured on one thread of a Ryzen 9
+9950X3D (Zen 5) desktop, in an optimised release build. They cover 44
+textures from a virtual world's asset cache (58 megapixels in all, 18 of
+the textures with alpha), and the reference set of colour, normal and
+material textures this crate is measured on.
 
 ## Which effort
 
 | Effort | Per block, AVX2 | Per block, AVX-512 | 1024×1024 texture, AVX2 | Median RGB PSNR | Median SSIMULACRA 2 |
 |---|---|---|---|---|---|
-| [`Fastest`](crate::Effort::Fastest) | 82 ns | 53 ns | 5.3 ms | 50.3 dB | 91.3 |
-| [`Faster`](crate::Effort::Faster) | 123 ns | 84 ns | 8.1 ms | 50.8 dB | 92.1 |
-| [`Fast`](crate::Effort::Fast) | 156 ns | 100 ns | 10.2 ms | 51.3 dB | 92.2 |
-| [`Default`](crate::Effort::Default) | 499 ns | 274 ns | 32.7 ms | 52.1 dB | 92.8 |
+| [`Fastest`](crate::Effort::Fastest) | 80 ns | 57 ns | 5.2 ms | 50.6 dB | 91.4 |
+| [`Faster`](crate::Effort::Faster) | 123 ns | 89 ns | 8.0 ms | 51.0 dB | 92.1 |
+| [`Fast`](crate::Effort::Fast) | 177 ns | 110 ns | 11.6 ms | 51.4 dB | 92.2 |
+| [`Default`](crate::Effort::Default) | 456 ns | 262 ns | 29.9 ms | 52.1 dB | 92.8 |
 
 The scores are medians over the 26 textures without alpha. The efforts
 rank the same way on the textures with alpha and on the reference set.
@@ -69,11 +70,12 @@ A texture kept as RGBA8 takes four times the memory of its BC7, so it
 pays to keep fewer of them. With
 [`Settings::with_escalation`](crate::bc7::Settings::with_escalation),
 `Fastest` re-encodes only the blocks over the threshold with `Default`,
-and keeps each new block that has less error. That takes 110 ns per
-block on AVX2 and 77 ns on AVX-512, against `Default`'s 499 ns and
-274 ns. Across the 44 textures and the reference set, it left 11 textures
-with more than 1% of their blocks over 16, against 15 with `Fastest`
-alone and 12 with `Default`.
+and keeps each new block that has less error. When last timed, before
+the figures above, that took 110 ns per block on AVX2 and 77 ns on
+AVX-512, while `Default` took 499 ns and 274 ns: under a third of
+`Default`'s time. Across the 44 textures and the reference set, it left
+11 textures with more than 1% of their blocks over 16, against 15 with
+`Fastest` alone and 12 with `Default`.
 
 ## A disk cache
 
@@ -151,9 +153,9 @@ you encode a band of rows at a time, with
 band the last row of blocks of the band before, you still get the whole
 image's blocks.
 
-RDO takes about 1.3 to 2.2 µs per block on one core, some 20 times
-`Fastest`'s encode. Run it where the cache is written, not while drawing
-a frame.
+RDO takes about 1.8 to 2.1 µs per block on one core, some 25 to 30
+times `Fastest`'s encode. Run it where the cache is written, not while
+drawing a frame.
 
 ### When RDO makes a texture larger
 

@@ -27,7 +27,7 @@ SIMD code on every modern CPU, and gives the same bytes on every machine.
   correct answer, and pnblock gives it. BC1 to BC5 leave the rounding to
   each decoder, so you choose: exact values (the default), or bit-for-bit
   what AMD, Intel or NVIDIA hardware produces.
-- **A BC7 encoder with five effort levels,** from 53 ns per block for
+- **A BC7 encoder with five effort levels,** from 57 ns per block for
   textures as they stream in, up to an exhaustive reference search.
 - **The same output everywhere.** Every decoder and every effort level
   writes identical bytes whether it runs on AVX-512, AVX2, SSE4.2, NEON,
@@ -126,15 +126,16 @@ alpha-tested textures.
 
 | `Effort` | Per block, AVX2 | Per block, AVX-512 | 1024×1024 texture, AVX2 | Median RGB PSNR | Good for |
 |---|---|---|---|---|---|
-| `Fastest` | 82 ns | 53 ns | 5.3 ms | 50.3 dB | Textures as they stream in |
-| `Faster` | 123 ns | 84 ns | 8.1 ms | 50.8 dB | Re-encoding when there's time to spare |
-| `Fast` | 156 ns | 100 ns | 10.2 ms | 51.3 dB | Blocks written once and loaded many times |
-| `Default` | 499 ns | 274 ns | 32.7 ms | 52.1 dB | Build steps, where an asset is encoded once for everyone |
+| `Fastest` | 80 ns | 57 ns | 5.2 ms | 50.6 dB | Textures as they stream in |
+| `Faster` | 123 ns | 89 ns | 8.0 ms | 51.0 dB | Re-encoding when there's time to spare |
+| `Fast` | 177 ns | 110 ns | 11.6 ms | 51.4 dB | Blocks written once and loaded many times |
+| `Default` | 456 ns | 262 ns | 29.9 ms | 52.1 dB | Build steps, where an asset is encoded once for everyone |
 | `Reference` | milliseconds | | | | Measuring the others |
 
-Timings are for one thread on a Zen 5 desktop, over 44 textures from a
-virtual world's asset cache. PSNR is the median over the 26 of those
-textures without alpha.
+Timings are for one thread of a Ryzen 9 9950X3D (Zen 5) on Windows 11,
+over 44 textures from a virtual world's asset cache, in a release build
+with one codegen unit and thin LTO, made by Rust 1.100. PSNR is the
+median over the 26 of those textures without alpha.
 
 `Fastest` and `Faster` estimate how to code each block from a few
 statistics of its pixels. `Fast` and `Default` predict the best one or
@@ -157,7 +158,8 @@ coded, and is the yardstick the other efforts are measured against.
   255 decodes exactly, for alpha testing and premultiplied edges.
 - **Rate-distortion optimisation** (`with_rdo`). Re-pick blocks so that
   they compress better afterwards, for blocks kept in a compressed cache.
-  Blocks come out 4 to 14% smaller after Zstandard.
+  Blocks come out 4 to 14% smaller after Zstandard, for about 2 µs more
+  per block.
 
 Whatever the settings, a block whose pixels are all opaque decodes
 opaque (unless the metric gives alpha no weight), and a block of a single
@@ -256,6 +258,29 @@ signed value between the endpoints whose exact value is 0 can come out as
 The repository's [`gpu-check`](gpu-check/README.md) tool runs the same
 check on any GPU. If you have one that hasn't been measured yet, we'd
 love to hear what it reports.
+
+### Decoding speed
+
+Megapixels per second on one thread, decoding each format to its usual
+pixel format with the default profile:
+
+| `Format` | Decodes to | AVX2 | AVX-512 |
+|---|---|---:|---:|
+| `Bc1Rgb`, `Bc1Rgba` | `Rgba8` | 6,770 | 7,455 |
+| `Bc2` | `Rgba8` | 5,014 | 6,950 |
+| `Bc3` | `Rgba8` | 3,949 | 5,565 |
+| `Bc4Unorm` | `R8` | 9,897 | 12,459 |
+| `Bc4Snorm` | `R8` | 9,488 | 11,241 |
+| `Bc5Unorm` | `Rg8` | 4,996 | 6,591 |
+| `Bc5Snorm` | `Rg8` | 4,771 | 5,691 |
+| `Bc6hUfloat` | `Rgba16f` | 1,223 | 1,905 |
+| `Bc6hSfloat` | `Rgba16f` | 911 | 1,537 |
+| `Bc7` | `Rgba8` | about 2,740 | about 2,800 |
+
+The machine and build are the same as in
+[Choosing an effort](#choosing-an-effort). BC1 to BC6H were timed on
+4,096 blocks taken from real textures, few enough to stay in the cache.
+BC7 was timed on whole textures.
 
 ### Working with BC7 blocks directly
 
