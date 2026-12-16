@@ -7,12 +7,12 @@ use core::fmt;
 use crate::error::Error;
 use crate::format::Format;
 
-/// How a pixel's bytes are laid out: its channels, in order, and the bytes
-/// each takes. Values wider than a byte are little-endian, and no
-/// alignment is asked of the buffer.
+/// How a pixel's bytes are laid out: its channels, in order, and the size
+/// of each.
 ///
-/// A decode writes the pixel formats its blocks' format decodes to
-/// ([`Format::pixel_formats`]), and BC7's encoder reads
+/// Values wider than a byte are little-endian, and buffers need no
+/// particular alignment. A decode writes the pixel formats its block
+/// format decodes to ([`Format::pixel_formats`]). BC7's encoder reads
 /// [`PixelFormat::Rgba8`], [`PixelFormat::Bgra8`] and
 /// [`PixelFormat::Rgb8`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -22,30 +22,33 @@ pub enum PixelFormat {
     Rgba8,
     /// Blue, green, red, alpha: a byte each.
     Bgra8,
-    /// Red, green, blue: a byte each. An encode reads every pixel as
-    /// opaque, as though its alpha were 255; no block format decodes to
-    /// it.
+    /// Red, green, blue: a byte each.
+    ///
+    /// An encode reads every pixel as opaque, as though its alpha were
+    /// 255. No block format decodes to it.
     Rgb8,
     /// Red: a byte, unsigned, or two's complement for a signed format.
     R8,
-    /// Red, green: a byte each, as [`PixelFormat::R8`].
+    /// Red, green: a byte each, unsigned or signed as for
+    /// [`PixelFormat::R8`].
     Rg8,
     /// Red: two bytes, unsigned, or two's complement for a signed format.
     R16,
-    /// Red, green: two bytes each, as [`PixelFormat::R16`].
+    /// Red, green: two bytes each, unsigned or signed as for
+    /// [`PixelFormat::R16`].
     Rg16,
-    /// Red, green, blue, alpha: a half float each, two bytes.
+    /// Red, green, blue, alpha: a two-byte half float each.
     Rgba16f,
-    /// Red, green, blue, alpha: a float each, four bytes.
+    /// Red, green, blue, alpha: a four-byte float each.
     Rgba32f,
-    /// Red: a float, four bytes.
+    /// Red: a four-byte float.
     R32f,
-    /// Red, green: a float each, four bytes.
+    /// Red, green: a four-byte float each.
     Rg32f,
 }
 
 impl PixelFormat {
-    /// The bytes a pixel takes: 1 to 16.
+    /// Returns the size of a pixel in bytes, from 1 to 16.
     #[must_use]
     pub const fn bytes_per_pixel(self) -> usize {
         match self {
@@ -58,7 +61,7 @@ impl PixelFormat {
         }
     }
 
-    /// The channels a pixel holds: 1 to 4.
+    /// Returns the number of channels in a pixel, from 1 to 4.
     #[must_use]
     pub const fn channels(self) -> u8 {
         match self {
@@ -69,8 +72,10 @@ impl PixelFormat {
         }
     }
 
-    /// The bytes of a row of `width` pixels: the least stride a decode or
-    /// an encode takes. None where that is more than a `usize` holds.
+    /// Returns the length of a row of `width` pixels, in bytes.
+    ///
+    /// This is the smallest stride a decode or an encode accepts. Returns
+    /// `None` if the length doesn't fit in a `usize`.
     #[must_use]
     pub fn row_bytes(self, width: u32) -> Option<usize> {
         usize::try_from(width)
@@ -78,11 +83,12 @@ impl PixelFormat {
             .checked_mul(self.bytes_per_pixel())
     }
 
-    /// The bytes of a buffer for an image of `width` by `height` pixels
-    /// whose rows are `stride` bytes apart, a stride of at least
-    /// [`row_bytes`](Self::row_bytes): the last row takes only its
-    /// pixels, as a decode and an encode check. None where that is more
-    /// than a `usize` holds.
+    /// Returns the length of a buffer for a `width` by `height` image whose
+    /// rows are `stride` bytes apart.
+    ///
+    /// `stride` is at least [`row_bytes`](Self::row_bytes). The last row
+    /// needs room only for its own pixels, as a decode and an encode
+    /// check. Returns `None` if the length doesn't fit in a `usize`.
     #[must_use]
     pub fn len(self, width: u32, height: u32, stride: usize) -> Option<usize> {
         let row = self.row_bytes(width)?;
@@ -94,14 +100,15 @@ impl PixelFormat {
     }
 }
 
-/// A caller's buffer for an image of a width and a height in pixels, in
-/// rows from the top, each pixel the bytes its [`PixelFormat`] gives.
+/// A buffer for a decode to write an image into.
 ///
-/// Each row begins `stride` bytes after the one before, which is at least
-/// a pixel's bytes for each pixel of the image's width. A decode writes
-/// the image's pixels and nothing else: the bytes between the end of a
-/// row's pixels and the next row are left as they were, and the last row
-/// need not run on to a whole stride.
+/// The image is stored in rows from the top, with each pixel laid out as
+/// its [`PixelFormat`] says. Each row starts `stride` bytes after the one
+/// before, and the stride is at least the length of a row of pixels.
+///
+/// A decode writes the image's pixels and nothing else. Any bytes between
+/// the end of one row's pixels and the start of the next are left as they
+/// were, and the last row doesn't need to fill a whole stride.
 pub struct PixelsMut<'a> {
     pub(crate) data: &'a mut [u8],
     pub(crate) width: u32,
@@ -111,9 +118,10 @@ pub struct PixelsMut<'a> {
 }
 
 impl<'a> PixelsMut<'a> {
-    /// The buffer `data` for an image of `width` by `height` pixels, with
-    /// rows `stride` bytes apart, to hold pixels as `format` lays them
-    /// out. A decode checks its size against the image.
+    /// Wraps `data` as a `width` by `height` image with rows `stride` bytes
+    /// apart, laid out as `format`.
+    ///
+    /// A decode checks the buffer's size against the image.
     #[must_use]
     pub fn new(
         data: &'a mut [u8],
@@ -179,20 +187,22 @@ impl Order {
     }
 }
 
-/// An image to encode: a caller's pixels, in rows from the top, each pixel
-/// the bytes its [`PixelFormat`] gives.
+/// An image to encode.
 ///
-/// Each row begins `stride` bytes after the one before, which is at least
-/// the bytes of a row of pixels. An encode reads the image's pixels and
-/// nothing else: what lies between the end of a row's pixels and the next
-/// row is never looked at, and the last row need not run on to a whole
-/// stride. The width and the height may be anything, and the blocks at the
-/// right and the bottom edge of an image that is not whole blocks are
-/// fitted to the pixels the image has.
+/// The image is stored in rows from the top, with each pixel laid out as
+/// its [`PixelFormat`] says. Each row starts `stride` bytes after the one
+/// before, and the stride is at least the length of a row of pixels.
+///
+/// An encode reads the image's pixels and nothing else. Bytes between the
+/// end of one row's pixels and the start of the next are never looked at,
+/// and the last row doesn't need to fill a whole stride. The image can be
+/// any width and height: where it isn't a whole number of blocks, the
+/// blocks at the right and bottom edges are fitted to the pixels there
+/// are.
 ///
 /// BC7's encoder reads [`PixelFormat::Rgba8`], [`PixelFormat::Bgra8`] and
 /// [`PixelFormat::Rgb8`], which [`Pixels::rgba8`], [`Pixels::bgra8`] and
-/// [`Pixels::rgb8`] make, and refuses any other with
+/// [`Pixels::rgb8`] create. It rejects any other pixel format with
 /// [`Error::Source`](crate::Error::Source).
 #[derive(Clone, Copy)]
 pub struct Pixels<'a> {
@@ -206,9 +216,11 @@ pub struct Pixels<'a> {
 }
 
 impl<'a> Pixels<'a> {
-    /// An image of `width` by `height` pixels in `data`, with rows
-    /// `stride` bytes apart, laid out as `format`. An encode checks that
-    /// it reads `format`, and the buffer's size.
+    /// Wraps `data` as a `width` by `height` image with rows `stride` bytes
+    /// apart, laid out as `format`.
+    ///
+    /// An encode checks that it can read `format`, and checks the buffer's
+    /// size.
     #[must_use]
     pub const fn new(
         data: &'a [u8],
@@ -227,23 +239,31 @@ impl<'a> Pixels<'a> {
         }
     }
 
-    /// An image of `width` by `height` pixels in `data`, four bytes a
-    /// pixel: red, green, blue, alpha. An encode checks the buffer's size.
+    /// Wraps `data` as a `width` by `height` RGBA8 image with rows `stride`
+    /// bytes apart.
+    ///
+    /// Each pixel is four bytes: red, green, blue, alpha. An encode checks
+    /// the buffer's size.
     #[must_use]
     pub const fn rgba8(data: &'a [u8], width: u32, height: u32, stride: usize) -> Self {
         Self::new(data, width, height, stride, PixelFormat::Rgba8)
     }
 
-    /// An image of `width` by `height` pixels in `data`, four bytes a
-    /// pixel: blue, green, red, alpha. An encode checks the buffer's size.
+    /// Wraps `data` as a `width` by `height` BGRA8 image with rows `stride`
+    /// bytes apart.
+    ///
+    /// Each pixel is four bytes: blue, green, red, alpha. An encode checks
+    /// the buffer's size.
     #[must_use]
     pub const fn bgra8(data: &'a [u8], width: u32, height: u32, stride: usize) -> Self {
         Self::new(data, width, height, stride, PixelFormat::Bgra8)
     }
 
-    /// An image of `width` by `height` pixels in `data`, three bytes a
-    /// pixel: red, green, blue. Every pixel is opaque, as though its alpha
-    /// were 255. An encode checks the buffer's size.
+    /// Wraps `data` as a `width` by `height` RGB8 image with rows `stride`
+    /// bytes apart.
+    ///
+    /// Each pixel is three bytes: red, green, blue. Every pixel is opaque,
+    /// as though its alpha were 255. An encode checks the buffer's size.
     #[must_use]
     pub const fn rgb8(data: &'a [u8], width: u32, height: u32, stride: usize) -> Self {
         Self::new(data, width, height, stride, PixelFormat::Rgb8)
@@ -261,13 +281,13 @@ impl<'a> Pixels<'a> {
         }
     }
 
-    /// The image's width in pixels.
+    /// Returns the image's width in pixels.
     #[must_use]
     pub const fn width(&self) -> u32 {
         self.width
     }
 
-    /// The image's height in pixels.
+    /// Returns the image's height in pixels.
     #[must_use]
     pub const fn height(&self) -> u32 {
         self.height

@@ -17,25 +17,32 @@ use core::fmt;
 
 use crate::bc7::block::{Block, Mode};
 
-/// How a block is to be coded: its mode, and the mode's partition, or its
+/// How a block is coded: its mode, and the mode's partition, or its
 /// rotation and index selector.
 ///
-/// A choice fits nine bits ([`Choice::bits`]): the mode's number in the low
-/// three, and above them the partition, or the rotation with the index
-/// selector over it. Only what a mode has can be chosen, so every choice is
-/// one a block can hold.
+/// BC7 offers 285 ways to lay a block out before any endpoints are fitted:
+/// 16 partitions in mode 0, 64 in each of modes 1, 2, 3 and 7, four
+/// rotations by two index selections in mode 4, four rotations in mode 5,
+/// and a single layout in mode 6. These are the counts in Table.M of
+/// `ARB_texture_compression_bptc`.
+///
+/// A choice fits in nine bits ([`Choice::bits`]): the mode's number in the
+/// low three, and above them the partition, or the rotation with the index
+/// selector above it. Only what a mode has can be chosen, so every choice
+/// is one a block can hold.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Choice(u16);
 
 impl Choice {
-    /// How many choices there are.
+    /// The number of choices.
     pub const COUNT: usize = 285;
 
-    /// The choice of `mode` with these fields; none where the mode lacks
-    /// one that is set, or has fewer partitions.
+    /// Creates the choice of `mode` with these fields.
     ///
-    /// A mode of one subset takes partition 0, one without a rotation takes
-    /// rotation 0, and only mode 4 takes an index selector.
+    /// Returns `None` if a field is set that the mode doesn't have, or if
+    /// the mode has fewer partitions. A mode with one subset takes
+    /// partition 0, a mode without rotations takes rotation 0, and only
+    /// mode 4 takes an index selector.
     #[must_use]
     pub const fn new(
         mode: Mode,
@@ -57,8 +64,8 @@ impl Choice {
         Some(Self(mode.number() as u16 | (rest as u16) << 3))
     }
 
-    /// The choice a block was coded by; none where a field of the block
-    /// does not fit its mode.
+    /// Returns the choice a block was coded with, or `None` if the block's
+    /// partition, rotation or index selector doesn't fit its mode.
     #[must_use]
     pub const fn of(block: &Block) -> Option<Self> {
         Self::new(
@@ -69,14 +76,14 @@ impl Choice {
         )
     }
 
-    /// The choice as a number under 512.
+    /// Returns the choice as a number below 512.
     #[must_use]
     pub const fn bits(self) -> u16 {
         self.0
     }
 
-    /// The choice [`Choice::bits`] gave as `bits`; none for a number that
-    /// is no choice's.
+    /// Returns the choice that [`Choice::bits`] gave as `bits`, or `None`
+    /// if no choice gives that number.
     #[must_use]
     pub const fn from_bits(bits: u16) -> Option<Self> {
         if bits >= 512 {
@@ -96,18 +103,18 @@ impl Choice {
         }
     }
 
-    /// Every choice, in the order of [`Choice::bits`].
+    /// Returns every choice, in the order of [`Choice::bits`].
     pub fn all() -> impl Iterator<Item = Self> {
         (0..512).filter_map(Self::from_bits)
     }
 
-    /// The choices of `mode`: its partitions in order, or its rotations in
-    /// order under each index selection.
+    /// Returns the choices of `mode`: its partitions in order, or its
+    /// rotations in order under each index selection.
     pub fn of_mode(mode: Mode) -> impl Iterator<Item = Self> {
         (0..64).filter_map(move |rest| Self::from_bits(u16::from(mode.number()) | rest << 3))
     }
 
-    /// The mode.
+    /// Returns the mode.
     #[must_use]
     pub const fn mode(self) -> Mode {
         match Mode::new((self.0 & 7) as u8) {
@@ -116,7 +123,7 @@ impl Choice {
         }
     }
 
-    /// The partition; 0 in a mode of one subset.
+    /// Returns the partition, which is 0 in a mode with one subset.
     #[must_use]
     pub const fn partition(self) -> u8 {
         if self.mode().rotates() {
@@ -126,7 +133,8 @@ impl Choice {
         }
     }
 
-    /// The rotation, 0 to 3; 0 in a mode without one.
+    /// Returns the rotation, from 0 to 3, which is 0 in a mode without
+    /// rotations.
     #[must_use]
     pub const fn rotation(self) -> u8 {
         if self.mode().rotates() {
@@ -136,8 +144,8 @@ impl Choice {
         }
     }
 
-    /// Whether the secondary indices interpolate the colours, which only
-    /// mode 4 can choose.
+    /// Returns whether the secondary indices interpolate the colours, which
+    /// only mode 4 can choose.
     #[must_use]
     pub const fn index_selector(self) -> bool {
         self.mode().rotates() && self.0 >> 5 != 0

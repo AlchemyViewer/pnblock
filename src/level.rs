@@ -3,27 +3,32 @@
 //!
 //! The vector code's library and its tokens stay inside the crate.
 
-/// An instruction set the fast decoder has vector code for, which
-/// [`Decoder::at`](crate::Decoder::at) holds a decoder to.
+/// An instruction set that pnblock has SIMD code for.
 ///
-/// [`Decoder::new`](crate::Decoder::new) takes the best the machine has.
-/// A lesser one is for measuring, and for testing what does not need
-/// testing twice: every level gives the same pixels. A machine with none
-/// of these decodes with the reference decoder's code, at its speed.
+/// [`Decoder::new`](crate::Decoder::new) uses the best level the CPU
+/// supports. [`Decoder::at`](crate::Decoder::at) pins a decoder to a
+/// particular level, and [`Encoder::at`](crate::bc7::Encoder::at) does
+/// the same for an encoder. A lower level is useful for measuring, and
+/// for tests, since every level gives the same output. On a CPU with none
+/// of these levels, decoding runs the reference decoder's code, at its
+/// speed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum Level {
-    /// x86 with AVX-512 and the extensions Ice Lake brought to it, VBMI
-    /// and VBMI2 among them.
+    /// x86 with AVX-512, including the extensions Ice Lake added, such as
+    /// VBMI and VBMI2.
     Avx512,
-    /// x86 with AVX2 and what x86-64-v3 has beside it: FMA, BMI1, BMI2,
-    /// LZCNT and MOVBE.
+    /// x86 with AVX2 and the rest of x86-64-v3: FMA, BMI1, BMI2, LZCNT and
+    /// MOVBE.
     Avx2,
-    /// x86 with SSE4.2 and what x86-64-v2 has beside it: SSSE3 and POPCNT.
+    /// x86 with SSE4.2 and the rest of x86-64-v2: SSSE3 and POPCNT.
     Sse4_2,
     /// AArch64 with NEON.
     Neon,
-    /// WebAssembly with 128-bit SIMD, which a build has or has not.
+    /// WebAssembly with 128-bit SIMD.
+    ///
+    /// WebAssembly can't detect this at run time, so a build either has it
+    /// or doesn't.
     WasmSimd128,
 }
 
@@ -82,10 +87,11 @@ pub(crate) fn shuffles(level: fearless_simd::Level) -> bool {
 }
 
 impl Level {
-    /// The levels this machine has, the best first: those
-    /// [`Decoder::at`](crate::Decoder::at) gives a decoder for. Without the
-    /// `std` feature the crate cannot ask the machine, and these are the
-    /// levels the build's target has.
+    /// Returns the levels this CPU supports, best first.
+    ///
+    /// These are the levels [`Decoder::at`](crate::Decoder::at) can create
+    /// a decoder for. Without the `std` feature the crate can't ask the
+    /// CPU, so these are the levels the build's target enables.
     pub fn available() -> impl Iterator<Item = Self> {
         let best = best();
         LEVELS

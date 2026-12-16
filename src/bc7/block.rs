@@ -22,20 +22,20 @@ pub(crate) mod tests;
 use crate::bc7::tables::{LAYOUTS, Layout, MODES, ModeInfo};
 use crate::bptc;
 
-/// One of BC7's eight modes, 0 to 7: which fields a block has and how wide
-/// each is.
+/// One of BC7's eight modes, 0 to 7, which decides what fields a block
+/// has and how wide each one is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Mode(u8);
 
-/// The P-bits of a mode: a low bit shared by the channels of an endpoint,
-/// stored once.
+/// How a mode stores P-bits: extra low bits, each shared by all the
+/// channels of an endpoint.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum PBits {
     /// The mode has none.
     None,
     /// One for each endpoint.
     Endpoint,
-    /// One for each subset, under both of its endpoints.
+    /// One for each subset, shared by both of its endpoints.
     Subset,
 }
 
@@ -52,14 +52,16 @@ impl Mode {
         Self(7),
     ];
 
-    /// The mode numbered `number`, of 0 to 7.
+    /// Returns mode `number`, or `None` if `number` is over 7.
     #[must_use]
     pub const fn new(number: u8) -> Option<Self> {
         if number < 8 { Some(Self(number)) } else { None }
     }
 
-    /// The mode of a block whose first byte is `first`: the zeros under
-    /// its lowest one. A first byte of 0 is reserved and has none.
+    /// Returns the mode of a block whose first byte is `first`.
+    ///
+    /// The mode is the number of zero bits below the lowest set bit. A
+    /// first byte of 0 is reserved, and has no mode.
     #[must_use]
     pub const fn of(first: u8) -> Option<Self> {
         if first == 0 {
@@ -69,7 +71,7 @@ impl Mode {
         }
     }
 
-    /// The mode's number.
+    /// Returns the mode's number.
     #[must_use]
     pub const fn number(self) -> u8 {
         self.0
@@ -83,48 +85,49 @@ impl Mode {
         &LAYOUTS[self.0 as usize]
     }
 
-    /// The subsets a block's pixels are divided into, 1 to 3, each with
-    /// endpoints of its own.
+    /// Returns the number of subsets a block's pixels are divided into,
+    /// from 1 to 3, each with its own endpoints.
     #[must_use]
     pub const fn subsets(self) -> u8 {
         self.info().subsets
     }
 
-    /// The partitions to choose from: 1 where there is one subset, and 16
-    /// or 64.
+    /// Returns the number of partitions to choose from: 1 for a mode with
+    /// one subset, and otherwise 16 or 64.
     #[must_use]
     pub const fn partitions(self) -> u8 {
         1 << self.info().partition_bits
     }
 
-    /// Whether a block has a rotation, which swaps alpha with a colour
-    /// channel.
+    /// Returns whether a block has a rotation, which swaps alpha with a
+    /// colour channel.
     #[must_use]
     pub const fn rotates(self) -> bool {
         self.info().rotation_bits != 0
     }
 
-    /// Whether a block chooses which of its two sets of indices
+    /// Returns whether a block chooses which of its two sets of indices
     /// interpolates the colours.
     #[must_use]
     pub const fn selects_indices(self) -> bool {
         self.info().index_selection_bits != 0
     }
 
-    /// The bits stored of each colour channel of an endpoint.
+    /// Returns the number of bits stored for each colour channel of an
+    /// endpoint.
     #[must_use]
     pub const fn color_bits(self) -> u8 {
         self.info().color_bits
     }
 
-    /// The bits stored of an endpoint's alpha; 0 where every pixel's alpha
-    /// is 255.
+    /// Returns the number of bits stored for an endpoint's alpha, which is
+    /// 0 where every pixel's alpha is 255.
     #[must_use]
     pub const fn alpha_bits(self) -> u8 {
         self.info().alpha_bits
     }
 
-    /// The mode's P-bits.
+    /// Returns how the mode stores P-bits.
     #[must_use]
     pub const fn p_bits(self) -> PBits {
         let m = self.info();
@@ -137,36 +140,36 @@ impl Mode {
         }
     }
 
-    /// The bits of a primary index.
+    /// Returns the number of bits in a primary index.
     #[must_use]
     pub const fn index_bits(self) -> u8 {
         self.info().index_bits
     }
 
-    /// The bits of a secondary index; 0 where a block has one set of
-    /// indices.
+    /// Returns the number of bits in a secondary index, which is 0 where a
+    /// block has only one set of indices.
     #[must_use]
     pub const fn index_bits2(self) -> u8 {
         self.info().index_bits2
     }
 }
 
-/// A field of a [`Block`] that does not fit the block's mode, which
-/// [`Block::pack`] refuses.
+/// A field of a [`Block`] that doesn't fit the block's mode, which
+/// [`Block::pack`] rejects.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum PackError {
-    /// The partition is not one of the mode's.
+    /// The partition isn't one of the mode's.
     #[error("partition {0} is not one of the mode's")]
     Partition(u8),
-    /// The rotation is over 3, or set where the mode has none.
+    /// The rotation is over 3, or is set where the mode has none.
     #[error("rotation {0} does not fit the mode")]
     Rotation(u8),
     /// The index selector is set where the mode has none.
     #[error("the mode has no index selector to set")]
     IndexSelector,
-    /// An endpoint's channel is wider than the mode stores, or set in a
-    /// subset or a channel the mode lacks.
+    /// An endpoint's channel is wider than the mode stores, or is set in a
+    /// subset or channel the mode doesn't have.
     #[error("channel {channel} of end {end} of subset {subset} does not fit its field")]
     Endpoint {
         /// The subset, 0 to 2.
@@ -176,8 +179,8 @@ pub enum PackError {
         /// The channel, 0 to 3 for red, green, blue and alpha.
         channel: u8,
     },
-    /// A P-bit is over 1, set where the mode has none, or differs from the
-    /// one it shares a subset with.
+    /// A P-bit is over 1, is set where the mode has none, or differs from
+    /// the one it shares a subset with.
     #[error("the P-bit of end {end} of subset {subset} does not fit the mode")]
     PBit {
         /// The subset, 0 to 2.
@@ -185,14 +188,15 @@ pub enum PackError {
         /// The end, 0 or 1.
         end: u8,
     },
-    /// A primary index is wider than the mode stores: an anchor's field is
-    /// a bit shorter than the others.
+    /// A primary index is wider than the mode stores.
+    ///
+    /// An anchor's field is one bit shorter than the others.
     #[error("the index of pixel {pixel} does not fit its field")]
     Index {
         /// The pixel, 0 to 15 in rows from the top left.
         pixel: u8,
     },
-    /// A secondary index is wider than the mode stores, or set where the
+    /// A secondary index is wider than the mode stores, or is set where the
     /// mode has none.
     #[error("the secondary index of pixel {pixel} does not fit its field")]
     Index2 {
@@ -201,28 +205,35 @@ pub enum PackError {
     },
 }
 
-/// The fields of one block, as they are stored.
+/// The fields of one BC7 block, as they're stored.
 ///
-/// A field the block's mode lacks is 0. The pixels are numbered 0 to 15 in
-/// rows from the top left, and the channels 0 to 3 for red, green, blue
-/// and alpha as they are before the rotation.
+/// Fields the block's mode doesn't have are 0. Pixels are numbered 0 to 15
+/// in rows from the top left, and channels 0 to 3 for red, green, blue and
+/// alpha, as they are before the rotation.
+///
+/// The layout follows the appendix of `ARB_texture_compression_bptc`. The
+/// block is a 128-bit little-endian number, and the mode is the number of
+/// zero bits below its lowest set bit. The fields follow in the same order
+/// for every mode, each as wide as Table.M says, and each subset's anchor
+/// index is stored one bit short.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Block {
     /// The mode.
     pub mode: Mode,
     /// Which of the mode's partitions divides the pixels into subsets.
     pub partition: u8,
-    /// The rotation, 0 to 3: over 0, alpha is swapped with red, green or
-    /// blue once the pixels are interpolated.
+    /// The rotation, from 0 to 3. Above 0, alpha is swapped with red,
+    /// green or blue after the pixels are interpolated.
     pub rotation: u8,
-    /// With two sets of indices of different widths (mode 4), whether the
-    /// secondary interpolate the colours and the primary the alpha.
+    /// In mode 4, which has two sets of indices of different widths:
+    /// whether the secondary indices interpolate the colours, and the
+    /// primary ones the alpha.
     pub index_selector: bool,
-    /// Each subset's two endpoints, as `[subset][end][channel]`: the bits
-    /// stored, not yet widened to eight.
+    /// Each subset's two endpoints, as `[subset][end][channel]`: the bits as
+    /// stored, not yet widened to 8.
     pub endpoints: [[[u8; 4]; 2]; 3],
-    /// The P-bit under each endpoint, as `[subset][end]`. Where a subset
-    /// shares one, both ends hold it.
+    /// The P-bit of each endpoint, as `[subset][end]`. Where a subset
+    /// shares one P-bit, both ends hold it.
     pub p_bits: [[u8; 2]; 3],
     /// Each pixel's primary index.
     pub indices: [u8; 16],
@@ -250,7 +261,7 @@ fn put(bits: &mut u128, first: u8, width: u8, value: u8) -> bool {
 }
 
 impl Block {
-    /// A block of `mode` with every field 0.
+    /// Creates a block of `mode` with every field 0.
     #[must_use]
     pub const fn new(mode: Mode) -> Self {
         Self {
@@ -265,8 +276,8 @@ impl Block {
         }
     }
 
-    /// The fields of the block `bytes`; none where its first byte is 0,
-    /// which is reserved.
+    /// Reads the fields of the block `bytes`, or returns `None` if its
+    /// first byte is 0, which is reserved.
     #[must_use]
     pub fn parse(bytes: &[u8; 16]) -> Option<Self> {
         let mode = Mode::of(bytes[0])?;
@@ -306,14 +317,14 @@ impl Block {
         Some(block)
     }
 
-    /// The sixteen bytes of the block.
+    /// Writes the block's 16 bytes.
     ///
     /// # Errors
     ///
-    /// [`PackError`] names the first field that does not fit the mode: one
-    /// wider than the mode stores, or set where the mode has no such
-    /// field. An anchor's index with its top bit set is such a field;
-    /// [`Block::order_anchors`] clears those.
+    /// Returns a [`PackError`] naming the first field that doesn't fit the
+    /// mode: one wider than the mode stores, or set where the mode has no
+    /// such field. An anchor's index with its top bit set is such a field,
+    /// and [`Block::order_anchors`] clears those.
     pub fn pack(&self) -> Result<[u8; 16], PackError> {
         let (m, at) = (self.mode.info(), self.mode.layout());
         let mut bits = 1u128 << self.mode.0;
@@ -465,7 +476,7 @@ impl Block {
         bits.to_le_bytes()
     }
 
-    /// The subset `pixel` is in, by the block's partition.
+    /// Returns the subset `pixel` is in, under the block's partition.
     ///
     /// # Panics
     ///
@@ -481,8 +492,10 @@ impl Block {
         self.partition & (self.mode.partitions() - 1)
     }
 
-    /// The pixel that is the anchor of `subset`, whose index is stored a
-    /// bit short. A subset the mode lacks has pixel 0.
+    /// Returns the anchor pixel of `subset`, whose index is stored one bit
+    /// short.
+    ///
+    /// A subset the mode doesn't have gives pixel 0.
     #[must_use]
     pub fn anchor(&self, subset: usize) -> usize {
         let anchors = bptc::anchors(self.mode.subsets(), self.partition_cut());
@@ -510,10 +523,12 @@ impl Block {
         mask
     }
 
-    /// An endpoint as the decoder interpolates it, each channel widened to
-    /// eight bits: the stored bits at the top, the P-bit under them where
-    /// the mode has one, and the top bits again in what is left. A mode
-    /// that stores no alpha has 255. Where the mode stores one P-bit a
+    /// Returns an endpoint as the decoder interpolates it, with each
+    /// channel widened to 8 bits.
+    ///
+    /// The stored bits go at the top, then the P-bit where the mode has
+    /// one, and the top bits repeat in the bits that are left. A mode that
+    /// stores no alpha gives 255. Where the mode stores one P-bit per
     /// subset ([`PBits::Subset`]), both ends take the first end's.
     ///
     /// # Panics
@@ -543,11 +558,13 @@ impl Block {
         })
     }
 
-    /// The block's sixteen pixels as RGBA, in rows from the top left, by
-    /// the specification's decoder.
+    /// Decodes the block's 16 pixels to RGBA, in rows from the top left,
+    /// by the specification's steps.
     ///
-    /// A field wider than the mode stores, which [`Block::pack`] refuses,
-    /// is cut to its width.
+    /// The endpoints widen to 8 bits, each pixel is interpolated between
+    /// its subset's two endpoints by its index's weight, and the rotation
+    /// comes last. A field wider than the mode stores, which
+    /// [`Block::pack`] would reject, is cut to its width.
     #[must_use]
     pub fn decode(&self) -> [[u8; 4]; 16] {
         let m = self.mode.info();
@@ -586,13 +603,14 @@ impl Block {
         })
     }
 
-    /// Makes the block one [`Block::pack`] takes where only its anchors
-    /// stand in the way, without changing what it decodes to.
+    /// Rewrites the block so that [`Block::pack`] accepts its anchor
+    /// indices, without changing what it decodes to.
     ///
-    /// An anchor's index has no top bit in the block. Where one is set
-    /// here, the two endpoints its index runs between change places and
-    /// every index between them is counted from the other end, which
-    /// interpolates the same values: the weights mirror each other.
+    /// An anchor's index has no top bit in the stored block. Where one is
+    /// set here, the two endpoints its index runs between swap places, and
+    /// every index between them is counted from the other end. That
+    /// interpolates the same values, because the weights mirror each
+    /// other.
     pub fn order_anchors(&mut self) {
         let m = self.mode.info();
         if m.index_bits2 == 0 {

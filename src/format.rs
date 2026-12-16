@@ -8,62 +8,64 @@ pub use codes::Transfer;
 
 use crate::pixels::PixelFormat;
 
-/// How a block's bytes are read: a block-compressed format, as Vulkan
-/// names them.
+/// A block-compressed texture format, named as Vulkan names it.
 ///
-/// Each format codes an image in blocks of the width and height
-/// [`Format::block_size`] gives, four pixels by four for each format here.
-/// Formats with larger blocks may be added, so a caller that counts an
-/// image's blocks asks the format rather than dividing by four.
+/// Every format here codes an image in blocks of 4×4 pixels
+/// ([`Format::block_size`]). Formats with larger blocks may be added
+/// later, so to count an image's blocks, ask the format rather than
+/// dividing by four.
 ///
-/// Blocks carry no mark of their format: it comes from the file that
-/// holds them, or from the caller. Given one, the methods here say what
-/// an image's blocks take ([`Format::blocks_len`]) and what they decode
-/// to ([`Format::pixel_formats`]), and [`PixelFormat::len`] the pixels'
-/// buffer, from the same sums a decode checks.
-///
-/// A format's blocks decode to the pixel formats
-/// [`Format::pixel_formats`] lists. A decode of any other pair is refused
-/// with [`Error::Format`](crate::Error::Format).
+/// Blocks don't record their own format: it comes from the file that
+/// holds them, or from you. Once you know it, [`Format::blocks_len`] gives
+/// the length of an image's blocks, [`Format::pixel_formats`] what they
+/// decode to, and [`PixelFormat::len`] the length of the pixel buffer, all
+/// by the same sums a decode checks. A decode to a pixel format that
+/// [`Format::pixel_formats`] doesn't list is rejected with
+/// [`Error::Format`](crate::Error::Format).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum Format {
-    /// BC1 without alpha: two RGB565 colours and two bits a pixel, eight
-    /// bytes. Where a block has three colours and black, the black is
-    /// opaque.
+    /// BC1 without alpha: two RGB565 colours and 2 bits per pixel, in 8
+    /// bytes.
+    ///
+    /// Where a block has three colours and black, the black is opaque.
     Bc1Rgb,
-    /// BC1 with a bit of alpha: as [`Format::Bc1Rgb`], but where a block
-    /// has three colours and black, the black is transparent.
+    /// BC1 with 1-bit alpha: like [`Format::Bc1Rgb`], except that where a
+    /// block has three colours and black, the black is transparent.
     Bc1Rgba,
-    /// BC2: BC1's colours with four bits of alpha a pixel, sixteen bytes.
+    /// BC2: BC1's colours with 4 bits of alpha per pixel, in 16 bytes.
     Bc2,
-    /// BC3: BC1's colours with alpha laid out as a [`Format::Bc4Unorm`]
-    /// block, sixteen bytes. The alpha decodes as a BC4 block's channel
-    /// does to [`PixelFormat::R8`](crate::PixelFormat::R8) under
-    /// [`Profile::Exact`](crate::Profile::Exact) and
-    /// [`Profile::Amd`](crate::Profile::Amd); under the others, by the
-    /// vendor's own arithmetic for BC3's alpha ([`Profile`](crate::Profile)).
+    /// BC3: BC1's colours with alpha coded as a [`Format::Bc4Unorm`]
+    /// block, in 16 bytes.
+    ///
+    /// Under [`Profile::Exact`](crate::Profile::Exact) and
+    /// [`Profile::Amd`](crate::Profile::Amd), the alpha decodes as a BC4
+    /// block's channel does to
+    /// [`PixelFormat::R8`](crate::PixelFormat::R8). Under the other
+    /// profiles it follows the vendor's own arithmetic for BC3's alpha
+    /// ([`Profile`](crate::Profile)).
     Bc3,
-    /// BC4, unsigned: one channel, two 8-bit endpoints and three bits a
-    /// pixel, eight bytes.
+    /// BC4, unsigned: one channel, with two 8-bit endpoints and 3 bits per
+    /// pixel, in 8 bytes.
     Bc4Unorm,
-    /// BC4, signed: as [`Format::Bc4Unorm`], from -1 to 1.
+    /// BC4, signed: like [`Format::Bc4Unorm`], from -1 to 1.
     Bc4Snorm,
-    /// BC5, unsigned: two channels, a [`Format::Bc4Unorm`] block each,
-    /// sixteen bytes.
+    /// BC5, unsigned: two channels, each a [`Format::Bc4Unorm`] block, in
+    /// 16 bytes.
     Bc5Unorm,
-    /// BC5, signed: two channels, a [`Format::Bc4Snorm`] block each.
+    /// BC5, signed: two channels, each a [`Format::Bc4Snorm`] block.
     Bc5Snorm,
-    /// BC6H, unsigned: RGB in half floats, sixteen bytes.
+    /// BC6H, unsigned: RGB as half floats, in 16 bytes.
     Bc6hUfloat,
-    /// BC6H, signed: RGB in half floats, sixteen bytes.
+    /// BC6H, signed: RGB as half floats, in 16 bytes.
     Bc6hSfloat,
-    /// BC7: RGBA, a byte a channel, in one of eight modes, sixteen bytes.
+    /// BC7: RGBA, 8 bits per channel, in one of eight modes, in 16 bytes.
     Bc7,
 }
 
 impl Format {
-    /// The bytes a block takes: 8 for BC1 and BC4, 16 for the others.
+    /// Returns the size of a block in bytes: 8 for BC1 and BC4, 16 for the
+    /// others.
     #[must_use]
     pub const fn block_bytes(self) -> usize {
         match self {
@@ -78,7 +80,7 @@ impl Format {
         }
     }
 
-    /// The width and the height of a block, in pixels: 4 and 4 for every
+    /// Returns a block's width and height in pixels: 4 and 4 for every
     /// format here.
     #[must_use]
     pub const fn block_size(self) -> (u32, u32) {
@@ -97,10 +99,12 @@ impl Format {
         }
     }
 
-    /// The bytes of the blocks of an image of `width` by `height` pixels:
-    /// a block for each block's width of pixels across and each block's
-    /// height down ([`Format::block_size`]), both rounded up. None where
-    /// that is more than a `usize` holds.
+    /// Returns the length of a `width` by `height` image's blocks, in
+    /// bytes.
+    ///
+    /// The image takes one block for every block's width of pixels across
+    /// and every block's height down ([`Format::block_size`]), both
+    /// rounded up. Returns `None` if the length doesn't fit in a `usize`.
     #[must_use]
     pub fn blocks_len(self, width: u32, height: u32) -> Option<usize> {
         let (block_width, block_height) = self.block_size();
@@ -109,11 +113,12 @@ impl Format {
         across.checked_mul(down)?.checked_mul(self.block_bytes())
     }
 
-    /// The pixel format that keeps all that a decode with the default
-    /// profile gives, every value the blocks can decode to:
-    /// [`PixelFormat::Rgba8`] for BC1 to BC3 and BC7, [`PixelFormat::R16`]
-    /// for BC4, [`PixelFormat::Rg16`] for BC5 and [`PixelFormat::Rgba16f`]
-    /// for BC6H.
+    /// Returns the pixel format that keeps every value a decode with the
+    /// default profile gives.
+    ///
+    /// That's [`PixelFormat::Rgba8`] for BC1 to BC3 and BC7,
+    /// [`PixelFormat::R16`] for BC4, [`PixelFormat::Rg16`] for BC5, and
+    /// [`PixelFormat::Rgba16f`] for BC6H.
     #[must_use]
     pub const fn full_pixel_format(self) -> PixelFormat {
         match self {
@@ -124,8 +129,9 @@ impl Format {
         }
     }
 
-    /// Whether blocks of this format decode to `pixels`: whether
-    /// [`Decoder::decode`](crate::Decoder::decode) takes the pair.
+    /// Returns whether blocks of this format decode to `pixels`, that is,
+    /// whether [`Decoder::decode`](crate::Decoder::decode) accepts the
+    /// pair.
     #[must_use]
     pub const fn decodes_to(self, pixels: PixelFormat) -> bool {
         use PixelFormat::{Bgra8, R8, R16, R32f, Rg8, Rg16, Rg32f, Rgba8, Rgba16f, Rgba32f};
@@ -141,7 +147,7 @@ impl Format {
         }
     }
 
-    /// Every pixel format blocks of this format decode to.
+    /// Returns every pixel format that blocks of this format decode to.
     #[must_use]
     pub fn pixel_formats(self) -> &'static [PixelFormat] {
         use PixelFormat::{Bgra8, R8, R16, R32f, Rg8, Rg16, Rg32f, Rgba8, Rgba16f, Rgba32f};
@@ -155,8 +161,8 @@ impl Format {
         }
     }
 
-    /// The channels a block holds: 1 for BC4, 2 for BC5, 3 for BC1 without
-    /// alpha and BC6H, and 4 for the others.
+    /// Returns the number of channels a block holds: 1 for BC4, 2 for BC5,
+    /// 3 for BC1 without alpha and BC6H, and 4 for the others.
     #[must_use]
     pub const fn channels(self) -> u8 {
         match self {
@@ -167,20 +173,21 @@ impl Format {
         }
     }
 
-    /// Whether a block holds alpha: BC1 with alpha, BC2, BC3 and BC7.
+    /// Returns whether a block holds alpha: true for BC1 with alpha, BC2,
+    /// BC3 and BC7.
     #[must_use]
     pub const fn has_alpha(self) -> bool {
         matches!(self, Self::Bc1Rgba | Self::Bc2 | Self::Bc3 | Self::Bc7)
     }
 
-    /// Whether a block's values are signed: BC4 and BC5 SNORM, and signed
-    /// BC6H.
+    /// Returns whether a block's values are signed: true for signed BC4,
+    /// BC5 and BC6H.
     #[must_use]
     pub const fn is_signed(self) -> bool {
         matches!(self, Self::Bc4Snorm | Self::Bc5Snorm | Self::Bc6hSfloat)
     }
 
-    /// Whether a block's values are floats: BC6H's.
+    /// Returns whether a block's values are floats: true for BC6H.
     #[must_use]
     pub const fn is_float(self) -> bool {
         matches!(self, Self::Bc6hUfloat | Self::Bc6hSfloat)

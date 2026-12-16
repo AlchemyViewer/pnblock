@@ -20,14 +20,23 @@ use crate::profile::Profile;
 use crate::rgtc;
 use crate::s3tc;
 
-/// A decoder of blocks: which code decodes, and whose arithmetic it
-/// follows, chosen once and used for any number of images.
+/// Decodes images of blocks, with the implementation and rounding you
+/// choose.
 ///
-/// Every decoder of a [`Profile`] gives the same pixels for the same
-/// blocks: the fast decoder at every instruction set, and the reference. A
-/// decode starts no threads and allocates nothing, and decodes of separate
-/// rows of blocks are independent, so a caller that wants threads can give
-/// each a band of the image.
+/// A `Decoder` is small and `Copy`. Make one once, and use it for any
+/// number of images:
+///
+/// - [`Decoder::new`] is the fast SIMD decoder, and [`Decoder::at`] pins
+///   it to one instruction set.
+/// - [`Decoder::reference`] follows the specification one field at a time,
+///   and is much slower.
+/// - [`Decoder::with_profile`] sets how BC1 to BC5 round.
+///
+/// Every decoder with the same [`Profile`] gives the same pixels for the
+/// same blocks, the fast decoder at every instruction set and the
+/// reference decoder alike. A decode starts no threads and allocates
+/// nothing. Separate rows of blocks decode independently, so if you want
+/// to use threads, give each one a band of the image.
 #[derive(Clone, Copy)]
 pub struct Decoder {
     path: Path,
@@ -41,9 +50,11 @@ enum Path {
 }
 
 impl Decoder {
-    /// The fast decoder, with the best instruction set of the machine it
-    /// runs on. Without the `std` feature it cannot ask the machine, and
-    /// takes what the build's target has.
+    /// Creates the fast decoder, using the best instruction set the CPU
+    /// supports.
+    ///
+    /// Without the `std` feature the crate can't ask the CPU, so it uses
+    /// the instruction sets the build's target enables.
     #[must_use]
     pub fn new() -> Self {
         Self {
@@ -52,12 +63,13 @@ impl Decoder {
         }
     }
 
-    /// The fast decoder held to `level`; none where the machine lacks it.
-    /// [`Level::available`] gives the levels it has.
+    /// Creates the fast decoder pinned to `level`, or `None` if the CPU
+    /// doesn't support it.
     ///
-    /// A build whose target has a level already (one built for x86-64-v3
-    /// has [`Level::Avx2`]) holds no code for a lesser one, and a decoder
-    /// held to a lesser one there runs the target's.
+    /// [`Level::available`] lists the levels the CPU supports. A build
+    /// whose target already enables a level (one built for x86-64-v3 has
+    /// [`Level::Avx2`], for example) contains no code for lower levels, so
+    /// a decoder pinned to a lower level runs the target's code instead.
     #[must_use]
     pub fn at(level: Level) -> Option<Self> {
         let path = Path::Fast(level.within(best())?);
@@ -67,8 +79,11 @@ impl Decoder {
         })
     }
 
-    /// The reference decoder: the specification's, a field at a time, and
-    /// many times slower.
+    /// Creates the reference decoder, which follows the specification one
+    /// field at a time.
+    ///
+    /// It's many times slower than the fast decoder, which is tested
+    /// against it.
     #[must_use]
     pub fn reference() -> Self {
         Self {
@@ -77,24 +92,26 @@ impl Decoder {
         }
     }
 
-    /// The decoder, following `profile`'s arithmetic in place of the one
-    /// it had: [`Profile::Exact`] unless set. Which code decodes is
-    /// unchanged.
+    /// Returns this decoder, rounding as `profile` does.
+    ///
+    /// Decoders start with [`Profile::Exact`]. The implementation that
+    /// decodes stays the same.
     #[must_use]
     pub fn with_profile(self, profile: Profile) -> Self {
         Self { profile, ..self }
     }
 
-    /// Whose arithmetic the decoder follows.
+    /// Returns the profile whose rounding the decoder follows.
     #[must_use]
     pub fn profile(&self) -> Profile {
         self.profile
     }
 
-    /// The instruction set the decoder's vector code runs on. The
-    /// reference decoder has none, and neither has the fast decoder on a
-    /// machine with none of [`Level`]'s, where it runs the reference's
-    /// code.
+    /// Returns the instruction set the decoder's SIMD code runs on.
+    ///
+    /// The reference decoder has none. Neither does the fast decoder on a
+    /// CPU with none of [`Level`]'s instruction sets, where it runs the
+    /// reference decoder's code.
     #[must_use]
     pub fn level(&self) -> Option<Level> {
         let Path::Fast(token) = self.path else {
@@ -103,21 +120,23 @@ impl Decoder {
         named(token)
     }
 
-    /// Decodes the image `out` holds, of its width and height, from
-    /// `blocks`, of `format`, into `out`.
+    /// Decodes `blocks` of `format` into `out`, at `out`'s width and
+    /// height.
     ///
-    /// `blocks` holds the image's blocks in rows from the top,
-    /// [`Format::block_bytes`] each: one for each block's width of pixels
-    /// across and each block's height down ([`Format::block_size`]), both
-    /// rounded up, as [`Format::blocks_len`] counts them. A block that
-    /// reaches past the right or the bottom edge is cut to the image.
+    /// `blocks` holds the image's blocks in rows from the top, each
+    /// [`Format::block_bytes`] long. There's one block for every block's
+    /// width of pixels across and every block's height down
+    /// ([`Format::block_size`]), both rounded up, as
+    /// [`Format::blocks_len`] counts them. Blocks that reach past the right
+    /// or bottom edge are cropped to the image.
     ///
     /// # Errors
     ///
-    /// [`Error::Format`] where blocks of `format` do not decode to `out`'s
-    /// pixel format, and another [`Error`] where `blocks` is not the
-    /// image's size, `out`'s stride is less than a row of pixels, or `out`
-    /// is too short; nothing has been written then.
+    /// Returns [`Error::Format`] if blocks of `format` don't decode to
+    /// `out`'s pixel format. Returns another [`Error`] if `blocks` is the
+    /// wrong length for the image, if `out`'s stride is shorter than a row
+    /// of pixels, or if `out` is too short. Nothing is written when an
+    /// error is returned.
     pub fn decode(&self, format: Format, blocks: &[u8], out: PixelsMut<'_>) -> Result<(), Error> {
         let PixelsMut {
             data,
@@ -296,13 +315,14 @@ impl fmt::Debug for Decoder {
     }
 }
 
-/// Decodes the image `out` holds, of its width and height, from `blocks`,
-/// of `format`, into `out` with the fast decoder and [`Profile::Exact`]:
-/// [`Decoder::decode`] of [`Decoder::new`].
+/// Decodes `blocks` of `format` into `out`, with the fast decoder and
+/// [`Profile::Exact`].
+///
+/// This is the same as [`Decoder::new`] followed by [`Decoder::decode`].
 ///
 /// # Errors
 ///
-/// As [`Decoder::decode`].
+/// The same as [`Decoder::decode`].
 pub fn decode(format: Format, blocks: &[u8], out: PixelsMut<'_>) -> Result<(), Error> {
     Decoder::new().decode(format, blocks, out)
 }

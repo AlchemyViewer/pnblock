@@ -11,11 +11,12 @@
 
 use super::Format;
 
-/// Whether a container calls a format's values sRGB-encoded or linear.
+/// Whether a container marks a format's values as sRGB-encoded or linear.
 ///
-/// A decode gives the same bytes either way: the values as stored. The
-/// sRGB curve is the caller's to apply, or the GPU's on sampling. The
-/// Khronos Data Format Specification calls this the transfer function.
+/// A decode gives the same bytes either way: the values as stored.
+/// Applying the sRGB curve is up to you, or to the GPU when it samples the
+/// texture. The Khronos Data Format Specification calls this the transfer
+/// function.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum Transfer {
@@ -169,11 +170,13 @@ impl Format {
         }
     }
 
-    /// The format a Vulkan `VkFormat` value names, as a KTX2 file's
-    /// `vkFormat` holds it, and whether the value is the format's sRGB
-    /// form. None for a value that names no format the crate decodes:
-    /// uncompressed formats, `VK_FORMAT_UNDEFINED` (0), and block formats
-    /// the crate does not decode.
+    /// Returns the format a Vulkan `VkFormat` value names, and whether the
+    /// value is the format's sRGB form.
+    ///
+    /// KTX2 files hold this value as `vkFormat`. Returns `None` for a value
+    /// that names no format the crate decodes: uncompressed formats,
+    /// `VK_FORMAT_UNDEFINED` (0), and block formats the crate doesn't
+    /// decode.
     ///
     /// ```
     /// use pnblock::{Format, Transfer};
@@ -188,9 +191,10 @@ impl Format {
         read(value, Numbering::Vk)
     }
 
-    /// The Vulkan `VkFormat` value of this format with `transfer`: its
-    /// sRGB form for [`Transfer::Srgb`]. None for an sRGB form Vulkan does
-    /// not have: BC4's, BC5's and BC6H's.
+    /// Returns this format's Vulkan `VkFormat` value, with `transfer`.
+    ///
+    /// [`Transfer::Srgb`] gives the sRGB form. Returns `None` for an sRGB
+    /// form Vulkan doesn't have: BC4's, BC5's and BC6H's.
     #[must_use]
     pub const fn to_vk_format(self, transfer: Transfer) -> Option<u32> {
         let (linear, srgb) = self.codes().vk;
@@ -200,30 +204,32 @@ impl Format {
         }
     }
 
-    /// The format a `DXGI_FORMAT` value names, as a DDS file's `DX10`
-    /// header holds it, and whether the value is the format's sRGB form.
+    /// Returns the format a `DXGI_FORMAT` value names, and whether the
+    /// value is the format's sRGB form.
     ///
-    /// None for a value that names no format the crate decodes, and for
-    /// the typeless values (`DXGI_FORMAT_BC1_TYPELESS` and the like),
-    /// which name a family and not a format: BC4's, BC5's and BC6H's do not
-    /// say whether the values are signed, which decode differently, and
-    /// the others do not say whether they are sRGB. A caller with a
-    /// typeless value passes the value of the view it means.
+    /// DDS files hold this value in their `DX10` header. Returns `None` for
+    /// a value that names no format the crate decodes, and for the typeless
+    /// values (`DXGI_FORMAT_BC1_TYPELESS` and the like). Those name a
+    /// family rather than a format: BC4's, BC5's and BC6H's don't say
+    /// whether the values are signed, which changes how they decode, and
+    /// the others don't say whether they're sRGB. If you have a typeless
+    /// value, pass the value of the view you mean instead.
     ///
-    /// DXGI has one BC1, which decodes with a bit of alpha: it reads as
-    /// [`Format::Bc1Rgba`].
+    /// DXGI has only one BC1, which decodes with 1-bit alpha, so it reads
+    /// as [`Format::Bc1Rgba`].
     #[must_use]
     pub const fn from_dxgi_format(value: u32) -> Option<(Self, Transfer)> {
         read(value, Numbering::Dxgi)
     }
 
-    /// The `DXGI_FORMAT` value of this format with `transfer`: its sRGB
-    /// form for [`Transfer::Srgb`]. None for an sRGB form DXGI does not
-    /// have: BC4's, BC5's and BC6H's.
+    /// Returns this format's `DXGI_FORMAT` value, with `transfer`.
     ///
-    /// DXGI has one BC1, which decodes with a bit of alpha, and both
-    /// [`Format::Bc1Rgb`] and [`Format::Bc1Rgba`] write it. A
-    /// `Bc1Rgb` block of three colours and black then reads back with the
+    /// [`Transfer::Srgb`] gives the sRGB form. Returns `None` for an sRGB
+    /// form DXGI doesn't have: BC4's, BC5's and BC6H's.
+    ///
+    /// DXGI has only one BC1, which decodes with 1-bit alpha, and both
+    /// [`Format::Bc1Rgb`] and [`Format::Bc1Rgba`] write it. A `Bc1Rgb`
+    /// block with three colours and black therefore reads back with the
     /// black transparent.
     #[must_use]
     pub const fn to_dxgi_format(self, transfer: Transfer) -> Option<u32> {
@@ -234,21 +240,23 @@ impl Format {
         }
     }
 
-    /// The format an older DDS file's FourCC names: `DXT1` to `DXT5`;
-    /// `ATI1`, `BC4U` and `BC4S` for BC4; and `ATI2`, `BC5U` and `BC5S`
-    /// for BC5. DDS FourCCs say nothing of sRGB.
+    /// Returns the format an older DDS file's FourCC names.
+    ///
+    /// The FourCCs it reads are `DXT1` to `DXT5`; `ATI1`, `BC4U` and `BC4S`
+    /// for BC4; and `ATI2`, `BC5U` and `BC5S` for BC5. DDS FourCCs say
+    /// nothing about sRGB.
     ///
     /// - `DXT1` reads as [`Format::Bc1Rgba`], as its blocks decode in
     ///   Direct3D.
     /// - `DXT2` and `DXT4` are BC2 and BC3 with colours premultiplied by
-    ///   alpha. Their blocks decode as BC2's and BC3's; a caller that
-    ///   treats premultiplied colours apart checks the FourCC.
+    ///   alpha. Their blocks decode as BC2's and BC3's, so if you treat
+    ///   premultiplied colours differently, check the FourCC.
     /// - `ATI1` and `ATI2` are BC4's and BC5's names from Direct3D 9, and
-    ///   `BC5U` is BC5's beside `BC4U`. Each reads as the unsigned format,
-    ///   with BC5's red block first and its green second, as Direct3D's
-    ///   loaders read them, and the format writes back as `BC4U` or
+    ///   `BC5U` is BC5's name alongside `BC4U`. Each reads as the unsigned
+    ///   format, with BC5's red block first and its green block second, as
+    ///   Direct3D's loaders read them. The format writes back as `BC4U` or
     ///   `ATI2`.
-    /// - `DX10` reads as None: the format is the `DXGI_FORMAT` value in
+    /// - `DX10` reads as `None`: the format is the `DXGI_FORMAT` value in
     ///   the header that follows, for [`Format::from_dxgi_format`].
     ///
     /// ```
@@ -271,12 +279,14 @@ impl Format {
         None
     }
 
-    /// The FourCC a DDS file of this format is written with, without the
-    /// `DX10` header: `DXT1` for BC1, `DXT3` for BC2, `DXT5` for BC3, and
-    /// `BC4U`, `BC4S`, `ATI2` and `BC5S` for BC4 and BC5. None for BC6H
-    /// and BC7, which have none: a file of them names its format with
-    /// `DX10` and [`Format::to_dxgi_format`]'s value, as a writer may for
-    /// any format, and for any sRGB one.
+    /// Returns the FourCC to write this format with in a DDS file that has
+    /// no `DX10` header.
+    ///
+    /// That's `DXT1` for BC1, `DXT3` for BC2, `DXT5` for BC3, and `BC4U`,
+    /// `BC4S`, `ATI2` and `BC5S` for BC4 and BC5. Returns `None` for BC6H
+    /// and BC7, which have no FourCC: a file of them names its format with
+    /// `DX10` and [`Format::to_dxgi_format`]'s value. A writer may do that
+    /// for any format, and has to for any sRGB one.
     #[must_use]
     pub const fn to_dds_four_cc(self) -> Option<[u8; 4]> {
         self.codes().four_cc
