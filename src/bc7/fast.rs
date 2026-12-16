@@ -455,8 +455,10 @@ const fn planes(color_bits: usize, alpha_bits: usize) -> Planes {
     k
 }
 
-/// The widths in use: both sets alike at 2, 3 and 4 bits, then mode 4's 2
-/// and 3 with its index selector clear and set.
+/// The widths of the indices: both sets alike at 2, 3 and 4 bits, then
+/// mode 4's 2 and 3 with its index selector clear and set. Rows 5 to 7 are
+/// never read: they pad the table to eight rows, so that a row's number
+/// masked by 7 always lies within it.
 static PLANES: [Planes; 8] = [
     planes(2, 2),
     planes(3, 3),

@@ -40,8 +40,10 @@
 //! at every instruction set: the tests hold them so. Under a metric that
 //! gives some channel no weight, where the predictor leaves that channel
 //! out of its planes, the encode is made a block at a time; under one whose
-//! weights sum to more than the fit's lanes hold, and for a block the image
-//! has only some pixels of, the choice is fitted a block at a time.
+//! weights sum to more than the fit's lanes hold, the choices are fitted a
+//! block at a time. A block the image has only some pixels of is offered
+//! its partitions into three a block at a time, but its planes are fitted
+//! in the lanes with the rest, over the pixels it has.
 //!
 //! The larger functions here are inlined into the instruction set's code,
 //! save in builds with debug assertions: unoptimised, one frame would hold

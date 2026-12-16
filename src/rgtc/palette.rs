@@ -146,8 +146,11 @@ pub(crate) fn alpha(profile: Profile, a: u8, b: u8) -> [u8; 8] {
             (Profile::Nvidia, Place::Mix { k: 0, .. }) => a,
             (Profile::Nvidia, Place::Mix { k, m }) if k == m => b,
             (Profile::Nvidia, Place::Mix { k, m }) => {
-                // Steps of a 256th of the difference, rounded, with an
-                // eighth of the difference beside them.
+                // A step from one endpoint (`nvidia_steps` says which):
+                // `d`, the difference times one, two or four, by 36 parts
+                // in 256, or 48 where four values lie between the
+                // endpoints, and an eighth of `d`, rounded down, added.
+                // That makes 36.125 or 48.125 parts in 256, then rounded.
                 let (from_b, steps) = nvidia_steps(k, m);
                 let step = nvidia_step(m);
                 let (base, d) = if from_b { (b, -(b - a)) } else { (a, b - a) };

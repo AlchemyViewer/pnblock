@@ -42,7 +42,8 @@
 //! The steps are the fit kernel's stages ([`kernel`]), taken as the quick
 //! recipe ([`Quick`]). This module loads each bin's planes into the lanes,
 //! packs each plane's fields into its block, and fits alone a plane the
-//! lanes cannot keep pinned.
+//! lanes cannot keep pinned, and a plane whose subset lies wholly past the
+//! image.
 
 use fearless_simd::prelude::*;
 use fearless_simd::{i32x16, u8x16};
@@ -265,7 +266,8 @@ fn fit<S: Simd, const N: usize, const KIND: usize, const EDGE: bool>(
         &mut packer,
     );
     // A plane of one value where no setting and index keeps alpha as
-    // pinned: fitted alone.
+    // pinned, and at the image's edge a plane whose subset lies wholly
+    // past it: fitted alone.
     while alone != 0 {
         let lane = (alone.trailing_zeros() & 15) as usize;
         alone &= alone - 1;

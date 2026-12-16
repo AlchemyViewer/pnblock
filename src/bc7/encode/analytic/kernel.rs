@@ -272,9 +272,10 @@ pub(in crate::bc7::encode::analytic) struct LeanFits<'a, S: Simd, const N: usize
 /// one's; a plane of one value fitted as one ([`settle::one_value`]).
 /// Each plane's ends, P-bits, indices and error go to `out`, which packs
 /// them, there to be read in place: a fit of sixteen planes is too large
-/// to hand back without a copy. The lanes whose plane is of one value and
-/// which no setting and index fit as pinned, a bit each, to be fitted
-/// alone.
+/// to hand back without a copy. The lanes to be fitted alone, a bit each:
+/// those whose plane is of one value and which no setting and index fit
+/// as pinned, and at the edge those whose subset lies wholly past the
+/// image.
 ///
 /// `edge` is for a bin holding a block at the image's edge: for each
 /// pixel, the lanes whose subset holds it, whether the image has it or

@@ -28,8 +28,12 @@
 //! above, and each stretch of such runs costs [`Rdo::match_bits`], or
 //! nothing where it goes on from the run the block before ended with. The
 //! least error plus [`Rdo::lambda`] times size wins, the lambda scaled down
-//! where a block's pixels vary little ([`Rdo::smooth`]). Every step is on
-//! whole numbers but the last weighing, the same at every instruction set.
+//! where a block's pixels vary little ([`Rdo::smooth`]). The errors, the
+//! sizes and the tables are whole numbers. A few steps are in 64-bit
+//! floats: the refit's least squares and the rounding of its endpoints,
+//! the smoothing, the allowances of the slack and of [`Rdo::guard`], and
+//! the last weighing. Those are scalar code, so every instruction set
+//! makes the same choices.
 //!
 //! The larger functions are inlined into the instruction set's code save in
 //! builds with debug assertions: unoptimised, one frame would hold every
@@ -226,8 +230,9 @@ impl Tally {
 
 /// The block given, kept.
 pub const KEPT: usize = 0;
-/// The block before's fields with this block's indices, or a mix of the
-/// two.
+/// The block before's head (its fields but for its indices), with this
+/// block's pixels at their nearest indices under it, or with a run of the
+/// block before's bytes.
 pub const LEFT: usize = 1;
 /// The block above's, likewise.
 pub const ABOVE: usize = 2;

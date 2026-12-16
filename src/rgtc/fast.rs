@@ -8,10 +8,13 @@
 //!    one a code, by the profile's arithmetic: a [`Palette`], which the
 //!    kernels take as a type parameter. Whether the block has six values
 //!    between its endpoints or four is read by the scalar part, a block
-//!    ahead, and picks a row of the profile's weights. The endpoints come
-//!    to every lane in a pair of 16-bit halves, by a shuffle of the
-//!    block's bytes, and one multiplication of pairs mixes them by a
-//!    row's weights.
+//!    ahead, and picks a row of the profile's weights. For most palettes,
+//!    the endpoints come to every lane in a pair of 16-bit halves, by a
+//!    shuffle of the block's bytes, and a multiplication of pairs mixes
+//!    them by a row's weights. [`Exact`]'s eight- and sixteen-bit
+//!    palettes, [`Intel`]'s signed sixteen-bit one and every profile's
+//!    BC3 alpha take the scalar part's endpoints instead: each is copied
+//!    to every lane and multiplied by its row of weights.
 //! 2. **The codes.** Each pixel's three bits lie within two neighbouring
 //!    bytes of the block. A shuffle brings the two to a 16-bit lane, and a
 //!    multiplication by a power of two lifts the code to the lane's top

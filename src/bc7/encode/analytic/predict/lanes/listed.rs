@@ -25,8 +25,10 @@
 //! The planes are fitted as many blocks at a time as their places hold. A
 //! block of one colour is coded by rule. Under a metric that gives some
 //! channel no weight, or whose weights sum to more than the fit's lanes
-//! hold, and for a block the image has only some pixels of, the block is
-//! encoded a block at a time.
+//! hold, the image is encoded a block at a time. A block the image has
+//! only some pixels of is predicted a block at a time, over the pixels it
+//! has ([`listed_alone`]), and its planes are fitted in the lanes with the
+//! rest.
 
 pub(super) mod rank;
 

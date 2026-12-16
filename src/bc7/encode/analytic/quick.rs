@@ -99,10 +99,13 @@
 //!
 //! # Numbers
 //!
-//! Floating point finds the axis, places the first assignment along it
-//! and solves for the real endpoints: 32-bit, each operation correctly
-//! rounded, in the order written here. Everything else, and every
-//! comparison that picks one fit over another, is in whole numbers.
+//! Floating point finds the axis, places the first assignment along it,
+//! solves for the real endpoints and takes the form: 32-bit, each
+//! operation correctly rounded, in the order written here. So the form, a
+//! float, picks each channel's pair of stored values; it also picks the
+//! setting of the P-bits, the first assignment and the refit, where the
+//! error does not. The last indices and their error are whole numbers, and
+//! so is every pick made by the error.
 //!
 //! The pixels stay in their four planes of sixteen and a subset is a mask
 //! over them, so that each step over pixels is one a vector of sixteen
@@ -1026,7 +1029,7 @@ impl Plane<'_> {
     /// The endpoints for the assignment `sums` are of, under each setting
     /// of the P-bits, each with its form: those nearest the real ones
     /// ([`Sums::targets_of`]) as `Plane::quantise` finds them for one
-    /// setting, and in the same whole numbers.
+    /// setting, with the same forms in the same 32-bit floats.
     ///
     /// An end's two values beside its real one, and its term of the form,
     /// follow from that end's own P-bit alone, so they are made once for
@@ -1191,8 +1194,8 @@ impl Plane<'_> {
     /// [`Plane::solve`] under the one setting `p` of the P-bits, both ends'
     /// alike, with nothing pinned, for a plane of `N` channels: each
     /// channel's two values beside each real end read from [`BESIDE`], and
-    /// the four pairs scored in the same whole numbers, the first of those
-    /// as good kept.
+    /// the four pairs scored by the form in the same 32-bit floats, the
+    /// first of those as good kept.
     fn solve_one<const N: usize>(
         &self,
         sums: &Sums,
