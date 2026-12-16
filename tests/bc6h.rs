@@ -135,21 +135,55 @@ fn a_reserved_mode_decodes_to_black_and_an_alpha_of_one() {
     }
 }
 
+/// A block's first bits in each of the fourteen modes, the two modes of
+/// two bits first, then in each reserved mode.
+const MODE_NUMBERS: [u8; 18] = [
+    0, 1, 2, 6, 10, 14, 18, 22, 26, 30, 3, 7, 11, 15, 19, 23, 27, 31,
+];
+
+const PROFILES: [Profile; 4] = [
+    Profile::Exact,
+    Profile::Intel,
+    Profile::Amd,
+    Profile::Nvidia,
+];
+
 #[test]
 fn every_profile_decodes_bc6h_alike() {
-    let bytes: Vec<u8> = (0..64u8).map(|n| n.wrapping_mul(37) ^ 0x5C).collect();
+    // Random bytes under each mode's bits, the reserved ones too, twice
+    // each: 36 blocks, six rows of six. Every decoder under every profile
+    // writes the bytes the free decode does, the fast decoder's under
+    // Profile::Exact.
+    let mut blocks = Vec::new();
+    let mut state = 0x9E37_79B9_7F4A_7C15u64;
+    for n in 0..36 {
+        state = state
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1);
+        let mut bytes = (u128::from(state) << 64 | u128::from(state.rotate_left(17))).to_le_bytes();
+        let number = MODE_NUMBERS[n % MODE_NUMBERS.len()];
+        let bits = if number < 2 { 3 } else { 31 };
+        bytes[0] = (bytes[0] & !bits) | number;
+        blocks.extend_from_slice(&bytes);
+    }
     for format in [Format::Bc6hUfloat, Format::Bc6hSfloat] {
-        let mut expected = vec![0u8; 8 * 64];
-        let pixels = PixelsMut::new(&mut expected, 8, 8, 8 * 8, PixelFormat::Rgba16f);
-        pnblock::decode(format, &bytes, pixels).expect("sizes that agree");
-        for decoder in decoders() {
-            let decoder = decoder.with_profile(Profile::Exact);
-            let mut out = vec![0u8; 8 * 64];
-            let pixels = PixelsMut::new(&mut out, 8, 8, 8 * 8, PixelFormat::Rgba16f);
-            decoder
-                .decode(format, &bytes, pixels)
-                .expect("sizes that agree");
-            assert_eq!(out, expected, "{decoder:?}");
+        for &pixels in format.pixel_formats() {
+            let stride = pixels.row_bytes(24).expect("a small image");
+            let len = pixels.len(24, 24, stride).expect("a small image");
+            let mut expected = vec![0u8; len];
+            let to = PixelsMut::new(&mut expected, 24, 24, stride, pixels);
+            pnblock::decode(format, &blocks, to).expect("sizes that agree");
+            for decoder in decoders() {
+                for profile in PROFILES {
+                    let decoder = decoder.with_profile(profile);
+                    let mut out = vec![0u8; len];
+                    let to = PixelsMut::new(&mut out, 24, 24, stride, pixels);
+                    decoder
+                        .decode(format, &blocks, to)
+                        .expect("sizes that agree");
+                    assert!(out == expected, "{format:?} to {pixels:?} by {decoder:?}");
+                }
+            }
         }
     }
 }
@@ -174,13 +208,10 @@ fn single(half: u16) -> f32 {
 /// An image's blocks: random bytes, a mode in all but one in four drawn
 /// from the fourteen and the reserved ones.
 fn blocks(count: usize) -> impl Strategy<Value = Vec<u8>> {
-    const NUMBERS: [u8; 18] = [
-        0, 1, 2, 6, 10, 14, 18, 22, 26, 30, 3, 7, 11, 15, 19, 23, 27, 31,
-    ];
     prop::collection::vec((any::<[u8; 16]>(), 0..24usize), count).prop_map(|blocks| {
         let mut all = Vec::with_capacity(16 * blocks.len());
         for (mut bytes, mode) in blocks {
-            if let Some(&number) = NUMBERS.get(mode) {
+            if let Some(&number) = MODE_NUMBERS.get(mode) {
                 let bits = if number < 2 { 3 } else { 31 };
                 bytes[0] = (bytes[0] & !bits) | number;
             }
