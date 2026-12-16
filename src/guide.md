@@ -70,10 +70,10 @@ does. Blocks that go straight to the GPU gain nothing by it.
 
 | Effort | The 44 | Reference set | Reference set, decoded from JPEG 2000 |
 |---|---|---|---|
-| `Fastest` | 0.905 / 0.915 | 0.962 / 0.963 | 0.914 / 0.918 |
-| `Faster` | 0.864 / 0.876 | 0.931 / 0.934 | 0.875 / 0.880 |
-| `Fast` | 0.857 / 0.869 | 0.930 / 0.932 | 0.874 / 0.879 |
-| `Default` | 0.866 / 0.876 | 0.936 / 0.938 | 0.882 / 0.888 |
+| `Fastest` | 0.902 / 0.912 | 0.956 / 0.957 | 0.910 / 0.914 |
+| `Faster` | 0.865 / 0.877 | 0.928 / 0.931 | 0.873 / 0.878 |
+| `Fast` | 0.861 / 0.871 | 0.928 / 0.930 | 0.872 / 0.877 |
+| `Default` | 0.870 / 0.879 | 0.932 / 0.935 | 0.881 / 0.886 |
 
 Each figure is a set's blocks with the pass over the same without it,
 first under the uniform metric, then under the perceptual metric with
@@ -94,8 +94,9 @@ the mean angle over the encoders measured against narrowed to 0.03° at
 `Faster` and `Fast`, and steps of a code value at the edges between
 smooth blocks, which lighting shows in a normal map, grew by about half.
 At `Fastest`'s trade the margin stayed at 0.05° to 0.08° and the steps
-grew by 5 to 14%; the maps came to 0.95 to 0.96 of their size without
-the pass, against 0.92 under `Capped`. At `Fastest` the two are the same.
+grew by 5 to 14%; the maps came to about 0.95 of their size without
+the pass, against 0.91 to 0.92 under `Capped`. At `Fastest` the two are
+the same.
 
 What the encode made is guarded: no block's error grows past the most of
 twice its own, the mean error of its row's blocks and about 60 dB over
@@ -120,11 +121,11 @@ over, so the count a viewer decides by holds.
 
 A few textures pack larger instead: the pass models a compressor that
 sees the block before and the block above, and a texture whose blocks
-repeat ones further back can lose those repeats. Three to eight of the
-86 did, the worst by 17%; keeping the smaller moved a set's total by
-0.2% at most. A cache that must never grow encodes such a texture both
-ways and keeps the smaller, for one more encode without the pass and one
-more pack:
+repeat ones further back can lose those repeats. Three to seven of the
+86 did, by effort and metric, the worst by 17%; keeping the smaller
+moved a set's total by 0.1% at most. A cache that must never grow
+encodes such a texture both ways and keeps the smaller, for one more
+encode without the pass and one more pack:
 
 ```
 use pnblock::{Effort, Encoder, Pixels, Rdo, Settings};
