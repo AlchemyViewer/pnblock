@@ -2258,7 +2258,8 @@ fn settings_read_back_as_they_were_set() {
 /// nothing is written.
 #[test]
 fn a_row_above_of_another_width_is_refused() {
-    let mut scratch = Scratch::boxed();
+    const NEW: Scratch = Scratch::new();
+    let mut scratch = Box::new(NEW);
     let image = Image::made(10, 8, 0, 4, 13);
     let encoder = Encoder::new(Settings::new(Effort::Fast).with_rdo(Rdo::Standard));
     let mut blocks = vec![7u8; 16 * image.blocks()];
