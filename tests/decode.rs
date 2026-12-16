@@ -423,7 +423,7 @@ fn a_format_says_what_its_blocks_hold() {
             format.has_alpha(),
             format.is_signed(),
             format.is_float(),
-            format.pixel_format(),
+            format.full_pixel_format(),
         )
     });
     assert_eq!(

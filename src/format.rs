@@ -110,11 +110,12 @@ impl Format {
     }
 
     /// The pixel format that keeps all that a decode with the default
-    /// profile gives: [`PixelFormat::Rgba8`] for BC1 to BC3 and BC7,
-    /// [`PixelFormat::R16`] for BC4, [`PixelFormat::Rg16`] for BC5 and
-    /// [`PixelFormat::Rgba16f`] for BC6H.
+    /// profile gives, every value the blocks can decode to:
+    /// [`PixelFormat::Rgba8`] for BC1 to BC3 and BC7, [`PixelFormat::R16`]
+    /// for BC4, [`PixelFormat::Rg16`] for BC5 and [`PixelFormat::Rgba16f`]
+    /// for BC6H.
     #[must_use]
-    pub const fn pixel_format(self) -> PixelFormat {
+    pub const fn full_pixel_format(self) -> PixelFormat {
         match self {
             Self::Bc1Rgb | Self::Bc1Rgba | Self::Bc2 | Self::Bc3 | Self::Bc7 => PixelFormat::Rgba8,
             Self::Bc4Unorm | Self::Bc4Snorm => PixelFormat::R16,

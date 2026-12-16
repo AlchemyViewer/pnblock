@@ -31,24 +31,28 @@
 //!   `fearless_simd` for the instruction set it finds, and
 //!   [`Decoder::reference`] the specification's, one field at a time.
 //!   [`Decoder::with_profile`] sets whose arithmetic BC1 to BC5 follow.
-//! - [`Encoder`] turns pixels into rows of BC7 blocks: RGBA8, BGRA8 or RGB8
-//!   ([`Pixels`]) at any width and height. What decides how a block is
-//!   coded makes a [`bc7::Choice`] (a mode, and its partition, or its rotation
+//! - [`bc7::Encoder`] turns pixels into rows of BC7 blocks: RGBA8, BGRA8 or
+//!   RGB8 ([`Pixels`]) at any width and height, as its
+//!   [`Settings`](bc7::Settings) say. What decides how a block is coded
+//!   makes a [`bc7::Choice`] (a mode, and its partition, or its rotation
 //!   and index selection), and one fitter obeys it:
-//!   [`Encoder::encode`] decides for itself and
-//!   [`Encoder::encode_as`] is told. The [`Report`] holds the error of
-//!   every block written as it decodes. Of the
+//!   [`Encoder::encode`](bc7::Encoder::encode) decides for itself and
+//!   [`Encoder::encode_as`](bc7::Encoder::encode_as) is told. The
+//!   [`Report`](bc7::Report) holds the error of every block written as it
+//!   decodes. Of the
 //!   [`Effort`]s, [`Effort::Fastest`] and [`Effort::Faster`] estimate each
 //!   block's choice from a few closed forms of its statistics and fit it
 //!   once, in vector code, sixteen blocks at a time; [`Effort::Fast`] and [`Effort::Default`] predict
 //!   each block's choice from its statistics and fit it in closed form, one
 //!   choice or the best of a few; [`Effort::Reference`] fits every choice
 //!   a block allows as well as scalar code can, at milliseconds a block,
-//!   and is what the others are measured against. [`Encoder::at`] holds
-//!   an encoder to an instruction set, which changes how fast it runs and
-//!   nothing it writes. [`Encoder::encode_with`] keeps the vector code's
-//!   working memory in a [`Scratch`] from one encode to the next, for
-//!   callers that encode small images or a band of rows at a time.
+//!   and is what the others are measured against.
+//!   [`Encoder::at`](bc7::Encoder::at) holds an encoder to an instruction
+//!   set, which changes how fast it runs and nothing it writes.
+//!   [`Encoder::encode_with`](bc7::Encoder::encode_with) keeps the vector
+//!   code's working memory in a [`Scratch`](bc7::Scratch) from one encode to
+//!   the next, for callers that encode small images or a band of rows at a
+//!   time, or on a thread whose stack is small.
 //! - [`bc7::Block`] holds a BC7 block's fields, with
 //!   [`parse`](bc7::Block::parse) and [`pack`](bc7::Block::pack)
 //!   between them and the sixteen bytes.
@@ -75,10 +79,11 @@
 //! exactly, at every effort.
 //!
 //! ```
-//! use pnblock::{Effort, Encoder, Format, PixelFormat, Pixels, PixelsMut, Settings};
+//! use pnblock::bc7::{Encoder, Settings};
+//! use pnblock::{Effort, Format, PixelFormat, Pixels, PixelsMut};
 //!
 //! let pixels = [200u8, 100, 50, 255].repeat(16);
-//! let encoder = Encoder::new(&Settings::new(Effort::Default));
+//! let encoder = Encoder::new(Settings::new(Effort::Default));
 //! let mut block = [0u8; 16];
 //! let report = encoder.encode(Pixels::rgba8(&pixels, 4, 4, 16), &mut block)?;
 //! assert_eq!(report.error(), 0);
@@ -92,7 +97,7 @@
 //!
 //! # Decoding
 //!
-//! | [`Format`] | Bytes a block | Decodes to | [`pixel_format`](Format::pixel_format) |
+//! | [`Format`] | Bytes a block | Decodes to | [`full_pixel_format`](Format::full_pixel_format) |
 //! |---|---|---|---|
 //! | [`Bc1Rgb`](Format::Bc1Rgb), [`Bc1Rgba`](Format::Bc1Rgba) | 8 | [`Rgba8`](PixelFormat::Rgba8), [`Bgra8`](PixelFormat::Bgra8) | `Rgba8` |
 //! | [`Bc2`](Format::Bc2), [`Bc3`](Format::Bc3) | 16 | `Rgba8`, `Bgra8` | `Rgba8` |
@@ -103,10 +108,10 @@
 //! | [`Bc6hUfloat`](Format::Bc6hUfloat), [`Bc6hSfloat`](Format::Bc6hSfloat) | 16 | [`Rgba16f`](PixelFormat::Rgba16f), [`Rgba32f`](PixelFormat::Rgba32f), alpha 1.0 | `Rgba16f` |
 //! | [`Bc7`](Format::Bc7) | 16 | `Rgba8`, `Bgra8` | `Rgba8` |
 //!
-//! [`Format::pixel_format`] is the one that keeps all a decode with the
-//! default profile gives. The signed formats write `R8`, `Rg8`, `R16` and
-//! `Rg16` in two's complement, from -127 to 127 or from -32,767 to 32,767:
-//! -1.0 is never written as -128 or -32,768. Values wider than a byte are
+//! [`Format::full_pixel_format`] is the one that keeps all a decode with
+//! the default profile gives. The signed formats write `R8`, `Rg8`, `R16`
+//! and `Rg16` in two's complement, from -127 to 127 or from -32,767 to
+//! 32,767: -1.0 is never written as -128 or -32,768. Values wider than a byte are
 //! little-endian, and no alignment is asked of a buffer. Where a BC1
 //! block has three colours and black, the black is opaque in
 //! [`Format::Bc1Rgb`] and transparent, (0, 0, 0, 0), in
@@ -135,7 +140,7 @@
 //!
 //! // To the pixel format that keeps all the default profile gives, two
 //! // bytes a channel, the rows packed.
-//! let pixels = format.pixel_format();
+//! let pixels = format.full_pixel_format();
 //! assert_eq!(pixels, PixelFormat::Rg16);
 //! let stride = pixels.row_bytes(width).unwrap();
 //! let mut rg16 = vec![0u8; pixels.len(width, height, stride).unwrap()];
@@ -207,10 +212,11 @@
 //! # Features
 //!
 //! `std`, on by default, finds the machine's instruction sets when a
-//! [`Decoder`] is made and when an [`Encoder`] encodes. Without it the
-//! crate is `no_std` and cannot ask the machine, so both have what the
-//! build's target has: build for the instruction set that is wanted. The
-//! encoder writes the same bytes with it and without.
+//! [`Decoder`] is made and when an [`Encoder`](bc7::Encoder) encodes, and
+//! boxes a [`Scratch`](bc7::Scratch) ([`Scratch::boxed`](bc7::Scratch::boxed)).
+//! Without it the crate is `no_std` and cannot ask the machine, so both
+//! have what the build's target has: build for the instruction set that
+//! is wanted. The encoder writes the same bytes with it and without.
 //!
 //! `unstable-measure` exposes hooks into the encoder (the analytical
 //! efforts' predictions, fits and constants, the pass for size's model,
@@ -218,7 +224,8 @@
 //! `metrics`) for this repository's own tools, outside semantic
 //! versioning: they may change or go in any release.
 //!
-//! The crate has no `unsafe` code, starts no threads and allocates nothing.
+//! The crate has no `unsafe` code, starts no threads and allocates nothing
+//! but the box [`Scratch::boxed`](bc7::Scratch::boxed) makes.
 #![doc = include_str!("guide.md")]
 #![no_std]
 #![forbid(unsafe_code)]
@@ -253,7 +260,7 @@ pub use bc7::encode::measure;
 #[cfg_attr(docsrs, doc(cfg(feature = "unstable-measure")))]
 pub use bc7::encode::metrics;
 #[doc(inline)]
-pub use bc7::encode::{Effort, Encoder, Metric, Rdo, Report, Scratch, Settings};
+pub use bc7::encode::{Effort, Metric};
 #[doc(inline)]
 pub use decode::{Decoder, decode};
 #[doc(inline)]

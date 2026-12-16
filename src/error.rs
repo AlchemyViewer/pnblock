@@ -52,6 +52,19 @@ pub enum Error {
         /// The bytes given.
         found: usize,
     },
+    /// The row of blocks above a band
+    /// ([`Encoder::encode_below`](crate::bc7::Encoder::encode_below)) is
+    /// neither empty nor a row of the band's blocks: a block's bytes for
+    /// each four pixels across, rounded up.
+    #[error("a row of blocks above a band {width} pixels wide takes {expected} bytes, not {found}")]
+    Above {
+        /// The band's width in pixels.
+        width: u32,
+        /// The bytes of a row of the band's blocks.
+        expected: usize,
+        /// The bytes given.
+        found: usize,
+    },
     /// The choices are not one for each of the image's blocks.
     #[error("the image has {expected} blocks, and {found} choices were given")]
     Choices {

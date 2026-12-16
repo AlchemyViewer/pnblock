@@ -1,7 +1,8 @@
 //! What the crate's types print with `{:?}`: short enough to read, and
 //! naming what they hold, however large the image.
 
-use pnblock::{Effort, Encoder, Level, Metric, PixelFormat, Pixels, PixelsMut, Rdo, Settings};
+use pnblock::bc7::{Encoder, Rdo, Settings};
+use pnblock::{Effort, Level, Metric, PixelFormat, Pixels, PixelsMut};
 
 /// The most characters any of these prints: a few hundred, where the
 /// bytes of an image of 256 by 256 would run to hundreds of thousands.
@@ -63,13 +64,13 @@ fn an_encoder_prints_its_settings_and_its_level() {
             .with_metric(Metric::Weights([u16::MAX; 4]))
             .with_threshold(u8::MAX)
             .with_escalation(Effort::Reference)
-            .with_clear_colour_ignored()
+            .with_clear_color_ignored()
             .with_alpha_counts()
             .with_rdo(Rdo::NormalMap)
             .with_exact_extremes();
         for settings in [Settings::new(effort), all] {
-            let mut encoders = vec![Encoder::new(&settings)];
-            encoders.extend(Level::available().filter_map(|level| Encoder::at(&settings, level)));
+            let mut encoders = vec![Encoder::new(settings)];
+            encoders.extend(Level::available().filter_map(|level| Encoder::at(settings, level)));
             for encoder in encoders {
                 let printed = format!("{encoder:?}");
                 let expected = format!(

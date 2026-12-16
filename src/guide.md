@@ -34,25 +34,25 @@ is the same on those with alpha and on the reference set.
 Every effort writes the same bytes on every instruction set and
 platform, so blocks cached on one machine are the blocks another would
 make. A program that encodes a band of rows at a time keeps the encoder's
-working memory in a [`Scratch`](crate::Scratch) between calls
-([`Encoder::encode_with`](crate::Encoder::encode_with)): a call of one
+working memory in a [`Scratch`](crate::bc7::Scratch) between calls
+([`Encoder::encode_with`](crate::bc7::Encoder::encode_with)): a call of one
 block then takes tens of nanoseconds rather than hundreds.
 
 Two counts tell a program what it has after an encode, at about 10 ns a
 block, and change no block themselves.
-[`Settings::with_threshold`](crate::Settings::with_threshold) counts the
+[`Settings::with_threshold`](crate::bc7::Settings::with_threshold) counts the
 blocks where a pixel decodes further from the image than the threshold
-in a channel the metric weighs ([`Report::over`](crate::Report::over)), so
+in a channel the metric weighs ([`Report::over`](crate::bc7::Report::over)), so
 that a viewer can keep a texture whose BC7 would show as RGBA8: one viewer
 does where more than 1% of a texture's blocks are over 16.
-[`Settings::with_alpha_counts`](crate::Settings::with_alpha_counts) counts
+[`Settings::with_alpha_counts`](crate::bc7::Settings::with_alpha_counts) counts
 the pixels with alpha 0, 255 and between
-([`Report::alpha`](crate::Report::alpha)): a texture with none between is
+([`Report::alpha`](crate::bc7::Report::alpha)): a texture with none between is
 a cutout, and one with none at 0 or between is opaque.
 
 A viewer that keeps such textures as RGBA8, at four times their BC7's
 memory, can have fewer of them: `Fastest` escalating to `Default`
-([`Settings::with_escalation`](crate::Settings::with_escalation))
+([`Settings::with_escalation`](crate::bc7::Settings::with_escalation))
 encodes again with `Default` only the blocks over the threshold, and
 keeps each new block whose error is less. It takes 110 ns a block held to
 AVX2 and 77 at AVX-512, against `Default`'s 499 and 274. Over the 44 and
@@ -62,7 +62,7 @@ over 16, against 15 at `Fastest` alone and 12 at `Default`.
 ## A disk cache
 
 Blocks kept on disk are usually packed by a general compressor, which
-finds bytes that repeat. [`Settings::with_rdo`](crate::Settings::with_rdo)
+finds bytes that repeat. [`Settings::with_rdo`](crate::bc7::Settings::with_rdo)
 chooses each block again, after the encode, for its size after such a
 compressor as well as its error: where a block can take more of the
 bytes of the block before it or the block above for little error, it
@@ -87,15 +87,15 @@ of its own scores, the pass finding blocks with less error than its own
 search does. [`Reference`](crate::Effort::Reference) has no pass, and
 writes the same blocks with the setting as without.
 
-Normal maps take [`Rdo::NormalMap`](crate::Rdo::NormalMap): `Fastest`'s
+Normal maps take [`Rdo::NormalMap`](crate::bc7::Rdo::NormalMap): `Fastest`'s
 trade at every effort. On the 32 normal maps it was measured on,
-[`Rdo::Capped`](crate::Rdo::Capped) kept every score, but the margin of
+[`Rdo::Standard`](crate::bc7::Rdo::Standard) kept every score, but the margin of
 the mean angle over the encoders measured against narrowed to 0.03° at
 `Faster` and `Fast`, and steps of a code value at the edges between
 smooth blocks, which lighting shows in a normal map, grew by about half.
 At `Fastest`'s trade the margin stayed at 0.05° to 0.08° and the steps
 grew by 5 to 14%; the maps came to about 0.95 of their size without
-the pass, against 0.91 to 0.92 under `Capped`. At `Fastest` the two are
+the pass, against 0.91 to 0.92 under `Standard`. At `Fastest` the two are
 the same.
 
 What the encode made is guarded: no block's error grows past the most of
@@ -110,12 +110,12 @@ A block with alpha is never coded in a mode that stores none.
 
 Each row of blocks is chosen below the row above it alone, so a program
 that encodes a band of rows at a time writes the whole image's blocks
-with [`Encoder::encode_below`](crate::Encoder::encode_below), giving each
+with [`Encoder::encode_below`](crate::bc7::Encoder::encode_below), giving each
 band the last row of blocks of the band before.
 
 It takes about 1.3 to 2.2 µs a block on one core, some 20 times
 `Fastest`'s encode: run it where the cache is written, not on a frame.
-With a threshold ([`Settings::with_threshold`](crate::Settings::with_threshold))
+With a threshold ([`Settings::with_threshold`](crate::bc7::Settings::with_threshold))
 it moves no block over that the encode left within, and none further
 over, so the count a viewer decides by holds.
 
@@ -128,7 +128,8 @@ encodes such a texture both ways and keeps the smaller, for one more
 encode without the pass and one more pack:
 
 ```
-use pnblock::{Effort, Encoder, Pixels, Rdo, Settings};
+use pnblock::bc7::{Encoder, Rdo, Settings};
+use pnblock::{Effort, Pixels};
 
 /// The blocks of `pixels`, `width` by `height`, that pack smaller under
 /// `pack`, a cache's own compressor: with the pass or without it.
@@ -141,8 +142,8 @@ fn smaller(
     let settings = Settings::new(Effort::Fast);
     let mut plain = vec![0u8; 16 * count];
     let mut fewer = vec![0u8; 16 * count];
-    Encoder::new(&settings).encode(pixels, &mut plain).unwrap();
-    let report = Encoder::new(&settings.with_rdo(Rdo::Capped))
+    Encoder::new(settings).encode(pixels, &mut plain).unwrap();
+    let report = Encoder::new(settings.with_rdo(Rdo::Standard))
         .encode(pixels, &mut fewer)
         .unwrap();
     if report.rewritten() == 0 {
@@ -165,7 +166,7 @@ pixels off an exact 255 and under 0.01% off an exact 0; `Fast` and
 `Default` moved 0.07 to 0.10% off 255 and 0.06 to 0.08% off 0. A
 threshold count tells where a block's alpha moved further than a renderer
 can bear, and
-[`Settings::with_exact_extremes`](crate::Settings::with_exact_extremes)
+[`Settings::with_exact_extremes`](crate::bc7::Settings::with_exact_extremes)
 keeps every such pixel exact, at every effort.
 
 A texture's clear pixels often hold colour that nothing shows, whatever
@@ -173,9 +174,9 @@ the tool that made it left there. The threshold counts that colour as it
 counts any other, so such a texture can count most of its blocks over and
 be kept as RGBA8 for nothing: one of the 44 had 13,471 of its 16,384
 blocks over 16 at `Fastest`, and 4 without its clear pixels' colour.
-[`Settings::with_clear_colour_ignored`](crate::Settings::with_clear_colour_ignored)
+[`Settings::with_clear_color_ignored`](crate::bc7::Settings::with_clear_color_ignored)
 holds a pixel whose alpha is 0 to the threshold in alpha alone, in
-[`Report::over`](crate::Report::over) and for an escalation. It suits a
+[`Report::over`](crate::bc7::Report::over) and for an escalation. It suits a
 viewer that premultiplies alpha, or does not filter across clear pixels,
 where their colour never shows; one that filters straight alpha shows it
 at the edges of what it draws, and should leave it counted. Over the 44

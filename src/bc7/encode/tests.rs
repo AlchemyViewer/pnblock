@@ -36,7 +36,7 @@ fn encodes_in_every_mode_fit_a_main_threads_stack() {
                 })
                 .collect();
             let pixels = Pixels::rgba8(&rgba, 7, 6, 28);
-            let encoder = Encoder::new(&Settings::new(Effort::Reference));
+            let encoder = Encoder::new(Settings::new(Effort::Reference));
             let mut blocks = [0u8; 64];
             for mode in Mode::ALL {
                 let choice = Choice::of_mode(mode).last().expect("a mode has choices");
@@ -102,7 +102,7 @@ fn lean_encodes_fit_a_main_threads_stack() {
                     ] {
                         let encoder = Encoder {
                             level: Some(level),
-                            ..Encoder::new(&settings)
+                            ..Encoder::new(settings)
                         };
                         encoder
                             .encode(pixels, &mut blocks)
@@ -188,7 +188,7 @@ fn weights_in_a_larger_unit_make_the_same_blocks() {
                         counted: weigh,
                         weigh,
                         level: Some(level),
-                        ..Encoder::new(&Settings::new(effort))
+                        ..Encoder::new(Settings::new(effort))
                     };
                     let mut blocks = vec![0u8; blocks_of(&pixels) as usize];
                     let report = encoder

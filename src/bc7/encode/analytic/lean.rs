@@ -28,7 +28,7 @@
 //!   the pixel's place on the line between the endpoints as stored.
 //! - **The error.** Each fit's squared error is measured from the indices
 //!   it keeps, and the block of the least is written, its error going to
-//!   the [report](crate::Report).
+//!   the [report](crate::bc7::Report).
 //!
 //! Every block is what `fit_chosen` makes of the choice it was coded by,
 //! so an encode's own choices make its blocks again.
@@ -149,7 +149,7 @@ impl Lean {
 pub(crate) static FASTEST: Lean = FASTEST_LEAN;
 
 /// What [`Effort::Fastest`](crate::Effort::Fastest) uses with exact
-/// extremes ([`Settings::with_exact_extremes`](crate::Settings::with_exact_extremes)):
+/// extremes ([`Settings::with_exact_extremes`](crate::bc7::Settings::with_exact_extremes)):
 /// every pixel at 0 or 255 moved to a level that keeps it, at any price.
 pub(crate) static FASTEST_EXACT: Lean = Lean {
     price: UNLIMITED,
@@ -458,7 +458,7 @@ const fn choice(mode: u8, partition: u8, rotation: u8, selector: bool) -> Choice
 
 /// Encodes the image `pixels` into `blocks` under `lean`, `across` blocks a
 /// row, in vector code of `level`'s instruction set: what
-/// [`Encoder::encode`](crate::Encoder::encode) does with a lean effort.
+/// [`Encoder::encode`](crate::bc7::Encoder::encode) does with a lean effort.
 /// The blocks are those `encode_by_block` makes, made with blocks in
 /// vector lanes ([`lanes`]).
 pub(crate) fn encode_image(

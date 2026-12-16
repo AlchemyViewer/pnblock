@@ -1818,7 +1818,7 @@ mod tests {
     fn encoded(pixels: &Pixels<'_>, effort: Effort) -> std::vec::Vec<[u8; 16]> {
         let count = (pixels.width as usize).div_ceil(4) * (pixels.height as usize).div_ceil(4);
         let mut blocks = std::vec![0u8; 16 * count];
-        let encoder = Encoder::new(&Settings::new(effort));
+        let encoder = Encoder::new(Settings::new(effort));
         encoder.encode(*pixels, &mut blocks).unwrap();
         blocks.as_chunks::<16>().0.to_vec()
     }

@@ -180,17 +180,18 @@ pub enum Metric {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum Rdo {
-    /// Each effort's own trade: as much error for size as left its scores
-    /// on a set of textures at or above those of the encoders it is
-    /// measured against, under [`Metric::Uniform`] and
-    /// [`Metric::Perceptual`] alike. [`Effort::Reference`] has none: it
-    /// writes the same blocks with it as without.
-    Capped,
+    /// The trade for any blocks but a normal map's: each effort's own, as
+    /// much error for size as left its scores on a set of textures at or
+    /// above those of the encoders it is measured against, under
+    /// [`Metric::Uniform`] and [`Metric::Perceptual`] alike.
+    /// [`Effort::Reference`] has none: it writes the same blocks with it as
+    /// without.
+    Standard,
     /// For normal maps: [`Effort::Fastest`]'s trade at every effort, which
-    /// holds more of a normal map's angles than [`Rdo::Capped`] does at the
-    /// other efforts, for about half its saving (the
+    /// holds more of a normal map's angles than [`Rdo::Standard`] does at
+    /// the other efforts, for about half its saving (the
     /// [guide](crate#a-disk-cache) gives figures). At [`Effort::Fastest`]
-    /// it is [`Rdo::Capped`], and [`Effort::Reference`] has none.
+    /// it is [`Rdo::Standard`], and [`Effort::Reference`] has none.
     NormalMap,
 }
 
@@ -199,27 +200,27 @@ pub enum Rdo {
 #[non_exhaustive]
 pub struct Settings {
     /// How much work an encode does for its quality.
-    pub effort: Effort,
+    effort: Effort,
     /// What an encode counts as error.
-    pub metric: Metric,
+    metric: Metric,
     /// Where set, an encode counts the blocks that decode further than
     /// this from the pixels ([`Report::over`]).
-    pub threshold: Option<u8>,
+    threshold: Option<u8>,
     /// Where set, with a threshold, an encode encodes the blocks over the
     /// threshold again with this effort ([`Settings::with_escalation`]).
-    pub escalation: Option<Effort>,
+    escalation: Option<Effort>,
     /// Whether the threshold leaves out the colour of pixels whose alpha
-    /// is 0 ([`Settings::with_clear_colour_ignored`]).
-    pub clear_colour_ignored: bool,
+    /// is 0 ([`Settings::with_clear_color_ignored`]).
+    clear_color_ignored: bool,
     /// Whether an encode counts the pixels' alpha by class
     /// ([`Report::alpha`]).
-    pub alpha_counts: bool,
+    alpha_counts: bool,
     /// Where set, an encode chooses its blocks again for their size after
     /// a compressor ([`Settings::with_rdo`]).
-    pub rdo: Option<Rdo>,
+    rdo: Option<Rdo>,
     /// Whether every pixel whose alpha is 0 or 255 decodes to exactly that
     /// ([`Settings::with_exact_extremes`]).
-    pub exact_extremes: bool,
+    exact_extremes: bool,
 }
 
 impl Settings {
@@ -232,7 +233,7 @@ impl Settings {
             metric: Metric::Uniform,
             threshold: None,
             escalation: None,
-            clear_colour_ignored: false,
+            clear_color_ignored: false,
             alpha_counts: false,
             rdo: None,
             exact_extremes: false,
@@ -309,8 +310,8 @@ impl Settings {
     /// their neighbours', most blocks can be over without it. An image of
     /// RGB has no such pixel.
     #[must_use]
-    pub const fn with_clear_colour_ignored(mut self) -> Self {
-        self.clear_colour_ignored = true;
+    pub const fn with_clear_color_ignored(mut self) -> Self {
+        self.clear_color_ignored = true;
         self
     }
 
@@ -402,6 +403,60 @@ impl Settings {
         self.rdo = Some(rdo);
         self
     }
+
+    /// How much work an encode does for its quality.
+    #[must_use]
+    pub const fn effort(&self) -> Effort {
+        self.effort
+    }
+
+    /// What an encode counts as error.
+    #[must_use]
+    pub const fn metric(&self) -> Metric {
+        self.metric
+    }
+
+    /// The threshold an encode counts the blocks over
+    /// ([`Settings::with_threshold`]); none where it counts none.
+    #[must_use]
+    pub const fn threshold(&self) -> Option<u8> {
+        self.threshold
+    }
+
+    /// The effort the blocks over the threshold are encoded again with
+    /// ([`Settings::with_escalation`]); none where they are not.
+    #[must_use]
+    pub const fn escalation(&self) -> Option<Effort> {
+        self.escalation
+    }
+
+    /// Whether the threshold leaves out the colour of pixels whose alpha
+    /// is 0 ([`Settings::with_clear_color_ignored`]).
+    #[must_use]
+    pub const fn clear_color_ignored(&self) -> bool {
+        self.clear_color_ignored
+    }
+
+    /// Whether an encode counts the pixels' alpha by class
+    /// ([`Settings::with_alpha_counts`]).
+    #[must_use]
+    pub const fn alpha_counts(&self) -> bool {
+        self.alpha_counts
+    }
+
+    /// How an encode chooses its blocks again for their size after a
+    /// compressor ([`Settings::with_rdo`]); none where it does not.
+    #[must_use]
+    pub const fn rdo(&self) -> Option<Rdo> {
+        self.rdo
+    }
+
+    /// Whether every pixel whose alpha is 0 or 255 decodes to exactly that
+    /// ([`Settings::with_exact_extremes`]).
+    #[must_use]
+    pub const fn exact_extremes(&self) -> bool {
+        self.exact_extremes
+    }
 }
 
 /// What an encode did: the error of its blocks as they decode, and how
@@ -455,7 +510,7 @@ impl Report {
     /// The blocks that decode further than the settings' threshold from
     /// the pixels ([`Settings::with_threshold`]), the colour of clear
     /// pixels left out where the settings say so
-    /// ([`Settings::with_clear_colour_ignored`]), after any are encoded
+    /// ([`Settings::with_clear_color_ignored`]), after any are encoded
     /// again ([`Settings::with_escalation`]); 0 where no threshold was set.
     #[must_use]
     pub const fn over(&self) -> u64 {
@@ -512,24 +567,31 @@ impl Report {
 }
 
 /// Working memory the vector code of an encode reuses, kept by a caller
-/// that encodes many small images or bands of one
-/// ([`Encoder::encode_with`]).
+/// that encodes many small images or bands of one, or that encodes on a
+/// thread whose stack is small ([`Encoder::encode_with`]).
 ///
-/// An encode without one sets up about 100 KB of it on every call, which
-/// takes a few hundred nanoseconds whatever the image's size; one encode
-/// after another with the same scratch sets it up once. It holds nothing
-/// an encode reads before writing, so the blocks are the same with it and
-/// without. It is about 190 KB: hold it on the heap.
+/// An encode without one, at every effort but [`Effort::Reference`], sets
+/// it up on the stack, on every call, which takes a few hundred nanoseconds
+/// whatever the image's size. In an optimised x86-64 build such an encode
+/// takes about 140 KB of stack at its peak at [`Effort::Fastest`] and
+/// [`Effort::Faster`], 210 KB at [`Effort::Fast`], and 240 KB at
+/// [`Effort::Default`] or with an escalation. With a scratch an encode
+/// takes about 90 KB at most: what a thread whose stack is small, as a job
+/// system's often are at 64 to 256 KB, must have to spare. An unoptimised
+/// build takes much more. One encode after another with the same scratch
+/// sets it up once. It holds nothing an encode reads before writing, so the
+/// blocks are the same with it and without. It is about 190 KB: hold it on
+/// the heap.
 ///
-/// Box one from a constant, which writes it in place:
+/// [`Scratch::boxed`] makes one there. A caller without `std` boxes one
+/// from a constant, which writes it in place, as that does:
 /// `Box::new(Scratch::new())` makes it on the stack before moving it, and
 /// an optimised build may hold two copies there, over 300 KB.
 ///
 /// ```
-/// use pnblock::Scratch;
+/// use pnblock::bc7::Scratch;
 ///
-/// const NEW: Scratch = Scratch::new();
-/// let scratch = Box::new(NEW);
+/// let scratch = Scratch::boxed();
 /// # drop(scratch);
 /// ```
 pub struct Scratch {
@@ -545,6 +607,16 @@ impl Scratch {
             lean: analytic::lean::Work::new(),
             predict: analytic::predict::Work::new(),
         }
+    }
+
+    /// Scratch for any encode, on the heap, boxed from a constant, which
+    /// writes it in place rather than on the stack first.
+    #[cfg(feature = "std")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "std")))]
+    #[must_use]
+    pub fn boxed() -> std::boxed::Box<Self> {
+        const NEW: Scratch = Scratch::new();
+        std::boxed::Box::new(NEW)
     }
 }
 
@@ -586,12 +658,12 @@ pub struct Encoder {
 impl Encoder {
     /// An encoder with `settings`.
     #[must_use]
-    pub const fn new(settings: &Settings) -> Self {
+    pub const fn new(settings: Settings) -> Self {
         Self {
-            settings: *settings,
+            settings,
             weigh: weigh::Weigh::of(settings.metric, settings.effort),
             counted: weigh::Weigh::of(settings.metric, settings.effort).counted(),
-            path: Path::of(settings),
+            path: Path::of(&settings),
             level: None,
         }
     }
@@ -605,7 +677,7 @@ impl Encoder {
     /// for a lesser one, and an encoder held to a lesser one there runs the
     /// target's.
     #[must_use]
-    pub fn at(settings: &Settings, level: Level) -> Option<Self> {
+    pub fn at(settings: Settings, level: Level) -> Option<Self> {
         let mut encoder = Self::new(settings);
         encoder.level = Some(level.within(crate::decode::best())?);
         Some(encoder)
@@ -623,8 +695,8 @@ impl Encoder {
 
     /// The settings the encoder was made with.
     #[must_use]
-    pub const fn settings(&self) -> &Settings {
-        &self.settings
+    pub const fn settings(&self) -> Settings {
+        self.settings
     }
 
     /// Encodes the image `pixels` into `blocks`.
@@ -642,6 +714,13 @@ impl Encoder {
     /// colour decodes to it exactly, and one colour always makes the same
     /// bytes.
     ///
+    /// Every effort but [`Effort::Reference`] sets up its working memory on
+    /// the stack, which takes an encode to about 240 KB of stack at its peak
+    /// in an optimised x86-64 build, and to much more in an unoptimised one
+    /// ([`Scratch`] gives each effort's figure). On a thread whose stack is
+    /// small, encode with a scratch on the heap instead
+    /// ([`Encoder::encode_with`]), which takes about 90 KB at most.
+    ///
     /// # Errors
     ///
     /// [`Error::Source`] where the pixels are not RGBA8, BGRA8 or RGB8,
@@ -655,7 +734,10 @@ impl Encoder {
     /// Encodes the image `pixels` into `blocks` as [`Encoder::encode`]
     /// does, in `scratch`'s working memory, which the next encode with it
     /// takes as this one leaves it: for one encode after another of small
-    /// images, or of a band of rows at a time.
+    /// images, or of a band of rows at a time. With its working memory on
+    /// the heap, an encode takes about 90 KB of stack at most in an
+    /// optimised x86-64 build, against up to 240 KB without
+    /// ([`Scratch`]): for a thread whose stack is small.
     ///
     /// # Errors
     ///
@@ -680,9 +762,8 @@ impl Encoder {
     ///
     /// # Errors
     ///
-    /// As [`Encoder::encode`], and [`Error::Blocks`] where `above` is
-    /// neither empty nor a row of the band's blocks: those of an image as
-    /// wide as the band and four pixels high.
+    /// As [`Encoder::encode`], and [`Error::Above`] where `above` is
+    /// neither empty nor a row of the band's blocks.
     pub fn encode_below(
         &self,
         scratch: &mut Scratch,
@@ -699,9 +780,8 @@ impl Encoder {
                 height: pixels.height,
             })?;
         if !above.is_empty() && above.len() != row {
-            return Err(Error::Blocks {
+            return Err(Error::Above {
                 width,
-                height: 4,
                 expected: row,
                 found: above.len(),
             });
@@ -725,7 +805,10 @@ impl Encoder {
     /// blocks an encode made (each is [`Choice::of`] the block) make the
     /// same blocks again with the same settings, but for blocks that an
     /// escalation or the pass for size changed: those are fitted to their
-    /// choice as the effort fits any.
+    /// choice as the effort fits any. Its working memory is on the stack,
+    /// as an encode's without a [`Scratch`] is: in an optimised x86-64
+    /// build it takes about 200 KB of stack at its peak, and about 520 KB
+    /// at [`Effort::Fastest`] and [`Effort::Faster`] at [`Level::Sse4_2`].
     ///
     /// # Errors
     ///
@@ -763,7 +846,7 @@ impl Encoder {
         let again = choices.is_none() && self.settings.escalation.is_some();
         let limit = self.settings.threshold.map(|threshold| check::Limit {
             threshold,
-            clear_colour_ignored: self.settings.clear_colour_ignored,
+            clear_colour_ignored: self.settings.clear_color_ignored,
         });
         if let (true, Some(limit)) = (again, limit) {
             let (blocks, _) = blocks.as_chunks_mut::<16>();
@@ -820,14 +903,14 @@ impl Encoder {
         // effort has none.
         let lambda = match (rdo, self.settings.effort) {
             (_, Effort::Reference) => return,
-            (Rdo::NormalMap, _) | (Rdo::Capped, Effort::Fastest) => 0.15,
-            (Rdo::Capped, Effort::Faster | Effort::Fast | Effort::Default) => 0.25,
+            (Rdo::NormalMap, _) | (Rdo::Standard, Effort::Fastest) => 0.15,
+            (Rdo::Standard, Effort::Faster | Effort::Fast | Effort::Default) => 0.25,
         };
         // Each row starts afresh and its guard reads its own blocks, so a
         // band below the row above writes what the whole image does.
         let pass = rdo::Rdo {
             cap: self.settings.threshold,
-            clear_colour_ignored: self.settings.clear_colour_ignored,
+            clear_colour_ignored: self.settings.clear_color_ignored,
             guard: Some(rdo::Guard {
                 growth: 1.0,
                 floor: 4,

@@ -79,7 +79,7 @@ impl Encoder {
         let level = self.level.unwrap_or_else(crate::decode::best);
         let up = Encoder {
             level: Some(level),
-            ..Encoder::new(&Settings {
+            ..Encoder::new(Settings {
                 exact_extremes: self.settings.exact_extremes,
                 ..Settings::new(effort).with_metric(self.settings.metric)
             })

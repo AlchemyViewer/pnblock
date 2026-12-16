@@ -115,11 +115,12 @@ use std::io::{BufReader, BufWriter, Read, Write};
 use std::time::Instant;
 
 use pnblock::bc7::{Block, Choice, Mode};
+use pnblock::bc7::{Encoder, Settings};
 use pnblock::measure::{
     self, CHOICES, Cluster, Curve, Extremes, Form, KINDS, KNOTS, MOST_KEPT, Polish, Ranked,
     Shortlist, SubsetPlane, Tuning,
 };
-use pnblock::{Effort, Encoder, Level, Metric, Pixels, Settings};
+use pnblock::{Effort, Level, Metric, Pixels};
 
 /// A block's sixteen pixels as RGBA, in rows from the top left.
 type Rgba = [[u8; 4]; 16];
@@ -392,9 +393,9 @@ struct Args {
 
 /// Encodes `pixels` into `blocks` as `args` says: with its effort through
 /// `Encoder` where one is given, and otherwise under its tuning.
-fn encode_as_told(args: &Args, pixels: Pixels<'_>, blocks: &mut [u8]) -> pnblock::Report {
+fn encode_as_told(args: &Args, pixels: Pixels<'_>, blocks: &mut [u8]) -> pnblock::bc7::Report {
     match args.effort {
-        Some(effort) => Encoder::new(&Settings::new(effort)).encode(pixels, blocks),
+        Some(effort) => Encoder::new(Settings::new(effort)).encode(pixels, blocks),
         None => measure::encode(pixels, blocks, Metric::Uniform, &args.tuning),
     }
     .expect("sizes that agree")
@@ -596,7 +597,7 @@ fn sample(args: &Args) {
 /// any other, and none for a block of one colour, which the encoder codes
 /// by rule.
 fn oracle_row(rgba: &Rgba, opaque: bool, solid: bool, all: &[Choice]) -> [u32; Choice::COUNT] {
-    let encoder = Encoder::new(&Settings::new(Effort::Reference));
+    let encoder = Encoder::new(Settings::new(Effort::Reference));
     let pixels = Pixels::rgba8(rgba.as_flattened(), 4, 4, 16);
     let mut row = [NONE; Choice::COUNT];
     if solid {
@@ -2042,7 +2043,7 @@ fn show(args: &Args) {
     let mode6 = Choice::of_mode(Mode::new(6).expect("a mode"))
         .next()
         .expect("a choice");
-    let reference = Encoder::new(&Settings::new(Effort::Reference));
+    let reference = Encoder::new(Settings::new(Effort::Reference));
     let mut shown = 0;
     let wanted = args.first.unwrap_or(8);
     for block in sample.blocks.iter().step_by(args.per.max(1)) {

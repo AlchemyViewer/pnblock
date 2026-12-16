@@ -5,7 +5,8 @@ use std::vec;
 use std::vec::Vec;
 
 use super::*;
-use crate::{Decoder, Encoder, Format, PixelFormat, PixelsMut, Settings};
+use crate::bc7::encode::{Encoder, Settings};
+use crate::{Decoder, Format, PixelFormat, PixelsMut};
 
 /// An image of `width` by `height` RGBA pixels: a disc of colour on clear
 /// pixels whose own colour is noise, with a soft edge, so that some blocks
@@ -157,7 +158,7 @@ fn the_uniform_measure_makes_the_reference_efforts_bytes() {
     let report = encode(image, 0..height, &mut ours, &Measure::UNIFORM)
         .unwrap_or_else(|error| unreachable!("{error}"));
     let mut theirs = blocks_of(width, height);
-    let encoder = Encoder::new(&Settings::new(Effort::Reference));
+    let encoder = Encoder::new(Settings::new(Effort::Reference));
     let expected = encoder
         .encode(image, &mut theirs)
         .unwrap_or_else(|error| unreachable!("{error}"));
@@ -223,7 +224,7 @@ fn default_by_what_shows_is_the_metrics_where_all_of_it_shows() {
     for (metric, factor) in [(Metric::Uniform, 32), (Metric::Perceptual, 1)] {
         let mut expected = blocks_of(width, height);
         let settings = Settings::new(Effort::Default).with_metric(metric);
-        let report = Encoder::new(&settings)
+        let report = Encoder::new(settings)
             .encode(pixels, &mut expected)
             .unwrap_or_else(|error| unreachable!("{error}"));
         for visibility in [Visibility::Linear, Visibility::Root, Visibility::Floor(8)] {

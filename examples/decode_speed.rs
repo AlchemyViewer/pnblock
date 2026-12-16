@@ -10,7 +10,7 @@
 //! `bc5unorm`, `bc5snorm`, `bc6hufloat`, `bc6hsfloat` or `bc7`, the
 //! default. A pixel format is `rgba8`, `bgra8`, `r8`, `rg8`, `r16`,
 //! `rg16`, `rgba16f`, `rgba32f`, `r32f` or `rg32f`; the default is the one
-//! that keeps all a format's blocks hold ([`Format::pixel_format`]). A
+//! that keeps all a format's blocks hold ([`Format::full_pixel_format`]). A
 //! format that does not decode to the pixel format is reported and not
 //! timed. A profile is `exact`, the default, `intel`, `amd` or `nvidia`.
 //!
@@ -280,7 +280,7 @@ fn main() {
         .iter()
         .find(|(name, _)| *name == profile)
         .expect("a profile of those named");
-    let pixels = pixels.map_or(format.pixel_format(), |pixels| {
+    let pixels = pixels.map_or(format.full_pixel_format(), |pixels| {
         let (_, pixels) = PIXELS
             .iter()
             .find(|(name, _)| *name == pixels)

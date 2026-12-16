@@ -50,11 +50,15 @@ The first release, 0.1.0.
   older DDS files' FourCCs, `ATI1` and `BC5U` read as BC4 and BC5
   unsigned beside the `BC4U` and `ATI2` written; `Transfer` says whether
   a code is a format's sRGB form, which a decode leaves to the caller.
-- The `bc7` module holds BC7's block types. `bc7::Block` holds a block's
-  fields, with `Block::parse` and `Block::pack` between them and its
-  sixteen bytes, and `bc7::Choice` says how a block is coded: its mode,
-  and the mode's partition, or its rotation and index selection.
-- `Encoder` encodes RGBA8, BGRA8 or RGB8 pixels (`Pixels`) into BC7
+- The `bc7` module holds what is BC7's alone: its encoder, `bc7::Encoder`,
+  with `bc7::Settings`, `bc7::Report`, `bc7::Rdo` and `bc7::Scratch`, and
+  its block types. `bc7::Block` holds a block's fields, with
+  `Block::parse` and `Block::pack` between them and its sixteen bytes,
+  and `bc7::Choice` says how a block is coded: its mode, and the mode's
+  partition, or its rotation and index selection. What an encode of any
+  format may take stays at the crate's root: `Effort`, `Metric`,
+  `Pixels`, `Level` and `Error`.
+- `bc7::Encoder` encodes RGBA8, BGRA8 or RGB8 pixels (`Pixels`) into BC7
   blocks at any width and height, at five efforts (`Effort`): `Fastest`
   and `Faster` estimate each block's choice from a few closed forms of
   its statistics, and `Fast` and `Default` predict it from them and fit
@@ -64,7 +68,9 @@ The first release, 0.1.0.
   against. `Encoder::encode` decides each block's choice and
   `Encoder::encode_as` is told it. The same pixels make the same bytes at
   every instruction set and on every machine, with `std` and without;
-  `Encoder::at` holds an encoder to one instruction set. `Pixels::new`
+  `Encoder::at` holds an encoder to one instruction set. An encoder is
+  made from `bc7::Settings`, a `Copy` value built with its `with_*`
+  methods and read with a getter for each. `Pixels::new`
   takes the pixels' `PixelFormat`, and `Pixels::rgba8`, `Pixels::bgra8`
   and `Pixels::rgb8` are short for the three the encoder reads; pixels of
   another format are refused with `Error::Source`.
@@ -76,7 +82,7 @@ The first release, 0.1.0.
   block and the blocks of each mode, and merges across bands.
 - `Settings::with_threshold` counts the blocks that decode further than
   a threshold from their pixels, `Settings::with_escalation` encodes
-  those again with another effort, `Settings::with_clear_colour_ignored`
+  those again with another effort, `Settings::with_clear_color_ignored`
   leaves the colour of clear pixels out of the threshold, and
   `Settings::with_alpha_counts` counts the pixels' alpha by class.
 - `Settings::with_exact_extremes` decodes every pixel whose alpha is 0 or
@@ -90,22 +96,27 @@ The first release, 0.1.0.
   its size after a general compressor as well as its error, for blocks
   kept in a compressed cache: after Zstandard at level 3, the blocks came
   to 0.86 to 0.96 of their size without it, by set, effort and metric.
-  `Rdo::Capped` takes each effort's own trade and `Rdo::NormalMap`
+  `Rdo::Standard` takes each effort's own trade and `Rdo::NormalMap`
   `Fastest`'s at every effort, which holds more of a normal map's angles.
   A row of blocks the encode made exact is left as it is, and so is a
   block of one colour; a block with alpha is never coded in a mode that
   stores none.
-- `Encoder::encode_with` keeps the vector code's working memory in a
-  `Scratch` from one encode to the next, and `Encoder::encode_below`
-  encodes a band of rows below the row of blocks above it, so that bands
-  encoded one below another write the whole image's blocks and report.
+- `Encoder::encode_with` keeps the vector code's working memory, which
+  an encode otherwise sets up on the stack, in a `Scratch` from one
+  encode to the next, for a band of rows at a time or a thread whose
+  stack is small: in an optimised x86-64 build an encode then takes
+  about 90 KB of stack at most, where it takes up to 240 KB without.
+  `Scratch::boxed`, with `std`, makes one on the heap. `Encoder::encode_below` encodes a band of rows below the row of
+  blocks above it, so that bands encoded one below another write the
+  whole image's blocks and report, and refuses a row above of another
+  width with `Error::Above`.
 - `Pixels`, `PixelsMut` and `Encoder` print short with `{:?}`, whatever
   the image's size: `Pixels` and `PixelsMut` their width, height, stride,
   pixel format and buffer's length, never the bytes; `Encoder` its
   `Settings` and its `Level`, as `Decoder` does.
 - The crate is `no_std` without its `std` feature, has no `unsafe` code,
-  starts no threads and allocates nothing. The `unstable-measure`
-  feature exposes hooks into the encoder for the repository's own tools,
-  outside semantic versioning.
+  starts no threads and allocates nothing but the box `Scratch::boxed`
+  makes. The `unstable-measure` feature exposes hooks into the encoder
+  for the repository's own tools, outside semantic versioning.
 
 [Unreleased]: https://github.com/AlchemyViewer/pnblock/commits/main

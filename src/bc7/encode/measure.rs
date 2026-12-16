@@ -10,7 +10,7 @@
 //! hooks on one block take sixteen pixels as RGBA in rows from the top
 //! left.
 //!
-//! [`rdo`] runs the pass for size ([`Settings::with_rdo`](crate::Settings::with_rdo))
+//! [`rdo`] runs the pass for size ([`Settings::with_rdo`](crate::bc7::Settings::with_rdo))
 //! under settings of the caller's, for the cache's measuring tool.
 
 use crate::bc7::choice::Choice;
@@ -285,7 +285,7 @@ pub fn encode_at(
         matches!(effort, Effort::Fast | Effort::Default),
         "the analytical encoder's predictor runs at Fast and Default"
     );
-    let encoder = Encoder::new(&Settings::new(effort).with_metric(metric));
+    let encoder = Encoder::new(Settings::new(effort).with_metric(metric));
     encoder.encode_tuned(&pixels, blocks, tuning)
 }
 

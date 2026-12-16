@@ -84,12 +84,14 @@ tested against.
 
 ### Encode
 
-An `Encoder` turns RGBA8, BGRA8 or RGB8 pixels (`Pixels`) into BC7
-blocks, sixteen bytes for every four by four pixels. Its `Report` says
+BC7's encoder and its types live in `pnblock::bc7`. An `Encoder` turns
+RGBA8, BGRA8 or RGB8 pixels (`Pixels`) into BC7 blocks, sixteen bytes
+for every four by four pixels, as its `Settings` say. Its `Report` says
 how far the blocks decode from the pixels.
 
 ```rust
-use pnblock::{Effort, Encoder, Format, PixelFormat, Pixels, PixelsMut, Settings};
+use pnblock::bc7::{Encoder, Settings};
+use pnblock::{Effort, Format, PixelFormat, Pixels, PixelsMut};
 
 fn main() -> Result<(), pnblock::Error> {
     // A gradient of 10 by 6 pixels, RGBA8, the rows packed.
@@ -100,7 +102,7 @@ fn main() -> Result<(), pnblock::Error> {
     let pixels = Pixels::rgba8(&rgba, width, height, 4 * width as usize);
 
     let mut blocks = vec![0u8; Format::Bc7.blocks_len(width, height).unwrap()];
-    let encoder = Encoder::new(&Settings::new(Effort::Fast));
+    let encoder = Encoder::new(Settings::new(Effort::Fast));
     let report = encoder.encode(pixels, &mut blocks)?;
     assert_eq!(report.blocks(), 3 * 2);
 
@@ -153,10 +155,13 @@ channel (`Metric::Weights`); or colour as it is seen, for colour textures
   compressor, for blocks kept in a compressed cache: 4 to 14% smaller
   after Zstandard.
 
-`Encoder::encode_as` encodes each block as a `bc7::Choice` says;
-`Encoder::encode_with` keeps the encoder's working memory in a `Scratch`
-between calls; and `Encoder::encode_below` encodes a band of rows below
-the one above it, so that bands write the whole image's blocks.
+`Encoder::encode_as` encodes each block as a `bc7::Choice` says, and
+`Encoder::encode_below` encodes a band of rows below the one above it,
+so that bands write the whole image's blocks. `Encoder::encode_with`
+keeps the encoder's working memory in a `Scratch` between calls
+(`Scratch::boxed` makes one on the heap), where an encode otherwise sets
+it up on the stack: in an optimised x86-64 build an encode then takes
+about 90 KB of stack at most, against up to 240 KB without.
 
 A block whose pixels are all opaque decodes opaque, unless the metric
 gives alpha no weight, and a block of one colour decodes to that colour
@@ -164,7 +169,7 @@ exactly, with the pass for size or without.
 
 ## Decoding in detail
 
-| `Format` | Bytes a block | Decodes to | `pixel_format()` |
+| `Format` | Bytes a block | Decodes to | `full_pixel_format()` |
 |---|---|---|---|
 | `Bc1Rgb`, `Bc1Rgba` | 8 | `Rgba8`, `Bgra8` | `Rgba8` |
 | `Bc2`, `Bc3` | 16 | `Rgba8`, `Bgra8` | `Rgba8` |
@@ -175,11 +180,11 @@ exactly, with the pass for size or without.
 | `Bc6hUfloat`, `Bc6hSfloat` | 16 | `Rgba16f`, `Rgba32f`, alpha 1.0 | `Rgba16f` |
 | `Bc7` | 16 | `Rgba8`, `Bgra8` | `Rgba8` |
 
-`Format::pixel_format` is the pixel format that keeps everything a decode
-with the default profile gives. The signed formats write 8 and 16 bits in
-two's complement, from -127 to 127 or from -32,767 to 32,767. Values
-wider than a byte are little-endian, and no alignment is asked of a
-buffer. A pair of formats that does not decode is refused with
+`Format::full_pixel_format` is the pixel format that keeps everything a
+decode with the default profile gives. The signed formats write 8 and 16
+bits in two's complement, from -127 to 127 or from -32,767 to 32,767.
+Values wider than a byte are little-endian, and no alignment is asked of
+a buffer. A pair of formats that does not decode is refused with
 `Error::Format`, and nothing is written; blocks at the right and bottom
 edges are cut to the image.
 

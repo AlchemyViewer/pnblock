@@ -20,7 +20,7 @@
 //! 5-6 (RGBA, BGRA, RGB, RGBA) and the bands' block rows less 1 in bit 7;
 //! the third, the effort in bits 0-2 (`Effort`'s order, modulo 5), the
 //! metric in bits 3-4 (uniform, perceptual, weights, weights), the pass
-//! for size in bits 5-6 (none, capped, normal map, none) and exact
+//! for size in bits 5-6 (none, standard, normal map, none) and exact
 //! extremes in bit 7; the fourth, a threshold in bit 0, an escalation in
 //! bit 1 and its effort in bits 2-4, the alpha counts in bit 5 and the
 //! clear colour ignored in bit 6; the fifth, the threshold; the sixth, the
@@ -46,11 +46,8 @@ use std::collections::HashMap;
 use std::sync::Mutex;
 
 use libfuzzer_sys::fuzz_target;
-use pnblock::bc7::{Block, Mode};
-use pnblock::{
-    Effort, Encoder, Error, Format, Level, Metric, PixelFormat, Pixels, PixelsMut, Rdo, Report,
-    Scratch, Settings,
-};
+use pnblock::bc7::{Block, Encoder, Mode, Rdo, Report, Scratch, Settings};
+use pnblock::{Effort, Error, Format, Level, Metric, PixelFormat, Pixels, PixelsMut};
 
 const EFFORTS: [Effort; 5] = [
     Effort::Fastest,
@@ -181,12 +178,12 @@ fuzz_target!(|data: &[u8]| {
         1 => Metric::Perceptual,
         _ => Metric::Weights(weights),
     };
+    let rdo = match how >> 5 & 3 {
+        1 => Some(Rdo::Standard),
+        2 => Some(Rdo::NormalMap),
+        _ => None,
+    };
     let mut settings = Settings::new(effort).with_metric(metric);
-    match how >> 5 & 3 {
-        1 => settings = settings.with_rdo(Rdo::Capped),
-        2 => settings = settings.with_rdo(Rdo::NormalMap),
-        _ => {}
-    }
     if how >> 7 == 1 {
         settings = settings.with_exact_extremes();
     }
@@ -200,11 +197,17 @@ fuzz_target!(|data: &[u8]| {
         settings = settings.with_alpha_counts();
     }
     if asks >> 6 & 1 == 1 {
-        settings = settings.with_clear_colour_ignored();
+        settings = settings.with_clear_color_ignored();
     }
-    let encoder = Encoder::new(&settings);
+    // The settings without the pass for size, and with it where it is
+    // asked for.
+    let plain = settings;
+    if let Some(rdo) = rdo {
+        settings = settings.with_rdo(rdo);
+    }
+    let encoder = Encoder::new(settings);
     let chosen = match other & 7 {
-        k @ 1..=5 => Encoder::at(&settings, LEVELS[usize::from(k) - 1]).unwrap_or(encoder),
+        k @ 1..=5 => Encoder::at(settings, LEVELS[usize::from(k) - 1]).unwrap_or(encoder),
         _ => encoder,
     };
     let fault = match other >> 3 & 7 {
@@ -326,7 +329,7 @@ fuzz_target!(|data: &[u8]| {
             for c in 0..4 {
                 let d = u64::from(pixel[c].abs_diff(decoded[c]));
                 block_error += weights[c] * d * d;
-                let seen = c == 3 || !(settings.clear_colour_ignored && pixel[3] == 0);
+                let seen = c == 3 || !(settings.clear_color_ignored() && pixel[3] == 0);
                 far |= weights[c] != 0 && seen && d > u64::from(threshold);
             }
             alpha[match pixel[3] {
@@ -334,7 +337,7 @@ fuzz_target!(|data: &[u8]| {
                 255 => 1,
                 _ => 2,
             }] += 1;
-            if settings.exact_extremes && alpha_weighed && matches!(pixel[3], 0 | 255) {
+            if settings.exact_extremes() && alpha_weighed && matches!(pixel[3], 0 | 255) {
                 assert_eq!(
                     decoded[3], pixel[3],
                     "an extreme alpha in block {n}: {settings:?}"
@@ -366,7 +369,7 @@ fuzz_target!(|data: &[u8]| {
                 );
             }
             let same = *solid.entry(colour).or_insert_with(|| {
-                let one = Encoder::new(&Settings::new(Effort::Fastest));
+                let one = Encoder::new(Settings::new(Effort::Fastest));
                 let mut bytes = [0u8; 16];
                 let pixels = Pixels::rgba8(&colour, 1, 1, 4);
                 one.encode_with(scratch, pixels, &mut bytes)
@@ -387,22 +390,24 @@ fuzz_target!(|data: &[u8]| {
         let blocks = modes[usize::from(mode.number())];
         assert_eq!(report.blocks_of(mode), blocks, "{mode:?}: {settings:?}");
     }
-    let over = if settings.threshold.is_some() {
+    let over = if settings.threshold().is_some() {
         over
     } else {
         0
     };
     assert_eq!(report.over(), over, "{settings:?}");
-    let alpha = if settings.alpha_counts { alpha } else { [0; 3] };
+    let alpha = if settings.alpha_counts() {
+        alpha
+    } else {
+        [0; 3]
+    };
     assert_eq!(report.alpha(), alpha, "{settings:?}");
-    if settings.rdo.is_none() || effort == Effort::Reference {
+    if settings.rdo().is_none() || effort == Effort::Reference {
         assert_eq!(report.rewritten(), 0, "{settings:?}");
     } else {
         // The blocks the pass wrote other than the effort made them.
-        let mut plain = settings;
-        plain.rdo = None;
         let mut made = vec![0u8; blocks.len()];
-        Encoder::new(&plain)
+        Encoder::new(plain)
             .encode(image, &mut made)
             .expect("sizes that agree");
         let changed = blocks
@@ -457,7 +462,7 @@ fuzz_target!(|data: &[u8]| {
     // At every instruction set the machine has, but the best, at which the
     // first encode ran.
     for level in LEVELS {
-        let Some(at) = Encoder::at(&settings, level) else {
+        let Some(at) = Encoder::at(settings, level) else {
             continue;
         };
         if at.level() == encoder.level() {

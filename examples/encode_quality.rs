@@ -25,10 +25,8 @@ use std::fs::File;
 use std::io::BufReader;
 use std::time::Instant;
 
-use pnblock::bc7::{Block, Choice, Mode};
-use pnblock::{
-    Decoder, Effort, Encoder, Format, Metric, PixelFormat, Pixels, PixelsMut, Report, Settings,
-};
+use pnblock::bc7::{Block, Choice, Encoder, Mode, Report, Settings};
+use pnblock::{Decoder, Effort, Format, Metric, PixelFormat, Pixels, PixelsMut};
 
 /// An image as RGBA, and whether its file had an alpha channel.
 struct Image {
@@ -194,7 +192,7 @@ fn main() {
         }
     }
     let settings = Settings::new(effort).with_metric(Metric::Weights(weights));
-    let encoder = Encoder::new(&settings);
+    let encoder = Encoder::new(settings);
     let decoder = Decoder::new();
     println!(
         "{:<28} {:>9} {:>8} {:>9} {:>8} {:>8} {:>8} {:>7}  {:<36} digest",

@@ -376,7 +376,7 @@ mod tests {
             // The channels weighed, the same in a block of either kind.
             let weights = weigh.weights;
             let mut blocks = vec![0u8; 16 * count];
-            let report = Encoder::new(&Settings::new(Effort::Fastest).with_metric(metric))
+            let report = Encoder::new(Settings::new(Effort::Fastest).with_metric(metric))
                 .encode(pixels, &mut blocks)
                 .expect("sizes that agree");
             let mut decoded = vec![0u8; 4 * (width * height) as usize];

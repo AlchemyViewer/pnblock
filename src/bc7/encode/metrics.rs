@@ -239,7 +239,7 @@ fn band<'a>(pixels: &Pixels<'a>, rows: &Range<u32>) -> Pixels<'a> {
 }
 
 /// Checks the sizes an encode of the rows `rows` of `pixels` into `blocks`
-/// takes, as [`Encoder::encode`](crate::Encoder::encode) checks them, and
+/// takes, as [`Encoder::encode`](crate::bc7::Encoder::encode) checks them, and
 /// gives the blocks across.
 fn check(pixels: &Pixels<'_>, rows: &Range<u32>, blocks: &[u8]) -> Result<usize, Error> {
     pixels.read_by_bc7()?;
@@ -317,7 +317,7 @@ fn shows(pixels: &Pixels<'_>, measure: &Measure, left: usize, top: usize) -> Opt
 ///
 /// # Errors
 ///
-/// As [`Encoder::encode`](crate::Encoder::encode).
+/// As [`Encoder::encode`](crate::bc7::Encoder::encode).
 ///
 /// # Panics
 ///
@@ -385,7 +385,7 @@ pub enum Visibility {
 ///
 /// # Errors
 ///
-/// As [`Encoder::encode`](crate::Encoder::encode).
+/// As [`Encoder::encode`](crate::bc7::Encoder::encode).
 ///
 /// # Panics
 ///
