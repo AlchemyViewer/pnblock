@@ -1773,13 +1773,6 @@ mod tests {
         report
     }
 
-    /// The encode with the predictor's blocks and the fit's planes in lanes
-    /// makes the blocks and the report of the encode a block at a time, at
-    /// every instruction set the machine has, the scalar fallback included,
-    /// under several metrics (weights that sum to as much as the fit's
-    /// lanes hold, and to more): on a thread of a large stack, since the
-    /// fallback's lanes, one at a time and unoptimised, take far more than a
-    /// test thread has.
     /// A list in the lanes takes no choice predicted as no number, and
     /// keeps the others as though it had not been offered: at every level.
     #[test]
@@ -1810,6 +1803,15 @@ mod tests {
         assert_eq!(costs, [[3.0; LANES], [5.0; LANES]]);
     }
 
+    /// The encode with the predictor's blocks and the fit's planes in lanes
+    /// makes the blocks and the report of the encode a block at a time, at
+    /// every instruction set the machine has, the scalar fallback included,
+    /// under several metrics: weights that sum, over their greatest common
+    /// divisor, to as much as the fit's lanes hold or less; to more, where
+    /// each block of a batch is fitted alone; with a channel of none, where
+    /// the image is encoded a block at a time; and the perceptual metric's.
+    /// On a thread of a large stack, since the fallback's lanes, one at a
+    /// time and unoptimised, take far more than a test thread has.
     #[test]
     fn every_level_makes_the_blocks_of_a_block_at_a_time() {
         std::thread::Builder::new()
@@ -1842,8 +1844,12 @@ mod tests {
                 [2, 1, 1, 1],
                 [1, 2, 3, 4],
                 [0, 1, 1, 1],
+                // As much as the lanes hold, and 256 over a divisor of 2.
                 [9, 1, 1, 244],
                 [200, 30, 20, 6],
+                // More than the lanes hold, over a divisor of 1.
+                [65535, 7, 4097, 300],
+                [299, 587, 114, 1000],
             ]
             .map(Weigh::normalised)
             .into_iter()

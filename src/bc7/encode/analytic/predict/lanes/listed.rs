@@ -572,8 +572,10 @@ mod tests {
     /// The encode with the planes of the choices checked in lanes makes the
     /// blocks and the report of the encode a block at a time, at every
     /// instruction set the machine has, the scalar fallback included, under
-    /// several metrics (weights that sum to as much as the fit's lanes
-    /// hold, to more, and of none): on a thread of a large stack, since the
+    /// several metrics: weights that sum, over their greatest common
+    /// divisor, to as much as the fit's lanes hold or less; to more, and
+    /// with a channel of none, where the image is encoded a block at a time;
+    /// and the perceptual metric's. On a thread of a large stack, since the
     /// fallback's lanes, one at a time and unoptimised, take far more than a
     /// test thread has.
     #[test]
@@ -607,8 +609,12 @@ mod tests {
                 [1, 1, 1, 7],
                 [2, 1, 1, 1],
                 [1, 2, 3, 4],
+                // As much as the lanes hold, and 256 over a divisor of 2.
                 [9, 1, 1, 244],
                 [200, 30, 20, 6],
+                // More than the lanes hold, over a divisor of 1.
+                [65535, 7, 4097, 300],
+                [299, 587, 114, 1000],
             ]
             .map(Weigh::normalised)
             .into_iter()
