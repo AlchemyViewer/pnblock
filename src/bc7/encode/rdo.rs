@@ -377,22 +377,20 @@ fn rewrite_in<S: Simd>(
             },
             carry,
         };
-        let given = blocks[n];
         // A row made exact stays as given, and so does a block of one
         // colour, which the encode made by rule: it decodes to its colour
-        // exactly, as the same bytes wherever it lies.
-        if exact || texels.solid().is_some() {
+        // exactly, as the same bytes wherever it lies. Its error is read
+        // through `given`, which keeps the decode out of this function's
+        // frame where nothing is inlined.
+        let solid = !exact && texels.solid().is_some();
+        let kept = if solid { given(blocks, (n, n + 1)) } else { 0 };
+        let given = blocks[n];
+        if exact || solid {
             let (left, above) = window.same(u128::from_le_bytes(given));
             carry = source(size(left, above, window.carry, rdo).1);
-            if !exact {
-                let errors = held(simd, &given, &texels, ALL).errors;
-                let error = (0..4)
-                    .map(|c| u64::from(weights[c]) * errors[c])
-                    .sum::<u64>();
-                tally.error_before += error;
-                tally.error_after += error;
-                tally.worst_after = tally.worst_after.max(error);
-            }
+            tally.error_before += kept;
+            tally.error_after += kept;
+            tally.worst_after = tally.worst_after.max(kept);
             tally.blocks += 1;
             tally.kinds[KEPT] += 1;
             continue;
