@@ -1,5 +1,14 @@
 # Contributing
 
+Thanks for helping with pnblock. Bug reports, GPU measurements,
+documentation fixes and code are all welcome.
+
+- **Found a bug?** Open an issue, with the smallest input that shows it
+  if you can. For a fuzzing crash, attach the input file.
+- **Have a GPU that hasn't been measured yet?** See [GPUs](#gpus) below.
+- **Sending code?** Run the [checks](#checks) first. CI runs the same
+  ones.
+
 ## Checks
 
 CI runs the checks below on every change, and you can run the same
@@ -173,13 +182,16 @@ zizmor .
 
 ## Releases
 
-The decoders and the encoder have code that runs only at AVX-512, and
-CI's hosted x86-64 runners have it or not by the machine a run lands on
-(its log lists the levels the tests ran at). So before each release, the
-tests and the long sweeps run on a machine whose levels include `Avx512`,
-which takes AVX-512 with the extensions Ice Lake brought to it: an AMD
-Zen 4 or later, say, or an Intel Xeon from Ice Lake on. The first command
-lists the levels:
+Some of the decoders' and the encoder's code runs only on AVX-512.
+GitHub's hosted x86-64 runners may or may not have it, depending on the
+machine a run lands on, so CI can't be relied on to test it (its log
+lists the levels the tests ran at).
+
+Before each release, run the tests and the long sweeps by hand on a
+machine whose levels include `Avx512`. That level needs AVX-512 with the
+extensions Ice Lake added, so an AMD Zen 4 or later, or an Intel Xeon
+from Ice Lake onwards, will do. The first command lists the machine's
+levels:
 
 ```
 cargo run --example levels
@@ -188,7 +200,7 @@ cargo test --release --lib _at_length -- --ignored
 cargo test --release --test encode _at_length -- --ignored
 ```
 
-The release's annotated tag records the run: the commit, the machine's
+Record the run in the release's annotated tag: the commit, the machine's
 processor, the levels printed, and that every test passed.
 
 ## Fuzzing
@@ -396,11 +408,12 @@ on its own.
 
 ## GPUs
 
-`gpu-check` decodes BC1 to BC7 blocks on each GPU it finds and holds every
-value to pnblock's decoders, saying which `Profile` gives the GPU's BC1 to
-BC5 values exactly. It is a workspace of its own, linted in CI but run by
-hand, since it needs a GPU; its README says how to run it and how to send
-a measurement of a GPU not yet measured:
+`gpu-check` decodes BC1 to BC7 blocks on every GPU it finds, compares
+each value with pnblock's decoders, and reports which `Profile` matches
+the GPU's BC1 to BC5 values exactly. It's a workspace of its own. CI
+lints it, but it needs a GPU, so it only runs by hand. Its
+[README](gpu-check/README.md) explains how to run it, and how to send in
+a measurement of a GPU we haven't seen yet:
 
 ```
 cargo run --release --manifest-path gpu-check/Cargo.toml
