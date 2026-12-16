@@ -34,41 +34,41 @@ pub use crate::bc7::encode::rdo::{
 };
 
 /// Mode 6 for an opaque block: three colours, seven bits, alpha held.
-pub const M6_HELD: usize = predict::M6_HELD;
+pub const M6_HELD: usize = analytic::model::M6_HELD;
 /// Mode 6 with its alpha fitted: four channels, eight bits.
-pub const M6: usize = predict::M6;
+pub const M6: usize = analytic::model::M6;
 /// A subset of mode 1: three colours, seven bits with the pair's P-bit,
 /// three-bit indices.
-pub const M1: usize = predict::M1;
+pub const M1: usize = analytic::model::M1;
 /// A subset of mode 3: three colours, eight bits, two-bit indices.
-pub const M3: usize = predict::M3;
+pub const M3: usize = analytic::model::M3;
 /// A subset of mode 7: four channels, six bits, two-bit indices.
-pub const M7: usize = predict::M7;
+pub const M7: usize = analytic::model::M7;
 /// Mode 5's colours: three channels of seven bits, two-bit indices.
-pub const M5_COLOR: usize = predict::M5_COLOR;
+pub const M5_COLOR: usize = analytic::model::M5_COLOR;
 /// Mode 5's colours with alpha held among them: two channels.
-pub const M5_PAIR: usize = predict::M5_PAIR;
+pub const M5_PAIR: usize = analytic::model::M5_PAIR;
 /// Mode 5's lone channel: eight bits, two-bit indices.
-pub const M5_LONE: usize = predict::M5_LONE;
+pub const M5_LONE: usize = analytic::model::M5_LONE;
 /// Mode 4's colours, two-bit indices: three channels of five bits.
-pub const M4_COLOR_2: usize = predict::M4_COLOR_2;
+pub const M4_COLOR_2: usize = analytic::model::M4_COLOR_2;
 /// Mode 4's colours, three-bit indices.
-pub const M4_COLOR_3: usize = predict::M4_COLOR_3;
+pub const M4_COLOR_3: usize = analytic::model::M4_COLOR_3;
 /// Mode 4's colours with alpha held among them, two-bit indices.
-pub const M4_PAIR_2: usize = predict::M4_PAIR_2;
+pub const M4_PAIR_2: usize = analytic::model::M4_PAIR_2;
 /// The same with three-bit indices.
-pub const M4_PAIR_3: usize = predict::M4_PAIR_3;
+pub const M4_PAIR_3: usize = analytic::model::M4_PAIR_3;
 /// Mode 4's lone channel, three-bit indices: six bits.
-pub const M4_LONE_3: usize = predict::M4_LONE_3;
+pub const M4_LONE_3: usize = analytic::model::M4_LONE_3;
 /// Mode 4's lone channel, two-bit indices.
-pub const M4_LONE_2: usize = predict::M4_LONE_2;
+pub const M4_LONE_2: usize = analytic::model::M4_LONE_2;
 /// A subset of mode 0: three colours, four bits and a P-bit an end,
 /// three-bit indices.
-pub const M0: usize = predict::M0;
+pub const M0: usize = analytic::model::M0;
 /// A subset of mode 2: three colours, five bits, two-bit indices.
-pub const M2: usize = predict::M2;
+pub const M2: usize = analytic::model::M2;
 /// How many kinds of plane the model has a curve for.
-pub const KINDS: usize = predict::KINDS;
+pub const KINDS: usize = analytic::model::KINDS;
 
 /// The most choices [`rank`] gives for a block.
 pub const CHOICES: usize = MOST;
@@ -173,7 +173,7 @@ pub fn rank(rgba: &[[u8; 4]; 16], metric: Metric, tuning: &Tuning, out: &mut [Ra
 #[must_use]
 pub fn predict_all(blocks: &[[[u8; 4]; 16]], metric: Metric, tuning: &Tuning, rank: bool) -> u64 {
     let mut stats = Stats::EMPTY;
-    let families = predict::Families::of(&tuning.model);
+    let families = analytic::model::Families::of(&tuning.model);
     let mut digest = 0xCBF2_9CE4_8422_2325u64;
     let mut add = |value: u64| digest = (digest ^ value).wrapping_mul(0x100_0000_01B3);
     for rgba in blocks {

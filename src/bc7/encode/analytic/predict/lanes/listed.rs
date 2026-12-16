@@ -39,11 +39,10 @@ use crate::bc7::encode::texels::Texels;
 use crate::pixels::Pixels;
 
 use super::super::super::bins::Estimates;
-use super::super::super::lean::lanes::{LAYOUTS, Layout};
-use super::super::super::quick::LANE_WEIGHT;
+use super::super::super::kernel::layout::{LANE_WEIGHT, LAYOUTS, Layout};
+use super::super::super::model::Families;
 use super::super::super::stats::Stats;
 use super::super::super::{DEFAULT, DEFAULT_EXACT, Tuning, encode_by, grey_kept};
-use super::super::Families;
 #[cfg(any(feature = "unstable-measure", test))]
 use super::Shown;
 use super::{BATCH, Binned, LANES, PLANES, Work, extremes, fit_planes};

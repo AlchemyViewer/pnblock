@@ -66,14 +66,18 @@ use crate::bc7::encode::texels::Texels;
 use crate::bc7::encode::weigh::Weigh;
 use crate::pixels::Pixels;
 
+use super::kernel::layout::Shape;
 use super::kernel::load::floats;
-use super::model::{Laid, Place, Scatter, pick, scatter, something};
+#[cfg(test)]
+use super::model::Families;
+use super::model::{FITTED, Laid, M0, M2, Place, Scatter, pick, scatter, something};
 #[cfg(test)]
 use super::opaque;
-use super::predict;
 #[cfg(test)]
 use super::stats::SECOND;
-use super::stats::{Moments, PAIR, Stats};
+#[cfg(test)]
+use super::stats::nearest;
+use super::stats::{Moments, PAIR, Stats, THIRD, matched};
 use super::{UNLIMITED, sqrt};
 
 pub(super) mod lanes;
@@ -196,13 +200,10 @@ const FASTER_LEAN: Lean = Lean {
 
 /// The model's curves the per-block estimates read, laid out once.
 #[cfg(test)]
-static FAMILIES: predict::Families = predict::Families::of(&predict::FITTED);
+static FAMILIES: Families = Families::of(&FITTED);
 
 /// The curves of a subset of modes 0 and 2, laid out.
-static THREE: Laid = Laid::of(
-    &predict::FITTED,
-    [predict::M0, predict::M2, predict::M0, predict::M2],
-);
+static THREE: Laid = Laid::of(&FITTED, [M0, M2, M0, M2]);
 
 /// A plane's scatter matrix in outline: its trace and largest eigenvalue,
 /// each channel's part by its weight, times the pixels' count, and the
@@ -897,7 +898,7 @@ fn sign_partition<S: Simd, const N: usize>(
     axis: &[f32; 4],
 ) -> u8 {
     let upper = sign::<S, N>(simd, stats, xf, channels, wf, axis);
-    predict::nearest(upper, stats.mask)
+    nearest(upper, stats.mask)
 }
 
 /// Modes 0 and 2 offered to `best`, each with the one partition into three
@@ -970,10 +971,10 @@ fn threes<S: Simd>(
     }
     near_light &= half;
     let parts = [present & !half, half & !near_light, near_light];
-    let (zero, two) = predict::matched(parts, present);
+    let (zero, two) = matched(parts, present);
     let mean = (wf[0] + wf[1] + wf[2]) / 3.0;
     for (mode, partition, lane) in [(0u8, zero, 0usize), (2, two, 1)] {
-        let masks = predict::THIRD[usize::from(partition & 63)];
+        let masks = THIRD[usize::from(partition & 63)];
         let one = subset(stats, xf, masks[0]);
         let two = subset(stats, xf, masks[1]);
         let zero = stats.whole.less(&one).less(&two);
@@ -987,24 +988,6 @@ fn threes<S: Simd>(
         best.offer(choice(mode, partition, 0, false), cost);
     }
 }
-
-/// How a mode stores one plane.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) struct Shape {
-    /// The bits stored of each channel of an endpoint.
-    pub(super) bits: u8,
-    /// The P-bits.
-    pub(super) p: PBits,
-    /// Whether the P-bits are held at 1, as under an opaque block's alpha.
-    pub(super) held: bool,
-    /// The bits of an index.
-    pub(super) index_bits: u8,
-}
-
-/// 1.5 times 2^23: a float of that size has a unit for its last bit, so a
-/// number under 2^22 added to it is rounded to a whole one, of two as near
-/// the even.
-pub(in crate::bc7::encode::analytic) const ROUND: f32 = 12_582_912.0;
 
 #[cfg(test)]
 mod tests {

@@ -41,11 +41,10 @@ use fearless_simd::prelude::*;
 use crate::bc7::block::PBits;
 use crate::tables;
 
-use super::super::lean::Shape;
-use super::super::quick::{SETTING_COUNTS, SETTINGS, WEIGHT_MAGIC};
 use super::super::{Tuning, UNLIMITED, price_in};
 use super::assign::{axis, under};
 use super::index::under_whole;
+use super::layout::{SETTING_COUNTS, SETTINGS, Shape, WEIGHT_MAGIC};
 use super::round::{Candidates, about, beside, ends_of, least_form, least_pair};
 use super::settle::{Pins, Priced, extremes_of, pins_of};
 use super::solve::clamp;

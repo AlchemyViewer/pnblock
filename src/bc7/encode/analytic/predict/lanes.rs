@@ -64,12 +64,10 @@ use crate::pixels::Pixels;
 use super::super::bins::{self, Bin, Bins, Estimates};
 use super::super::cut;
 use super::super::kernel::assign::{Outline, nearest, part, scatter, sums, times, weighed};
+use super::super::kernel::layout::{KIND_LIST, KINDS, LANE_WEIGHT, LAYOUTS, Shape};
 use super::super::kernel::load::{gather, lanes, turn, vector};
 use super::super::kernel::{BATCH, F, LANES, M, U, bit, pick, settle};
-use super::super::lean::Shape;
-use super::super::lean::lanes::{KIND_LIST, KINDS};
 use super::super::model::{KNOTS, Principal};
-use super::super::quick::LANE_WEIGHT;
 use super::super::stats::{Moments, PAIR, SECOND, Stats};
 use super::super::{
     FAST, FAST_EXACT, IN_ORDER, TWO_COLOURS, Tuning, encode_by, exact_offers, fit_under, grey_kept,
@@ -118,9 +116,8 @@ mod fit;
 pub(super) mod listed;
 #[cfg(any(feature = "unstable-measure", test))]
 mod scaled;
-use super::super::lean::lanes::LAYOUTS;
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-use super::super::lean::lanes::entries;
+use super::super::kernel::load::entries;
 use fit::Job;
 
 /// The tuning's curves, laid out once.

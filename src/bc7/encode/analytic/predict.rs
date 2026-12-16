@@ -80,14 +80,15 @@
 use core::hint::select_unpredictable;
 
 use crate::bc7::choice::Choice;
-use crate::tables::PARTITIONS3;
 
 use super::Tuning;
 use super::model::{
-    Curve, KNOTS, LANES, Laid, Place, Principal, Scatter, at_most, pick, principal, principal_in,
-    principal_of, principal_turned, principals, root_above, scatter, something, step,
+    Curve, Families, KINDS, KNOTS, LANES, M0, M1, M2, M3, M4_COLOR_2, M4_COLOR_3, M4_LONE_2,
+    M4_LONE_3, M4_PAIR_2, M4_PAIR_3, M5_COLOR, M5_LONE, M5_PAIR, M6, M6_HELD, M7, Place, Principal,
+    Scatter, at_most, pick, principal, principal_in, principal_of, principal_turned, principals,
+    root_above, scatter, something, step,
 };
-use super::stats::{Moments, PAIR, SECOND, Seconds, Stats, parts};
+use super::stats::{Moments, PAIR, SECOND, Seconds, Stats, THIRD, matched, nearest, parts};
 use crate::bc7::block::Mode;
 use crate::bc7::encode::Report;
 use crate::bc7::encode::weigh::Weigh;
@@ -220,44 +221,6 @@ pub(crate) fn encode_listed_visible(
 )]
 pub(crate) const MOST: usize = 1 + 4 + 8 + 2 * 64 + 16 + 64;
 
-/// Mode 6 for an opaque block: three colours, seven bits, alpha held.
-pub(crate) const M6_HELD: usize = 0;
-/// Mode 6 with its alpha fitted: four channels, eight bits.
-pub(crate) const M6: usize = 1;
-/// A subset of mode 1: three colours, seven bits with the pair's P-bit,
-/// three-bit indices.
-pub(crate) const M1: usize = 2;
-/// A subset of mode 3: three colours, eight bits, two-bit indices.
-pub(crate) const M3: usize = 3;
-/// A subset of mode 7: four channels, six bits, two-bit indices.
-pub(crate) const M7: usize = 4;
-/// Mode 5's colours: three channels of seven bits, two-bit indices.
-pub(crate) const M5_COLOR: usize = 5;
-/// Mode 5's colours with alpha held among them: two channels.
-pub(crate) const M5_PAIR: usize = 6;
-/// Mode 5's lone channel: eight bits, two-bit indices.
-pub(crate) const M5_LONE: usize = 7;
-/// Mode 4's colours, two-bit indices: three channels of five bits.
-pub(crate) const M4_COLOR_2: usize = 8;
-/// Mode 4's colours, three-bit indices.
-pub(crate) const M4_COLOR_3: usize = 9;
-/// Mode 4's colours with alpha held among them, two-bit indices: two
-/// channels.
-pub(crate) const M4_PAIR_2: usize = 10;
-/// The same with three-bit indices.
-pub(crate) const M4_PAIR_3: usize = 11;
-/// Mode 4's lone channel, three-bit indices: six bits.
-pub(crate) const M4_LONE_3: usize = 12;
-/// Mode 4's lone channel, two-bit indices.
-pub(crate) const M4_LONE_2: usize = 13;
-/// A subset of mode 0: three colours, four bits and a P-bit an end,
-/// three-bit indices.
-pub(crate) const M0: usize = 14;
-/// A subset of mode 2: three colours, five bits, two-bit indices.
-pub(crate) const M2: usize = 15;
-/// How many kinds of plane the model has a curve for.
-pub(crate) const KINDS: usize = 16;
-
 /// For each kind of plane, what the spans form of the model reads
 /// ([`Form::Spans`]): the index levels, the values an endpoint's channel
 /// has before any P-bit (256 where it is exact), and what the rounding of
@@ -332,182 +295,6 @@ pub(crate) const PLANNED: [Curve; KINDS] = {
         Curve::planned(4, steps(3.0, 5)),
     ]
 };
-
-/// The curves the encoder uses, found by `examples/regret.rs` (its
-/// `calibrate`): from the plan's, a search for the least prediction
-/// regret, each curve as a whole, its line's factor and each of its costs
-/// multiplied or divided by a factor that narrowed from 1.5 to 1.03, over
-/// the 65,589 blocks not of one colour of 2,048 drawn from each of forty
-/// textures of a viewer's cache. Searched on half the textures, it cut
-/// the regret on the other half by a quarter and by two fifths; these are
-/// searched on all of them, and halve it there. A cost no block read
-/// moved only with its curve, and means nothing.
-#[expect(
-    clippy::unreadable_literal,
-    reason = "the shortest digits that make each float, as the search wrote them"
-)]
-pub(crate) const FITTED: [Curve; KINDS] = [
-    // Mode 6, alpha held.
-    Curve {
-        line: 1.2874999,
-        cost: [
-            0.6719264, 0.6724819, 0.6730374, 0.67414856, 0.6763708, 0.6808152, 1.7069263,
-            0.4716546, 0.6604778, 0.8132053, 0.88241386, 1.6544204, 2.7602265, 4.4212236, 7.914118,
-            13.0322, 28.314558, 40.047287, 73.48971,
-        ],
-    },
-    // Mode 6.
-    Curve {
-        line: 2.25,
-        cost: [
-            0.48000005, 0.7087145, 1.6280999, 1.3482288, 0.3565049, 0.17832647, 0.17280002,
-            0.14917696, 0.13037038, 0.7961165, 0.3377778, 1.2816001, 2.6265004, 2.0814815,
-            3.818667, 9.324446, 27.640001, 59.342403, 109.56,
-        ],
-    },
-    // Mode 1.
-    Curve {
-        line: 1.08,
-        cost: [
-            0.51846164, 3.4145415, 2.4677684, 3.5568836, 2.1635454, 3.712201, 1.0780079, 1.6129637,
-            1.8699378, 2.7603908, 4.120935, 5.279339, 7.58284, 11.570854, 19.972116, 35.389866,
-            46.8132, 167.85559, 160.81888,
-        ],
-    },
-    // Mode 3.
-    Curve {
-        line: 1.08,
-        cost: [
-            0.11907483, 0.17529668, 0.25200003, 0.308642, 0.37500003, 0.4806667, 0.8487654,
-            1.1728396, 1.545353, 2.7572017, 4.6796403, 16.653807, 28.61111, 57.055557, 113.94444,
-            227.72223, 455.27777, 910.3889, 1820.6111,
-        ],
-    },
-    // Mode 7.
-    Curve {
-        line: 1.5,
-        cost: [
-            26.54082, 14.801148, 12.381165, 6.4171376, 18.233881, 2.5752919, 5.8826313, 16.51041,
-            14.203819, 16.19161, 26.879566, 32.15329, 57.75329, 130.74397, 176.12775, 231.19627,
-            305.83456, 609.242, 1125.9786,
-        ],
-    },
-    // Mode 5, colours.
-    Curve {
-        line: 1.5,
-        cost: [
-            0.43490383, 0.9247778, 1.0189866, 1.0103916, 0.96783423, 1.1176856, 1.5970305,
-            2.8094673, 4.281037, 6.5314593, 10.02066, 43.43134, 43.674557, 86.34122, 171.67456,
-            342.34122, 683.67456, 1366.3413, 2731.6746,
-        ],
-    },
-    // Mode 5, two colours.
-    Curve {
-        line: 1.08,
-        cost: [
-            0.27964494, 0.1835243, 0.21143499, 0.31080648, 0.521672, 0.51131725, 0.71391636,
-            1.0694718, 1.7689046, 3.1817992, 6.299218, 47.53136, 28.892395, 57.33684, 114.22573,
-            228.00351, 455.55905, 910.67017, 1820.8925,
-        ],
-    },
-    // Mode 5, lone channel.
-    Curve {
-        line: 1.0,
-        cost: [
-            0.03703704,
-            0.07281554,
-            0.032000005,
-            0.0190299,
-            0.06622942,
-            0.35722452,
-            0.625725,
-            0.9444445,
-            1.4239484,
-            2.921611,
-            7.1666665,
-            14.277778,
-            28.5,
-            56.944447,
-            113.833336,
-            227.61111,
-            455.16666,
-            910.2778,
-            1820.5,
-        ],
-    },
-    // Mode 4, colours, two-bit indices.
-    Curve {
-        line: 1.08,
-        cost: [
-            16.915972, 16.936806, 16.957638, 16.999304, 17.082638, 17.249306, 11.721759, 8.110804,
-            13.055092, 22.249306, 17.53711, 27.539501, 47.66612, 75.74024, 187.58264, 191.06631,
-            466.38843, 2073.374, 2747.5828,
-        ],
-    },
-    // Mode 4, colours, three-bit indices.
-    Curve {
-        line: 1.5,
-        cost: [
-            11.277314, 11.279865, 11.282416, 11.2875185, 11.297723, 11.3181305, 11.358947,
-            11.440579, 11.603845, 6.818916, 6.472961, 9.5374975, 14.257561, 26.071554, 32.175274,
-            66.34154, 266.8195, 267.69147, 213.3609,
-        ],
-    },
-    // Mode 4, two colours, two-bit indices.
-    Curve {
-        line: 1.0,
-        cost: [
-            7.5182095, 7.5320983, 7.545987, 7.573765, 7.6293206, 7.740432, 14.332778, 4.8368783,
-            9.295987, 10.253486, 14.62932, 19.566391, 35.962654, 42.938065, 77.12029, 201.53786,
-            285.57367, 1734.133, 1827.9626,
-        ],
-    },
-    // Mode 4, two colours, three-bit indices.
-    Curve {
-        line: 1.0,
-        cost: [
-            7.5182095, 7.5207605, 7.5233116, 7.528414, 7.5386176, 7.559026, 7.599842, 7.6814747,
-            7.84474, 19.833183, 3.2682712, 5.6280303, 7.079277, 11.62925, 17.561192, 45.661224,
-            65.599236, 116.46792, 341.88556,
-        ],
-    },
-    // Mode 4, lone channel, three-bit indices.
-    Curve {
-        line: 1.0,
-        cost: [
-            0.6067859, 0.6084866, 0.6101873, 0.61358863, 0.62039137, 0.6339968, 0.6612077,
-            0.71562946, 0.824473, 0.6947734, 1.0957394, 1.8786261, 3.1556935, 6.0582185, 12.4791,
-            25.59397, 52.16174, 112.06256, 260.71185,
-        ],
-    },
-    // Mode 4, lone channel, two-bit indices.
-    Curve {
-        line: 1.0,
-        cost: [
-            0.91017884, 0.92406774, 0.93795663, 0.9657344, 1.02129, 2.0383222, 0.63128084,
-            3.7480578, 5.2253876, 6.6986017, 9.625548, 15.132401, 29.354624, 38.532715, 50.972427,
-            211.54234, 456.0213, 607.42163, 809.49097,
-        ],
-    },
-    // Mode 0: searched alone, every other kind held.
-    Curve {
-        line: 1.0,
-        cost: [
-            11.602177, 61.601204, 18.277517, 16.76107, 7.531816, 9.431775, 12.704378, 13.17955,
-            11.951961, 14.316452, 15.711072, 21.45937, 24.752707, 35.196594, 35.791775, 53.073235,
-            79.057625, 142.7688, 155.3599,
-        ],
-    },
-    // Mode 2, the same.
-    Curve {
-        line: 1.0,
-        cost: [
-            25.373959, 9.409336, 16.957638, 24.479, 30.748749, 11.4995365, 21.099167, 18.249306,
-            14.41052, 16.480968, 15.323689, 25.499537, 26.481174, 33.701374, 55.580044, 82.54066,
-            207.28375, 176.72295, 1831.7219,
-        ],
-    },
-];
 
 /// Which partitions of two subsets the predictor scores.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -1217,25 +1004,6 @@ fn moves_apart(whole: &Moments, opaque: bool) -> bool {
     least < 0.85
 }
 
-/// For each partition into three, the pixels of its second subset and of
-/// its third: a bit a pixel, the lowest the first.
-pub(super) static THIRD: [[u16; 2]; 64] = {
-    let mut masks = [[0; 2]; 64];
-    let mut partition = 0;
-    while partition < 64 {
-        let mut pixel = 0;
-        while pixel < 16 {
-            let subset = PARTITIONS3[partition][pixel];
-            if subset != 0 {
-                masks[partition][subset as usize - 1] |= 1 << pixel;
-            }
-            pixel += 1;
-        }
-        partition += 1;
-    }
-    masks
-};
-
 /// The partition into three for mode 0, of the first sixteen, and for mode
 /// 2, of all of them, found by splitting the block twice
 /// ([`Tuning::split`]), or nothing where it cannot be split so.
@@ -1329,67 +1097,6 @@ fn split(
     let parts = [present & !half, half & !near_light, near_light];
     Some(matched(parts, present))
 }
-
-/// The partitions into three that best match `parts`, three masks of the
-/// pixels of `present`: of the first sixteen, and of all. A partition is
-/// scored by how many pixels it puts with the same others, under the best
-/// of the six ways to match its subsets to the parts, and of two alike the
-/// lower is taken.
-pub(crate) fn matched(parts: [u16; 3], present: u16) -> (u8, u8) {
-    let rows = parts.map(ones);
-    // Each partition's score over the count of those after it, as one key:
-    // the greatest key is of the first partition of the best score. A lane
-    // a partition, in numbers of sixteen bits.
-    let mut keys = [0i16; 64];
-    for (partition, key) in keys.iter_mut().enumerate() {
-        // How many pixels of each part each subset holds: six counts, and
-        // the other three by what is left of a part's or a subset's own
-        // count, every part lying within the pixels the image has.
-        let one = THIRD_LANES[0][partition] & present;
-        let two = THIRD_LANES[1][partition] & present;
-        let (c01, c02) = (ones(parts[0] & one), ones(parts[0] & two));
-        let (c11, c12) = (ones(parts[1] & one), ones(parts[1] & two));
-        let c00 = rows[0] - c01 - c02;
-        let c10 = rows[1] - c11 - c12;
-        let c21 = ones(one) - c01 - c11;
-        let c22 = ones(two) - c02 - c12;
-        let c20 = rows[2] - c21 - c22;
-        // The best of the six ways to match parts to subsets.
-        let score = (c00 + c11 + c22)
-            .max(c00 + c12 + c21)
-            .max(c01 + c10 + c22)
-            .max(c01 + c12 + c20)
-            .max(c02 + c10 + c21)
-            .max(c02 + c11 + c20);
-        *key = score << 6 | (63 - partition as i16);
-    }
-    let first = |keys: &[i16]| 63 - (keys.iter().fold(0, |most, &key| most.max(key)) & 63) as u8;
-    (first(&keys[..16]), first(&keys))
-}
-
-/// The count of set bits of `x`, as a number of sixteen bits: by pairs,
-/// fours, eights and the two halves, the same steps in every lane of a
-/// vector.
-#[inline(always)]
-fn ones(x: u16) -> i16 {
-    let x = x - ((x >> 1) & 0x5555);
-    let x = (x & 0x3333) + ((x >> 2) & 0x3333);
-    let x = (x + (x >> 4)) & 0x0F0F;
-    ((x + (x >> 8)) & 0x001F) as i16
-}
-
-/// [`THIRD`] a lane a partition: the second subsets' masks, then the
-/// third's.
-static THIRD_LANES: [[u16; 64]; 2] = {
-    let mut lanes = [[0; 64]; 2];
-    let mut partition = 0;
-    while partition < 64 {
-        lanes[0][partition] = THIRD[partition][0];
-        lanes[1][partition] = THIRD[partition][1];
-        partition += 1;
-    }
-    lanes
-};
 
 /// The outline of the scatter matrix of `moments` in one or two
 /// `channels`, each by its `weight`, in closed form ([`Tuning::closed`]):
@@ -1628,38 +1335,6 @@ impl Sink for Best {
     }
 }
 
-/// The model's curves for the planes the lean ways cost as several kinds
-/// at once, each group laid out entry by entry ([`Laid`]): made once an
-/// encode from the tuning's, for each block to read.
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct Families {
-    /// The colours of three channels in modes 5, 4 with two-bit indices and
-    /// 4 with three.
-    pub(super) colour: Laid,
-    /// The same with alpha held among them: two channels.
-    pub(super) paired: Laid,
-    /// Their lone channels, in the same order: mode 5's, and mode 4's with
-    /// three-bit and two-bit indices.
-    pub(super) lone: Laid,
-    /// A subset of modes 1, 3 and 7.
-    pub(super) two: Laid,
-    /// Mode 6 with alpha held, and fitted.
-    pub(super) six: Laid,
-}
-
-impl Families {
-    /// The curves of `model`, one for each kind, laid out.
-    pub(crate) const fn of(model: &[Curve; KINDS]) -> Self {
-        Self {
-            colour: Laid::of(model, [M5_COLOR, M4_COLOR_2, M4_COLOR_3, M5_COLOR]),
-            paired: Laid::of(model, [M5_PAIR, M4_PAIR_2, M4_PAIR_3, M5_PAIR]),
-            lone: Laid::of(model, [M5_LONE, M4_LONE_3, M4_LONE_2, M5_LONE]),
-            two: Laid::of(model, [M1, M3, M7, M7]),
-            six: Laid::of(model, [M6_HELD, M6, M6_HELD, M6]),
-        }
-    }
-}
-
 /// The axes the quick fit would find again for planes the predictor
 /// outlined by multiplications, as the predictor found them: for each, the
 /// vector it multiplied taken one turn more, which is the fit's axis, to
@@ -1791,21 +1466,6 @@ fn within(at: &[f32; 16], mask: u16) -> f32 {
     } else {
         squares - sum * sum / n
     }
-}
-
-/// The first partition into two nearest the split of the pixels of
-/// `present` into those of `upper` and the rest: the one that, either way
-/// round, puts the fewest of them on the other side, of two alike the
-/// lower. What the shortlist keeps, by the score, when it keeps one.
-pub(crate) fn nearest(upper: u16, present: u16) -> u8 {
-    let n = present.count_ones() as u16;
-    // Each partition's score over its number, as one key: the least key
-    // is of the first partition of the least score.
-    let keys: [u16; 64] = core::array::from_fn(|partition| {
-        let apart = ((upper ^ SECOND[partition]) & present).count_ones() as u16;
-        apart.min(n - apart) << 6 | partition as u16
-    });
-    (keys.iter().fold(u16::MAX, |least, &key| least.min(key)) & 63) as u8
 }
 
 /// The partitions to score, a bit each. `outline` is that of the whole

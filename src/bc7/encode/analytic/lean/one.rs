@@ -14,12 +14,12 @@ use crate::bc7::encode::fit::Fitted;
 use crate::bc7::encode::weigh::Weigh;
 use crate::tables;
 
+use super::super::kernel::layout::{ROUND, Shape};
 use super::super::kernel::load::floats;
-use super::super::predict;
 use super::super::quick::{BESIDE, row};
-use super::super::stats::{Moments, SECOND, Stats};
+use super::super::stats::{Moments, SECOND, Stats, THIRD};
 use super::super::{UNLIMITED, bytes_of, opaque, price_in};
-use super::{Lean, ROUND, Shape, outline};
+use super::{Lean, outline};
 
 /// What the estimates found on the way that the fit would find again: the
 /// axis of the whole block in mode 6's channels, and the partition into two
@@ -208,7 +208,7 @@ fn subsets<S: Simd>(
             }
         }
         _ => {
-            let [one, two] = predict::THIRD[usize::from(partition & 63)];
+            let [one, two] = THIRD[usize::from(partition & 63)];
             masks = [!(one | two), one, two];
             moments[1] = stats.subset(one);
             moments[2] = stats.subset(two);

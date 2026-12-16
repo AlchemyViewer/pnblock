@@ -10,8 +10,7 @@ use crate::bc7::block::PBits;
 use crate::tables;
 
 use super::super::UNLIMITED;
-use super::super::lean::Shape;
-use super::super::quick::{SETTING_COUNTS, SETTINGS};
+use super::layout::{SETTING_COUNTS, SETTINGS, Shape};
 use super::round::beside;
 use super::{Ends, First, Fits, Planes, decode, level_weight, widen};
 

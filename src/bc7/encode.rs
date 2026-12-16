@@ -1033,7 +1033,7 @@ impl Encoder {
         // Each block's statistics are made in the one place, and the
         // tuning's curves laid out once.
         let mut stats = analytic::stats::Stats::EMPTY;
-        let families = analytic::predict::Families::of(&tuning.model);
+        let families = analytic::model::Families::of(&tuning.model);
         // The quick fit's error is the decoder's own arithmetic, and needs
         // no decode to know; the reference effort's is measured.
         let reference = self.settings.effort == Effort::Reference;

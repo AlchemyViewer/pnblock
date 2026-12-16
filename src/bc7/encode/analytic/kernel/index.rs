@@ -6,8 +6,7 @@ use super::{F, I, M, U};
 
 use crate::tables;
 
-use super::super::lean::ROUND;
-use super::super::quick::WEIGHT_MAGIC;
+use super::layout::{ROUND, WEIGHT_MAGIC};
 use super::{Ends, Planes, pick};
 
 /// How many of the `T` whole numbers `sorted`, each at or above the one
@@ -40,8 +39,8 @@ pub(super) fn under_whole<S: Simd, const T: usize>(simd: S, x: I<S>, sorted: &[I
 /// nearer, the lower of two as near.
 ///
 /// Every number is a whole number within 32 bits where the channels'
-/// weights sum to at most [`LANE_WEIGHT`](super::super::quick::LANE_WEIGHT): a projection times 128 is at
-/// most `128 * 255 * 255^2`, under 2^31.
+/// weights sum to at most [`LANE_WEIGHT`](super::layout::LANE_WEIGHT): a
+/// projection times 128 is at most `128 * 255 * 255^2`, under 2^31.
 #[cfg_attr(debug_assertions, inline(never))]
 #[cfg_attr(not(debug_assertions), inline(always))]
 pub(in crate::bc7::encode::analytic) fn corrected<S: Simd, const N: usize>(

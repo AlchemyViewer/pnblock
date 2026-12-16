@@ -19,7 +19,7 @@
 use core::cell::OnceCell;
 
 use crate::bc7::encode::texels::Texels;
-use crate::tables::PARTITIONS2;
+use crate::tables::{PARTITIONS2, PARTITIONS3};
 
 /// Which of a subset's ten sums of products is that of two channels: the
 /// upper triangle of a symmetric four by four matrix, row by row.
@@ -532,4 +532,99 @@ pub(crate) fn count(x: u16) -> u32 {
         let x = (x + (x >> 4)) & 0x0F0F;
         u32::from((x + (x >> 8)) & 0x001F)
     }
+}
+
+/// For each partition into three, the pixels of its second subset and of
+/// its third: a bit a pixel, the lowest the first.
+pub(in crate::bc7::encode::analytic) static THIRD: [[u16; 2]; 64] = {
+    let mut masks = [[0; 2]; 64];
+    let mut partition = 0;
+    while partition < 64 {
+        let mut pixel = 0;
+        while pixel < 16 {
+            let subset = PARTITIONS3[partition][pixel];
+            if subset != 0 {
+                masks[partition][subset as usize - 1] |= 1 << pixel;
+            }
+            pixel += 1;
+        }
+        partition += 1;
+    }
+    masks
+};
+
+/// [`THIRD`] a lane a partition: the second subsets' masks, then the
+/// third's.
+pub(in crate::bc7::encode::analytic) static THIRD_LANES: [[u16; 64]; 2] = {
+    let mut lanes = [[0; 64]; 2];
+    let mut partition = 0;
+    while partition < 64 {
+        lanes[0][partition] = THIRD[partition][0];
+        lanes[1][partition] = THIRD[partition][1];
+        partition += 1;
+    }
+    lanes
+};
+
+/// The partitions into three that best match `parts`, three masks of the
+/// pixels of `present`: of the first sixteen, and of all. A partition is
+/// scored by how many pixels it puts with the same others, under the best
+/// of the six ways to match its subsets to the parts, and of two alike the
+/// lower is taken.
+pub(in crate::bc7::encode::analytic) fn matched(parts: [u16; 3], present: u16) -> (u8, u8) {
+    let rows = parts.map(ones);
+    // Each partition's score over the count of those after it, as one key:
+    // the greatest key is of the first partition of the best score. A lane
+    // a partition, in numbers of sixteen bits.
+    let mut keys = [0i16; 64];
+    for (partition, key) in keys.iter_mut().enumerate() {
+        // How many pixels of each part each subset holds: six counts, and
+        // the other three by what is left of a part's or a subset's own
+        // count, every part lying within the pixels the image has.
+        let one = THIRD_LANES[0][partition] & present;
+        let two = THIRD_LANES[1][partition] & present;
+        let (c01, c02) = (ones(parts[0] & one), ones(parts[0] & two));
+        let (c11, c12) = (ones(parts[1] & one), ones(parts[1] & two));
+        let c00 = rows[0] - c01 - c02;
+        let c10 = rows[1] - c11 - c12;
+        let c21 = ones(one) - c01 - c11;
+        let c22 = ones(two) - c02 - c12;
+        let c20 = rows[2] - c21 - c22;
+        // The best of the six ways to match parts to subsets.
+        let score = (c00 + c11 + c22)
+            .max(c00 + c12 + c21)
+            .max(c01 + c10 + c22)
+            .max(c01 + c12 + c20)
+            .max(c02 + c10 + c21)
+            .max(c02 + c11 + c20);
+        *key = score << 6 | (63 - partition as i16);
+    }
+    let first = |keys: &[i16]| 63 - (keys.iter().fold(0, |most, &key| most.max(key)) & 63) as u8;
+    (first(&keys[..16]), first(&keys))
+}
+
+/// The count of set bits of `x`, as a number of sixteen bits: by pairs,
+/// fours, eights and the two halves, the same steps in every lane of a
+/// vector.
+#[inline(always)]
+fn ones(x: u16) -> i16 {
+    let x = x - ((x >> 1) & 0x5555);
+    let x = (x & 0x3333) + ((x >> 2) & 0x3333);
+    let x = (x + (x >> 4)) & 0x0F0F;
+    ((x + (x >> 8)) & 0x001F) as i16
+}
+
+/// The first partition into two nearest the split of the pixels of
+/// `present` into those of `upper` and the rest: the one that, either way
+/// round, puts the fewest of them on the other side, of two alike the
+/// lower. What the shortlist keeps, by the score, when it keeps one.
+pub(in crate::bc7::encode::analytic) fn nearest(upper: u16, present: u16) -> u8 {
+    let n = present.count_ones() as u16;
+    // Each partition's score over its number, as one key: the least key
+    // is of the first partition of the least score.
+    let keys: [u16; 64] = core::array::from_fn(|partition| {
+        let apart = ((upper ^ SECOND[partition]) & present).count_ones() as u16;
+        apart.min(n - apart) << 6 | partition as u16
+    });
+    (keys.iter().fold(u16::MAX, |least, &key| least.min(key)) & 63) as u8
 }

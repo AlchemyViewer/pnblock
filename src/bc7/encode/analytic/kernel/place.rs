@@ -6,11 +6,11 @@ use fearless_simd::{u8x16, u64x8};
 
 use crate::bc7::block::PBits;
 
-use super::super::lean::Shape;
+use super::layout::Shape;
 use super::{M, U, bit};
 
 /// Each lane's plane's fields in its block's bits, the places of each
-/// field `places` turned from [`PLACES`](super::super::lean::lanes::PLACES),
+/// field `places` turned from [`PLACES`](super::layout::PLACES),
 /// as two halves of 64 bits, eight lanes a vector: each channel's two ends
 /// as `stored`, the first the one the anchor's index leaves first; the two
 /// P-bits likewise as `p`; and the subset's `indices`. Where the anchor's

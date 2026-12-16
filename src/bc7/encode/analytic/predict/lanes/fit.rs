@@ -49,11 +49,10 @@ use fearless_simd::{i32x16, u8x16};
 
 use crate::bc7::block::PBits;
 
+use super::super::super::kernel::layout::{LANE_WEIGHT, PLACES, PLANS, Shape, Spec};
 use super::super::super::kernel::place::fields;
 use super::super::super::kernel::{self, Fits, Planes, Quick};
-use super::super::super::lean::Shape;
-use super::super::super::lean::lanes::{PLACES, PLANS, Spec};
-use super::super::super::quick::{Fitted, Keep, LANE_WEIGHT, Plane};
+use super::super::super::quick::{Fitted, Keep, Plane};
 use super::super::super::stats::Stats;
 use super::super::super::{Extremes, Tuning};
 use super::{F, LANES, M, U, Work, bit, lanes, turn};

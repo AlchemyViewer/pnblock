@@ -2,7 +2,7 @@
 //! block, for the batches that bin them.
 
 use fearless_simd::prelude::*;
-use fearless_simd::{f32x4, u8x16, u32x4};
+use fearless_simd::{f32x4, u8x16, u8x64, u32x4};
 
 use super::{BATCH, F, LANES, U};
 
@@ -104,4 +104,16 @@ pub(in crate::bc7::encode::analytic) fn gather<S: Simd, const C: usize>(
         counts[lane] = mask.count_ones() as f32;
     }
     (x, U::from_slice(simd, &masks), vector(simd, &counts))
+}
+
+/// The entries of `column` the bytes `indices` pick out, a lane each.
+#[cfg_attr(not(debug_assertions), inline(always))]
+pub(in crate::bc7::encode::analytic) fn entries<S: Simd>(
+    simd: S,
+    column: &[f32; 32],
+    indices: u8x64<S>,
+) -> F<S> {
+    let low = F::from_slice(simd, &column[..16]).bitcast::<u8x64<S>>();
+    let high = F::from_slice(simd, &column[16..]).bitcast::<u8x64<S>>();
+    simd.concat_swizzle_dyn_u8x64(low, high, indices).bitcast()
 }

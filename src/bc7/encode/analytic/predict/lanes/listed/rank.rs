@@ -34,12 +34,10 @@
 //!
 use fearless_simd::prelude::*;
 
-use crate::bc7::encode::analytic::model::{Curve, KNOTS, Principal};
-use crate::bc7::encode::analytic::stats::{PAIR, SECOND};
+use crate::bc7::encode::analytic::model::{Curve, KINDS, KNOTS, M0, M1, M2, M3, M7, Principal};
+use crate::bc7::encode::analytic::stats::{PAIR, SECOND, THIRD, THIRD_LANES};
 
-use super::super::super::{
-    Form, KINDS, M0, M1, M2, M3, M7, MARGIN, Shortlist, THIRD, THIRD_LANES, Tuning, choice,
-};
+use super::super::super::{Form, MARGIN, Shortlist, Tuning, choice};
 use super::super::{
     ALONE, COLOURS, CURVES, Columns, F, FAMILY_KINDS, LANES, M, Offered, Outline, ROTATED, U, Work,
     alone, bit, columns, costs, entries_at, gather, keep_moments, mean_of, paired, part, pick,

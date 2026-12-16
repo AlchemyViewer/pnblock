@@ -7,8 +7,7 @@ use super::{F, I, M, U};
 
 use crate::bc7::block::PBits;
 
-use super::super::lean::Shape;
-use super::super::quick::{SETTING_COUNTS, SETTINGS};
+use super::layout::{SETTING_COUNTS, SETTINGS, Shape};
 use super::settle::Pins;
 use super::{Ends, First, bit, pick, widen};
 

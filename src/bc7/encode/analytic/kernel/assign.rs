@@ -7,9 +7,8 @@ use super::{F, I, M, U};
 use crate::tables;
 
 use super::super::Tuning;
-use super::super::lean::ROUND;
-use super::super::quick::WEIGHT_MAGIC;
 use super::super::stats::SECOND;
+use super::layout::{ROUND, WEIGHT_MAGIC};
 use super::solve::clamp;
 use super::{Planes, pick};
 
@@ -537,7 +536,7 @@ pub(in crate::bc7::encode::analytic) fn weighed<S: Simd, const N: usize>(
 
 /// The first partition into two nearest the split of each lane's pixels
 /// `present` into `upper` and the rest, either way round:
-/// `predict::nearest` a lane a block.
+/// `stats::nearest` a lane a block.
 #[cfg_attr(debug_assertions, inline(never))]
 #[cfg_attr(not(debug_assertions), inline(always))]
 pub(in crate::bc7::encode::analytic) fn nearest<S: Simd>(

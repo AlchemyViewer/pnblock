@@ -29,18 +29,18 @@
 use fearless_simd::prelude::*;
 use fearless_simd::{f32x16, i32x16, mask32x16, u32x16};
 
-use super::lean::Shape;
-use super::quick::WEIGHT_MAGIC;
 use super::{Tuning, UNLIMITED, price_in};
 use crate::bc7::encode::weigh::Weigh;
 use assign::{even, outline, scatter, sums};
 use index::along;
+use layout::{Shape, WEIGHT_MAGIC};
 use round::to_nearest;
 use settle::lean::priced_alone;
 use settle::{Pins, Priced, priced};
 
 pub(in crate::bc7::encode::analytic) mod assign;
 pub(in crate::bc7::encode::analytic) mod index;
+pub(in crate::bc7::encode::analytic) mod layout;
 pub(in crate::bc7::encode::analytic) mod load;
 pub(in crate::bc7::encode::analytic) mod place;
 pub(in crate::bc7::encode::analytic) mod round;

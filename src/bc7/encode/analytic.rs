@@ -55,8 +55,8 @@ use crate::bc7::encode::texels::Texels;
 use crate::bc7::encode::weigh::Weigh;
 use crate::tables;
 
-use model::Curve;
-use predict::{Axes, Candidate, Form, KINDS, Shortlist};
+use model::{Curve, KINDS};
+use predict::{Axes, Candidate, Form, Shortlist};
 use quick::{Keep, Plane};
 use stats::Stats;
 
@@ -389,7 +389,7 @@ impl Tuning {
     /// 0s against 103,778, with alpha PSNR 0.1 dB higher at the median and
     /// colour PSNR level.
     pub const DEFAULT: Self = Self {
-        model: predict::FITTED,
+        model: model::FITTED,
         modes: 0b1111_1111,
         shortlist: Shortlist::Every,
         checked: 4,
@@ -441,7 +441,7 @@ impl Tuning {
     /// by more than 0.016 dB.
     ///
     /// It reads the curves searched for the first choice alone
-    /// (`predict::FITTED`).
+    /// (`model::FITTED`).
     ///
     /// The second choice within 1.1 times the first took 15 ns a block more
     /// over the sample at AVX-512, and 21 more held to AVX2, from 82 and 132;
@@ -481,7 +481,7 @@ impl Tuning {
     /// fell on four, one by 0.73; on 20 normal and occlusion maps RGB rose
     /// on 18 and fell on none.
     pub const FAST: Self = Self {
-        model: predict::FITTED,
+        model: model::FITTED,
         shortlist: Shortlist::Sign(1),
         checked: 2,
         checked_alpha: 0,
@@ -1179,7 +1179,7 @@ const fn by_size(sizes: [u8; 3]) -> [u8; 3] {
 #[cfg(test)]
 pub(crate) fn encode(texels: &Texels, weights: &[u32; 4], tuning: &Tuning) -> Fitted {
     let mut stats = Stats::EMPTY;
-    let families = predict::Families::of(&tuning.model);
+    let families = model::Families::of(&tuning.model);
     encode_with(&mut stats, texels, weights, tuning, &families)
 }
 
@@ -1195,7 +1195,7 @@ pub(crate) fn encode_with(
     texels: &Texels,
     weights: &[u32; 4],
     tuning: &Tuning,
-    families: &predict::Families,
+    families: &model::Families,
 ) -> Fitted {
     encode_by(stats, texels, &Weigh::weights(*weights), tuning, families)
 }
@@ -1207,7 +1207,7 @@ pub(crate) fn encode_by(
     texels: &Texels,
     weigh: &Weigh,
     tuning: &Tuning,
-    families: &predict::Families,
+    families: &model::Families,
 ) -> Fitted {
     let weigh = &weigh.at(texels.opaque());
     if let Some(color) = texels.solid() {
@@ -1285,7 +1285,7 @@ fn encode_filled(
     stats: &Stats,
     weigh: &Weigh,
     tuning: &Tuning,
-    families: &predict::Families,
+    families: &model::Families,
 ) -> Fitted {
     let weights = &weigh.weights;
     let floor = floors(stats, weights, tuning);

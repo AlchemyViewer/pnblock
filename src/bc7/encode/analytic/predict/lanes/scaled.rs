@@ -20,9 +20,11 @@ use crate::tables;
 
 use super::super::super::Tuning;
 use super::super::super::kernel::LANES;
+use super::super::super::kernel::layout::Shape;
+#[cfg(debug_assertions)]
+use super::super::super::kernel::layout::Spec;
 use super::super::super::kernel::load::lanes;
 use super::super::super::kernel::scaled::{self, Scales};
-use super::super::super::lean::Shape;
 use super::super::super::quick::Fitted;
 use super::super::super::stats::Stats;
 use super::fit::{Job, Packer, load, plane_of, share_of};
@@ -233,11 +235,7 @@ fn check(work: &Work, shown: &Shown, job: &Job, at: usize, shape: Shape) {
 /// The ends, P-bits and indices of a plane's share of its block's bits,
 /// as [`share_of`] puts them, the anchor's top bit clear.
 #[cfg(debug_assertions)]
-fn unshare(
-    spec: &super::super::super::lean::lanes::Spec,
-    bits: u128,
-    shape: Shape,
-) -> ([[u8; 4]; 2], [u8; 2], [u8; 16]) {
+fn unshare(spec: &Spec, bits: u128, shape: Shape) -> ([[u8; 4]; 2], [u8; 2], [u8; 16]) {
     let field = |at: u32, width: u32| ((bits >> at) & ((1u128 << width) - 1)) as u8;
     let mut stored = [[0u8; 4]; 2];
     for (k, ends) in spec.ends.iter().enumerate().take(usize::from(spec.count)) {

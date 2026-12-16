@@ -5,9 +5,9 @@
 
 use std::vec::Vec;
 
-use super::model::{Curve, KNOTS, principal};
+use super::model::{self, Curve, KNOTS, principal};
 use super::predict::{self, Candidate, Form, MOST, Shortlist};
-use super::stats::{Moments, PAIR, SECOND, Stats};
+use super::stats::{self, Moments, PAIR, SECOND, Stats};
 use super::{Extremes, Tuning, encode, fit, plain, plain_every};
 use crate::bc7::block::{Block, Mode};
 use crate::bc7::choice::Choice;
@@ -333,10 +333,7 @@ fn a_curve_is_read_between_its_entries() {
     // The plan's curve is a straight line, which the entries follow; mode
     // 6's, with alpha fitted, has eight bits of each of four channels.
     let steps = 4.0 * super::model::step(8) * super::model::step(8);
-    assert_eq!(
-        Tuning::PLANNED.model[predict::M6],
-        Curve::planned(16, steps)
-    );
+    assert_eq!(Tuning::PLANNED.model[model::M6], Curve::planned(16, steps));
     let planned = Curve::planned(16, 12.0);
     for spread in [0.0f32, 0.05, 0.3, 7.0, 100.0, 5000.0, 16384.0] {
         let exact = spread / 225.0 + 12.0 / 18.0;
@@ -354,13 +351,8 @@ fn a_curve_is_read_between_its_entries() {
 fn curves_laid_out_are_read_as_each_curve() {
     use super::model::{Laid, Place};
     let mut random = Random(61);
-    for model in [predict::FITTED, predict::PLANNED] {
-        let kinds = [
-            predict::M5_COLOR,
-            predict::M4_LONE_2,
-            predict::M1,
-            predict::M6,
-        ];
+    for model in [model::FITTED, predict::PLANNED] {
+        let kinds = [model::M5_COLOR, model::M4_LONE_2, model::M1, model::M6];
         let laid = Laid::of(&model, kinds);
         for round in 0..20_000 {
             let spread = match round % 4 {
@@ -1319,7 +1311,7 @@ fn the_nearest_partition_is_the_first_of_the_least_scores() {
             }
         }
         assert_eq!(
-            predict::nearest(upper, present),
+            stats::nearest(upper, present),
             expected.1,
             "{upper:016b} {present:016b}"
         );
@@ -1374,7 +1366,7 @@ fn the_matched_partitions_are_the_first_of_the_best_scores() {
             }
         }
         assert_eq!(
-            predict::matched(parts, present),
+            stats::matched(parts, present),
             (best_zero.1, best.1),
             "{parts:?} {present:016b}"
         );
