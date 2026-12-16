@@ -44,8 +44,9 @@ The first release, 0.1.0.
   formats by: `from_vk_format` and `to_vk_format` for Vulkan's
   `VkFormat` (KTX2), `from_dxgi_format` and `to_dxgi_format` for
   `DXGI_FORMAT` (DDS), and `from_dds_four_cc` and `to_dds_four_cc` for
-  older DDS files' FourCCs; `Transfer` says whether a code is a format's
-  sRGB form, which a decode leaves to the caller.
+  older DDS files' FourCCs, `ATI1` and `BC5U` read as BC4 and BC5
+  unsigned beside the `BC4U` and `ATI2` written; `Transfer` says whether
+  a code is a format's sRGB form, which a decode leaves to the caller.
 - The `bc7` module holds BC7's block types. `bc7::Block` holds a block's
   fields, with `Block::parse` and `Block::pack` between them and its
   sixteen bytes, and `bc7::Choice` says how a block is coded: its mode,

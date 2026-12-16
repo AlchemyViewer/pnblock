@@ -4,7 +4,10 @@
 //! FourCC codes of older DDS files.
 //!
 //! Each format's codes are one row of [`CODES`], which every function
-//! reads, so a value read maps back to itself when written.
+//! but [`Format::from_dds_four_cc`] reads, so a value read maps back to
+//! itself when written. FourCCs are read from [`FOUR_CCS`], which also
+//! holds the ones no format is written with: `DXT2`, `DXT4`, `ATI1` and
+//! `BC5U` each read as a format written with another.
 
 use super::Format;
 
@@ -109,16 +112,20 @@ const CODES: [Codes; 11] = [
 
 /// The FourCCs older DDS files name block formats by. DXT2 and DXT4 are
 /// BC2 and BC3 whose colours are premultiplied by alpha; their blocks
-/// decode as BC2's and BC3's.
-const FOUR_CCS: [([u8; 4], Format); 9] = [
+/// decode as BC2's and BC3's. ATI1 is BC4's name from Direct3D 9, as
+/// ATI2 is BC5's, and BC5U is BC5's beside BC4U; the crate writes BC4U
+/// and ATI2.
+const FOUR_CCS: [([u8; 4], Format); 11] = [
     (*b"DXT1", Format::Bc1Rgba),
     (*b"DXT2", Format::Bc2),
     (*b"DXT3", Format::Bc2),
     (*b"DXT4", Format::Bc3),
     (*b"DXT5", Format::Bc3),
+    (*b"ATI1", Format::Bc4Unorm),
     (*b"BC4U", Format::Bc4Unorm),
     (*b"BC4S", Format::Bc4Snorm),
     (*b"ATI2", Format::Bc5Unorm),
+    (*b"BC5U", Format::Bc5Unorm),
     (*b"BC5S", Format::Bc5Snorm),
 ];
 
@@ -227,15 +234,20 @@ impl Format {
         }
     }
 
-    /// The format an older DDS file's FourCC names: `DXT1` to `DXT5`,
-    /// `BC4U`, `BC4S`, `ATI2` and `BC5S`. DDS FourCCs say nothing of
-    /// sRGB.
+    /// The format an older DDS file's FourCC names: `DXT1` to `DXT5`;
+    /// `ATI1`, `BC4U` and `BC4S` for BC4; and `ATI2`, `BC5U` and `BC5S`
+    /// for BC5. DDS FourCCs say nothing of sRGB.
     ///
     /// - `DXT1` reads as [`Format::Bc1Rgba`], as its blocks decode in
     ///   Direct3D.
     /// - `DXT2` and `DXT4` are BC2 and BC3 with colours premultiplied by
     ///   alpha. Their blocks decode as BC2's and BC3's; a caller that
     ///   treats premultiplied colours apart checks the FourCC.
+    /// - `ATI1` and `ATI2` are BC4's and BC5's names from Direct3D 9, and
+    ///   `BC5U` is BC5's beside `BC4U`. Each reads as the unsigned format,
+    ///   with BC5's red block first and its green second, as Direct3D's
+    ///   loaders read them, and the format writes back as `BC4U` or
+    ///   `ATI2`.
     /// - `DX10` reads as None: the format is the `DXGI_FORMAT` value in
     ///   the header that follows, for [`Format::from_dxgi_format`].
     ///

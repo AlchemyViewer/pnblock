@@ -67,17 +67,23 @@ const DXGI: [(u32, Option<(Format, Transfer)>); 21] = [
 ];
 
 /// The FourCCs read, and what each reads as.
-const FOUR_CCS: [(&[u8; 4], Format); 9] = [
+const FOUR_CCS: [(&[u8; 4], Format); 11] = [
     (b"DXT1", Format::Bc1Rgba),
     (b"DXT2", Format::Bc2),
     (b"DXT3", Format::Bc2),
     (b"DXT4", Format::Bc3),
     (b"DXT5", Format::Bc3),
+    (b"ATI1", Format::Bc4Unorm),
     (b"BC4U", Format::Bc4Unorm),
     (b"BC4S", Format::Bc4Snorm),
     (b"ATI2", Format::Bc5Unorm),
+    (b"BC5U", Format::Bc5Unorm),
     (b"BC5S", Format::Bc5Snorm),
 ];
+
+/// The FourCCs read that no format is written with: each reads as a
+/// format written with another.
+const ALIASES: [&[u8; 4]; 4] = [b"DXT2", b"DXT4", b"ATI1", b"BC5U"];
 
 /// The FourCC each format is written with.
 const WRITTEN: [(Format, Option<&[u8; 4]>); 11] = [
@@ -180,6 +186,9 @@ fn every_format_round_trips_through_each_numbering_and_only_bc4_to_bc6h_lack_srg
 fn each_dds_four_cc_reads_and_writes_as_listed() {
     for (code, format) in FOUR_CCS {
         assert_eq!(Format::from_dds_four_cc(*code), Some(format), "{code:?}");
+        // An alias reads as its format, which writes another FourCC.
+        let alias = ALIASES.contains(&code);
+        assert_eq!(format.to_dds_four_cc() != Some(*code), alias, "{code:?}");
     }
     for (format, code) in WRITTEN {
         assert_eq!(format.to_dds_four_cc(), code.copied(), "{format:?}");
@@ -194,7 +203,7 @@ fn each_dds_four_cc_reads_and_writes_as_listed() {
         }
     }
     for code in [
-        *b"DX10", *b"dxt1", *b"DXT6", [0; 4], *b"ATI1", *b"BC5U", *b"BC6H", *b"BC7U",
+        *b"DX10", *b"dxt1", *b"DXT6", [0; 4], *b"ati1", *b"BC6H", *b"BC7U",
     ] {
         assert_eq!(Format::from_dds_four_cc(code), None, "{code:?}");
     }
