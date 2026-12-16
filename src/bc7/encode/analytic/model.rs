@@ -710,7 +710,7 @@ pub(crate) const M2: usize = 15;
 /// How many kinds of plane the model has a curve for.
 pub(crate) const KINDS: usize = 16;
 
-/// The curves the encoder uses, found by `examples/regret.rs` (its
+/// The curves the encoder uses, found by `tools/regret` (its
 /// `calibrate`): from the plan's, a search for the least prediction
 /// regret, each curve as a whole, its line's factor and each of its costs
 /// multiplied or divided by a factor that narrowed from 1.5 to 1.03, over

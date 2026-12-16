@@ -30,7 +30,7 @@
 //! every block an encode writes is what [`fit_chosen_by`] makes of its own
 //! choice, and an encode's choices make its blocks again.
 //!
-//! The regret tool (`examples/regret.rs`) holds the predictions and the
+//! The regret tool (`tools/regret`) holds the predictions and the
 //! fits to the reference encoder's through the measuring hooks.
 
 pub(crate) mod bins;
@@ -349,7 +349,7 @@ impl Tuning {
     /// the median by texture, checking four choices was worth 0.37 dB
     /// over taking the first, and every partition 0.07 dB over the best
     /// sixteen by [`Shortlist::Proxy`], summed; by texture the two were
-    /// alike (`examples/regret.rs`). On the forty whole textures, settling
+    /// alike (`tools/regret`). On the forty whole textures, settling
     /// under 32 took a third off the time for 0.04 dB of colour PSNR at
     /// the median.
     ///

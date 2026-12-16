@@ -26,18 +26,24 @@ jobs:
           tool: cargo-deny
       - run: cargo fmt --check
       - run: cargo deny --locked check
-      # The fuzz targets and the GPU check are workspaces of their own,
-      # with lockfiles the line above never reads. They ship nothing, so
-      # their licences are not held to the policy (libfuzzer-sys's NCSA is
-      # outside it), but their advisories, bans and sources are.
+      # The fuzz targets, the GPU check and the regret tool are workspaces
+      # of their own, with lockfiles the line above never reads. They ship
+      # nothing, so their licences are not held to the policy
+      # (libfuzzer-sys's NCSA is outside it), but their advisories, bans and
+      # sources are.
       - run: cargo deny --manifest-path fuzz/Cargo.toml --locked check advisories bans sources
       - run: cargo deny --manifest-path gpu-check/Cargo.toml --locked check advisories bans sources
+      - run: cargo deny --manifest-path tools/regret/Cargo.toml --locked check advisories bans sources
       # The fuzz targets build on stable too: checked here, a change to the
       # crate's API that breaks them fails in the job where it is made, not
       # only in the nightly Fuzz targets job. The GPU check needs a GPU to
       # run, so it is only built.
       - run: cargo check --manifest-path fuzz/Cargo.toml --locked
       - run: cargo check --manifest-path gpu-check/Cargo.toml --locked
+      # The regret tool, on the measuring hooks, is formatted, built and
+      # linted: the first line above no longer reaches it.
+      - run: cargo fmt --check --manifest-path tools/regret/Cargo.toml
+      - run: cargo clippy --manifest-path tools/regret/Cargo.toml --locked -- -D warnings
       # Without `std`, for a target with no operating system, whose
       # instruction sets are the build's alone: here none of `Level`'s.
       - run: cargo build --lib --locked --no-default-features --target thumbv7em-none-eabihf
@@ -73,7 +79,7 @@ jobs:
         with:
           tool: cargo-nextest
       - run: cargo clippy --all-targets --locked -- -D warnings
-      # The measuring hooks and the regret tool built on them.
+      # The measuring hooks.
       - run: cargo clippy --all-targets --locked --features unstable-measure -- -D warnings
       # Without `std`, as a program with no operating system builds it,
       # with the measuring hooks and without.

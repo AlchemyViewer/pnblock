@@ -2,7 +2,7 @@
 //! behind the `unstable-measure` feature and outside semantic versioning:
 //! they may change or go in any release.
 //!
-//! The regret tool (`examples/regret.rs`) is what most are for. It needs
+//! The regret tool (`tools/regret`) is what most are for. It needs
 //! what an encode does not give: the whole list of choices the predictor
 //! made for a block with the error it expected of each and what the
 //! expectation was made of, the quick fit of any one choice, and both,

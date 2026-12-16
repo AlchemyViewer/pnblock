@@ -1,0 +1,87 @@
+[package]
+name = "pnblock-regret"
+description = "What pnblock's analytical encoder's decisions cost, block by block, against its reference encoder"
+version = "0.0.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[[bin]]
+name = "regret"
+path = "src/main.rs"
+
+[dependencies]
+pnblock = { path = "../..", features = ["unstable-measure"] }
+png = "0.18.1"
+
+# A workspace of its own, as the GPU check and the fuzz targets are: the
+# tool keeps its own lockfile and stays out of the crate's builds.
+[workspace]
+
+# As the crate's own release profile, so what the tool times is what an
+# encode in a release build takes.
+[profile.release]
+codegen-units = 1
+lto = "thin"
+
+# The crate's own lints, which the tool was held to as one of its
+# examples, with the opt-outs it needs.
+[lints.rust]
+ambiguous_negative_literals = "warn"
+missing_debug_implementations = "warn"
+missing_docs = "warn"
+redundant_imports = "warn"
+redundant_lifetimes = "warn"
+trivial_numeric_casts = "warn"
+unreachable_pub = "warn"
+unsafe_op_in_unsafe_fn = "deny"
+unused_lifetimes = "warn"
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(docsrs)"] }
+
+[lints.clippy]
+cargo = { level = "warn", priority = -1 }
+complexity = { level = "warn", priority = -1 }
+correctness = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+perf = { level = "warn", priority = -1 }
+style = { level = "warn", priority = -1 }
+suspicious = { level = "warn", priority = -1 }
+
+# From the restriction group.
+allow_attributes = "warn"
+allow_attributes_without_reason = "warn"
+as_pointer_underscore = "warn"
+assertions_on_result_states = "warn"
+clone_on_ref_ptr = "warn"
+deref_by_slicing = "warn"
+disallowed_script_idents = "warn"
+empty_drop = "warn"
+empty_enum_variants_with_brackets = "warn"
+empty_structs_with_brackets = "warn"
+fn_to_numeric_cast_any = "warn"
+if_then_some_else_none = "warn"
+redundant_type_annotations = "warn"
+renamed_function_params = "warn"
+semicolon_outside_block = "warn"
+undocumented_unsafe_blocks = "deny"
+unnecessary_safety_comment = "warn"
+unnecessary_safety_doc = "warn"
+unneeded_field_pattern = "warn"
+unused_result_ok = "warn"
+too_long_first_doc_paragraph = "warn"
+
+# Opted out of, each for the reason given.
+
+# The tool writes counts into its files' 32-bit fields, turns counts into
+# shares for its tables, and shares back into places in a sorted list.
+cast_possible_truncation = "allow"
+cast_precision_loss = "allow"
+cast_sign_loss = "allow"
+# A command is one sequence of steps in the order it runs them: what it
+# reads, what it measures, what it prints.
+too_many_lines = "allow"
+# A command's options are independent switches, not states.
+struct_excessive_bools = "allow"
+
+[lints.rustdoc]
+broken_intra_doc_links = "deny"
