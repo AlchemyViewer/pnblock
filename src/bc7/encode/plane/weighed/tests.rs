@@ -116,7 +116,7 @@ fn form_of(rows: [[i8; 3]; 3], alpha: u16, channels: usize) -> ([[i64; 4]; 4], [
 /// `indices`, by the decoder's formula and the definition of the error.
 fn defined(weighed: &Weighed, ends: &Ends, indices: &[u8]) -> u64 {
     let plane = &weighed.plane;
-    let weights = tables::weights(plane.index_bits);
+    let weights = bptc::weights(plane.index_bits);
     let mut error = 0i64;
     for (pixel, (x, &index)) in plane.x[..plane.n].iter().zip(indices).enumerate() {
         let w = i64::from(weights[usize::from(index)]);

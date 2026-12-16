@@ -12,7 +12,7 @@ use crate::bc7::block::{Block, PBits};
 use crate::bc7::choice::Choice;
 use crate::bc7::encode::fit::Fitted;
 use crate::bc7::encode::weigh::Weigh;
-use crate::tables;
+use crate::bptc;
 
 use super::super::kernel::layout::{ROUND, Shape};
 use super::super::kernel::load::floats;
@@ -215,7 +215,7 @@ fn subsets<S: Simd>(
             moments[0] = stats.whole.less(&moments[1]).less(&moments[2]);
         }
     }
-    let anchors = tables::anchors(m.subsets, partition);
+    let anchors = bptc::anchors(m.subsets, partition);
     let colours = m.alpha_bits == 0 || held;
     let mut error = 0;
     for subset in 0..usize::from(m.subsets) {
@@ -609,7 +609,7 @@ fn priced<const N: usize>(
     if weights[3] == 0 {
         return error;
     }
-    let levels = tables::weights(index_bits);
+    let levels = bptc::weights(index_bits);
     let mut error = error;
     for (pixel, index) in indices.iter_mut().enumerate() {
         let alpha = stats.x[3][pixel];

@@ -81,7 +81,7 @@ mod tests {
                     let bytes = block.pack().expect("the rule's fields fit mode 5");
                     assert_eq!(Block::parse(&bytes), Some(block));
                     assert_eq!(block.decode(), [color; 16], "{color:?}");
-                    assert_eq!(crate::reference::texels(&bytes), [color; 16]);
+                    assert_eq!(crate::bc7::reference::texels(&bytes), [color; 16]);
                 }
             }
         }

@@ -117,7 +117,7 @@ mod tests;
 
 use super::{Ends, Fit, Keep, Plane, Sums, spread};
 use crate::bc7::block::PBits;
-use crate::tables;
+use crate::bptc;
 use polish::Polish;
 
 /// The most cuts a fit can keep to measure.
@@ -477,7 +477,7 @@ impl Plane {
     fn sums_of(&self, prefix: &[[i64; 4]; 17], cut: [u8; 3]) -> Sums {
         let mut sums = Sums::default();
         let mut from = 0;
-        for (level, &w) in tables::weights(2).iter().enumerate() {
+        for (level, &w) in bptc::weights(2).iter().enumerate() {
             let to = if level == 3 {
                 self.n
             } else {
@@ -588,7 +588,7 @@ impl Plane {
         for channel in 0..self.channels {
             let low = self.widened(ends.stored[0][channel], ends.p[0]) as u32;
             let high = self.widened(ends.stored[1][channel], ends.p[1]) as u32;
-            for (entry, &w) in palette.iter_mut().zip(tables::weights(2)) {
+            for (entry, &w) in palette.iter_mut().zip(bptc::weights(2)) {
                 let w = u32::from(w);
                 entry[channel] = (((64 - w) * low + w * high + 32) >> 6) as u8;
             }

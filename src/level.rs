@@ -69,6 +69,18 @@ pub(crate) fn every_level() -> impl Iterator<Item = fearless_simd::Level> {
     )
 }
 
+/// Whether `level` has the shuffle of bytes the fast decoders are built
+/// on, as an instruction: every level but the scalar fallback and x86's
+/// below SSE4.2, which run the reference decoders instead. The vector code
+/// gives the same pixels there, a lane at a time, at less than the
+/// references' speed.
+pub(crate) fn shuffles(level: fearless_simd::Level) -> bool {
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    return level.as_sse4_2().is_some();
+    #[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
+    return !level.is_fallback();
+}
+
 impl Level {
     /// The levels this machine has, the best first: those
     /// [`Decoder::at`](crate::Decoder::at) gives a decoder for. Without the

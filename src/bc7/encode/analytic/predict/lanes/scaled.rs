@@ -16,7 +16,7 @@ use fearless_simd::prelude::*;
 use crate::bc7::block::PBits;
 use crate::bc7::encode::visible::Scales as Block;
 use crate::bc7::encode::weigh::Weigh;
-use crate::tables;
+use crate::bptc;
 
 use super::super::super::Tuning;
 use super::super::super::kernel::LANES;
@@ -188,7 +188,7 @@ fn plane_error(
         };
         (code << (8 - precision)) | (code >> (2 * precision - 8))
     };
-    let weights = tables::weights(shape.index_bits);
+    let weights = bptc::weights(shape.index_bits);
     let count = usize::from(job.spec().count);
     let mut error = 0u64;
     for pixel in 0..16 {

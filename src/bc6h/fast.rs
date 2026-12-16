@@ -81,10 +81,11 @@ use fearless_simd::{
 
 use super::reference;
 use super::tables::{FIELDS, MODES, PB};
+use crate::bptc;
+use crate::bptc::HIGH;
 use crate::decode::walk::{self, Kernel};
-use crate::fast::{HIGH, shuffles};
+use crate::level::shuffles;
 use crate::pixels::PixelFormat;
-use crate::tables;
 
 /// The runs of bits each lane gathers.
 const SLOTS: usize = 4;
@@ -405,7 +406,7 @@ static SECONDS: Seconds = {
     let mut all = [[[0; 64]; 4]; 33];
     let mut partition = 0;
     while partition < 32 {
-        let subset = tables::partition(2, partition as u8);
+        let subset = bptc::partition(2, partition as u8);
         let mut row = 0;
         while row < 4 {
             let mut byte = 0;
@@ -480,7 +481,7 @@ const fn plane(bits: usize) -> Plane {
         p.flip[lane] = (1 << bits) - 1;
         lane += 1;
     }
-    let weights = tables::weights(bits as u8);
+    let weights = bptc::weights(bits as u8);
     let mut index = 0;
     while index < weights.len() {
         p.weights[index] = weights[index];

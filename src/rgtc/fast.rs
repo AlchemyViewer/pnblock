@@ -40,8 +40,10 @@
 //! lower for thirteen sums. Lifted by a constant, each lies in a bucket of
 //! 256 of its own, and a lane compares its sum with its bucket's.
 //!
-//! The levels that run the reference instead are BC7's: the scalar
-//! fallback and x86 below SSE4.2.
+//! The levels that run the reference instead are those without the shuffle
+//! of bytes every fast decoder is built on
+//! ([`shuffles`](crate::level::shuffles)): the scalar fallback and x86
+//! below SSE4.2.
 
 #[cfg(test)]
 mod tests;
@@ -49,12 +51,12 @@ mod tests;
 use core::marker::PhantomData;
 
 use fearless_simd::prelude::*;
-use fearless_simd::{
-    Level, dispatch, f32x8, i16x16, i32x8, u8x16, u8x32, u8x64, u16x16, u16x32, u32x8, u64x2,
-};
+use fearless_simd::{Level, f32x8, i16x16, i32x8, u8x16, u8x32, u8x64, u16x16, u16x32, u32x8};
 
-use super::palette::{AMD_LOW, Place, place, signed_end};
-use crate::decode::walk::{self, Kernel};
+use super::palette::{
+    AMD_LOW, NVIDIA_WIDEN, Place, nvidia_step, nvidia_steps, place, signed_end, weight,
+};
+use crate::decode::walk::{Kernel, block8, run};
 use crate::format::Format;
 use crate::pixels::PixelFormat;
 use crate::profile::Profile;
@@ -512,7 +514,7 @@ const fn intel_mix(seven: bool, one: i32, least: i32, most: i32) -> Mix {
     while code < 8 {
         match place(code, seven) {
             Place::Mix { k, m } => {
-                let w = (2 * k * one + m) / (2 * m);
+                let w = weight(k, m, one);
                 row.a[code] = one - w;
                 row.b[code] = w;
                 row.c[code] = 128;
@@ -557,7 +559,7 @@ const fn intel(seven: bool, least: i32, most: i32) -> Split {
     while code < 8 {
         match place(code, seven) {
             Place::Mix { k, m } => {
-                let w = (2 * k * 65_536 + m) / (2 * m);
+                let w = weight(k, m, 65_536);
                 let first = 65_536 - w;
                 row.high.weights[2 * code] = (first >> 8) as i16;
                 row.high.weights[2 * code + 1] = (w >> 8) as i16;
@@ -683,7 +685,7 @@ const fn amd_alpha(seven: bool) -> Mix {
     while code < 8 {
         match place(code, seven) {
             Place::Mix { k, m } => {
-                let w = (2 * k * 64 + m) / (2 * m);
+                let w = weight(k, m, 64);
                 row.a[code] = 64 - w;
                 row.b[code] = w;
             }
@@ -711,7 +713,7 @@ const fn amd(seven: bool, signed: bool) -> Dot {
     while code < 8 {
         match place(code, seven) {
             Place::Mix { k, m } => {
-                let w = (2 * k * 64 + m) / (2 * m);
+                let w = weight(k, m, 64);
                 row.weights[2 * code] = (64 - w) as i16;
                 row.weights[2 * code + 1] = w as i16;
             }
@@ -855,15 +857,6 @@ impl Palette for Amd {
     }
 }
 
-/// [`Profile::Nvidia`]'s rows for `k` in `m`: from which endpoint a value
-/// steps, and by how many times the difference.
-const fn nvidia_steps(k: i32, m: i32) -> (bool, i32) {
-    match (m, k) {
-        (7, 1 | 2 | 4) | (5, 1 | 2) => (false, k),
-        _ => (true, m - k),
-    }
-}
-
 /// [`Profile::Nvidia`]'s rows. Unsigned (`kind` 0): the endpoints times
 /// 257 and steps of 36 (48 for four between) a level of difference, as
 /// weights of the endpoints. Signed (1): those steps as weights, and `x`
@@ -877,7 +870,7 @@ const fn nvidia(seven: bool, kind: usize) -> Mix {
         match place(code, seven) {
             Place::Mix { k, m } => {
                 let (from_b, times) = nvidia_steps(k, m);
-                let step = if m == 7 { 36 } else { 48 };
+                let step = nvidia_step(m);
                 let (times, first, second) = if k == 0 {
                     (0, 1, 0)
                 } else if k == m {
@@ -951,8 +944,8 @@ const fn nvidia_signed(seven: bool) -> [Dot; 2] {
     let (mut value, mut from) = (NO_DOT, NO_DOT);
     let mut code = 0;
     while code < 8 {
-        value.weights[2 * code] = (16_513 * mix.x[code] + 64 * mix.a[code]) as i16;
-        value.weights[2 * code + 1] = (16_513 * mix.y[code] + 64 * mix.b[code]) as i16;
+        value.weights[2 * code] = (NVIDIA_WIDEN * mix.x[code] + 64 * mix.a[code]) as i16;
+        value.weights[2 * code + 1] = (NVIDIA_WIDEN * mix.y[code] + 64 * mix.b[code]) as i16;
         value.c[code] = mix.c[code] * 64 * 256;
         from.weights[2 * code] = mix.x[code] as i16;
         from.weights[2 * code + 1] = mix.y[code] as i16;
@@ -1052,41 +1045,6 @@ pub(crate) struct Spread {
     lift: [u16; 16],
 }
 
-/// A [`Spread`] for the channel whose block begins `at` bytes into a
-/// vector of sixteen.
-const fn spread(at: usize) -> Spread {
-    let mut s = Spread {
-        from: [0; 32],
-        lift: [0; 16],
-    };
-    let mut pixel = 0;
-    while pixel < 16 {
-        // The codes begin after the two endpoints, at bit 16.
-        let first = 16 + 3 * pixel;
-        let (byte, shift) = (first / 8, first % 8);
-        s.from[2 * pixel] = (at + byte) as u8;
-        // A code that ends its block's last byte has no next to read.
-        s.from[2 * pixel + 1] = (at + if byte < 7 { byte + 1 } else { 7 }) as u8;
-        s.lift[pixel] = 1 << (8 - shift);
-        pixel += 1;
-    }
-    s
-}
-
-/// [`Spread`]s for a block at the start of a vector of sixteen bytes and
-/// for one halfway: BC5's red and green.
-pub(crate) static SPREADS: [Spread; 2] = [spread(0), spread(8)];
-
-/// The sixteen codes of the channel `spread` finds in `block`, a 16-bit
-/// lane each, 0 to 7.
-#[inline(always)]
-pub(crate) fn codes<S: Simd>(simd: S, block: u8x16<S>, spread: &Spread) -> u16x16<S> {
-    let pairs: u16x16<S> = u8x32::block_splat(block)
-        .swizzle_dyn_within_blocks(u8x32::load_array_ref(simd, &spread.from))
-        .bitcast();
-    ((pairs * u16x16::load_array_ref(simd, &spread.lift)) & u16x16::splat(simd, 0x0700)) >> 8
-}
-
 /// The pixels in their order: lane `n` holds pixel `n`.
 const IN_ORDER: [usize; 16] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15];
 
@@ -1127,7 +1085,7 @@ const fn top_spread(at: usize, order: &[usize; 16]) -> Spread {
 /// [`top_spread`]s with the pixels in their order, for a block at the
 /// start of a vector of sixteen bytes and for one halfway: BC5's red and
 /// green.
-static TOP: [Spread; 2] = [top_spread(0, &IN_ORDER), top_spread(8, &IN_ORDER)];
+pub(crate) static TOP: [Spread; 2] = [top_spread(0, &IN_ORDER), top_spread(8, &IN_ORDER)];
 
 /// [`TOP`] with the pixels in the order of [`PAIRED`].
 static PAIRED_TOP: [Spread; 2] = [top_spread(0, &PAIRED), top_spread(8, &PAIRED)];
@@ -1136,22 +1094,16 @@ static PAIRED_TOP: [Spread; 2] = [top_spread(0, &PAIRED), top_spread(8, &PAIRED)
 /// `block`, a 16-bit lane each, 0 to 7: each lane's two bytes lifted to
 /// put its code in the lane's top three bits, and shifted down. With no
 /// lift of 256 or more by which a lane's bytes would be shifted out whole
-/// (a code at bit 0 lifted to bit 8, as [`codes`] has it), LLVM keeps the
-/// multiplication one, where [`codes`] takes a high multiplication, a
-/// blend for those lanes and two masks.
+/// (a code at bit 0 lifted to bit 8, to the lane's high byte), LLVM keeps
+/// the multiplication one, where such a lift takes a high multiplication,
+/// a blend for those lanes and two masks. It is the one extractor of
+/// codes, BC3's alpha's too.
 #[inline(always)]
-fn codes_at_top<S: Simd>(simd: S, block: u8x16<S>, spread: &Spread) -> u16x16<S> {
+pub(crate) fn codes_at_top<S: Simd>(simd: S, block: u8x16<S>, spread: &Spread) -> u16x16<S> {
     let pairs: u16x16<S> = u8x32::block_splat(block)
         .swizzle_dyn_within_blocks(u8x32::load_array_ref(simd, &spread.from))
         .bitcast();
     (pairs * u16x16::load_array_ref(simd, &spread.lift)) >> 13
-}
-
-/// A block of eight bytes in the low half of a vector of sixteen, and
-/// again in the high half.
-#[inline(always)]
-pub(crate) fn block8<S: Simd>(simd: S, bytes: &[u8; 8]) -> u8x16<S> {
-    u64x2::splat(simd, u64::from_le_bytes(*bytes)).bitcast()
 }
 
 /// Eight lanes' low 16 bits: sixteen bytes.
@@ -1851,23 +1803,6 @@ impl<P: Palette> Kernel<16, 16> for PairRgba<P> {
     fn bytes<S: Simd>(row: &u8x16<S>) -> &[u8; 16] {
         row.as_array()
     }
-}
-
-/// Decodes `blocks`, rows of them from the top, into the `width` by
-/// `height` pixels of `out`, whose rows are `stride` bytes apart, with
-/// `kernel` at `level`'s instruction set: each kernel is dispatched on its
-/// own, so that an unoptimised build's frame holds one kernel's values.
-pub(crate) fn run<K: Kernel<BLOCK, ROW>, const BLOCK: usize, const ROW: usize>(
-    level: Level,
-    kernel: K,
-    blocks: &[u8],
-    width: usize,
-    height: usize,
-    out: &mut [u8],
-    stride: usize,
-) {
-    let (blocks, _) = blocks.as_chunks::<BLOCK>();
-    dispatch!(level, simd => walk::image(simd, kernel, blocks, width, height, out, stride));
 }
 
 /// Decodes `blocks` of `format`, BC4 or BC5, rows of them from the top,

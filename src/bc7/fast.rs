@@ -4,9 +4,9 @@
 //!
 //! Every mode goes down one path. What differs between modes (where a
 //! field lies, how wide it is, how many subsets) is in tables this module
-//! derives from the format's own ([`tables`](crate::tables)) when it is
+//! derives from the format's own ([`tables`](crate::bc7::tables)) when it is
 //! compiled, and a block picks its rows of them by its first byte. The
-//! steps, each of which gives what [the reference](crate::reference)
+//! steps, each of which gives what [the reference](crate::bc7::reference)
 //! gives:
 //!
 //! 1. **Endpoints.** Each stored channel of each endpoint is at most eight
@@ -68,10 +68,12 @@ mod tests;
 use fearless_simd::prelude::*;
 use fearless_simd::{Level, dispatch, u8x16, u8x32, u8x64, u16x8, u16x16, u16x32, u64x8};
 
+use crate::bc7::reference;
+use crate::bc7::tables::{LAYOUTS, MODES};
+use crate::bptc::{self, HIGH, shape_of};
 use crate::decode::walk::{self, Kernel};
+use crate::level::shuffles;
 use crate::pixels::PixelFormat;
-use crate::reference;
-use crate::tables::{self, LAYOUTS, MODES};
 
 /// What decoding a block of one mode takes. The vectors are four blocks
 /// of eight 16-bit lanes: a block a channel, red to alpha, and a lane an
@@ -382,7 +384,7 @@ static GATHER: [Gather; 256] = {
     let mut shape = 0;
     while shape < 129 {
         let (subsets, partition) = shape_of(shape);
-        let subset = tables::partition(subsets, partition);
+        let subset = bptc::partition(subsets, partition);
         let mut pixel = 0;
         while pixel < 16 {
             all[shape].0[2 * pixel] = 4 * subset[pixel] + 1;
@@ -390,47 +392,6 @@ static GATHER: [Gather; 256] = {
             pixel += 1;
         }
         shape += 1;
-    }
-    all
-};
-
-/// The subsets and the partition of a row of [`GATHER`].
-const fn shape_of(shape: usize) -> (u8, u8) {
-    match shape {
-        0 => (1, 0),
-        1..=64 => (2, shape as u8 - 1),
-        _ => (3, shape as u8 - 65),
-    }
-}
-
-/// For indices of 2, 3 and 4 bits and each row of [`GATHER`], for the two
-/// anchors after pixel 0, the lower first: the bits from the one the
-/// anchor's index lacks up, among the indices as they are once every
-/// earlier anchor's bit is back. An anchor the partition lacks has none.
-pub(crate) static HIGH: [[[u64; 2]; 256]; 4] = {
-    let mut all = [[[0; 2]; 256]; 4];
-    let mut bits = 2;
-    while bits <= 4 {
-        let mut shape = 0;
-        while shape < 129 {
-            let (subsets, partition) = shape_of(shape);
-            let [_, a, b] = tables::anchors(subsets, partition);
-            // Pixel 16 for an anchor there is not.
-            let [lower, upper] = match subsets {
-                1 => [16, 16],
-                2 => [a as usize, 16],
-                _ if a < b => [a as usize, b as usize],
-                _ => [b as usize, a as usize],
-            };
-            if lower < 16 {
-                all[bits - 2][shape][0] = !0 << (bits * (lower + 1) - 1);
-            }
-            if upper < 16 {
-                all[bits - 2][shape][1] = !0 << (bits * (upper + 1) - 1);
-            }
-            shape += 1;
-        }
-        bits += 1;
     }
     all
 };
@@ -483,7 +444,7 @@ const fn planes(color_bits: usize, alpha_bits: usize) -> Planes {
             k.flip[at] = (1 << bits) - 1;
             lane += 1;
         }
-        let weights = tables::weights(bits as u8);
+        let weights = bptc::weights(bits as u8);
         let mut index = 0;
         while index < weights.len() {
             k.weights[16 * block + index] = weights[index];
@@ -936,16 +897,4 @@ pub(crate) fn image(
         return reference::image(blocks, width, height, out, stride, format);
     }
     dispatch!(level, simd => decode(simd, blocks, width, height, out, stride, format));
-}
-
-/// Whether `level` has the shuffle of bytes the vector code is built on,
-/// as an instruction: every level but the scalar fallback and x86's
-/// below SSE4.2, which run the reference decoder instead. The vector code
-/// gives the same pixels there, a lane at a time, at less than the
-/// reference's speed.
-pub(crate) fn shuffles(level: Level) -> bool {
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-    return level.as_sse4_2().is_some();
-    #[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
-    return !level.is_fallback();
 }

@@ -10,7 +10,7 @@
 //! bit. The tests hold [`FIELDS`] to tables 136 and 137 again.
 //!
 //! The partitions, their anchors and the interpolation weights are BC7's
-//! ([`crate::tables`]): BC6H takes the first 32 of BC7's partitions into
+//! as well ([`crate::bptc`]): BC6H takes the first 32 of BC7's partitions into
 //! two subsets, with their anchors, and BC7's weights of 3 and 4 bits.
 
 #[cfg(test)]

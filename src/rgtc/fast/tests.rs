@@ -435,7 +435,7 @@ fn decodes_at_every_level_fit_a_main_threads_stack() {
                             let (width, height) = (19, 31);
                             let stride = width * pixels.bytes_per_pixel();
                             let mut out = vec![0; stride * height];
-                            crate::rgtc::image(
+                            crate::rgtc::DECODERS.image(
                                 Some(level),
                                 profile,
                                 *format,

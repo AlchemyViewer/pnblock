@@ -4,7 +4,7 @@ use fearless_simd::prelude::*;
 
 use super::{F, I, M, U};
 
-use crate::tables;
+use crate::bptc;
 
 use super::layout::{ROUND, WEIGHT_MAGIC};
 use super::{Ends, Planes, pick};
@@ -50,7 +50,7 @@ pub(in crate::bc7::encode::analytic) fn corrected<S: Simd, const N: usize>(
     index_bits: u8,
     unit: bool,
 ) -> ([U<S>; 16], U<S>) {
-    let levels = tables::weights(index_bits);
+    let levels = bptc::weights(index_bits);
     let top = levels.len() as i32 - 1;
     let half = levels.len() / 2 - 1;
     let zero = I::splat(simd, 0);

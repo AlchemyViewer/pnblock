@@ -153,7 +153,7 @@ fn run_in<S: Simd>(
         .fold(0u64, |m, b| m | 1 << b);
     let wide = 4 * run.len();
     if limit.is_some() {
-        crate::fast::image(level, run, wide, 4, decoded, 4 * wide, PixelFormat::Rgba8);
+        crate::bc7::fast::image(level, run, wide, 4, decoded, 4 * wide, PixelFormat::Rgba8);
     }
     let clear_colour_ignored = limit.is_some_and(|l| l.clear_colour_ignored);
     let zero = u8x16::splat(simd, 0);

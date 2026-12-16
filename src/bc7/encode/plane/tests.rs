@@ -85,7 +85,7 @@ fn planes() -> impl Strategy<Value = Plane> {
 /// The squared error of `plane` with the widened endpoints `values` and
 /// each pixel at `indices`, by the decoder's own formula.
 fn error(plane: &Plane, values: [[u8; 4]; 2], indices: &[u8]) -> u64 {
-    let weights = tables::weights(plane.index_bits);
+    let weights = bptc::weights(plane.index_bits);
     let mut error = 0;
     for (x, &index) in plane.x[..plane.n].iter().zip(indices) {
         let w = u32::from(weights[usize::from(index)]);
@@ -182,7 +182,7 @@ proptest! {
         indices in any::<[u8; 16]>(),
         ends in any::<[[u8; 4]; 2]>(),
     ) {
-        let weights = tables::weights(plane.index_bits);
+        let weights = bptc::weights(plane.index_bits);
         let indices = indices.map(|index| index % plane.levels() as u8);
         let sums = plane.sums(&indices);
         for c in 0..plane.channels {

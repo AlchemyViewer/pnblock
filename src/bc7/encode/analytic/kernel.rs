@@ -141,7 +141,7 @@ impl<S: Simd, const N: usize> Fits<S, N> {
 }
 
 /// The format's weight of each lane's level `level` of `index_bits` bits:
-/// [`tables::weights`](crate::tables::weights), by the rounding the corrected indices take it by.
+/// [`bptc::weights`](crate::bptc::weights), by the rounding the corrected indices take it by.
 #[cfg_attr(not(debug_assertions), inline(always))]
 pub(in crate::bc7::encode::analytic) fn level_weight<S: Simd>(level: I<S>, index_bits: u8) -> I<S> {
     let simd = level.simd;

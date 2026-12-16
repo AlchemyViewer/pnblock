@@ -117,7 +117,7 @@ fn pixels(random: &mut Random, kind: u64, count: usize) -> Vec<[u8; 4]> {
 /// least squares through each channel's values against the weights of
 /// `indices`: the error of those indices with endpoints unrounded.
 fn unrounded(plane: &Plane, indices: &[u8]) -> f64 {
-    let weights = tables::weights(2);
+    let weights = bptc::weights(2);
     let n = plane.n as f64;
     let w: Vec<f64> = indices
         .iter()
@@ -196,7 +196,7 @@ fn spread_of(plane: &Plane) -> f64 {
 /// The squared error of `plane` with the endpoints `ends` and each pixel
 /// at `indices`, by the decoder's own formula.
 fn decoded(plane: &Plane, ends: &Ends, indices: &[u8]) -> u64 {
-    let weights = tables::weights(2);
+    let weights = bptc::weights(2);
     let mut error = 0;
     for (x, &index) in plane.x[..plane.n].iter().zip(indices) {
         let w = u32::from(weights[usize::from(index)]);

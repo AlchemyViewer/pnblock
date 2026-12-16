@@ -69,8 +69,9 @@ use fearless_simd::{Level, mask16x16, mask32x16, u8x16, u16x16, u32x8, u32x16};
 use crate::bc7::block::Block;
 use crate::bc7::encode::texels::Texels;
 use crate::bc7::encode::weigh::Weigh;
+use crate::bc7::tables;
+use crate::bptc;
 use crate::pixels::Pixels;
-use crate::tables;
 
 /// How [`rdo`](super::measure::rdo) weighs error against size.
 ///
@@ -284,7 +285,7 @@ pub(crate) fn rewrite_below(
         for (n, block) in blocks.iter().enumerate() {
             let texels = Texels::cut(pixels, 4 * (n % across), 4 * (n / across));
             let weights = weigh.at(texels.opaque()).weights;
-            let error = texels.error(&crate::reference::texels(block), &weights);
+            let error = texels.error(&crate::bc7::reference::texels(block), &weights);
             tally.blocks += 1;
             tally.kinds[KEPT] += 1;
             tally.error_before += error;
@@ -615,8 +616,8 @@ static LAYOUTS: [Layout; 275] = {
 /// The layout of `mode`'s `partition`.
 const fn layout(mode: usize, partition: u8) -> Layout {
     let m = &tables::MODES[mode];
-    let subset_of = tables::partition(m.subsets, partition);
-    let anchor_of = tables::anchors(m.subsets, partition);
+    let subset_of = bptc::partition(m.subsets, partition);
+    let anchor_of = bptc::anchors(m.subsets, partition);
     let mut anchors = 0u16;
     let mut subset = 0;
     while subset < m.subsets {
@@ -810,7 +811,7 @@ impl Table {
             (0, 1)
         };
         // Each stored channel's two ends at each pixel, by its subset.
-        let subset_of = u8x16::from_slice(simd, tables::partition(m.subsets, block.partition & 63));
+        let subset_of = u8x16::from_slice(simd, bptc::partition(m.subsets, block.partition & 63));
         let ends: [[[u8; 4]; 2]; 3] =
             core::array::from_fn(|subset| [block.endpoint(subset, 0), block.endpoint(subset, 1)]);
         let end = |e: usize, c: usize| {
@@ -839,7 +840,7 @@ impl Table {
                     alpha_set == set
                 }
             });
-            for (index, &w) in tables::weights(width).iter().enumerate() {
+            for (index, &w) in bptc::weights(width).iter().enumerate() {
                 let (w, v) = (
                     H::splat(simd, u16::from(w)),
                     H::splat(simd, 64 - u16::from(w)),
@@ -1092,7 +1093,7 @@ struct Held {
 /// bytes of the pixels that `counted` has a bit for ([`counted`]).
 #[inline(always)]
 fn held<S: Simd>(simd: S, given: &[u8; 16], texels: &Texels, counted: u64) -> Held {
-    let rows = crate::fast::block(simd, given);
+    let rows = crate::bc7::fast::block(simd, given);
     let pixels = texels.rgba.as_flattened();
     let (zero, full) = (u8x16::splat(simd, 0), u8x16::splat(simd, 255));
     let (mut exact, mut furthest) = (0u16, 0u8);
@@ -1163,7 +1164,7 @@ fn choose<S: Simd>(
     };
     // A reserved block, which no encode writes, is left as it is.
     let Some(parsed) = Block::parse(&given) else {
-        let before = texels.error(&crate::reference::texels(&given), weights);
+        let before = texels.error(&crate::bc7::reference::texels(&given), weights);
         return given_as(before, before);
     };
     // What the block given decodes to says what a candidate must keep.
@@ -1483,7 +1484,7 @@ fn refit<S: Simd>(simd: S, block: &Block, target: &Target<S>) -> Block {
     // Each set's weight of 64 at each pixel.
     let weights_of = |indices: &[u8; 16], bits: u8| {
         let mut by_index = [0u8; 16];
-        let weights = tables::weights(bits);
+        let weights = bptc::weights(bits);
         by_index[..weights.len()].copy_from_slice(weights);
         let picked = simd.swizzle_dyn_u8x16(
             u8x16::from_slice(simd, &by_index),
@@ -1502,7 +1503,7 @@ fn refit<S: Simd>(simd: S, block: &Block, target: &Target<S>) -> Block {
     let firsts = |stored: usize| m.index_bits2 == 0 || (stored < 3) != block.index_selector;
     let (a, b) = simd.widen_u8x16(u8x16::from_slice(
         simd,
-        tables::partition(m.subsets, block.partition & 63),
+        bptc::partition(m.subsets, block.partition & 63),
     ));
     let subset_of = simd.combine_u16x8(a, b);
     let sum32 = |(p, q): (u32x8<S>, u32x8<S>)| simd.reduce_sum_u32x8(p) + simd.reduce_sum_u32x8(q);
@@ -1653,7 +1654,7 @@ fn refit_ends(block: &Block, texels: &Texels, weights: &[u32; 4]) -> Block {
     // For each subset and stored channel, sums over the pixels the image
     // has of 1, each pixel's weight of 64, its square, the pixel and the
     // two's product: the least squares' terms times 4096 or 64, whole.
-    let subset_of = tables::partition(m.subsets, block.partition & 63);
+    let subset_of = bptc::partition(m.subsets, block.partition & 63);
     let mut sums = [[[0u32; 5]; 4]; 3];
     let mut members = [0u16; 3];
     for p in (0..16).filter(|&p| texels.has(p)) {
@@ -1661,7 +1662,7 @@ fn refit_ends(block: &Block, texels: &Texels, weights: &[u32; 4]) -> Block {
         members[subset] |= 1 << p;
         for (stored, sums) in sums[subset].iter_mut().enumerate() {
             let (indices, bits) = set(stored);
-            let w = u32::from(tables::weights(bits)[usize::from(indices[p])]);
+            let w = u32::from(bptc::weights(bits)[usize::from(indices[p])]);
             let x = u32::from(texels.rgba[p][moved(stored)]);
             for (sum, term) in sums.iter_mut().zip([1, w, w * w, x, w * x]) {
                 *sum += term;
@@ -1725,7 +1726,7 @@ fn refit_ends(block: &Block, texels: &Texels, weights: &[u32; 4]) -> Block {
             for pixel in (0..16).filter(|&p| choices.len() > 1 && members >> p & 1 != 0) {
                 for stored_channel in 0..4 {
                     let (indices, bits) = set(stored_channel);
-                    let w = u32::from(tables::weights(bits)[usize::from(indices[pixel])]);
+                    let w = u32::from(bptc::weights(bits)[usize::from(indices[pixel])]);
                     let (lo, hi) = (
                         u32::from(wide[0][stored_channel]),
                         u32::from(wide[1][stored_channel]),
@@ -1841,7 +1842,10 @@ mod tests {
             let (mut before, mut after) = (0, 0);
             for (n, (old, new)) in given.iter().zip(&blocks).enumerate() {
                 let texels = Texels::cut(&pixels, 4 * (n % across), 4 * (n / across));
-                let (old, new) = (crate::reference::texels(old), crate::reference::texels(new));
+                let (old, new) = (
+                    crate::bc7::reference::texels(old),
+                    crate::bc7::reference::texels(new),
+                );
                 before += texels.error(&old, &weights);
                 after += texels.error(&new, &weights);
                 // Alpha decoded exactly stays so, and no channel goes past
@@ -1894,7 +1898,10 @@ mod tests {
             assert!(tally.kinds[KEPT] < tally.blocks, "some blocks change");
             for (n, (old, new)) in given.iter().zip(&blocks).enumerate() {
                 let texels = Texels::cut(&pixels, 4 * (n % across), 4 * (n / across));
-                let (old, new) = (crate::reference::texels(old), crate::reference::texels(new));
+                let (old, new) = (
+                    crate::bc7::reference::texels(old),
+                    crate::bc7::reference::texels(new),
+                );
                 for c in 0..4 {
                     let error = |d: &[[u8; 4]; 16]| {
                         let sum: u64 = (0..16)
@@ -1952,7 +1959,7 @@ mod tests {
             assert!(tally.kinds[KEPT] < tally.blocks, "some blocks change");
             let error = |n: usize, block: &[u8; 16]| {
                 let texels = Texels::cut(&pixels, 4 * (n % across), 4 * (n / across));
-                texels.error(&crate::reference::texels(block), &weights)
+                texels.error(&crate::bc7::reference::texels(block), &weights)
             };
             // The mean each row reads, of the blocks given.
             let rows = given.len() / across;
@@ -2004,7 +2011,10 @@ mod tests {
             for (n, (old, new)) in given.iter().zip(&blocks).enumerate() {
                 let texels = Texels::cut(&pixels, 4 * (n % across), 4 * (n / across));
                 let held = counted(&texels, &weights, clear_colour_ignored);
-                let (old, new) = (crate::reference::texels(old), crate::reference::texels(new));
+                let (old, new) = (
+                    crate::bc7::reference::texels(old),
+                    crate::bc7::reference::texels(new),
+                );
                 let furthest = |d: &[[u8; 4]; 16], mask: u64| {
                     (0..16)
                         .filter(|&p| texels.has(p))
@@ -2080,8 +2090,8 @@ mod tests {
                 let texels = Texels::cut(&pixels, 4 * (n % across), 4 * (n / across));
                 let weights = weigh.at(texels.opaque()).weights;
                 opaque += u32::from(texels.opaque());
-                before += texels.error(&crate::reference::texels(old), &weights);
-                after += texels.error(&crate::reference::texels(new), &weights);
+                before += texels.error(&crate::bc7::reference::texels(old), &weights);
+                after += texels.error(&crate::bc7::reference::texels(new), &weights);
             }
             assert!(
                 opaque > 0 && opaque < tally.blocks as u32,
@@ -2306,7 +2316,7 @@ mod tests {
                 if bits == 0 {
                     continue;
                 }
-                for (index, &w) in tables::weights(bits).iter().enumerate() {
+                for (index, &w) in bptc::weights(bits).iter().enumerate() {
                     let w = u32::from(w);
                     let (mut error, mut barred) = (0, false);
                     for stored in 0..4 {
@@ -2380,7 +2390,7 @@ mod tests {
                     for _ in 0..8 {
                         let tail = u128::from(noise()) << 64 | u128::from(noise());
                         let candidate = table.head | (tail & !0u128 << table.layout.start);
-                        let decoded = crate::reference::texels(&candidate.to_le_bytes());
+                        let decoded = crate::bc7::reference::texels(&candidate.to_le_bytes());
                         let error = texels.error(&decoded, &[1, 2, 3, 4]);
                         assert_eq!(table.error(candidate), error, "{effort:?} block {n}");
                     }
@@ -2443,7 +2453,7 @@ mod tests {
                         let some = counted(&texels, &[1, 0, 2, 1], true);
                         for bytes in [*given, noisy] {
                             for mask in [ALL, some] {
-                                let decoded = crate::reference::texels(&bytes);
+                                let decoded = crate::bc7::reference::texels(&bytes);
                                 let (mut exact, mut furthest, mut errors) = (0u16, 0u8, [0u64; 4]);
                                 for p in (0..16).filter(|&p| texels.has(p)) {
                                     let (source, out) = (texels.rgba[p], decoded[p]);

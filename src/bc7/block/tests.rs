@@ -4,7 +4,7 @@
 use std::vec::Vec;
 
 use super::{Block, Mode, PBits, PackError};
-use crate::tables::{LAYOUTS, MODES};
+use crate::bc7::tables::{LAYOUTS, MODES};
 
 /// SplitMix64: the tests' random numbers, the same every run.
 pub(crate) struct Random(pub(crate) u64);

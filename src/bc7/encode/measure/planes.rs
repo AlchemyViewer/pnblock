@@ -13,7 +13,7 @@ use crate::bc7::encode::analytic::stats::Stats;
 use crate::bc7::encode::plane::cluster::polish;
 use crate::bc7::encode::plane::{Ends, Keep, Plane, cluster};
 use crate::bc7::encode::texels::Texels;
-use crate::tables;
+use crate::bptc;
 
 /// The most cuts [`Cluster::kept`] can be.
 pub const MOST_KEPT: usize = cluster::MOST_KEPT;
@@ -291,7 +291,7 @@ pub fn subset_planes(
             ),
         ]
     };
-    let subset_of = tables::partition(m.subsets, choice.partition());
+    let subset_of = bptc::partition(m.subsets, choice.partition());
     let mut planes = [None, None, None];
     let mut count = 0;
     let mut stats = None;

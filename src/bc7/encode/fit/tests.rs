@@ -132,7 +132,7 @@ proptest! {
         // and a subset where nothing shows is fitted to the colour it has.
         prop_assume!(texels.solid().is_none() && changed.solid().is_none());
         let m = choice.mode().info();
-        let subset_of = tables::partition(m.subsets, choice.partition());
+        let subset_of = bptc::partition(m.subsets, choice.partition());
         for subset in 0..m.subsets {
             let present = (0..16).filter(|&p| subset_of[p] == subset && texels.has(p));
             prop_assume!(present.clone().next().is_none() || present.into_iter().any(|p| visible[p] != 0));

@@ -14,7 +14,7 @@ use crate::bc7::choice::Choice;
 use crate::bc7::encode::fit::pack;
 use crate::bc7::encode::texels::Texels;
 use crate::bc7::encode::weigh::Weigh;
-use crate::tables;
+use crate::bptc;
 
 /// Numbers that look random, the same on every run.
 struct Random(u64);
@@ -592,7 +592,7 @@ fn check(texels: &Texels, choice: Choice, block: &Block, weights: &[u32; 4], fit
         Some(*block),
         "fields in range, anchors ordered"
     );
-    let decoded = crate::reference::texels(&bytes);
+    let decoded = crate::bc7::reference::texels(&bytes);
     assert_eq!(texels.error(&decoded, weights), error);
     if texels.opaque() && weights[3] != 0 {
         assert!(
@@ -755,7 +755,7 @@ fn two_colours_along_a_partition_are_fitted_as_two_subsets_of_one_value() {
         unreachable!()
     };
     for partition in [0u8, 13, 26, 63] {
-        let subset_of = tables::partition(2, partition);
+        let subset_of = bptc::partition(2, partition);
         let rgba: [[u8; 4]; 16] = core::array::from_fn(|pixel| {
             if subset_of[pixel] == 0 {
                 [200, 40, 90, 255]
@@ -928,7 +928,7 @@ fn three_colours_in_a_partition_into_three_are_found_by_two_splits() {
         [250, 240, 245, 255],
     ];
     for partition in 0..64u8 {
-        let subsets = tables::partition(3, partition);
+        let subsets = bptc::partition(3, partition);
         let mut rgba = [[0u8; 4]; 16];
         for (texel, &subset) in rgba.iter_mut().zip(subsets) {
             *texel = colours[usize::from(subset)];
@@ -1381,7 +1381,7 @@ const THIRD_MASKS: [[u16; 2]; 64] = {
     while partition < 64 {
         let mut pixel = 0;
         while pixel < 16 {
-            let subset = tables::PARTITIONS3[partition][pixel];
+            let subset = bptc::PARTITIONS3[partition][pixel];
             if subset != 0 {
                 masks[partition][subset as usize - 1] |= 1 << pixel;
             }
@@ -2006,7 +2006,7 @@ fn a_later_choices_order_is_of_its_planes() {
                     seen[plane] = true;
                 }
                 if m.subsets > 1 {
-                    let of = tables::partition(m.subsets, choice.partition());
+                    let of = bptc::partition(m.subsets, choice.partition());
                     let size = |subset: u8| of.iter().map(|&at| u8::from(at == subset)).sum::<u8>();
                     for pair in order[..planes].windows(2) {
                         assert!(size(pair[0]) >= size(pair[1]), "{choice:?} {order:?}");
@@ -2036,7 +2036,7 @@ fn a_block_weighed_otherwise_reports_the_metrics_error() {
                 for weights in [[1u32; 4], [3, 4, 2, 1]] {
                     let fitted = encode(&texels, &weights, &tuning);
                     let bytes = fitted.block.bytes();
-                    let decoded = crate::reference::texels(&bytes);
+                    let decoded = crate::bc7::reference::texels(&bytes);
                     assert_eq!(texels.error(&decoded, &weights), fitted.error, "{kind}");
                     // A block of one colour is coded by rule, not chosen.
                     if texels.solid().is_some() {

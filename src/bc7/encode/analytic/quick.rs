@@ -119,7 +119,7 @@ mod tests;
 use core::hint::select_unpredictable;
 
 use crate::bc7::block::PBits;
-use crate::tables;
+use crate::bptc;
 
 use super::kernel::layout::{LANE_WEIGHT, SETTING_COUNTS, SETTINGS, WEIGHT_MAGIC};
 #[cfg(any(feature = "unstable-measure", test))]
@@ -227,7 +227,7 @@ static PADDED: [[u8; 16]; 3] = [padded(2), padded(3), padded(4)];
 
 /// The weights of `bits`-bit indices made up to sixteen with 64s.
 const fn padded(bits: u8) -> [u8; 16] {
-    let weights = tables::weights(bits);
+    let weights = bptc::weights(bits);
     let mut out = [64; 16];
     let mut level = 0;
     while level < weights.len() {
@@ -481,7 +481,7 @@ fn reach(at: &[f32; 16], mask: u16) -> (f32, f32) {
 /// `high`, and each place's count of the midpoints between them under it.
 #[inline(always)]
 fn spread<const BITS: u8>(at: &[f32; 16], low: f32, high: f32) -> [u8; 16] {
-    let weights = tables::weights(BITS);
+    let weights = bptc::weights(BITS);
     let span = high - low;
     let mut indices = [0; 16];
     for pair in weights.windows(2) {
@@ -794,7 +794,7 @@ impl Plane<'_> {
     /// Each pixel that must keep its extreme alpha moved to the level that
     /// decodes nearest it of those that keep it, where there is one.
     fn restrict(&self, ends: &Ends, values: &[[u8; 16]; 4], indices: &mut [u8; 16]) {
-        let weights = tables::weights(self.index_bits);
+        let weights = bptc::weights(self.index_bits);
         for (pixel, index) in indices.iter_mut().enumerate() {
             if self.mask >> pixel & 1 == 0 {
                 continue;
@@ -1248,7 +1248,7 @@ impl Plane<'_> {
     /// point on the line between them is nearest the pixel's projection
     /// on it, the lower of two as near. `values` are the pixels'.
     fn along(&self, ends: &Ends, values: &[[u8; 16]; 4]) -> [u8; 16] {
-        let weights = tables::weights(self.index_bits);
+        let weights = bptc::weights(self.index_bits);
         let mut step = [0i64; 4];
         let mut length = 0;
         for (channel, &source) in self.channels().iter().enumerate() {
@@ -1327,7 +1327,7 @@ impl Plane<'_> {
         values: &[[u8; 16]; 4],
         bound: u64,
     ) -> Option<([u8; 16], u64)> {
-        let weights = tables::weights(self.index_bits);
+        let weights = bptc::weights(self.index_bits);
         let levels = weights.len();
         // What each level decodes to in each channel, and each channel's
         // weight.
@@ -1543,7 +1543,7 @@ impl Plane<'_> {
         ends: &Ends,
         values: &[[u8; 16]; 4],
     ) -> ([u8; 16], u64) {
-        let weights = tables::weights(BITS);
+        let weights = bptc::weights(BITS);
         let top = weights.len() - 1;
         let source = self.channels[0] & 3;
         let weight = u64::from(self.weight[source]);
@@ -1596,7 +1596,7 @@ impl Plane<'_> {
         ends: &Ends,
         values: &[[u8; 16]; 4],
     ) -> ([u8; 16], u64) {
-        let weights = tables::weights(BITS);
+        let weights = bptc::weights(BITS);
         let top = weights.len() - 1;
         let x = [0, 1].map(|channel| values[self.channels[channel] & 3].map(i16::from));
         let from = [0, 1].map(|channel| i16::from(ends.wide[0][channel]));
@@ -1667,7 +1667,7 @@ impl Plane<'_> {
         ends: &Ends,
         values: &[[u8; 16]; 4],
     ) -> ([u8; 16], u64) {
-        let weights = tables::weights(self.index_bits);
+        let weights = bptc::weights(self.index_bits);
         let top = weights.len() as i32 - 1;
         let half = weights.len() / 2 - 1;
         // Each channel's pixels, its weight, its first endpoint and the
@@ -1782,7 +1782,7 @@ impl Plane<'_> {
 
     /// [`Plane::corrected`] for a plane of `N` channels.
     fn corrected_of<const N: usize>(&self, ends: &Ends, values: &[[u8; 16]; 4]) -> ([u8; 16], u64) {
-        let weights = tables::weights(self.index_bits);
+        let weights = bptc::weights(self.index_bits);
         let levels = weights.len();
         // What each level decodes to in each channel, each channel's
         // weight, and each midpoint between levels along the line.
@@ -2035,7 +2035,7 @@ impl Plane<'_> {
     /// level: what it is held to.
     #[cfg(test)]
     fn nearest_every(&self, ends: &Ends, values: &[[u8; 16]; 4]) -> ([u8; 16], u64) {
-        let weights = tables::weights(self.index_bits);
+        let weights = bptc::weights(self.index_bits);
         let present = self.mask & self.stats.mask;
         let mut indices = [0; 16];
         let mut total = 0;
@@ -2132,7 +2132,7 @@ impl Plane<'_> {
     /// The squared error of the pixels of `mask` with the endpoints `ends`
     /// and the indices `indices`, each channel's by its weight.
     fn measure(&self, ends: &Ends, indices: &[u8; 16], mask: u16) -> u64 {
-        let weights = tables::weights(self.index_bits);
+        let weights = bptc::weights(self.index_bits);
         let mut total = 0;
         for (channel, &source) in self.channels().iter().enumerate() {
             let (low, high) = (
@@ -2156,7 +2156,7 @@ impl Plane<'_> {
     /// The fit of a subset whose pixels of `mask` are all `value` in the
     /// plane's channels, or that has none: see the module's account.
     fn flat(&self, value: &[u8; 4], mask: u16) -> Fitted {
-        let weights = tables::weights(self.index_bits);
+        let weights = bptc::weights(self.index_bits);
         let mut best = (Ends::default(), 0u8);
         let mut least = u64::MAX;
         'settings: for &p in self.settings() {
@@ -2429,7 +2429,7 @@ impl Plane<'_> {
         if self.weight[3] == 0 {
             return false;
         }
-        let weights = tables::weights(self.index_bits);
+        let weights = bptc::weights(self.index_bits);
         let mask = self.mask & self.stats.mask;
         let mut moved = false;
         for (pixel, index) in indices.iter_mut().enumerate() {
@@ -2475,7 +2475,7 @@ impl Plane<'_> {
     /// is 0 or 255, decode to something else under `fitted`, alpha being
     /// the plane's channel `at`.
     fn lost(&self, fitted: &Fitted, at: usize) -> u64 {
-        let weights = tables::weights(self.index_bits);
+        let weights = bptc::weights(self.index_bits);
         let at = at & 3;
         let wide = |end: usize| -> u32 {
             let stored = i32::from(fitted.stored[end][at]);

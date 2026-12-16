@@ -5,7 +5,7 @@ use super::{FIELDS, M, MODES, PB, endpoint, row};
 use std::format;
 
 use crate::bc6h::fields::Fields;
-use crate::tables::ANCHORS2;
+use crate::bptc::ANCHORS2;
 
 /// Each block bit a mode's fields reach, as `16 * variable + bit`, in the
 /// block's order.

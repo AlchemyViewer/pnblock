@@ -789,7 +789,7 @@ mod tests {
             assert_eq!(coded[0], coded[1], "{texels:?}");
             assert_eq!(coded[0], coded[2], "{texels:?}");
             let coded = coded[0];
-            let decoded = crate::reference::texels(&coded.bytes);
+            let decoded = crate::bc7::reference::texels(&coded.bytes);
             assert_eq!(texels.error(&decoded, &weights), coded.error);
             assert_eq!(Ok(coded.bytes), coded.block().pack());
             let zero = texels.present().any(|texel| texel[..3].contains(&0));
@@ -829,7 +829,10 @@ mod tests {
                 exact += u32::from(coded.error == 0);
                 let bytes = block.bytes();
                 assert_eq!(Ok(bytes), block.pack());
-                assert_eq!(texels.error(&crate::reference::texels(&bytes), &weights), 0);
+                assert_eq!(
+                    texels.error(&crate::bc7::reference::texels(&bytes), &weights),
+                    0
+                );
             }
         }
         assert!(

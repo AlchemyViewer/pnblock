@@ -12,7 +12,7 @@ use crate::bc6h::fields::Fields;
 use crate::bc6h::reference::{self, single};
 use crate::bc6h::tables::MODES;
 use crate::bc7::block::tests::Random;
-use crate::fast::shuffles;
+use crate::level::shuffles;
 use crate::pixels::PixelFormat;
 
 /// Half the stack of a Windows program's main thread, the least a main

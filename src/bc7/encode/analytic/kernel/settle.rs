@@ -7,7 +7,7 @@ use fearless_simd::prelude::*;
 use super::{F, I, M, U};
 
 use crate::bc7::block::PBits;
-use crate::tables;
+use crate::bptc;
 
 use super::super::UNLIMITED;
 use super::layout::{SETTING_COUNTS, SETTINGS, Shape};
@@ -163,7 +163,7 @@ pub(in crate::bc7::encode::analytic) fn priced<S: Simd, const N: usize>(
         // keep it are a run from an end that does: up from the first, and
         // down from the second where the first does not; each run walked
         // while some lane's keeps it, of two alike the lower kept.
-        let levels = tables::weights(index_bits);
+        let levels = bptc::weights(index_bits);
         let most = I::splat(simd, i32::MAX);
         let up = lost & alpha_low.simd_eq(value);
         let down = lost & alpha_high.simd_eq(value) & !up;
@@ -347,7 +347,7 @@ pub(in crate::bc7::encode::analytic) fn one_value<S: Simd, const N: usize, const
     let settings = &SETTINGS[KIND][..SETTING_COUNTS[KIND]];
     let paired = shape.p != PBits::None;
     let precision = shape.bits + u8::from(paired);
-    let levels = tables::weights(shape.index_bits);
+    let levels = bptc::weights(shape.index_bits);
     let zero = I::splat(simd, 0);
     let most = I::splat(simd, i32::MAX);
     let none = M::from_bitmask(simd, 0);

@@ -380,7 +380,7 @@ fn decodes_at_every_level_fit_a_main_threads_stack() {
                             // edges.
                             let (width, height) = (19, 31);
                             let mut out = vec![0; 4 * width * height];
-                            crate::s3tc::image(
+                            crate::s3tc::DECODERS.image(
                                 Some(level),
                                 profile,
                                 *format,

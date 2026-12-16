@@ -1,9 +1,10 @@
 //! The tables against what they were transcribed from and against the
 //! Data Format Specification's other tables.
 
-use super::{
-    ANCHORS2, ANCHORS3A, ANCHORS3B, LAYOUTS, MODES, PARTITIONS2, PARTITIONS3, WEIGHTS2, WEIGHTS3,
-    WEIGHTS4, anchors, partition, weights,
+use super::{LAYOUTS, MODES};
+use crate::bptc::{
+    ANCHORS2, ANCHORS3A, ANCHORS3B, PARTITIONS2, PARTITIONS3, WEIGHTS2, WEIGHTS3, WEIGHTS4,
+    anchors, partition, weights,
 };
 
 /// FNV-1a, 64 bits.

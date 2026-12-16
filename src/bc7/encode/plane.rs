@@ -152,7 +152,7 @@ pub(crate) mod cluster;
 mod tests;
 
 use crate::bc7::block::PBits;
-use crate::tables;
+use crate::bptc;
 
 // The fit under a form across the channels. No effort fits by it yet: it
 // is reached from the measuring hooks.
@@ -536,7 +536,7 @@ impl Plane {
     /// `low` and `high`.
     fn column(&self, low: u8, high: u8) -> [u8; 16] {
         let mut column = [0; 16];
-        for (value, &w) in column.iter_mut().zip(tables::weights(self.index_bits)) {
+        for (value, &w) in column.iter_mut().zip(bptc::weights(self.index_bits)) {
             let w = u32::from(w);
             *value = (((64 - w) * u32::from(low) + w * u32::from(high) + 32) >> 6) as u8;
         }
@@ -610,7 +610,7 @@ impl Plane {
 
     /// The five sums for the indices `indices`.
     fn sums(&self, indices: &[u8; 16]) -> Sums {
-        let weights = tables::weights(self.index_bits);
+        let weights = bptc::weights(self.index_bits);
         let mut sums = Sums::default();
         for (x, &index) in self.x[..self.n].iter().zip(indices) {
             let w = i64::from(weights[usize::from(index)]);
@@ -798,7 +798,7 @@ impl Plane {
         {
             return None;
         }
-        let weights = tables::weights(self.index_bits);
+        let weights = bptc::weights(self.index_bits);
         let mut best: Option<(u64, Ends)> = None;
         for &p in self.settings() {
             for &w in &weights[..weights.len() / 2] {
@@ -1069,7 +1069,7 @@ impl Plane {
         cut: &mut [u8; 15],
         top: &mut Top,
     ) {
-        let weights = tables::weights(self.index_bits);
+        let weights = bptc::weights(self.index_bits);
         let w = i64::from(weights[level]);
         let first = usize::from(stops[from]);
         if level + 1 == weights.len() {
@@ -1094,7 +1094,7 @@ impl Plane {
     /// the span of the pixels' places `along` and over spans drawn in or
     /// pushed out at each end, and offers each to `top`.
     fn spans(&self, along: &[f64; 16], prefix: &[[i64; 4]; 17], top: &mut Top) {
-        let weights = tables::weights(self.index_bits);
+        let weights = bptc::weights(self.index_bits);
         let last = weights.len() - 1;
         let (least, most) = (along[0], along[self.n - 1]);
         let span = most - least;

@@ -34,8 +34,10 @@
 //! multiplied by 17 by a shift and an or. BC3's alpha is an RGTC channel,
 //! decoded as [RGTC's fast decoder](crate::rgtc::fast) decodes one.
 //!
-//! The levels that run the reference instead are BC7's: the scalar
-//! fallback and x86 below SSE4.2.
+//! The levels that run the reference instead are those without the shuffle
+//! of bytes every fast decoder is built on
+//! ([`shuffles`](crate::level::shuffles)): the scalar fallback and x86
+//! below SSE4.2.
 
 #[cfg(test)]
 mod tests;
@@ -45,11 +47,11 @@ use core::marker::PhantomData;
 use fearless_simd::prelude::*;
 use fearless_simd::{Level, i16x16, u8x16, u8x64, u16x16, u16x32, u32x16};
 
-use crate::decode::walk::Kernel;
+use crate::decode::walk::{Kernel, block8, run};
 use crate::format::Format;
 use crate::pixels::PixelFormat;
 use crate::profile::Profile;
-use crate::rgtc::fast::{self as channel, SPREADS, block8, codes, look8, low_bytes, run};
+use crate::rgtc::fast::{self as channel, TOP, codes_at_top, look8, low_bytes};
 
 /// A colour block's endpoints and shape, as the scalar part of a block's
 /// decode reads them.
@@ -700,7 +702,7 @@ impl<C: Colours, A: channel::Palette> Kernel<16, 16> for Bc3<C, A> {
         let palette = palette_bytes(C::colours(simd, parsed));
         let colours = colour_rows(simd, block, self.pick, palette);
         let alpha = A::alpha(simd, alpha);
-        let alpha = look8(low_bytes(alpha, alpha), codes(simd, block, &SPREADS[0]));
+        let alpha = look8(low_bytes(alpha, alpha), codes_at_top(simd, block, &TOP[0]));
         split_rows(with_alpha(simd, colours, spread_alpha(simd, alpha)))
     }
 

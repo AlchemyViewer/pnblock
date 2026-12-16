@@ -84,7 +84,7 @@ mod tests;
 use super::{
     Ends, Fit, INSETS, NEAR, Plane, Pool, REFINED, ROUNDS, STARTS, STEPS, TURNS, Top, round,
 };
-use crate::tables;
+use crate::bptc;
 
 /// The maths of 64-bit floats that `core` lacks: the processor's where the
 /// crate has `std`, and `libm`'s without it, which gives the same results
@@ -465,7 +465,7 @@ impl Weighed {
 
     /// The sums for the indices `indices`.
     fn sums(&self, indices: &[u8; 16]) -> Sums {
-        let weights = tables::weights(self.plane.index_bits);
+        let weights = bptc::weights(self.plane.index_bits);
         let mut sums = Sums::default();
         for (pixel, (x, &index)) in self.plane.x[..self.plane.n].iter().zip(indices).enumerate() {
             let w = i64::from(weights[usize::from(index)]);
@@ -849,7 +849,7 @@ impl Weighed {
                 one.linear[c] += self.linear[pixel][c];
             }
         }
-        let weights = tables::weights(plane.index_bits);
+        let weights = bptc::weights(plane.index_bits);
         let mut best: Option<(i128, Ends)> = None;
         for &p in plane.settings() {
             for &w in &weights[..weights.len() / 2] {
@@ -1240,7 +1240,7 @@ impl Weighed {
         cut: &mut [u8; 15],
         top: &mut Top,
     ) {
-        let weights = tables::weights(self.plane.index_bits);
+        let weights = bptc::weights(self.plane.index_bits);
         let w = i64::from(weights[level]);
         let first = usize::from(stops[from]);
         if level + 1 == weights.len() {
@@ -1263,7 +1263,7 @@ impl Weighed {
     /// [`Plane`] does, and offers each to `top`.
     fn spans(&self, along: &[f64; 16], prefix: &Prefix, top: &mut Top) {
         let n = self.plane.n;
-        let weights = tables::weights(self.plane.index_bits);
+        let weights = bptc::weights(self.plane.index_bits);
         let last = weights.len() - 1;
         let (least, most) = (along[0], along[n - 1]);
         let span = most - least;

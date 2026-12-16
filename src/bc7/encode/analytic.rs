@@ -53,7 +53,7 @@ use crate::bc7::encode::grey::{self, Grey};
 use crate::bc7::encode::solid;
 use crate::bc7::encode::texels::Texels;
 use crate::bc7::encode::weigh::Weigh;
-use crate::tables;
+use crate::bptc;
 
 use model::{Curve, KINDS};
 use predict::{Axes, Candidate, Form, Shortlist};
@@ -682,8 +682,8 @@ fn fit_under(
     };
 
     // Each subset's pixels, a bit each, and its anchor.
-    let subset_of = tables::partition(m.subsets, choice.partition());
-    let anchors = tables::anchors(m.subsets, choice.partition());
+    let subset_of = bptc::partition(m.subsets, choice.partition());
+    let anchors = bptc::anchors(m.subsets, choice.partition());
     // A mode has several subsets or several layers, not both.
     let planes = usize::from(m.subsets) * count;
     debug_assert!(m.subsets == 1 || count == 1);
@@ -894,7 +894,7 @@ pub(crate) fn plain_every(texels: &Texels, weights: &[u32; 4], bound: u64) -> Op
     // interpolation between them at each of the sixteen weights.
     let ends = block.endpoints[0].map(|end| end.map(|stored| u32::from(stored) << 1 | 1));
     let mut palette = [[0u8; 4]; 16];
-    for (entry, &w) in palette.iter_mut().zip(tables::weights(4)) {
+    for (entry, &w) in palette.iter_mut().zip(bptc::weights(4)) {
         let w = u32::from(w);
         for (channel, value) in entry.iter_mut().enumerate() {
             let (low, high) = (ends[0][channel], ends[1][channel]);
@@ -1145,8 +1145,8 @@ static BY_SIZE: [[[u8; 3]; 64]; 2] = {
         let (mut two, mut three) = ([0u8; 3], [0u8; 3]);
         let mut pixel = 0;
         while pixel < 16 {
-            two[tables::PARTITIONS2[partition][pixel] as usize] += 1;
-            three[tables::PARTITIONS3[partition][pixel] as usize] += 1;
+            two[bptc::PARTITIONS2[partition][pixel] as usize] += 1;
+            three[bptc::PARTITIONS3[partition][pixel] as usize] += 1;
             pixel += 1;
         }
         orders[0][partition] = by_size(two);
@@ -1274,7 +1274,7 @@ fn measured(texels: &Texels, weigh: &Weigh, fitted: Fitted) -> Fitted {
     let bytes = fitted.block.bytes();
     Fitted {
         block: fitted.block,
-        error: texels.error(&crate::reference::texels(&bytes), &weigh.weights),
+        error: texels.error(&crate::bc7::reference::texels(&bytes), &weigh.weights),
     }
 }
 

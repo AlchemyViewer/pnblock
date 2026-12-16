@@ -7,7 +7,7 @@
 
 use crate::bc7::block::{Mode, PBits};
 use crate::bc7::choice::Choice;
-use crate::tables;
+use crate::bptc;
 
 use super::super::stats::{SECOND, THIRD};
 
@@ -197,8 +197,8 @@ const fn plan(choice: Choice, held: bool) -> Plan {
     let held = held && m.alpha_bits != 0;
     // The pixels that are their own subset's anchors.
     let partition = choice.partition();
-    let anchors = tables::anchors(m.subsets, partition);
-    let subsets = tables::partition(m.subsets, partition);
+    let anchors = bptc::anchors(m.subsets, partition);
+    let subsets = bptc::partition(m.subsets, partition);
     let mut anchor_mask = 0u16;
     let mut subset = 0;
     while subset < 3 {
@@ -302,7 +302,7 @@ const fn planes(choice: Choice, held: bool) -> Plan {
                 [!(one | two), one, two]
             }
         };
-        let anchors = tables::anchors(m.subsets, partition);
+        let anchors = bptc::anchors(m.subsets, partition);
         let colours = m.alpha_bits == 0 || held;
         let count = if colours { 3 } else { 4 };
         let kind = kind_of(count, &shape);

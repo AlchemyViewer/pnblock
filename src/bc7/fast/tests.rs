@@ -9,8 +9,8 @@ use fearless_simd::{Level, dispatch};
 use super::{decode, image, shuffles};
 use crate::bc7::block::tests::{Random, random_fields};
 use crate::bc7::block::{Block, Mode};
+use crate::bc7::reference;
 use crate::pixels::PixelFormat;
-use crate::reference;
 
 /// Half the stack of a Windows program's main thread, the least a main
 /// thread has among the platforms the workspace is tested on.

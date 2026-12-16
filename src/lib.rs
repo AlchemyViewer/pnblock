@@ -234,6 +234,7 @@ extern crate std;
 
 mod bc6h;
 pub mod bc7;
+mod bptc;
 mod decode;
 mod error;
 mod format;
@@ -251,7 +252,6 @@ pub use bc7::encode::measure;
 pub use bc7::encode::metrics;
 #[doc(inline)]
 pub use bc7::encode::{Effort, Encoder, Metric, Rdo, Report, Scratch, Settings};
-pub(crate) use bc7::{fast, reference, tables};
 #[doc(inline)]
 pub use decode::{Decoder, decode};
 #[doc(inline)]

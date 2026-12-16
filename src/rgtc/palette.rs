@@ -149,7 +149,7 @@ pub(crate) fn alpha(profile: Profile, a: u8, b: u8) -> [u8; 8] {
                 // Steps of a 256th of the difference, rounded, with an
                 // eighth of the difference beside them.
                 let (from_b, steps) = nvidia_steps(k, m);
-                let step = if m == 7 { 36 } else { 48 };
+                let step = nvidia_step(m);
                 let (base, d) = if from_b { (b, -(b - a)) } else { (a, b - a) };
                 let d = d * steps;
                 base + ((step * d + (d >> 3) + 128) >> 8)
@@ -161,7 +161,7 @@ pub(crate) fn alpha(profile: Profile, a: u8, b: u8) -> [u8; 8] {
 
 /// A weight of `k` in `m`, of `one`, rounded to nearest: no weight lies
 /// halfway, `m` being odd.
-const fn weight(k: i32, m: i32, one: i32) -> i32 {
+pub(crate) const fn weight(k: i32, m: i32, one: i32) -> i32 {
     (2 * k * one + m) / (2 * m)
 }
 
@@ -257,10 +257,21 @@ fn amd(a: i32, b: i32, signed: bool) -> [Value; 8] {
     })
 }
 
+/// [`Profile::Nvidia`]'s step a level of difference between the endpoints,
+/// in 256ths, with `m` levels between them: 36 for seven (eight values),
+/// 48 for five.
+pub(crate) const fn nvidia_step(m: i32) -> i32 {
+    if m == 7 { 36 } else { 48 }
+}
+
+/// [`Profile::Nvidia`]'s widening of a signed endpoint `e` to sixteen bits:
+/// `(|e| * 16513) >> 6`, its sign put back.
+pub(crate) const NVIDIA_WIDEN: i32 = 16_513;
+
 /// For [`Profile::Nvidia`]'s value `k` in `m` of the way between the
 /// endpoints: whether it steps from the second endpoint (or the first),
 /// and how many times the difference, one, two or four.
-const fn nvidia_steps(k: i32, m: i32) -> (bool, i32) {
+pub(crate) const fn nvidia_steps(k: i32, m: i32) -> (bool, i32) {
     match (m, k) {
         (7, 1 | 2 | 4) | (5, 1 | 2) => (false, k),
         _ => (true, m - k),
@@ -275,7 +286,7 @@ fn nvidia(a: i32, b: i32, signed: bool) -> [Value; 8] {
     let seven = a > b;
     let widen = |x: i32| {
         if signed {
-            x.signum() * ((x.abs() * 16_513) >> 6)
+            x.signum() * ((x.abs() * NVIDIA_WIDEN) >> 6)
         } else {
             x * 257
         }
@@ -289,7 +300,7 @@ fn nvidia(a: i32, b: i32, signed: bool) -> [Value; 8] {
                 widen(b)
             } else {
                 let (from_b, steps) = nvidia_steps(k, m);
-                let step = if m == 7 { 36 } else { 48 };
+                let step = nvidia_step(m);
                 if from_b {
                     widen(b) - step * steps * (b - a)
                 } else {

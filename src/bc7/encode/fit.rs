@@ -51,8 +51,9 @@ use crate::bc7::encode::plane::weighed::Weighed;
 use crate::bc7::encode::plane::{Fit, Keep, Plane};
 use crate::bc7::encode::texels::Texels;
 use crate::bc7::encode::weigh::Weigh;
+use crate::bc7::reference;
+use crate::bptc;
 use crate::pixels::Pixels;
-use crate::{reference, tables};
 
 /// A block as fitted to a choice.
 #[derive(Clone, Copy, Debug)]
@@ -180,7 +181,7 @@ pub(crate) fn fit(
         }
     }
     let whole = mean(&real[..count]);
-    let subset_of = tables::partition(m.subsets, choice.partition());
+    let subset_of = bptc::partition(m.subsets, choice.partition());
 
     for subset in 0..m.subsets {
         // The subset's pixels that the image has, and where they are.
@@ -579,7 +580,7 @@ fn formed(
         }
     }
     let whole = seen_mean(&real[..count], &seen[..count], &colour);
-    let subset_of = tables::partition(m.subsets, choice.partition());
+    let subset_of = bptc::partition(m.subsets, choice.partition());
 
     for subset in 0..m.subsets {
         let mut members = [0; 16];

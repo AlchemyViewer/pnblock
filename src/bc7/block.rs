@@ -19,7 +19,8 @@
 #[cfg(test)]
 pub(crate) mod tests;
 
-use crate::tables::{self, LAYOUTS, Layout, MODES, ModeInfo};
+use crate::bc7::tables::{LAYOUTS, Layout, MODES, ModeInfo};
+use crate::bptc;
 
 /// One of BC7's eight modes, 0 to 7: which fields a block has and how wide
 /// each is.
@@ -471,7 +472,7 @@ impl Block {
     /// Panics if `pixel` is over 15.
     #[must_use]
     pub fn subset(&self, pixel: usize) -> usize {
-        usize::from(tables::partition(self.mode.subsets(), self.partition_cut())[pixel])
+        usize::from(bptc::partition(self.mode.subsets(), self.partition_cut())[pixel])
     }
 
     /// The partition cut to the bits the mode stores of it, as the decoder
@@ -484,7 +485,7 @@ impl Block {
     /// bit short. A subset the mode lacks has pixel 0.
     #[must_use]
     pub fn anchor(&self, subset: usize) -> usize {
-        let anchors = tables::anchors(self.mode.subsets(), self.partition_cut());
+        let anchors = bptc::anchors(self.mode.subsets(), self.partition_cut());
         usize::from(anchors.get(subset).copied().unwrap_or(0))
     }
 
@@ -564,7 +565,7 @@ impl Block {
         };
         let weight = |(indices, bits): (&[u8; 16], u8), pixel: usize| {
             let index = indices[pixel] & ((1 << bits) - 1);
-            u32::from(tables::weights(bits)[usize::from(index)])
+            u32::from(bptc::weights(bits)[usize::from(index)])
         };
         let ends: [[[u8; 4]; 2]; 3] =
             core::array::from_fn(|subset| [self.endpoint(subset, 0), self.endpoint(subset, 1)]);

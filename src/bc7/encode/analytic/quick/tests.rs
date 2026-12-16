@@ -119,7 +119,7 @@ fn the_form_is_the_squared_error_short_of_the_last_rounding() {
         let sum: [i64; 4] = core::array::from_fn(|c| i64::from(moments.sum[c]));
         let sums = plane.sums(&indices, mask, &sum);
         let n = i64::from(moments.n);
-        let weights = tables::weights(plane.index_bits);
+        let weights = bptc::weights(plane.index_bits);
         for channel in 0..3 {
             let (low, high) = (
                 i64::from(random.next() % 256),
@@ -260,7 +260,7 @@ fn the_index_along_the_line_is_the_nearest_point_on_it() {
             }
         }
         let indices = plane.along(&ends, &stats.x);
-        let weights = tables::weights(plane.index_bits);
+        let weights = bptc::weights(plane.index_bits);
         let (low, high) = (ends.wide[0], ends.wide[1]);
         for pixel in 0..16 {
             // The distance to each level's point on the line, times 64,
@@ -308,7 +308,7 @@ fn the_extent_by_halves_is_the_least_and_greatest() {
 #[test]
 fn the_weight_by_the_magic_factor_is_the_formats() {
     for bits in [2u8, 3, 4] {
-        let weights = tables::weights(bits);
+        let weights = bptc::weights(bits);
         let top = weights.len() as i32 - 1;
         let magic = WEIGHT_MAGIC[usize::from(bits - 2)];
         for (level, &w) in weights.iter().enumerate() {
@@ -326,7 +326,7 @@ fn the_weight_by_the_magic_factor_is_the_formats() {
 fn the_folded_count_of_midpoints_is_the_count_of_every_one() {
     let mut random = Random(11);
     for bits in [2u8, 3, 4] {
-        let weights = tables::weights(bits);
+        let weights = bptc::weights(bits);
         let top = weights.len() - 1;
         // Symmetric, as the fold needs.
         for (level, &w) in weights.iter().enumerate() {
@@ -398,7 +398,7 @@ fn the_corrected_index_is_the_nearer_of_the_two_beside_the_projection() {
             // By its account: the level along the line, and the next on
             // the side of the projection where it decodes nearer.
             let along = plane.along(&ends, &values);
-            let table = tables::weights(bits);
+            let table = bptc::weights(bits);
             let decode = |level: usize, pixel: usize| -> u64 {
                 let w = u32::from(table[level]);
                 let mut error = 0;
@@ -717,7 +717,7 @@ fn the_sums_by_moments_are_the_sums_by_the_pixel() {
         let sum: [i64; 4] = core::array::from_fn(|_| i64::from(random.next() % 4081));
         let n = plane.mask.count_ones();
         let sums = plane.sums(&indices, plane.mask, &sum);
-        let weights = tables::weights(index_bits);
+        let weights = bptc::weights(index_bits);
         let (mut w1, mut w2, mut wx) = (0i64, 0i64, [0i64; 4]);
         for pixel in (0..16).filter(|&pixel| plane.mask >> pixel & 1 != 0) {
             let w = i64::from(weights[usize::from(indices[pixel])]);
@@ -837,7 +837,7 @@ fn a_subset_of_one_value_is_fitted_within_a_code_value() {
                     ..plane(&stats, mode, count, u16::MAX)
                 };
                 let fitted = plane.fit(&Tuning::DEFAULT);
-                let weights = tables::weights(plane.index_bits);
+                let weights = bptc::weights(plane.index_bits);
                 let w = u32::from(weights[usize::from(fitted.indices[0])]);
                 assert!(
                     fitted

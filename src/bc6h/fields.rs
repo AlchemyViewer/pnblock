@@ -2,7 +2,7 @@
 //! its endpoints as stored, and each pixel's index.
 
 use super::tables::{FIELDS, M, MODES, PB, endpoint, row};
-use crate::tables::ANCHORS2;
+use crate::bptc::ANCHORS2;
 
 /// A block's fields, as table 135 and the section's text place them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

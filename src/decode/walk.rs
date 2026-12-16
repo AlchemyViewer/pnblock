@@ -12,7 +12,8 @@
 //! be a call. The reference walk, [`reference()`], has no vector code, and
 //! takes its decoder of a block as a function.
 
-use fearless_simd::Simd;
+use fearless_simd::prelude::*;
+use fearless_simd::{Level, dispatch, u8x16, u64x2};
 
 /// A format's decoder of one block in vector code, as [`image`] drives
 /// it, for blocks of `BLOCK` bytes and rows of four pixels of `ROW` bytes:
@@ -159,4 +160,28 @@ pub(crate) fn reference<const BLOCK: usize, const PIXEL: usize>(
             }
         }
     }
+}
+
+/// Decodes `blocks`, rows of them from the top, into the `width` by
+/// `height` pixels of `out`, whose rows are `stride` bytes apart, with
+/// `kernel` at `level`'s instruction set: each kernel is dispatched on its
+/// own, so that an unoptimised build's frame holds one kernel's values.
+pub(crate) fn run<K: Kernel<BLOCK, ROW>, const BLOCK: usize, const ROW: usize>(
+    level: Level,
+    kernel: K,
+    blocks: &[u8],
+    width: usize,
+    height: usize,
+    out: &mut [u8],
+    stride: usize,
+) {
+    let (blocks, _) = blocks.as_chunks::<BLOCK>();
+    dispatch!(level, simd => image(simd, kernel, blocks, width, height, out, stride));
+}
+
+/// A block of eight bytes in the low half of a vector of sixteen, and
+/// again in the high half.
+#[inline(always)]
+pub(crate) fn block8<S: Simd>(simd: S, bytes: &[u8; 8]) -> u8x16<S> {
+    u64x2::splat(simd, u64::from_le_bytes(*bytes)).bitcast()
 }

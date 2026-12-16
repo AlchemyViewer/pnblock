@@ -39,7 +39,7 @@
 use fearless_simd::prelude::*;
 
 use crate::bc7::block::PBits;
-use crate::tables;
+use crate::bptc;
 
 use super::super::{Tuning, UNLIMITED, price_in};
 use super::assign::{axis, under};
@@ -222,7 +222,7 @@ fn spread<S: Simd, const N: usize>(
     let from = low + F::splat(simd, inset_low) * span;
     let to = high - F::splat(simd, inset_high) * span;
     let reach = to - from;
-    let levels = tables::weights(index_bits);
+    let levels = bptc::weights(index_bits);
     let mut weight = [zero; 16];
     if index_bits == 2 {
         for pair in levels.windows(2) {
@@ -431,7 +431,7 @@ fn corrected<S: Simd, const N: usize>(
     ends: &Ends<S, N>,
     index_bits: u8,
 ) -> ([U<S>; 16], U<S>) {
-    let levels = tables::weights(index_bits);
+    let levels = bptc::weights(index_bits);
     let top = levels.len() as i32 - 1;
     let half = levels.len() / 2 - 1;
     let zero = I::splat(simd, 0);
@@ -585,7 +585,7 @@ fn priced<S: Simd, const N: usize>(
             scale[k] = scales.at(k, pixel).to_int::<I<S>>();
         }
         let current = cost_at((&low, &span), &scale, &xs, w);
-        let levels = tables::weights(index_bits);
+        let levels = bptc::weights(index_bits);
         let most = I::splat(simd, i32::MAX);
         let up = lost & alpha_low.simd_eq(value);
         let down = lost & alpha_high.simd_eq(value) & !up;
@@ -645,7 +645,7 @@ fn one_value<S: Simd, const N: usize, const KIND: usize>(
     let settings = &SETTINGS[KIND][..SETTING_COUNTS[KIND]];
     let paired = shape.p != PBits::None;
     let precision = shape.bits + u8::from(paired);
-    let levels = tables::weights(shape.index_bits);
+    let levels = bptc::weights(shape.index_bits);
     let zero = I::splat(simd, 0);
     let most = I::splat(simd, i32::MAX);
     let none = M::from_bitmask(simd, 0);

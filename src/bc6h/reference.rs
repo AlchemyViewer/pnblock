@@ -26,9 +26,9 @@
 
 use super::fields::Fields;
 use super::tables::MODES;
+use crate::bptc;
 use crate::decode::walk;
 use crate::pixels::PixelFormat;
-use crate::tables;
 
 /// 1.0 as a half float: every pixel's alpha.
 pub(crate) const ONE: u16 = 0x3C00;
@@ -123,8 +123,8 @@ pub(crate) fn texels(bytes: &[u8; 16], signed: bool) -> [[u16; 4]; 16] {
     }
     let ends = ends.map(|values| values.map(|x| unquantize(x, epb, signed)));
 
-    let subsets = tables::partition(m.subsets() as u8, fields.partition);
-    let weights = tables::weights(m.index_bits());
+    let subsets = bptc::partition(m.subsets() as u8, fields.partition);
+    let weights = bptc::weights(m.index_bits());
     core::array::from_fn(|pixel| {
         let subset = usize::from(subsets[pixel]);
         let (low, high) = (ends[2 * subset], ends[2 * subset + 1]);

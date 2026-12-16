@@ -7,7 +7,7 @@ use super::super::super::UNLIMITED;
 use super::super::{F, I, LANES, U};
 use super::Priced;
 
-use crate::tables;
+use crate::bptc;
 
 /// [`super::priced`] a lane at a time, each pixel's error in 64 bits, as
 /// the lean fit's `priced` makes it: for weights whose sum is past what the
@@ -56,7 +56,7 @@ pub(in crate::bc7::encode::analytic) fn priced_alone<S: Simd, const N: usize>(
         }
     }
     let (index_bits, price) = (extremes.shape.index_bits, extremes.price);
-    let weights = tables::weights(index_bits);
+    let weights = bptc::weights(index_bits);
     let decode =
         |w: i32, k: usize, lane: usize| ((64 - w) * low[k][lane] + w * high[k][lane] + 32) >> 6;
     let mut changes = [[0i32; LANES]; N];

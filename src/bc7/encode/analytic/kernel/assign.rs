@@ -4,7 +4,7 @@ use fearless_simd::prelude::*;
 
 use super::{F, I, M, U};
 
-use crate::tables;
+use crate::bptc;
 
 use super::super::Tuning;
 use super::super::stats::SECOND;
@@ -108,7 +108,7 @@ pub(in crate::bc7::encode::analytic) fn spread<S: Simd, const N: usize>(
     let from = low + F::splat(simd, inset_low) * span;
     let to = high - F::splat(simd, inset_high) * span;
     let reach = to - from;
-    let levels = tables::weights(index_bits);
+    let levels = bptc::weights(index_bits);
     let mut weight = [zero; 16];
     if index_bits == 2 {
         for pair in levels.windows(2) {
