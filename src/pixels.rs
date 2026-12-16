@@ -1,6 +1,8 @@
 //! A caller's pixels: [`Pixels`], which an encode reads, and [`PixelsMut`],
 //! which a decode writes, each a run of bytes with a stride.
 
+use core::fmt;
+
 /// How a decode writes a pixel: its channels, in order, and the bytes
 /// each takes. Values wider than a byte are little-endian, and no
 /// alignment is asked of the buffer.
@@ -85,7 +87,6 @@ impl PixelFormat {
 /// the image's pixels and nothing else: the bytes between the end of a
 /// row's pixels and the next row are left as they were, and the last row
 /// need not run on to a whole stride.
-#[derive(Debug)]
 pub struct PixelsMut<'a> {
     pub(crate) data: &'a mut [u8],
     pub(crate) stride: usize,
@@ -102,6 +103,18 @@ impl<'a> PixelsMut<'a> {
             stride,
             format,
         }
+    }
+}
+
+// The buffer prints as its length: its bytes would run to hundreds of
+// thousands of characters for an image of 256 by 256.
+impl fmt::Debug for PixelsMut<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PixelsMut")
+            .field("stride", &self.stride)
+            .field("format", &self.format)
+            .field("len", &self.data.len())
+            .finish()
     }
 }
 
@@ -136,7 +149,7 @@ impl Order {
 /// stride. The width and the height may be anything, and the blocks at the
 /// right and the bottom edge of an image that is not whole blocks are
 /// fitted to the pixels the image has.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy)]
 pub struct Pixels<'a> {
     pub(crate) data: &'a [u8],
     pub(crate) width: u32,
@@ -188,5 +201,18 @@ impl<'a> Pixels<'a> {
     #[must_use]
     pub const fn height(&self) -> u32 {
         self.height
+    }
+}
+
+// The buffer prints as its length, as `PixelsMut`'s does.
+impl fmt::Debug for Pixels<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Pixels")
+            .field("width", &self.width)
+            .field("height", &self.height)
+            .field("stride", &self.stride)
+            .field("order", &self.order)
+            .field("len", &self.data.len())
+            .finish()
     }
 }

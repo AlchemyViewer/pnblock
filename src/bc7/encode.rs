@@ -566,7 +566,7 @@ impl core::fmt::Debug for Scratch {
 /// nothing, and encodes of separate rows of blocks are independent, so a
 /// caller that wants threads can give each a band of the image and
 /// [merge](Report::merge) the reports.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy)]
 pub struct Encoder {
     settings: Settings,
     /// How the efforts count error.
@@ -1126,5 +1126,16 @@ impl Encoder {
             unreachable!("no error reaches a limit of the greatest number");
         };
         fitted
+    }
+}
+
+// The settings and the level, and not what follows from the settings: the
+// constants of an effort run to thousands of characters.
+impl core::fmt::Debug for Encoder {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Encoder")
+            .field("settings", &self.settings)
+            .field("level", &self.level())
+            .finish_non_exhaustive()
     }
 }

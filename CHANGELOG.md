@@ -92,6 +92,11 @@ The first release, 0.1.0.
   `Scratch` from one encode to the next, and `Encoder::encode_below`
   encodes a band of rows below the row of blocks above it, so that bands
   encoded one below another write the whole image's blocks and report.
+- `Pixels`, `PixelsMut` and `Encoder` print short with `{:?}`, whatever
+  the image's size: `Pixels` its width, height, stride, pixel order and
+  buffer's length, and `PixelsMut` its stride, pixel format and buffer's
+  length, never the bytes; `Encoder` its `Settings` and its `Level`, as
+  `Decoder` does.
 - The crate is `no_std` without its `std` feature, has no `unsafe` code,
   starts no threads and allocates nothing. The `unstable-measure`
   feature exposes hooks into the encoder for the repository's own tools,

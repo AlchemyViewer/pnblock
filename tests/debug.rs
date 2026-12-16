@@ -1,0 +1,83 @@
+//! What the crate's types print with `{:?}`: short enough to read, and
+//! naming what they hold, however large the image.
+
+use pnblock::{Effort, Encoder, Level, Metric, PixelFormat, Pixels, PixelsMut, Rdo, Settings};
+
+/// The most characters any of these prints: a few hundred, where the
+/// bytes of an image of 256 by 256 would run to hundreds of thousands.
+const SHORT: usize = 400;
+
+#[test]
+fn pixels_print_their_size_and_not_their_bytes() {
+    let data = vec![7u8; 256 * 256 * 4];
+    let images = [
+        (
+            Pixels::rgba8(&data, 256, 256, 1024),
+            "Pixels { width: 256, height: 256, stride: 1024, order: Rgba, len: 262144 }",
+        ),
+        (
+            Pixels::bgra8(&data, 256, 256, 1024),
+            "Pixels { width: 256, height: 256, stride: 1024, order: Bgra, len: 262144 }",
+        ),
+        (
+            Pixels::rgb8(&data[..256 * 256 * 3], 256, 256, 768),
+            "Pixels { width: 256, height: 256, stride: 768, order: Rgb, len: 196608 }",
+        ),
+    ];
+    for (pixels, expected) in images {
+        let printed = format!("{pixels:?}");
+        assert_eq!(printed, expected);
+        assert!(printed.len() <= SHORT);
+    }
+}
+
+#[test]
+fn a_buffer_to_decode_into_prints_its_size_and_not_its_bytes() {
+    let mut data = vec![7u8; 256 * 256 * 16];
+    let pixels = PixelsMut::new(&mut data, 4096, PixelFormat::Rgba32f);
+    let printed = format!("{pixels:?}");
+    assert_eq!(
+        printed,
+        "PixelsMut { stride: 4096, format: Rgba32f, len: 1048576 }"
+    );
+    let pixels = PixelsMut::new(&mut data[..256 * 256], 256, PixelFormat::R8);
+    let printed = format!("{pixels:?}");
+    assert_eq!(printed, "PixelsMut { stride: 256, format: R8, len: 65536 }");
+}
+
+#[test]
+fn an_encoder_prints_its_settings_and_its_level() {
+    let efforts = [
+        Effort::Fastest,
+        Effort::Faster,
+        Effort::Fast,
+        Effort::Default,
+        Effort::Reference,
+    ];
+    for effort in efforts {
+        // Every setting set, for the longest each effort prints.
+        let all = Settings::new(effort)
+            .with_metric(Metric::Weights([u16::MAX; 4]))
+            .with_threshold(u8::MAX)
+            .with_escalation(Effort::Reference)
+            .with_clear_colour_ignored()
+            .with_alpha_counts()
+            .with_rdo(Rdo::NormalMap)
+            .with_exact_extremes();
+        for settings in [Settings::new(effort), all] {
+            let mut encoders = vec![Encoder::new(&settings)];
+            encoders.extend(Level::available().filter_map(|level| Encoder::at(&settings, level)));
+            for encoder in encoders {
+                let printed = format!("{encoder:?}");
+                let expected = format!(
+                    "Encoder {{ settings: {:?}, level: {:?}, .. }}",
+                    encoder.settings(),
+                    encoder.level()
+                );
+                assert_eq!(printed, expected);
+                let length = printed.len();
+                assert!(length <= SHORT, "{length} characters: {printed}");
+            }
+        }
+    }
+}
