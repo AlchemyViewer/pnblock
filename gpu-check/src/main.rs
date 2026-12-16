@@ -12,6 +12,10 @@
 //! (BC1 to BC3 and BC7), and bit for bit where it gives floats (BC4 and BC5
 //! to `R32f` and `Rg32f`, BC6H to `Rgba32f`).
 //!
+//! The exit status is 0 where, on every adapter checked, one profile gives
+//! every value the GPU gives, 1 where on some adapter no one profile does,
+//! and 2 where the tool could not do what was asked.
+//!
 //! See README.md beside this file for how to run it and what to send back.
 
 use std::fmt::Write as _;
@@ -27,7 +31,16 @@ usage: pnblock-gpu-check [FILTER] [--dump FOLDER]
                  dx12, metal, gl
   --dump FOLDER  also write each format's blocks and the GPU's floats there,
                  a folder for each adapter
+
+The exit status is 0 where, on every adapter checked, one profile gives
+every value the GPU gives, 1 where on some adapter no one profile does,
+and 2 where the tool could not do what was asked: the arguments are
+wrong, a folder could not be made, or no adapter was checked.
 ";
+
+/// The commit the tool was built from, as `git describe --always --dirty`
+/// gave it then (build.rs).
+const COMMIT: &str = env!("GPU_CHECK_COMMIT");
 
 /// Blocks a row of the textures the GPU decodes.
 const ACROSS: usize = 256;
@@ -484,7 +497,9 @@ impl Gpu {
             let mut pass = encoder.begin_compute_pass(&Default::default());
             pass.set_pipeline(&self.pipeline);
             pass.set_bind_group(0, &group, &[]);
-            pass.dispatch_workgroups((width / 8) as u32, (height / 8) as u32, 1);
+            // A chunk of an odd number of rows of blocks is four texels
+            // short of a workgroup; the shader skips what lies outside.
+            pass.dispatch_workgroups(width.div_ceil(8) as u32, height.div_ceil(8) as u32, 1);
         }
         encoder.copy_buffer_to_buffer(&out, 0, &staging, 0, bytes);
         self.queue.submit([encoder.finish()]);
@@ -610,10 +625,13 @@ fn describe(case: &Case, tally: &Tally) -> String {
     }
 }
 
-/// The report on one adapter.
-fn check(gpu: &Gpu, cases: &[Case], dump: Option<&Path>) -> String {
+/// The report on one adapter, and whether one profile gives every value
+/// it gives.
+fn check(gpu: &Gpu, cases: &[Case], dump: Option<&Path>) -> (String, bool) {
     let mut report = String::new();
     let mut matched: Vec<Vec<&str>> = Vec::new();
+    // The formats every profile decodes alike whose values differ.
+    let mut unequal: Vec<&str> = Vec::new();
     for case in cases {
         let theirs = gpu.decode(case);
         if let Some(folder) = dump {
@@ -645,6 +663,7 @@ fn check(gpu: &Gpu, cases: &[Case], dump: Option<&Path>) -> String {
         let _ = write!(report, "  {:12} {values:>9} values: ", case.name);
         if !case.profiled {
             if equal.is_empty() {
+                unequal.push(case.name);
                 let t = &tallies[0];
                 let _ = writeln!(report, "{}", describe(case, t));
                 if let Some(example) = &t.example {
@@ -688,19 +707,18 @@ fn check(gpu: &Gpu, cases: &[Case], dump: Option<&Path>) -> String {
         .map(|&(name, _)| name)
         .filter(|name| matched.iter().all(|m| m.contains(name)))
         .collect();
-    if all.is_empty() {
-        let _ = writeln!(
-            report,
-            "  No profile gives every BC1 to BC5 value this GPU gives."
-        );
+    let profiled = if all.is_empty() {
+        "No profile gives every BC1 to BC5 value this GPU gives".to_owned()
     } else {
-        let _ = writeln!(
-            report,
-            "  Every BC1 to BC5 value equals profile {}.",
-            all.join(", ")
-        );
-    }
-    report
+        format!("Every BC1 to BC5 value equals profile {}", all.join(", "))
+    };
+    let unprofiled = if unequal.is_empty() {
+        "every BC6H and BC7 value equals pnblock's".to_owned()
+    } else {
+        format!("{} differ from pnblock", unequal.join(", "))
+    };
+    let _ = writeln!(report, "  {profiled}; {unprofiled}.");
+    (report, !all.is_empty() && unequal.is_empty())
 }
 
 fn slug(text: &str) -> String {
@@ -713,18 +731,6 @@ fn slug(text: &str) -> String {
         }
     }
     out.trim_matches('-').to_owned()
-}
-
-/// The commit this tool was built from, where git can say.
-fn commit() -> Option<String> {
-    let out = std::process::Command::new("git")
-        .args(["rev-parse", "--short", "HEAD"])
-        .current_dir(env!("CARGO_MANIFEST_DIR"))
-        .output()
-        .ok()?;
-    let text = String::from_utf8(out.stdout).ok()?;
-    let text = text.trim();
-    (out.status.success() && !text.is_empty()).then(|| text.to_owned())
 }
 
 fn main() {
@@ -753,8 +759,7 @@ fn main() {
     }
 
     println!(
-        "pnblock-gpu-check at {}, on {} {}",
-        commit().as_deref().unwrap_or("an unknown commit"),
+        "pnblock-gpu-check at {COMMIT}, on {} {}",
         std::env::consts::OS,
         std::env::consts::ARCH,
     );
@@ -765,7 +770,7 @@ fn main() {
         ..wgpu::InstanceDescriptor::new_without_display_handle()
     });
     let adapters = pollster::block_on(instance.enumerate_adapters(backends));
-    let mut checked = 0;
+    let (mut checked, mut differ) = (0, 0);
     for adapter in adapters {
         let info = adapter.get_info();
         let label = format!(
@@ -797,12 +802,19 @@ fn main() {
             && let Err(e) = std::fs::create_dir_all(folder)
         {
             eprintln!("could not make {}: {e}", folder.display());
-            std::process::exit(1);
+            std::process::exit(2);
         }
-        println!("\n== {label}\n{}", check(&gpu, &cases, folder.as_deref()));
+        let (report, equal) = check(&gpu, &cases, folder.as_deref());
+        println!("\n== {label}\n{report}");
         checked += 1;
+        differ += usize::from(!equal);
     }
     if checked == 0 {
         println!("\nNo adapter was checked.");
+        std::process::exit(2);
+    }
+    if differ > 0 {
+        println!("On {differ} of {checked} adapters, no one profile gives every value.");
+        std::process::exit(1);
     }
 }

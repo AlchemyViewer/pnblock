@@ -41,6 +41,11 @@ cargo run --release --manifest-path gpu-check/Cargo.toml
 
 ## Reading the report
 
+The first line holds the commit the tool was built from, as
+`git describe --always --dirty` gave it when it was built: a commit ending
+in `-dirty` had changes not yet committed, which the report's values may
+owe something to.
+
 Each adapter's report begins with its name, backend, PCI vendor and device
 IDs, and driver.
 
@@ -54,7 +59,17 @@ IDs, and driver.
 - **"only in the sign of zero"**: the GPU gave +0 where pnblock gave -0, or
   the other way round.
 - The last line says whether one profile gives every BC1 to BC5 value of
-  this GPU.
+  this GPU, and whether every BC6H and BC7 value equals pnblock's.
+
+The exit status says how the run went, for a script that gates on it:
+
+- **0:** on every adapter checked, one profile gives every value the GPU
+  gives, BC1 to BC5, BC6H and BC7.
+- **1:** on some adapter no one profile does, even if a value differs only
+  in the sign of zero; a line after the reports counts those adapters.
+- **2:** the tool could not do what was asked: the arguments were wrong, a
+  `--dump` folder could not be made, or no adapter was checked (none
+  matched the filter, or each was skipped).
 
 ## Sending a measurement
 
@@ -65,8 +80,8 @@ output:
 cargo run --release --manifest-path gpu-check/Cargo.toml > gpu-check.txt
 ```
 
-The first line holds the commit the tool was built at. Attach the output to
-an issue, with the GPU's name and the operating system.
+The first line holds the commit the tool was built from. Attach the output
+to an issue, with the GPU's name and the operating system.
 
 Where no profile matches, a dump of that adapter (`--dump`) shows its
 arithmetic; zip it, since the floats pack well. The report and the dump
