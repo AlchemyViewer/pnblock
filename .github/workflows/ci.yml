@@ -214,15 +214,28 @@ jobs:
       - run: cargo fetch --locked
         working-directory: fuzz
       - run: cargo fuzz build --target "$FUZZ_TARGET"
-      # Each target mutates for 45 seconds from a fixed seed. A target that
-      # fails leaves the others to run, and the step fails at the end; a
-      # failing input is kept as an artifact of the run.
+      # Each run starts from the corpus the last run to pass left in the
+      # cache and adds what it finds to it, so that runs build on each
+      # other rather than explore the same ground. A pull request starts
+      # from its own last corpus, or else from main's.
+      - uses: actions/cache@v4
+        with:
+          path: fuzz/corpus
+          key: fuzz-corpus-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: fuzz-corpus-
+      # Each target mutates for 45 seconds from a seed of the run's own,
+      # which the log and the run's summary print. A target that fails
+      # leaves the others to run, and the step fails at the end; a failing
+      # input is kept as an artifact of the run.
       - name: Run each target briefly
         run: |
+          seed=$(( $(od -An -N4 -tu4 /dev/urandom) % 2147483646 + 1 ))
+          echo "Fuzzing with -seed=$seed"
+          echo "Fuzzed with \`-seed=$seed\`." >> "$GITHUB_STEP_SUMMARY"
           failed=0
           for target in bc7 blocks encode; do
             cargo fuzz run --target "$FUZZ_TARGET" "$target" -- \
-              -max_total_time=45 -seed=1 -timeout=60 -rss_limit_mb=4096 || failed=1
+              -max_total_time=45 -seed="$seed" -timeout=60 -rss_limit_mb=4096 || failed=1
           done
           exit "$failed"
       - uses: actions/upload-artifact@v4

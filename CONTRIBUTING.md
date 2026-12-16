@@ -94,11 +94,14 @@ cd fuzz
 cargo +nightly fuzz run -O blocks -- -timeout=20 -rss_limit_mb=4096
 ```
 
-CI runs each target for 45 seconds from a fixed seed:
+CI runs each target for 45 seconds, from the corpus its last run to pass
+left in the cache and a seed of its own, which its log prints, as here
+with the seed in place of `SEED`. A failing input is kept as an artifact
+of the run, which `cargo +nightly fuzz run <target> <input>` replays.
 
 ```
 for target in bc7 blocks encode; do
-  cargo +nightly fuzz run "$target" -- -max_total_time=45 -seed=1 -timeout=60 -rss_limit_mb=4096
+  cargo +nightly fuzz run "$target" -- -max_total_time=45 -seed=SEED -timeout=60 -rss_limit_mb=4096
 done
 ```
 
@@ -106,9 +109,20 @@ Each target reads its input as follows:
 
 | Target | Input | Checks |
 |---|---|---|
-| `bc7` | Byte 0: bits 0-4 the image's width less 1, bits 5-7 the bytes a row's stride runs past it. Byte 1: bit 0 BGRA rather than RGBA, bits 1-2 the rows cut from the last row of blocks, bits 3-5 the bytes the buffer runs past the image. The rest: BC7 blocks, sixteen bytes each, as many whole rows of them as there are | `pnblock`'s fast decoder, at every instruction set the machine has, gives the pixels its reference decoder gives and writes no byte outside the image; a block's fields (`Block::parse`) pack back to its bytes and decode to its pixels, and only a first byte of 0 has none |
-| `blocks` | Byte 0: the format, of the eleven in `Format`'s order, modulo 11. Byte 1: bits 0-3 the pixel format among those the format decodes to, modulo their count, bits 4-5 the profile (exact, Intel, AMD, NVIDIA). Byte 2: bits 0-4 the image's width less 1, bits 5-7 the pixels a row's stride runs past it. Byte 3: bits 0-1 the rows cut from the last row of blocks, bits 2-4 the bytes the buffer runs past the image. The rest: the blocks, as many whole rows of them as there are | `pnblock`'s fast decoder, at every instruction set the machine has, gives the pixels its reference decoder gives under the profile, for every format and pixel format, and no decode writes a byte outside the image |
+| `bc7` | Byte 0: bits 0-4 the image's width less 1, bits 5-7 the bytes a row's stride runs past it. Byte 1: bit 0 BGRA rather than RGBA, bits 1-2 the rows cut from the last row of blocks, bits 3-5 the bytes the buffer runs past the image, bit 6 sizes of the input's own. The rest: BC7 blocks, sixteen bytes each, as many whole rows of them as there are. With sizes of its own, byte 0 is not read, and the sizes follow byte 1 (below) | `pnblock`'s fast decoder, at every instruction set the machine has, gives the pixels its reference decoder gives and writes no byte outside the image; a block's fields (`Block::parse`) pack back to its bytes and decode to its pixels, and only a first byte of 0 has none |
+| `blocks` | Byte 0: the format, of the eleven in `Format`'s order, modulo 11. Byte 1: bits 0-3 the pixel format among those the format decodes to, modulo their count, bits 4-5 the profile (exact, Intel, AMD, NVIDIA). Byte 2: bits 0-4 the image's width less 1, bits 5-7 what a row's stride runs past it. Byte 3: bits 0-1 the rows cut from the last row of blocks, bits 2-4 the bytes the buffer runs past the image, bit 5 the stride's excess in bytes rather than pixels, bit 6 sizes of the input's own. The rest: the blocks, as many whole rows of them as there are. With sizes of its own, byte 1's bits 0-3 choose among every pixel format, the format's or not, modulo 11, byte 2 is not read, and the sizes follow byte 3 (below) | `pnblock`'s fast decoder, at every instruction set the machine has, gives the pixels its reference decoder gives under the profile, for every format and pixel format, and no decode writes a byte outside the image |
 | `encode` | Byte 0: bits 0-4 the image's width (0 to 31), bits 5-7 the bytes a row's stride runs past it. Byte 1: bits 0-4 the height (0 to 31), bits 5-6 the pixel order (RGBA, BGRA, RGB, RGBA), bit 7 the bands' block rows less 1. Byte 2: bits 0-2 the effort, in `Effort`'s order modulo 5, bits 3-4 the metric (uniform, perceptual, weights, weights), bits 5-6 the pass for size (none, `Rdo::Standard`, `Rdo::NormalMap`, none), bit 7 exact extremes. Byte 3: bit 0 a threshold, bit 1 an escalation, bits 2-4 its effort, bit 5 the alpha counts, bit 6 the clear colour ignored. Byte 4: the threshold. Byte 5: bits 0-2 the `Level` the scratch's and the bands' encodes are held to (0 the machine's best, then `Level`'s order), bits 3-5 sizes that do not agree (1 the pixels a byte short, 2 the stride a byte short, 3 a block too few, 4 a block too many), bits 6-7 the bytes the buffer runs past the image. Byte 6: a step. Byte 7: the flat blocks, block `n` where bit `n % 8` is set. Bytes 8-15: the weights, red, green, blue, alpha, two bytes each, little-endian. The rest: the pixels, repeated to fill the buffer, each copy with the step added to every byte of the copy before, and then each flat block's pixels all its top left one. The reference effort encodes only an image of one block or two; of more, the default effort does | The encode refuses sizes that do not agree with the documented `Error`, writing nothing, or writes blocks of which none is the reserved one, each packing back to its bytes (`Block::parse`, `pack`); the report gives their error by the metric as `pnblock::decode` decodes them, the worst, the pixels, the modes, the blocks over the threshold and the alpha by class; a block whose pixels are all opaque decodes opaque at each of them where alpha has weight; with exact extremes each alpha of 0 or 255 decodes exactly; without the pass for size, a block of one colour decodes to it exactly, always as the same bytes, and only a block whose pixels are all opaque is in a mode without alpha. `encode`, `encode_with` (the scratch reused from input to input, the bytes outside the image changed), bands written with `encode_below`, and every `Level` the machine has give the same blocks and report |
+
+With sizes of its own, `bc7` and `blocks` read, after the bytes above,
+the image's width and height, four bytes each, its stride, eight, and the
+buffer's length, two, all little-endian, and then a byte whose bit 0 cuts
+the blocks to as many as the image takes, where the input has that many;
+the rest is the blocks, of any length. The sizes need not agree with each
+other or with the blocks: each decode, the reference's and the fast
+decoder's at every instruction set, refuses exactly where the documented
+sizes do not hold (`Error::Format`, `Blocks`, `Stride`, `Output`,
+`TooLarge`) and then writes nothing, and otherwise writes inside the image
+alone; all give the same result and the same bytes.
 
 Corpus directories (`fuzz/corpus/<target>`) are never committed. Any bytes
 are blocks, or pixels, so the targets need no seeds. On Windows, a target
