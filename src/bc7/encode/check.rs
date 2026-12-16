@@ -383,9 +383,13 @@ mod tests {
             crate::decode(
                 crate::Format::Bc7,
                 &blocks,
-                width,
-                height,
-                PixelsMut::new(&mut decoded, 4 * width as usize, PixelFormat::Rgba8),
+                PixelsMut::new(
+                    &mut decoded,
+                    width,
+                    height,
+                    4 * width as usize,
+                    PixelFormat::Rgba8,
+                ),
             )
             .expect("sizes that agree");
             let (blocks, _) = blocks.as_chunks::<16>();

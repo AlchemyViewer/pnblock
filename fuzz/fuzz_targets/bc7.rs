@@ -48,10 +48,10 @@ fuzz_target!(|data: &[u8]| {
     };
     let decode = |decoder: Decoder| {
         let mut out = vec![0xD2u8; len];
-        let pixels = PixelsMut::new(&mut out, stride, format);
         let (w, h) = (width as u32, height as u32);
+        let pixels = PixelsMut::new(&mut out, w, h, stride, format);
         decoder
-            .decode(Format::Bc7, blocks, w, h, pixels)
+            .decode(Format::Bc7, blocks, pixels)
             .expect("sizes that agree");
         out
     };

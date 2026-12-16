@@ -139,8 +139,8 @@ fn decode(blocks: &[u8], width: u32, height: u32) -> Vec<[u8; 4]> {
         return Vec::new();
     }
     let mut out = vec![0u8; 4 * w * h];
-    let pixels = PixelsMut::new(&mut out, 4 * w, PixelFormat::Rgba8);
-    pnblock::decode(Format::Bc7, blocks, width, height, pixels).expect("the image's own blocks");
+    let pixels = PixelsMut::new(&mut out, width, height, 4 * w, PixelFormat::Rgba8);
+    pnblock::decode(Format::Bc7, blocks, pixels).expect("the image's own blocks");
     out.as_chunks::<4>().0.to_vec()
 }
 

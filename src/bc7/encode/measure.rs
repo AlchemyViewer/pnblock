@@ -345,6 +345,7 @@ fn rewrite(
     metric: Metric,
     rdo: &Rdo,
 ) -> Result<Tally, Error> {
+    pixels.read_by_bc7()?;
     let (width, height) = (pixels.width, pixels.height);
     let too_large = Error::TooLarge { width, height };
     let (w, h) = (

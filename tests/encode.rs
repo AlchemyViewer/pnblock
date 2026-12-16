@@ -180,9 +180,9 @@ fn decode(blocks: &[u8], width: u32, height: u32) -> Vec<u8> {
         .iter_mut()
         .zip([Decoder::reference(), Decoder::new()])
     {
-        let out = PixelsMut::new(out, 4 * width as usize, PixelFormat::Rgba8);
+        let out = PixelsMut::new(out, width, height, 4 * width as usize, PixelFormat::Rgba8);
         decoder
-            .decode(Format::Bc7, blocks, width, height, out)
+            .decode(Format::Bc7, blocks, out)
             .expect("the image's own blocks");
     }
     assert_eq!(
@@ -1616,6 +1616,87 @@ fn sizes_that_do_not_agree_are_refused_and_nothing_is_written() {
     encoder
         .encode_as(pixels, &[choice; 6], &mut blocks)
         .expect("pixels enough for the image");
+}
+
+/// Pixels made from a pixel format are the shorthands' pixels, and a
+/// pixel format the encoder does not read is refused through every way to
+/// encode, before the sizes are checked, and nothing is written.
+#[test]
+fn pixels_of_a_format_the_encoder_does_not_read_are_refused() {
+    const NEW: Scratch = Scratch::new();
+    let image = Image::made(5, 9, 0, 0, 1);
+    let rgb: Vec<u8> = image
+        .rgba
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .flat_map(|&[r, g, b, _]| [r, g, b])
+        .collect();
+    let encoder = Encoder::new(&Settings::new(Effort::Fast));
+    let encode = |pixels| {
+        let mut blocks = vec![0u8; 96];
+        let report = encoder.encode(pixels, &mut blocks);
+        (blocks, report)
+    };
+    for (given, shorthand) in [
+        (
+            Pixels::new(&image.rgba, 5, 9, 20, PixelFormat::Rgba8),
+            Pixels::rgba8(&image.rgba, 5, 9, 20),
+        ),
+        (
+            Pixels::new(&image.rgba, 5, 9, 20, PixelFormat::Bgra8),
+            Pixels::bgra8(&image.rgba, 5, 9, 20),
+        ),
+        (
+            Pixels::new(&rgb, 5, 9, 15, PixelFormat::Rgb8),
+            Pixels::rgb8(&rgb, 5, 9, 15),
+        ),
+    ] {
+        assert_eq!(format!("{given:?}"), format!("{shorthand:?}"));
+        assert_eq!(encode(given), encode(shorthand));
+    }
+    let mut scratch = Box::new(NEW);
+    let choice = Choice::new(Mode::new(6).expect("a mode"), 0, 0, false).expect("a choice");
+    let data = vec![0u8; 16 * 5 * 9];
+    let others = [
+        PixelFormat::R8,
+        PixelFormat::Rg8,
+        PixelFormat::R16,
+        PixelFormat::Rg16,
+        PixelFormat::Rgba16f,
+        PixelFormat::Rgba32f,
+        PixelFormat::R32f,
+        PixelFormat::Rg32f,
+    ];
+    for pixels in others {
+        let error = Err(Error::Source {
+            format: Format::Bc7,
+            pixels,
+        });
+        // The blocks of five pixels by nine, too few of them, and an image
+        // of none.
+        for (width, height, count) in [(5, 9, 96), (5, 9, 16), (0, 0, 0)] {
+            let given = Pixels::new(&data, width, height, 80, pixels);
+            let mut blocks = vec![7u8; count];
+            assert_eq!(encoder.encode(given, &mut blocks), error);
+            assert_eq!(encoder.encode_with(&mut scratch, given, &mut blocks), error);
+            assert_eq!(
+                encoder.encode_below(&mut scratch, given, &[], &mut blocks),
+                error
+            );
+            let choices = vec![choice; count / 16];
+            assert_eq!(encoder.encode_as(given, &choices, &mut blocks), error);
+            assert!(blocks.iter().all(|&byte| byte == 7), "nothing is written");
+        }
+    }
+    let error = Error::Source {
+        format: Format::Bc7,
+        pixels: PixelFormat::R16,
+    };
+    assert_eq!(
+        error.to_string(),
+        "Bc7 blocks are not encoded from R16 pixels"
+    );
 }
 
 #[test]

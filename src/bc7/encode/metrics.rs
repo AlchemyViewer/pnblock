@@ -242,6 +242,7 @@ fn band<'a>(pixels: &Pixels<'a>, rows: &Range<u32>) -> Pixels<'a> {
 /// takes, as [`Encoder::encode`](crate::Encoder::encode) checks them, and
 /// gives the blocks across.
 fn check(pixels: &Pixels<'_>, rows: &Range<u32>, blocks: &[u8]) -> Result<usize, Error> {
+    pixels.read_by_bc7()?;
     let (width, height) = (pixels.width, pixels.height);
     assert!(
         rows.start <= rows.end && rows.end <= height,

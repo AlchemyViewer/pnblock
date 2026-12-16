@@ -13,15 +13,15 @@ fn pixels_print_their_size_and_not_their_bytes() {
     let images = [
         (
             Pixels::rgba8(&data, 256, 256, 1024),
-            "Pixels { width: 256, height: 256, stride: 1024, order: Rgba, len: 262144 }",
+            "Pixels { width: 256, height: 256, stride: 1024, format: Rgba8, len: 262144 }",
         ),
         (
             Pixels::bgra8(&data, 256, 256, 1024),
-            "Pixels { width: 256, height: 256, stride: 1024, order: Bgra, len: 262144 }",
+            "Pixels { width: 256, height: 256, stride: 1024, format: Bgra8, len: 262144 }",
         ),
         (
             Pixels::rgb8(&data[..256 * 256 * 3], 256, 256, 768),
-            "Pixels { width: 256, height: 256, stride: 768, order: Rgb, len: 196608 }",
+            "Pixels { width: 256, height: 256, stride: 768, format: Rgb8, len: 196608 }",
         ),
     ];
     for (pixels, expected) in images {
@@ -34,15 +34,18 @@ fn pixels_print_their_size_and_not_their_bytes() {
 #[test]
 fn a_buffer_to_decode_into_prints_its_size_and_not_its_bytes() {
     let mut data = vec![7u8; 256 * 256 * 16];
-    let pixels = PixelsMut::new(&mut data, 4096, PixelFormat::Rgba32f);
+    let pixels = PixelsMut::new(&mut data, 256, 256, 4096, PixelFormat::Rgba32f);
     let printed = format!("{pixels:?}");
     assert_eq!(
         printed,
-        "PixelsMut { stride: 4096, format: Rgba32f, len: 1048576 }"
+        "PixelsMut { width: 256, height: 256, stride: 4096, format: Rgba32f, len: 1048576 }"
     );
-    let pixels = PixelsMut::new(&mut data[..256 * 256], 256, PixelFormat::R8);
+    let pixels = PixelsMut::new(&mut data[..256 * 256], 256, 256, 256, PixelFormat::R8);
     let printed = format!("{pixels:?}");
-    assert_eq!(printed, "PixelsMut { stride: 256, format: R8, len: 65536 }");
+    assert_eq!(
+        printed,
+        "PixelsMut { width: 256, height: 256, stride: 256, format: R8, len: 65536 }"
+    );
 }
 
 #[test]

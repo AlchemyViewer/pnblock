@@ -49,8 +49,9 @@ pnblock = "0.1"
 
 ### Decode
 
-`pnblock::decode` takes a `Format`, the blocks, the image's width and
-height, and somewhere to put the pixels. The helpers on `Format` and
+`pnblock::decode` takes a `Format`, the blocks, and somewhere to put the
+pixels: a `PixelsMut`, which holds the image's width and height, the
+stride of its rows and their `PixelFormat`. The helpers on `Format` and
 `PixelFormat` size the buffers, so buffers sized by them always pass.
 
 ```rust
@@ -68,7 +69,8 @@ fn main() -> Result<(), pnblock::Error> {
     let pixels = PixelFormat::R8;
     let stride = pixels.row_bytes(width).unwrap();
     let mut out = vec![1u8; pixels.len(width, height, stride).unwrap()];
-    pnblock::decode(format, &blocks, width, height, PixelsMut::new(&mut out, stride, pixels))?;
+    let to = PixelsMut::new(&mut out, width, height, stride, pixels);
+    pnblock::decode(format, &blocks, to)?;
     assert!(out.iter().all(|&byte| byte == 0));
     Ok(())
 }
@@ -82,9 +84,9 @@ tested against.
 
 ### Encode
 
-An `Encoder` turns RGBA8, BGRA8 or RGB8 pixels into BC7 blocks, sixteen
-bytes for every four by four pixels. Its `Report` says how far the blocks
-decode from the pixels.
+An `Encoder` turns RGBA8, BGRA8 or RGB8 pixels (`Pixels`) into BC7
+blocks, sixteen bytes for every four by four pixels. Its `Report` says
+how far the blocks decode from the pixels.
 
 ```rust
 use pnblock::{Effort, Encoder, Format, PixelFormat, Pixels, PixelsMut, Settings};
@@ -104,8 +106,9 @@ fn main() -> Result<(), pnblock::Error> {
 
     // And back, to check or to show.
     let mut decoded = vec![0u8; rgba.len()];
-    let out = PixelsMut::new(&mut decoded, 4 * width as usize, PixelFormat::Rgba8);
-    pnblock::decode(Format::Bc7, &blocks, width, height, out)?;
+    let stride = 4 * width as usize;
+    let out = PixelsMut::new(&mut decoded, width, height, stride, PixelFormat::Rgba8);
+    pnblock::decode(Format::Bc7, &blocks, out)?;
     Ok(())
 }
 ```
@@ -239,8 +242,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let bytes = block.pack()?;
 
     let mut pixels = [0u8; 4 * 4 * 4];
-    let out = PixelsMut::new(&mut pixels, 4 * 4, PixelFormat::Rgba8);
-    pnblock::decode(Format::Bc7, &bytes, 4, 4, out)?;
+    let out = PixelsMut::new(&mut pixels, 4, 4, 4 * 4, PixelFormat::Rgba8);
+    pnblock::decode(Format::Bc7, &bytes, out)?;
     assert_eq!(pixels[..4], [201, 101, 51, 255]);
     Ok(())
 }

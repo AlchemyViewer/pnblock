@@ -31,9 +31,9 @@ fn halves(format: Format, bytes: &[u8; 16]) -> [[u16; 4]; 16] {
     let mut first = None;
     for decoder in decoders() {
         let mut out = [0u8; 4 * 4 * 8];
-        let pixels = PixelsMut::new(&mut out, 32, PixelFormat::Rgba16f);
+        let pixels = PixelsMut::new(&mut out, 4, 4, 32, PixelFormat::Rgba16f);
         decoder
-            .decode(format, bytes, 4, 4, pixels)
+            .decode(format, bytes, pixels)
             .expect("a block's sizes");
         let texels: [[u16; 4]; 16] = core::array::from_fn(|pixel| {
             core::array::from_fn(|channel| {
@@ -140,14 +140,14 @@ fn every_profile_decodes_bc6h_alike() {
     let bytes: Vec<u8> = (0..64u8).map(|n| n.wrapping_mul(37) ^ 0x5C).collect();
     for format in [Format::Bc6hUfloat, Format::Bc6hSfloat] {
         let mut expected = vec![0u8; 8 * 64];
-        let pixels = PixelsMut::new(&mut expected, 8 * 8, PixelFormat::Rgba16f);
-        pnblock::decode(format, &bytes, 8, 8, pixels).expect("sizes that agree");
+        let pixels = PixelsMut::new(&mut expected, 8, 8, 8 * 8, PixelFormat::Rgba16f);
+        pnblock::decode(format, &bytes, pixels).expect("sizes that agree");
         for decoder in decoders() {
             let decoder = decoder.with_profile(Profile::Exact);
             let mut out = vec![0u8; 8 * 64];
-            let pixels = PixelsMut::new(&mut out, 8 * 8, PixelFormat::Rgba16f);
+            let pixels = PixelsMut::new(&mut out, 8, 8, 8 * 8, PixelFormat::Rgba16f);
             decoder
-                .decode(format, &bytes, 8, 8, pixels)
+                .decode(format, &bytes, pixels)
                 .expect("sizes that agree");
             assert_eq!(out, expected, "{decoder:?}");
         }
@@ -220,8 +220,8 @@ proptest! {
             let mut first: Option<Vec<u8>> = None;
             for decoder in decoders() {
                 let mut out = vec![0xE7u8; len];
-                let to = PixelsMut::new(&mut out, stride, pixels);
-                prop_assert_eq!(decoder.decode(format, &blocks, width, height, to), Ok(()));
+                let to = PixelsMut::new(&mut out, width, height, stride, pixels);
+                prop_assert_eq!(decoder.decode(format, &blocks, to), Ok(()));
                 // Nothing between the rows' pixels or after them is written.
                 // An image of no pixels across may have a stride of none.
                 for (at, &byte) in out.iter().enumerate() {

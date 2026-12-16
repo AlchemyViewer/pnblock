@@ -644,9 +644,10 @@ impl Encoder {
     ///
     /// # Errors
     ///
-    /// An [`Error`] where `blocks` is not the image's size, the image's
-    /// stride is less than a row of its pixels, or its buffer is too
-    /// short; nothing has been written then.
+    /// [`Error::Source`] where the pixels are not RGBA8, BGRA8 or RGB8,
+    /// and another [`Error`] where `blocks` is not the image's size, the
+    /// image's stride is less than a row of its pixels, or its buffer is
+    /// too short; nothing has been written then.
     pub fn encode(&self, pixels: Pixels<'_>, blocks: &mut [u8]) -> Result<Report, Error> {
         self.run(&pixels, None, blocks, None, &[])
     }
@@ -874,14 +875,16 @@ impl Encoder {
         report
     }
 
-    /// The blocks across the image `pixels`, where `blocks` and `choices`
-    /// are of its size and its buffer holds it; none where it has no
-    /// blocks. An [`Error`] otherwise.
+    /// The blocks across the image `pixels`, where its pixels are of a
+    /// format the encoder reads, `blocks` and `choices` are of its size and
+    /// its buffer holds it; none where it has no blocks. An [`Error`]
+    /// otherwise.
     fn sized(
         pixels: &Pixels<'_>,
         choices: Option<&[Choice]>,
         blocks: &[u8],
     ) -> Result<Option<usize>, Error> {
+        pixels.read_by_bc7()?;
         let (width, height) = (pixels.width, pixels.height);
         let too_large = Error::TooLarge { width, height };
         let (w, h) = (

@@ -93,9 +93,9 @@ fn decoded(bytes: &[u8; 16]) -> [[u8; 4]; 16] {
         .iter_mut()
         .zip([Decoder::reference(), Decoder::new()])
     {
-        let out = PixelsMut::new(out, 16, PixelFormat::Rgba8);
+        let out = PixelsMut::new(out, 4, 4, 16, PixelFormat::Rgba8);
         decoder
-            .decode(Format::Bc7, bytes, 4, 4, out)
+            .decode(Format::Bc7, bytes, out)
             .expect("one block is four pixels by four");
     }
     assert_eq!(

@@ -39,9 +39,15 @@ fn cut_out(width: u32, height: u32) -> Vec<u8> {
 /// The RGBA8 decode of `blocks`, an image of `width` by `height`.
 fn decoded(blocks: &[u8], width: u32, height: u32) -> Vec<u8> {
     let mut out = vec![0u8; 4 * (width * height) as usize];
-    let pixels = PixelsMut::new(&mut out, 4 * width as usize, PixelFormat::Rgba8);
+    let pixels = PixelsMut::new(
+        &mut out,
+        width,
+        height,
+        4 * width as usize,
+        PixelFormat::Rgba8,
+    );
     Decoder::reference()
-        .decode(Format::Bc7, blocks, width, height, pixels)
+        .decode(Format::Bc7, blocks, pixels)
         .unwrap_or_else(|error| unreachable!("{error}"));
     out
 }

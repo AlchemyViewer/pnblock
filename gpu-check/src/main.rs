@@ -135,10 +135,16 @@ impl Case {
         let (width, height) = (ACROSS * 4, rows * 4);
         let pixel = self.pixels.bytes_per_pixel();
         let mut bytes = vec![0u8; width * height * pixel];
-        let out = PixelsMut::new(&mut bytes, width * pixel, self.pixels);
+        let out = PixelsMut::new(
+            &mut bytes,
+            width as u32,
+            height as u32,
+            width * pixel,
+            self.pixels,
+        );
         Decoder::new()
             .with_profile(profile)
-            .decode(self.format, &blocks, width as u32, height as u32, out)
+            .decode(self.format, &blocks, out)
             .expect("a pair pnblock decodes");
         let mut values = Vec::with_capacity(n * 16 * self.channels);
         for k in 0..n {

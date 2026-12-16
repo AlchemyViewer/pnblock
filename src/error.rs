@@ -1,8 +1,8 @@
 //! Why a decode or an encode was refused: [`Error`]. Neither blocks nor
 //! pixels are ever at fault, since any block's bytes decode to something
 //! and any pixels encode to something. What can be wrong is the sizes of
-//! what a caller passes, and a pixel format asked of blocks that do not
-//! decode to it.
+//! what a caller passes, a pixel format asked of blocks that do not decode
+//! to it, and pixels given to an encoder that does not read their format.
 
 use crate::format::Format;
 use crate::pixels::PixelFormat;
@@ -12,8 +12,9 @@ use crate::pixels::PixelFormat;
 #[non_exhaustive]
 pub enum Error {
     /// The blocks are not the image's: a block's bytes
-    /// ([`Format::block_bytes`]) for every four pixels across and every
-    /// four down, both rounded up.
+    /// ([`Format::block_bytes`]) for each block's width of pixels across
+    /// and each block's height down ([`Format::block_size`]), both rounded
+    /// up, as [`Format::blocks_len`] gives them.
     #[error("an image of {width} by {height} takes {expected} bytes of blocks, not {found}")]
     Blocks {
         /// The image's width in pixels.
@@ -66,6 +67,15 @@ pub enum Error {
         /// The blocks' format.
         format: Format,
         /// The pixel format asked for.
+        pixels: PixelFormat,
+    },
+    /// The encoder of the format given does not read pixels of the pixel
+    /// format given.
+    #[error("{format:?} blocks are not encoded from {pixels:?} pixels")]
+    Source {
+        /// The blocks' format.
+        format: Format,
+        /// The pixels' format.
         pixels: PixelFormat,
     },
     /// The image's size in bytes is more than this platform can address.

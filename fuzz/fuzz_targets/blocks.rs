@@ -73,11 +73,11 @@ fuzz_target!(|data: &[u8]| {
     let len = stride * (height - 1) + row + usize::from((cut >> 2) & 7);
     let decode = |decoder: Decoder| {
         let mut out = vec![0xD2u8; len];
-        let to = PixelsMut::new(&mut out, stride, pixels);
         let (w, h) = (width as u32, height as u32);
+        let to = PixelsMut::new(&mut out, w, h, stride, pixels);
         decoder
             .with_profile(profile)
-            .decode(format, blocks, w, h, to)
+            .decode(format, blocks, to)
             .expect("sizes that agree");
         out
     };

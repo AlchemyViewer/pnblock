@@ -9,7 +9,12 @@ pub use codes::Transfer;
 use crate::pixels::PixelFormat;
 
 /// How a block's bytes are read: a block-compressed format, as Vulkan
-/// names them. Every format holds a 4x4 block of pixels.
+/// names them.
+///
+/// Each format codes an image in blocks of the width and height
+/// [`Format::block_size`] gives, four pixels by four for each format here.
+/// Formats with larger blocks may be added, so a caller that counts an
+/// image's blocks asks the format rather than dividing by four.
 ///
 /// Blocks carry no mark of their format: it comes from the file that
 /// holds them, or from the caller. Given one, the methods here say what
@@ -73,16 +78,35 @@ impl Format {
         }
     }
 
+    /// The width and the height of a block, in pixels: 4 and 4 for every
+    /// format here.
+    #[must_use]
+    pub const fn block_size(self) -> (u32, u32) {
+        match self {
+            Self::Bc1Rgb
+            | Self::Bc1Rgba
+            | Self::Bc2
+            | Self::Bc3
+            | Self::Bc4Unorm
+            | Self::Bc4Snorm
+            | Self::Bc5Unorm
+            | Self::Bc5Snorm
+            | Self::Bc6hUfloat
+            | Self::Bc6hSfloat
+            | Self::Bc7 => (4, 4),
+        }
+    }
+
     /// The bytes of the blocks of an image of `width` by `height` pixels:
-    /// a block for every four pixels across and every four down, both
-    /// rounded up. None where that is more than a `usize` holds.
+    /// a block for each block's width of pixels across and each block's
+    /// height down ([`Format::block_size`]), both rounded up. None where
+    /// that is more than a `usize` holds.
     #[must_use]
     pub fn blocks_len(self, width: u32, height: u32) -> Option<usize> {
-        let (width, height) = (usize::try_from(width).ok()?, usize::try_from(height).ok()?);
-        width
-            .div_ceil(4)
-            .checked_mul(height.div_ceil(4))?
-            .checked_mul(self.block_bytes())
+        let (block_width, block_height) = self.block_size();
+        let across = usize::try_from(width.div_ceil(block_width)).ok()?;
+        let down = usize::try_from(height.div_ceil(block_height)).ok()?;
+        across.checked_mul(down)?.checked_mul(self.block_bytes())
     }
 
     /// The pixel format that keeps all that a decode with the default

@@ -210,10 +210,10 @@ fn digests(format: Format, name: &str, names: &[String]) -> Vec<String> {
                         continue;
                     };
                     let mut out = vec![0xA5u8; len];
-                    let to = PixelsMut::new(&mut out, stride, pixels);
+                    let to = PixelsMut::new(&mut out, size, size, stride, pixels);
                     decoder
                         .with_profile(profile)
-                        .decode(format, blocks, size, size, to)
+                        .decode(format, blocks, to)
                         .expect("sizes that agree");
                     lines.push(format!(
                         "{name} {pixels:?} {profile_name} {level} {set} {:016x}",
@@ -324,8 +324,8 @@ fn main() {
         .len(size, size, stride)
         .expect("pixels a usize holds");
     let mut out = vec![0u8; len];
-    let check = PixelsMut::new(&mut out, stride, pixels);
-    if let Err(error) = Decoder::reference().decode(format, &sets[0].1, size, size, check) {
+    let check = PixelsMut::new(&mut out, size, size, stride, pixels);
+    if let Err(error) = Decoder::reference().decode(format, &sets[0].1, check) {
         println!("{format:?} to {pixels:?}: {error}");
         return;
     }
@@ -346,9 +346,9 @@ fn main() {
         print!("{name:<10}");
         for (_, blocks) in &sets {
             let mut decode = || {
-                let to = PixelsMut::new(&mut out, stride, pixels);
+                let to = PixelsMut::new(&mut out, size, size, stride, pixels);
                 decoder
-                    .decode(format, blocks, size, size, to)
+                    .decode(format, blocks, to)
                     .expect("sizes that agree");
             };
             // A small image decodes too quickly for the clock: the decodes

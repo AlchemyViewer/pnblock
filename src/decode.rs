@@ -103,13 +103,14 @@ impl Decoder {
         named(token)
     }
 
-    /// Decodes an image of `width` by `height` pixels from `blocks`, of
-    /// `format`, into `out`.
+    /// Decodes the image `out` holds, of its width and height, from
+    /// `blocks`, of `format`, into `out`.
     ///
     /// `blocks` holds the image's blocks in rows from the top,
-    /// [`Format::block_bytes`] each: one for every four pixels across and
-    /// every four down, both rounded up. A block that reaches past the
-    /// right or the bottom edge is cut to the image.
+    /// [`Format::block_bytes`] each: one for each block's width of pixels
+    /// across and each block's height down ([`Format::block_size`]), both
+    /// rounded up, as [`Format::blocks_len`] counts them. A block that
+    /// reaches past the right or the bottom edge is cut to the image.
     ///
     /// # Errors
     ///
@@ -117,16 +118,11 @@ impl Decoder {
     /// pixel format, and another [`Error`] where `blocks` is not the
     /// image's size, `out`'s stride is less than a row of pixels, or `out`
     /// is too short; nothing has been written then.
-    pub fn decode(
-        &self,
-        format: Format,
-        blocks: &[u8],
-        width: u32,
-        height: u32,
-        out: PixelsMut<'_>,
-    ) -> Result<(), Error> {
+    pub fn decode(&self, format: Format, blocks: &[u8], out: PixelsMut<'_>) -> Result<(), Error> {
         let PixelsMut {
             data,
+            width,
+            height,
             stride,
             format: pixels,
         } = out;
@@ -300,19 +296,13 @@ impl fmt::Debug for Decoder {
     }
 }
 
-/// Decodes an image of `width` by `height` pixels from `blocks`, of
-/// `format`, into `out` with the fast decoder and [`Profile::Exact`]:
+/// Decodes the image `out` holds, of its width and height, from `blocks`,
+/// of `format`, into `out` with the fast decoder and [`Profile::Exact`]:
 /// [`Decoder::decode`] of [`Decoder::new`].
 ///
 /// # Errors
 ///
 /// As [`Decoder::decode`].
-pub fn decode(
-    format: Format,
-    blocks: &[u8],
-    width: u32,
-    height: u32,
-    out: PixelsMut<'_>,
-) -> Result<(), Error> {
-    Decoder::new().decode(format, blocks, width, height, out)
+pub fn decode(format: Format, blocks: &[u8], out: PixelsMut<'_>) -> Result<(), Error> {
+    Decoder::new().decode(format, blocks, out)
 }

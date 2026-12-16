@@ -2109,10 +2109,12 @@ fn score(image: &Image, args: &Args) -> Scored {
     let mut decoded = vec![0u8; image.rgba.len()];
     let out = pnblock::PixelsMut::new(
         &mut decoded,
+        width,
+        height,
         4 * width as usize,
         pnblock::PixelFormat::Rgba8,
     );
-    pnblock::decode(pnblock::Format::Bc7, &blocks, width, height, out).expect("sizes that agree");
+    pnblock::decode(pnblock::Format::Bc7, &blocks, out).expect("sizes that agree");
     let (mut color, mut alpha) = (0, 0);
     for (from, to) in image
         .rgba

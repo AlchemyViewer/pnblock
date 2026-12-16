@@ -1,15 +1,16 @@
 //! Texture blocks in the BC formats: decoders for BC1 to BC7, and an
 //! encoder for BC7, with BC7's tables and one block's fields.
 //!
-//! Each format stores each 4x4 block of an image in eight or sixteen
-//! bytes. BC1 holds colour with a bit of alpha or none, and BC2 and BC3
-//! colour with four bits of alpha a pixel or a channel of it; BC4 and BC5
-//! hold one channel or two, unsigned or signed; BC6H RGB in half floats,
-//! unsigned or signed; and BC7 RGBA, a byte a channel, in one of eight
-//! modes. The formats are written from the S3TC, RGTC and BPTC
-//! chapters of the Khronos Data Format Specification and from the OpenGL
-//! extensions that define them, and the vendor [`Profile`]s from the
-//! values graphics processors decode.
+//! Each format here stores an image in blocks of four pixels by four
+//! ([`Format::block_size`]), eight or sixteen bytes a block
+//! ([`Format::block_bytes`]). BC1 holds colour with a bit of alpha or
+//! none, and BC2 and BC3 colour with four bits of alpha a pixel or a
+//! channel of it; BC4 and BC5 hold one channel or two, unsigned or signed;
+//! BC6H RGB in half floats, unsigned or signed; and BC7 RGBA, a byte a
+//! channel, in one of eight modes. The formats are written from the S3TC,
+//! RGTC and BPTC chapters of the Khronos Data Format Specification and
+//! from the OpenGL extensions that define them, and the vendor
+//! [`Profile`]s from the values graphics processors decode.
 //!
 //! BC6H and BC7 are exact by their specifications, so a block has one
 //! right answer, and every decoder here gives it. BC1 to BC5's give real
@@ -20,9 +21,9 @@
 //! at every instruction set and on every platform.
 //!
 //! - [`decode`] and [`Decoder`] turn rows of blocks of a [`Format`] into
-//!   pixels of a [`PixelFormat`], at any width and height: the blocks at
-//!   the right and bottom edges are cut to the image. Each format decodes
-//!   to the pixel formats [`Format::pixel_formats`] lists
+//!   pixels of a [`PixelFormat`] ([`PixelsMut`]), at any width and height:
+//!   the blocks at the right and bottom edges are cut to the image. Each
+//!   format decodes to the pixel formats [`Format::pixel_formats`] lists
 //!   ([below](#decoding)), and any other pixel format is refused with
 //!   [`Error::Format`]. [`Format::blocks_len`] and [`PixelFormat::len`]
 //!   size a caller's buffers by the sums a decode checks.
@@ -64,8 +65,8 @@
 //! let bytes = block.pack()?;
 //!
 //! let mut pixels = [0u8; 4 * 4 * 4];
-//! let out = PixelsMut::new(&mut pixels, 4 * 4, PixelFormat::Rgba8);
-//! pnblock::decode(Format::Bc7, &bytes, 4, 4, out)?;
+//! let out = PixelsMut::new(&mut pixels, 4, 4, 4 * 4, PixelFormat::Rgba8);
+//! pnblock::decode(Format::Bc7, &bytes, out)?;
 //! assert_eq!(pixels[..4], [201, 101, 51, 255]);
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
@@ -83,8 +84,8 @@
 //! assert_eq!(report.error(), 0);
 //!
 //! let mut decoded = [0u8; 64];
-//! let out = PixelsMut::new(&mut decoded, 16, PixelFormat::Rgba8);
-//! pnblock::decode(Format::Bc7, &block, 4, 4, out)?;
+//! let out = PixelsMut::new(&mut decoded, 4, 4, 16, PixelFormat::Rgba8);
+//! pnblock::decode(Format::Bc7, &block, out)?;
 //! assert_eq!(decoded[..], pixels[..]);
 //! # Ok::<(), pnblock::Error>(())
 //! ```
@@ -113,8 +114,9 @@
 //!
 //! A caller sizes its buffers by the sums a decode checks, so buffers
 //! sized by them always pass: [`Format::blocks_len`] gives an image's
-//! blocks, one for every four pixels across and every four down, both
-//! rounded up; [`PixelFormat::row_bytes`] the least stride; and
+//! blocks, one for each block's width of pixels across and each block's
+//! height down ([`Format::block_size`]), both rounded up;
+//! [`PixelFormat::row_bytes`] the least stride; and
 //! [`PixelFormat::len`] the pixels at a stride, the last row taking only
 //! its pixels. Each is `None` where the size is more than a `usize`
 //! holds. [`Format::pixel_formats`] lists the pixel formats a format
@@ -137,8 +139,8 @@
 //! assert_eq!(pixels, PixelFormat::Rg16);
 //! let stride = pixels.row_bytes(width).unwrap();
 //! let mut rg16 = vec![0u8; pixels.len(width, height, stride).unwrap()];
-//! let out = PixelsMut::new(&mut rg16, stride, pixels);
-//! pnblock::decode(format, &blocks, width, height, out)?;
+//! let out = PixelsMut::new(&mut rg16, width, height, stride, pixels);
+//! pnblock::decode(format, &blocks, out)?;
 //! assert!(rg16.iter().all(|&byte| byte == 255));
 //!
 //! // To floats as AMD's graphics processors read them back, the rows
@@ -147,9 +149,9 @@
 //! assert!(format.decodes_to(pixels));
 //! let stride = 96;
 //! let mut rg32f = vec![0u8; pixels.len(width, height, stride).unwrap()];
-//! let out = PixelsMut::new(&mut rg32f, stride, pixels);
+//! let out = PixelsMut::new(&mut rg32f, width, height, stride, pixels);
 //! let decoder = Decoder::new().with_profile(Profile::Amd);
-//! decoder.decode(format, &blocks, width, height, out)?;
+//! decoder.decode(format, &blocks, out)?;
 //! assert_eq!(rg32f[..4], 1.0f32.to_le_bytes());
 //! # Ok::<(), pnblock::Error>(())
 //! ```

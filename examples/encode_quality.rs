@@ -120,9 +120,15 @@ fn encode_in_mode(
         encoder
             .encode_as(pixels, &vec![choice; count], &mut trial)
             .expect("sizes that agree");
-        let out = PixelsMut::new(&mut decoded, stride, PixelFormat::Rgba8);
+        let out = PixelsMut::new(
+            &mut decoded,
+            image.width,
+            image.height,
+            stride,
+            PixelFormat::Rgba8,
+        );
         decoder
-            .decode(Format::Bc7, &trial, image.width, image.height, out)
+            .decode(Format::Bc7, &trial, out)
             .expect("sizes that agree");
         for n in 0..count {
             let (left, top) = (4 * (n as u32 % across), 4 * (n as u32 / across));
@@ -240,9 +246,9 @@ fn main() {
         let seconds = began.elapsed().as_secs_f64();
 
         let mut decoded = vec![0; image.rgba.len()];
-        let out = PixelsMut::new(&mut decoded, stride, PixelFormat::Rgba8);
+        let out = PixelsMut::new(&mut decoded, width, height, stride, PixelFormat::Rgba8);
         decoder
-            .decode(Format::Bc7, &blocks, width, height, out)
+            .decode(Format::Bc7, &blocks, out)
             .expect("sizes that agree");
         let (mut color, mut alpha) = (0u64, 0u64);
         for (from, to) in image

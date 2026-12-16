@@ -12,10 +12,11 @@ The first release, 0.1.0.
 
 - Decoders for BC1 (with alpha and without), BC2, BC3, BC4 and BC5
   (unsigned and signed), BC6H (unsigned and signed) and BC7. `decode` and
-  `Decoder::decode` turn rows of blocks of a `Format` into pixels of a
-  `PixelFormat` at any width, height and stride, the blocks at the right
-  and bottom edges cut to the image; a pair of formats that does not
-  decode is refused with `Error::Format` before anything is written.
+  `Decoder::decode` turn rows of blocks of a `Format` into a `PixelsMut`,
+  pixels of a `PixelFormat` at any width, height and stride, the blocks
+  at the right and bottom edges cut to the image; a pair of formats that
+  does not decode is refused with `Error::Format` before anything is
+  written.
   `Decoder::new` is vector code at the best instruction set the machine
   has (`Level`, `Decoder::at`), and `Decoder::reference` the
   specification's decoder, a field at a time. Under every profile the
@@ -37,8 +38,10 @@ The first release, 0.1.0.
   give, under every profile: BC6H to `Rgba16f` and `Rgba32f` with alpha
   1.0, a signed value that scales to zero being +0 as graphics hardware
   gives it, and BC7 to `Rgba8` and `Bgra8`.
-- `Format::blocks_len`, `PixelFormat::row_bytes` and `PixelFormat::len`
-  size a caller's buffers by the sums a decode checks, and
+- `Format::block_size` gives a format's block's width and height, four
+  pixels by four for every format here, and `Format::blocks_len`,
+  `PixelFormat::row_bytes` and `PixelFormat::len` size a caller's buffers
+  by the sums a decode checks, and
   `Format::pixel_formats` and `Format::decodes_to` say what a format
   decodes to. `Format` reads and writes the codes containers name block
   formats by: `from_vk_format` and `to_vk_format` for Vulkan's
@@ -61,7 +64,10 @@ The first release, 0.1.0.
   against. `Encoder::encode` decides each block's choice and
   `Encoder::encode_as` is told it. The same pixels make the same bytes at
   every instruction set and on every machine, with `std` and without;
-  `Encoder::at` holds an encoder to one instruction set.
+  `Encoder::at` holds an encoder to one instruction set. `Pixels::new`
+  takes the pixels' `PixelFormat`, and `Pixels::rgba8`, `Pixels::bgra8`
+  and `Pixels::rgb8` are short for the three the encoder reads; pixels of
+  another format are refused with `Error::Source`.
 - `Metric` says how an encode counts error: `Metric::Uniform`, every
   channel alike; `Metric::Weights`, by a weight a channel, read relative
   to the uniform metric; and `Metric::Perceptual`, for colour textures,
@@ -94,10 +100,9 @@ The first release, 0.1.0.
   encodes a band of rows below the row of blocks above it, so that bands
   encoded one below another write the whole image's blocks and report.
 - `Pixels`, `PixelsMut` and `Encoder` print short with `{:?}`, whatever
-  the image's size: `Pixels` its width, height, stride, pixel order and
-  buffer's length, and `PixelsMut` its stride, pixel format and buffer's
-  length, never the bytes; `Encoder` its `Settings` and its `Level`, as
-  `Decoder` does.
+  the image's size: `Pixels` and `PixelsMut` their width, height, stride,
+  pixel format and buffer's length, never the bytes; `Encoder` its
+  `Settings` and its `Level`, as `Decoder` does.
 - The crate is `no_std` without its `std` feature, has no `unsafe` code,
   starts no threads and allocates nothing. The `unstable-measure`
   feature exposes hooks into the encoder for the repository's own tools,
