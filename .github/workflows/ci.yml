@@ -1,14 +1,28 @@
 name: CI
 
+# One run a change: a push runs CI on main, and a branch runs it through its
+# pull request, where a push cancels the run it supersedes. Any branch can
+# be run by hand.
 on:
   push:
+    branches: [main]
   pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
 
 env:
   CARGO_TERM_COLOR: always
+  # The stable compiler every job but MSRV's builds with, pinned so that a
+  # new lint or a change to code generation fails CI only in the change
+  # that moves it. The nightly jobs follow nightly, as docs.rs and
+  # cargo-fuzz do.
+  RUST_TOOLCHAIN: "1.100.0"
 
 jobs:
   checks:
@@ -16,15 +30,29 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@master
         with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
           components: rustfmt, clippy
-          targets: thumbv7em-none-eabihf, wasm32-unknown-unknown
+          targets: thumbv7em-none-eabihf, wasm32-unknown-unknown, i686-unknown-linux-gnu, s390x-unknown-linux-gnu
+      # The fuzz targets, the GPU check and the regret tool are workspaces
+      # of their own, each with its own target folder.
       - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            .
+            fuzz
+            gpu-check
+            tools/regret
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-deny
+      # A workspace of its own is formatted on its own: the first line
+      # does not reach the fuzz targets, the GPU check or the regret tool.
       - run: cargo fmt --check
+      - run: cargo fmt --check --manifest-path fuzz/Cargo.toml
+      - run: cargo fmt --check --manifest-path gpu-check/Cargo.toml
+      - run: cargo fmt --check --manifest-path tools/regret/Cargo.toml
       - run: cargo deny --locked check
       # The fuzz targets, the GPU check and the regret tool are workspaces
       # of their own, with lockfiles the line above never reads. They ship
@@ -34,19 +62,35 @@ jobs:
       - run: cargo deny --manifest-path fuzz/Cargo.toml --locked check advisories bans sources
       - run: cargo deny --manifest-path gpu-check/Cargo.toml --locked check advisories bans sources
       - run: cargo deny --manifest-path tools/regret/Cargo.toml --locked check advisories bans sources
-      # The fuzz targets build on stable too: checked here, a change to the
+      # The fuzz targets build on stable too: linted here, a change to the
       # crate's API that breaks them fails in the job where it is made, not
       # only in the nightly Fuzz targets job. The GPU check needs a GPU to
-      # run, so it is only built.
-      - run: cargo check --manifest-path fuzz/Cargo.toml --locked
-      - run: cargo check --manifest-path gpu-check/Cargo.toml --locked
-      # The regret tool, on the measuring hooks, is formatted, built and
-      # linted: the first line above no longer reaches it.
-      - run: cargo fmt --check --manifest-path tools/regret/Cargo.toml
-      - run: cargo clippy --manifest-path tools/regret/Cargo.toml --locked -- -D warnings
+      # run, so it is only linted. The regret tool, on the measuring hooks,
+      # is linted beside them.
+      - run: cargo clippy --manifest-path fuzz/Cargo.toml --locked --all-targets -- -D warnings
+      - run: cargo clippy --manifest-path gpu-check/Cargo.toml --locked --all-targets -- -D warnings
+      - run: cargo clippy --manifest-path tools/regret/Cargo.toml --locked --all-targets -- -D warnings
       # Without `std`, for a target with no operating system, whose
       # instruction sets are the build's alone: here none of `Level`'s.
       - run: cargo build --lib --locked --no-default-features --target thumbv7em-none-eabihf
+      # 32-bit x86, whose kernels are x86-64's but where only x86-64 has an
+      # instruction: the library and its tests with `std`, and the library
+      # without it, as a program with no operating system builds it.
+      - run: cargo clippy --all-targets --locked --target i686-unknown-linux-gnu -- -D warnings
+      - run: cargo clippy --lib --locked --no-default-features --target i686-unknown-linux-gnu -- -D warnings
+      # A big-endian target, which the crate refuses to build for: its
+      # dependencies build, and the refusal is what stops it.
+      - name: Refuse a big-endian target
+        run: |
+          if cargo check --lib --locked --target s390x-unknown-linux-gnu 2> big-endian.log; then
+            echo "::error::pnblock built for s390x-unknown-linux-gnu, which is big-endian"
+            exit 1
+          fi
+          if ! grep -q 'pnblock builds for little-endian targets only' big-endian.log; then
+            cat big-endian.log
+            echo "::error::the big-endian build failed, but not by the crate's refusal"
+            exit 1
+          fi
       # WebAssembly, without its 128-bit SIMD and with it: the code for
       # other architectures is left out, and so must be anything only that
       # code uses.
@@ -71,8 +115,9 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v5
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@master
         with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
           components: clippy
       - uses: Swatinem/rust-cache@v2
       - uses: taiki-e/install-action@v2
@@ -122,7 +167,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
       - uses: Swatinem/rust-cache@v2
       # The fast decoder against its reference on four million blocks at
       # every instruction set the runner has, and the reference encoder
@@ -148,11 +195,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
-      # The minimal profile it installs has no rustfmt, which the steps
-      # below run.
       - uses: dtolnay/rust-toolchain@nightly
-        with:
-          components: rustfmt
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: fuzz
@@ -166,8 +209,6 @@ jobs:
       # runner's own target.
       - run: |
           echo "FUZZ_TARGET=$(rustc -vV | sed -n 's/^host: //p')" >> "$GITHUB_ENV"
-      - run: cargo fmt --check
-        working-directory: fuzz
       # cargo fuzz build has no --locked option. Fetch with --locked first
       # to reject lockfile changes, then build using the existing lockfile.
       - run: cargo fetch --locked

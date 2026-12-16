@@ -2,6 +2,11 @@
 
 ## Checks
 
+CI runs the checks below on a pinned stable compiler, Rust 1.100.0
+(`RUST_TOOLCHAIN` in `.github/workflows/ci.yml`), so that a new lint
+fails only the change that moves to it; the MSRV job runs 1.89, and the
+fuzz and docs.rs jobs nightly.
+
 The crate builds without `std` and has measuring hooks behind
 `unstable-measure`, which the plain build leaves off, so it is linted four
 ways. Tests build in the `ci` profile, optimised a little, with debug
@@ -30,6 +35,28 @@ other architectures is left out:
 cargo build --lib --no-default-features --target thumbv7em-none-eabihf
 cargo clippy --lib --no-default-features --target wasm32-unknown-unknown -- -D warnings
 RUSTFLAGS='-C target-feature=+simd128' cargo clippy --lib --no-default-features --target wasm32-unknown-unknown -- -D warnings
+```
+
+It is linted for 32-bit x86, whose kernels are x86-64's but where only
+x86-64 has an instruction, and refuses to build for a big-endian target:
+the last command fails with "pnblock builds for little-endian targets
+only".
+
+```
+cargo clippy --all-targets --target i686-unknown-linux-gnu -- -D warnings
+cargo clippy --lib --no-default-features --target i686-unknown-linux-gnu -- -D warnings
+cargo check --lib --target s390x-unknown-linux-gnu
+```
+
+The fuzz targets and the GPU check are workspaces of their own, which the
+commands above do not reach. They build on stable, and are formatted and
+linted on their own:
+
+```
+cargo fmt --check --manifest-path fuzz/Cargo.toml
+cargo fmt --check --manifest-path gpu-check/Cargo.toml
+cargo clippy --manifest-path fuzz/Cargo.toml --all-targets -- -D warnings
+cargo clippy --manifest-path gpu-check/Cargo.toml --all-targets -- -D warnings
 ```
 
 The tests that hold an unoptimised build's stack frames to a main
@@ -94,7 +121,7 @@ abort there passes every handler libFuzzer saves a crashing input from.
 
 `gpu-check` decodes BC1 to BC7 blocks on each GPU it finds and holds every
 value to pnblock's decoders, saying which `Profile` gives the GPU's BC1 to
-BC5 values exactly. It is a workspace of its own, built in CI but run by
+BC5 values exactly. It is a workspace of its own, linted in CI but run by
 hand, since it needs a GPU; its README says how to run it and how to send
 a measurement of a GPU not yet measured:
 
