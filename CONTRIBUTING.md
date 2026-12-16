@@ -2,18 +2,23 @@
 
 ## Checks
 
-CI runs the checks below on a pinned stable compiler, Rust 1.100.0
-(`RUST_TOOLCHAIN` in `.github/workflows/ci.yml`), so that a new lint
-fails only the change that moves to it; the MSRV job runs 1.89, and the
-fuzz and docs.rs jobs nightly.
+CI runs the checks below on every change, and you can run the same
+commands locally. They use a pinned stable compiler, Rust 1.100.0
+(`RUST_TOOLCHAIN` in `.github/workflows/ci.yml`), so a new lint fails only
+the change that moves to it. The MSRV job uses the `rust-version` in
+`Cargo.toml`, and the fuzz and docs.rs jobs use nightly.
 
-The crate builds without `std` and has measuring hooks behind
-`unstable-measure`, which the plain build leaves off, so it is linted four
-ways. Tests build in the `ci` profile, optimised a little, with debug
-assertions and overflow checks on. Without `std` the tests run as the
-target's instruction sets alone have them, on x86-64 the scalar code, and
-their digests hold it to the same bytes; the encoder's tests run again
-with the measuring hooks, which one of them checks:
+### Lints and tests
+
+The crate builds with and without `std`, and has measuring hooks behind
+the `unstable-measure` feature, so clippy runs four ways. Tests build in
+the `ci` profile: lightly optimised, with debug assertions and overflow
+checks on.
+
+Without `std`, the crate can only use the instruction sets the target
+enables (on x86-64, the scalar code), and the tests' digests check that
+it still gives the same bytes. The encoder's tests run once more with the
+measuring hooks, which one of them checks.
 
 ```
 cargo fmt --check
@@ -27,9 +32,20 @@ cargo nextest run --cargo-profile ci --features unstable-measure --test encode
 cargo test --doc --profile ci
 ```
 
-It builds for a target with no operating system, and is linted for
-WebAssembly without its 128-bit SIMD and with it, where the code for
-other architectures is left out:
+A few tests check that an unoptimised build's stack frames fit in a main
+thread's stack, or half of one. Optimised builds have smaller frames, so
+these tests run again unoptimised, the way a debug build of a program
+that encodes on its main thread would:
+
+```
+cargo nextest run --lib -E 'test(/main_threads_stack$/)'
+```
+
+### Other targets
+
+The crate builds for a target with no operating system. It is linted for
+WebAssembly with and without its 128-bit SIMD, where the code for other
+architectures is left out:
 
 ```
 cargo build --lib --no-default-features --target thumbv7em-none-eabihf
@@ -37,10 +53,10 @@ cargo clippy --lib --no-default-features --target wasm32-unknown-unknown -- -D w
 RUSTFLAGS='-C target-feature=+simd128' cargo clippy --lib --no-default-features --target wasm32-unknown-unknown -- -D warnings
 ```
 
-It is linted for 32-bit x86, whose kernels are x86-64's but where only
-x86-64 has an instruction, and refuses to build for a big-endian target:
-the last command fails with "pnblock builds for little-endian targets
-only".
+It is linted for 32-bit x86, which uses x86-64's kernels except where an
+instruction exists only on x86-64. It refuses to build for big-endian
+targets, so the last command should fail with "pnblock builds for
+little-endian targets only":
 
 ```
 cargo clippy --all-targets --target i686-unknown-linux-gnu -- -D warnings
@@ -48,42 +64,112 @@ cargo clippy --lib --no-default-features --target i686-unknown-linux-gnu -- -D w
 cargo check --lib --target s390x-unknown-linux-gnu
 ```
 
-The fuzz targets and the GPU check are workspaces of their own, which the
-commands above do not reach. They build on stable, and are formatted and
-linted on their own:
+### The side packages
+
+The fuzz targets, the GPU check and the regret tool are workspaces of
+their own, so the commands above don't reach them. They build on stable
+and are formatted and linted separately:
 
 ```
 cargo fmt --check --manifest-path fuzz/Cargo.toml
 cargo fmt --check --manifest-path gpu-check/Cargo.toml
+cargo fmt --check --manifest-path tools/regret/Cargo.toml
 cargo clippy --manifest-path fuzz/Cargo.toml --all-targets -- -D warnings
 cargo clippy --manifest-path gpu-check/Cargo.toml --all-targets -- -D warnings
+cargo clippy --manifest-path tools/regret/Cargo.toml --all-targets -- -D warnings
 ```
 
-The tests that hold an unoptimised build's stack frames to a main
-thread's stack, or half of it, run again unoptimised, as a debug build of
-a program that encodes on its main thread is:
+### Dependencies
+
+[cargo-deny] checks the dependencies against `deny.toml`: security
+advisories, licences, banned or duplicated crates, and where crates come
+from. The side packages ship nothing, so their licences are not checked:
 
 ```
-cargo nextest run --lib -E 'test(/main_threads_stack$/)'
+cargo deny check
+cargo deny --manifest-path fuzz/Cargo.toml check advisories bans sources
+cargo deny --manifest-path gpu-check/Cargo.toml check advisories bans sources
+cargo deny --manifest-path tools/regret/Cargo.toml check advisories bans sources
 ```
 
-The oldest compiler the crate supports, Rust 1.89, checks it with `std`
-and without:
+### MSRV
+
+The minimum supported Rust version (MSRV) is the `rust-version` in
+`Cargo.toml`, currently 1.89. CI checks the crate with it, with `std` and
+without:
 
 ```
 cargo +1.89 check --all-targets
 cargo +1.89 check --all-targets --no-default-features
 ```
 
-The long sweeps, the fast decoder against its reference on four million
-blocks at every instruction set the machine has, and the reference
-encoder over made-up images of every kind, run in release, in CI on
-x86-64 and on AArch64:
+### The long sweeps
+
+The long sweeps check the fast decoder against its reference on four
+million blocks, at every instruction set the machine has, and the
+reference encoder over made-up images of every kind. They take seconds in
+release and far too long unoptimised. CI runs them on x86-64 and on
+AArch64:
 
 ```
 cargo test --release --lib _at_length -- --ignored
 cargo test --release --test encode _at_length -- --ignored
 ```
+
+## Continuous integration
+
+Three workflows live in `.github/workflows`:
+
+| Workflow | When it runs | What it does |
+|---|---|---|
+| `ci.yml` | Every push to `main`, every pull request, and by hand | The checks above, with tests on Linux, Windows, macOS and AArch64 Linux; cargo deny; the MSRV; the long sweeps; the docs as docs.rs builds them; a short fuzz run on x86-64 and AArch64; and a lint of the workflows themselves |
+| `weekly.yml` | Mondays at 04:17 UTC, and by hand | Security advisories, the newest stable and beta compilers, and a longer fuzz run that also trims the fuzz corpus |
+| `codeql.yml` | Every push to `main`, every pull request, and weekly | GitHub's CodeQL scanning of the Rust code and of the workflows |
+
+[Dependabot](.github/dependabot.yml) opens pull requests each Monday to
+update the actions and the four lockfiles: the crate's, and those of
+`fuzz`, `gpu-check` and `tools/regret`. It waits a week after a release
+before offering it. Compatible updates come together in one pull request,
+and a major update comes on its own, since it may need code changes.
+
+A few things worth knowing:
+
+- **Actions are pinned.** Every third-party action is pinned to a commit,
+  with its release in a comment, and Dependabot moves both. Rust is
+  installed by `.github/actions/setup-rust`, a small local action that
+  calls rustup.
+- **Caches are saved from `main` only.** A pull request restores `main`'s
+  Rust caches but does not save its own, which keeps the repository's
+  cache space for `main`. The fuzz corpus is the exception: every passing
+  run saves it, so each run builds on the last.
+- **A new advisory doesn't block a pull request.** In `ci.yml` the
+  advisories job may fail without failing the run, since a new advisory is
+  news about a dependency rather than a fault of the change. The weekly
+  workflow does fail on one, and GitHub emails whoever last changed its
+  schedule.
+- **Moving to a newer compiler** means changing `RUST_TOOLCHAIN` in
+  `ci.yml` and fixing whatever new lints it brings in the same change. The
+  weekly stable and beta jobs show what is coming.
+- **CodeQL needs GitHub Code Security while the repository is private.**
+  Without it, the CodeQL workflow fails to upload its results. It is
+  separate from CI, so CI's result doesn't depend on it, and it can be
+  turned off until the repository is public with
+  `gh workflow disable codeql.yml`.
+
+To check workflow changes before you push, run [actionlint] (which also
+runs [shellcheck] over the scripts, if it is installed) and [zizmor] from
+the repository's root, as the Workflows job does:
+
+```
+actionlint
+shellcheck fuzz/run.sh
+zizmor .
+```
+
+[cargo-deny]: https://github.com/EmbarkStudios/cargo-deny
+[actionlint]: https://github.com/rhysd/actionlint
+[shellcheck]: https://www.shellcheck.net
+[zizmor]: https://docs.zizmor.sh
 
 ## Releases
 
@@ -107,48 +193,198 @@ processor, the levels printed, and that every test passed.
 
 ## Fuzzing
 
-`fuzz/` holds [cargo-fuzz] targets in a workspace of its own. Fuzzing
-needs a nightly toolchain:
+`fuzz/` holds [cargo-fuzz] targets, in a workspace of its own:
+
+- **`bc7`** decodes any bytes as BC7 blocks, and checks each block's
+  fields against its bytes.
+- **`blocks`** decodes any bytes as blocks of every format pnblock reads,
+  to every pixel format, under every vendor profile.
+- **`encode`** encodes any pixels as BC7 with any settings, and holds the
+  blocks to everything an encode promises.
+
+Each one runs the fast code at every instruction set the machine has and
+checks it against the reference, so the same target covers different code
+on x86-64 and on AArch64.
+
+### Running the fuzzers
+
+Fuzzing needs a nightly toolchain and cargo-fuzz
+(`cargo install cargo-fuzz`). The simplest way to run every target is the
+script CI uses. Run it from the repository's root (in Git Bash, on
+Windows):
 
 ```
-cd fuzz
-cargo +nightly fuzz run -O blocks -- -timeout=20 -rss_limit_mb=4096
+bash fuzz/run.sh 60
 ```
 
-CI runs each target for 45 seconds, from the corpus its last run to pass
-left in the cache and a seed of its own, which its log prints, as here
-with the seed in place of `SEED`. A failing input is kept as an artifact
-of the run, which `cargo +nightly fuzz run <target> <input>` replays.
+It builds the targets, then runs each one for the number of seconds given
+(45 if you leave it out), as many at once as the machine has processors.
+It prints the seed it used and each target's output, and fails if any
+target failed. Set `FUZZ_JOBS`, `SEED` or `FUZZ_TOOLCHAIN` to change how
+many run at once, the seed, or the toolchain (`nightly` by default).
+Arguments after the number of seconds go straight to libFuzzer.
+
+To run a single target:
 
 ```
-for target in bc7 blocks encode; do
-  cargo +nightly fuzz run "$target" -- -max_total_time=45 -seed=SEED -timeout=60 -rss_limit_mb=4096
-done
+cargo +nightly fuzz run blocks -- -timeout=60 -rss_limit_mb=4096
 ```
 
-Each target reads its input as follows:
+On Windows, the targets need AddressSanitizer's runtime,
+`clang_rt.asan_dynamic-x86_64.dll`, on `PATH`. It comes with Visual
+Studio's C++ tools, in `VC\Tools\MSVC\<version>\bin\Hostx64\x64`. A
+target that panics on Windows saves its input itself
+(`fuzz_targets/held.rs`), because the abort there skips the handler that
+would otherwise save it.
 
-| Target | Input | Checks |
+### Fuzzing in CI
+
+On every change, `ci.yml` runs each target for 45 seconds on x86-64 and
+on AArch64; the AArch64 run is the only one that reaches the NEON code.
+Each run starts from the corpus the last passing run left in GitHub's
+cache and adds what it finds, so runs build on each other rather than
+cover the same ground. Each week, `weekly.yml` runs every target for 20
+minutes and then minimises the corpus with `cargo fuzz cmin`, so it stays
+small.
+
+When a target fails, the run's summary names it and the seed, and the
+input it failed on is uploaded as an artifact of the run
+(`fuzz-artifacts-<arch>-<attempt>`). Download the input and replay it:
+
+```
+cargo +nightly fuzz run <target> <input>
+```
+
+### Keeping failures fixed
+
+Once a failure is fixed, copy its input into `fuzz/regressions/<target>/`
+in the same change. `fuzz/run.sh` runs every input there at the start of
+each fuzzing run, so the bug can't quietly come back. See
+`fuzz/regressions/README.md`.
+
+The corpus itself (`fuzz/corpus/`) is never committed, and the targets
+need no seed inputs: any bytes are valid blocks or pixels.
+
+### How the targets read their input
+
+Each target reads its first few bytes as settings and the rest as data.
+You only need this to read a failing input by hand.
+
+#### `bc7`
+
+Checks that pnblock's fast decoder, at every instruction set the machine
+has, gives the same pixels as its reference decoder and writes nothing
+outside the image. Every block's fields (`Block::parse`) pack back to its
+bytes and decode to its pixels, and only a block whose first byte is 0
+has no fields.
+
+| Byte | Bits | Meaning |
 |---|---|---|
-| `bc7` | Byte 0: bits 0-4 the image's width less 1, bits 5-7 the bytes a row's stride runs past it. Byte 1: bit 0 BGRA rather than RGBA, bits 1-2 the rows cut from the last row of blocks, bits 3-5 the bytes the buffer runs past the image, bit 6 sizes of the input's own. The rest: BC7 blocks, sixteen bytes each, as many whole rows of them as there are. With sizes of its own, byte 0 is not read, and the sizes follow byte 1 (below) | `pnblock`'s fast decoder, at every instruction set the machine has, gives the pixels its reference decoder gives and writes no byte outside the image; a block's fields (`Block::parse`) pack back to its bytes and decode to its pixels, and only a first byte of 0 has none |
-| `blocks` | Byte 0: the format, of the eleven in `Format`'s order, modulo 11. Byte 1: bits 0-3 the pixel format among those the format decodes to, modulo their count, bits 4-5 the profile (exact, Intel, AMD, NVIDIA). Byte 2: bits 0-4 the image's width less 1, bits 5-7 what a row's stride runs past it. Byte 3: bits 0-1 the rows cut from the last row of blocks, bits 2-4 the bytes the buffer runs past the image, bit 5 the stride's excess in bytes rather than pixels, bit 6 sizes of the input's own. The rest: the blocks, as many whole rows of them as there are. With sizes of its own, byte 1's bits 0-3 choose among every pixel format, the format's or not, modulo 11, byte 2 is not read, and the sizes follow byte 3 (below) | `pnblock`'s fast decoder, at every instruction set the machine has, gives the pixels its reference decoder gives under the profile, for every format and pixel format, and no decode writes a byte outside the image |
-| `encode` | Byte 0: bits 0-4 the image's width (0 to 31), bits 5-7 the bytes a row's stride runs past it. Byte 1: bits 0-4 the height (0 to 31), bits 5-6 the pixel order (RGBA, BGRA, RGB, RGBA), bit 7 the bands' block rows less 1. Byte 2: bits 0-2 the effort, in `Effort`'s order modulo 5, bits 3-4 the metric (uniform, perceptual, weights, weights), bits 5-6 the pass for size (none, `Rdo::Standard`, `Rdo::NormalMap`, none), bit 7 exact extremes. Byte 3: bit 0 a threshold, bit 1 an escalation, bits 2-4 its effort, bit 5 the alpha counts, bit 6 the clear colour ignored. Byte 4: the threshold. Byte 5: bits 0-2 the `Level` the scratch's and the bands' encodes are held to (0 the machine's best, then `Level`'s order), bits 3-5 sizes that do not agree (1 the pixels a byte short, 2 the stride a byte short, 3 a block too few, 4 a block too many), bits 6-7 the bytes the buffer runs past the image. Byte 6: a step. Byte 7: the flat blocks, block `n` where bit `n % 8` is set. Bytes 8-15: the weights, red, green, blue, alpha, two bytes each, little-endian. The rest: the pixels, repeated to fill the buffer, each copy with the step added to every byte of the copy before, and then each flat block's pixels all its top left one. The reference effort encodes only an image of one block or two; of more, the default effort does | The encode refuses sizes that do not agree with the documented `Error`, writing nothing, or writes blocks of which none is the reserved one, each packing back to its bytes (`Block::parse`, `pack`); the report gives their error by the metric as `pnblock::decode` decodes them, the worst, the pixels, the modes, the blocks over the threshold and the alpha by class; a block whose pixels are all opaque decodes opaque at each of them where alpha has weight; with exact extremes each alpha of 0 or 255 decodes exactly; without the pass for size, a block of one colour decodes to it exactly, always as the same bytes, and only a block whose pixels are all opaque is in a mode without alpha. `encode`, `encode_with` (the scratch reused from input to input, the bytes outside the image changed), bands written with `encode_below`, and every `Level` the machine has give the same blocks and report |
+| 0 | 0-4 | The image's width, less 1 |
+| 0 | 5-7 | Bytes each row's stride runs past the row |
+| 1 | 0 | BGRA rather than RGBA |
+| 1 | 1-2 | Rows cut from the last row of blocks |
+| 1 | 3-5 | Bytes the buffer runs past the image |
+| 1 | 6 | [Sizes of the input's own](#sizes-of-the-inputs-own); byte 0 is then not read |
+| 2 on | | BC7 blocks, 16 bytes each, as many whole rows of them as there are |
 
-With sizes of its own, `bc7` and `blocks` read, after the bytes above,
-the image's width and height, four bytes each, its stride, eight, and the
-buffer's length, two, all little-endian, and then a byte whose bit 0 cuts
-the blocks to as many as the image takes, where the input has that many;
-the rest is the blocks, of any length. The sizes need not agree with each
-other or with the blocks: each decode, the reference's and the fast
-decoder's at every instruction set, refuses exactly where the documented
-sizes do not hold (`Error::Format`, `Blocks`, `Stride`, `Output`,
-`TooLarge`) and then writes nothing, and otherwise writes inside the image
-alone; all give the same result and the same bytes.
+#### `blocks`
 
-Corpus directories (`fuzz/corpus/<target>`) are never committed. Any bytes
-are blocks, or pixels, so the targets need no seeds. On Windows, a target
-that panics saves the input itself (`fuzz_targets/held.rs`), since the
-abort there passes every handler libFuzzer saves a crashing input from.
+Checks that, for every format and pixel format and under every profile,
+the fast decoder at every instruction set gives the reference decoder's
+pixels, and that no decode writes outside the image.
+
+| Byte | Bits | Meaning |
+|---|---|---|
+| 0 | all | The format: one of the 11 in `Format`'s order, modulo 11 |
+| 1 | 0-3 | The pixel format, among those the format decodes to, modulo their count. With sizes of its own, among all 11 pixel formats, so that the decode may be refused |
+| 1 | 4-5 | The profile: exact, Intel, AMD or NVIDIA |
+| 2 | 0-4 | The image's width, less 1 (not read with sizes of its own) |
+| 2 | 5-7 | What each row's stride runs past the row |
+| 3 | 0-1 | Rows cut from the last row of blocks |
+| 3 | 2-4 | Bytes the buffer runs past the image |
+| 3 | 5 | The stride's excess counts bytes rather than pixels |
+| 3 | 6 | [Sizes of the input's own](#sizes-of-the-inputs-own) |
+| 4 on | | The blocks, as many whole rows of them as there are |
+
+#### Sizes of the input's own
+
+With the bit for it set, `bc7` and `blocks` read the image's sizes from
+the input, so they can try sizes that don't fit together. After the bytes
+above come:
+
+- the width and the height, 4 bytes each;
+- the stride, 8 bytes;
+- the buffer's length, 2 bytes;
+- a byte whose bit 0 trims the blocks to as many as the image needs, if
+  the input has that many.
+
+All are little-endian, and the rest of the input is the blocks, of any
+length. Each decode, by the reference and by the fast decoder at every
+instruction set, must refuse exactly where the documented sizes don't
+hold (`Error::Format`, `Blocks`, `Stride`, `Output` or `TooLarge`),
+writing nothing, and otherwise write inside the image alone. All of them
+must give the same result and the same bytes.
+
+#### `encode`
+
+Encodes any pixels as BC7, with any settings. Where the sizes don't fit
+together, the encode must refuse with the documented `Error` and write
+nothing. Otherwise its blocks must keep every promise an encode makes:
+
+- No block is the reserved one, and every block packs back to its bytes
+  (`Block::parse`, `pack`).
+- The report matches what the blocks decode to by `pnblock::decode`:
+  their error under the metric, the worst block's, the pixel count, the
+  modes, the blocks over the threshold, the alpha by class, and the blocks
+  RDO rewrote.
+- Wherever alpha has weight, a block whose pixels are all opaque decodes
+  opaque, any other block uses a mode with alpha, and with exact extremes
+  every alpha of 0 or 255 decodes exactly.
+- A block of one colour decodes to exactly that colour, and always as the
+  same bytes, with or without RDO.
+- `encode`, `encode_with` (with a scratch reused from input to input, and
+  every byte outside the image changed), bands of block rows written with
+  `encode_below`, and every `Level` the machine has all give the same
+  blocks and report.
+
+| Byte | Bits | Meaning |
+|---|---|---|
+| 0 | 0-4 | The image's width, 0 to 31 |
+| 0 | 5-7 | Bytes each row's stride runs past the row |
+| 1 | 0-4 | The image's height, 0 to 31 |
+| 1 | 5-6 | The pixel order: RGBA, BGRA, RGB or RGBA |
+| 1 | 7 | Block rows in each band, less 1 |
+| 2 | 0-2 | The effort, in `Effort`'s order, modulo 5 |
+| 2 | 3-4 | The metric: uniform, perceptual, weights or weights |
+| 2 | 5-6 | RDO (`Settings::with_rdo`): none, `Rdo::Standard`, `Rdo::NormalMap` or none |
+| 2 | 7 | Exact extremes |
+| 3 | 0 | A threshold |
+| 3 | 1 | An escalation |
+| 3 | 2-4 | The escalation's effort |
+| 3 | 5 | Alpha counts |
+| 3 | 6 | The clear colour ignored |
+| 4 | all | The threshold |
+| 5 | 0-2 | The `Level` for the scratch's and the bands' encodes: 0 for the machine's best, then `Level`'s order |
+| 5 | 3-5 | Sizes that don't fit: 1, the pixels a byte short; 2, the stride a byte short; 3, a block too few; 4, a block too many |
+| 5 | 6-7 | Bytes the buffer runs past the image |
+| 6 | all | A step |
+| 7 | all | The flat blocks: block `n` is flat where bit `n % 8` is set |
+| 8-15 | | The weights for red, green, blue and alpha, 2 bytes each, little-endian |
+| 16 on | | The pixels |
+
+The pixels repeat to fill the buffer, each copy with the step added to
+every byte of the copy before it, so even a short input gives varied
+pixels (and a step of 0 repeats them as they are). Each flat block then
+takes its top-left pixel throughout, so that blocks of one colour sit
+beside others. The reference effort takes milliseconds a block, so it
+only encodes images of one or two blocks; for larger ones, the default
+effort takes its place.
+
+The target varies its pixels itself because the fuzz build encodes
+slowly: with debug assertions on, the encoder's kernels are not inlined
+into their SIMD code, so libFuzzer gets too few runs to grow long inputs
+on its own.
 
 [cargo-fuzz]: https://github.com/rust-fuzz/cargo-fuzz
 

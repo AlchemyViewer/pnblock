@@ -1,0 +1,47 @@
+name: Set up Rust
+description: >-
+  Installs a Rust toolchain with rustup, with the components and targets
+  asked for, and makes it the default. A local action rather than a
+  third-party one, so that nothing here follows a branch: the toolchain is
+  whatever the workflow names.
+
+inputs:
+  toolchain:
+    description: The toolchain, as rustup names it (1.100.0, stable, beta, nightly).
+    required: true
+  components:
+    description: Components to add, separated by commas or spaces.
+    required: false
+    default: ""
+  targets:
+    description: Targets to add, separated by commas or spaces.
+    required: false
+    default: ""
+
+runs:
+  using: composite
+  steps:
+    # Every GitHub-hosted image the workflows use, ubuntu-24.04-arm's
+    # included, has rustup.
+    - name: Install Rust ${{ inputs.toolchain }}
+      shell: bash
+      env:
+        TOOLCHAIN: ${{ inputs.toolchain }}
+        COMPONENTS: ${{ inputs.components }}
+        TARGETS: ${{ inputs.targets }}
+      run: |
+        if ! command -v rustup > /dev/null; then
+          echo "::error::this runner has no rustup to install Rust with"
+          exit 1
+        fi
+        args=(--profile minimal --no-self-update)
+        for component in ${COMPONENTS//,/ }; do
+          args+=(--component "$component")
+        done
+        for target in ${TARGETS//,/ }; do
+          args+=(--target "$target")
+        done
+        rustup toolchain install "$TOOLCHAIN" "${args[@]}"
+        rustup default "$TOOLCHAIN"
+        rustc --version --verbose
+        cargo --version

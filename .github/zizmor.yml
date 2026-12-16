@@ -1,0 +1,9 @@
+# zizmor's settings, for the Workflows job in ci.yml and for running it by
+# hand (CONTRIBUTING.md).
+rules:
+  # GitHub's `uses: $/...` form for the repository's own actions, which
+  # this audit asks for, is one actionlint does not read yet: the
+  # workflows keep `./.github/actions/...`, after a checkout, until it
+  # does (rhysd/actionlint#760).
+  self-repository:
+    disable: true

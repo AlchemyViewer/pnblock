@@ -1,0 +1,51 @@
+name: CodeQL
+
+# GitHub's code scanning, over the Rust code and over the workflows
+# themselves. Neither needs a build. Weekly as well as on each change, so
+# that new queries meet code that has not changed.
+#
+# On a private repository the results upload only where GitHub Code
+# Security is enabled; until it is, or the repository is public, this
+# workflow fails, and can be switched off in the Actions tab
+# (`gh workflow disable codeql.yml`). It is a workflow of its own, so CI's
+# result does not depend on it.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: "41 4 * * 1"
+  workflow_dispatch:
+
+concurrency:
+  group: codeql-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: true
+
+permissions: {}
+
+jobs:
+  analyze:
+    name: Analyze (${{ matrix.language }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      # To read the workflow run's details, as private repositories require.
+      actions: read
+      contents: read
+      # To upload the results.
+      security-events: write
+    strategy:
+      fail-fast: false
+      matrix:
+        language: [actions, rust]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          languages: ${{ matrix.language }}
+          build-mode: none
+      - uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          category: /language:${{ matrix.language }}

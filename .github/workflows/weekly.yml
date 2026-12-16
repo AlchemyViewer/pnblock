@@ -1,0 +1,141 @@
+name: Weekly
+
+# What changes when the code does not: new advisories against the
+# dependencies, the next compilers, and ground the short fuzz runs on each
+# change never reach. A failure here blocks nothing; GitHub mails it to
+# whoever last changed this file's schedule. Any branch can be run by hand.
+on:
+  schedule:
+    - cron: "17 4 * * 1"
+  workflow_dispatch:
+
+concurrency:
+  group: weekly-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions: {}
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  CARGO_NET_RETRY: 10
+  RUSTUP_MAX_RETRIES: 10
+  RUST_BACKTRACE: short
+
+jobs:
+  advisories:
+    name: Advisories
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Any compiler will do: cargo deny only asks Cargo for the
+      # dependency graph.
+      - uses: ./.github/actions/setup-rust
+        with:
+          toolchain: stable
+      - uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # v2.91.2
+        with:
+          tool: cargo-deny
+      - run: |
+          cargo deny --locked check advisories
+          for package in fuzz gpu-check tools/regret; do
+            cargo deny --manifest-path "$package/Cargo.toml" --locked check advisories
+          done
+
+  # The compilers after the pinned one, so that a lint or a change in code
+  # generation they bring is seen before RUST_TOOLCHAIN moves to them.
+  toolchains:
+    name: Rust ${{ matrix.toolchain }}
+    strategy:
+      fail-fast: false
+      matrix:
+        toolchain: [stable, beta]
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-rust
+        with:
+          toolchain: ${{ matrix.toolchain }}
+          components: clippy
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # v2.91.2
+        with:
+          tool: cargo-nextest
+      - run: cargo clippy --all-targets --locked -- -D warnings
+      - run: cargo clippy --all-targets --locked --features unstable-measure -- -D warnings
+      - run: cargo clippy --lib --locked --no-default-features -- -D warnings
+      - run: cargo nextest run --locked --no-fail-fast --cargo-profile ci
+      - run: cargo test --doc --locked --profile ci
+      - run: cargo nextest run --lib --locked --no-fail-fast -E 'test(/main_threads_stack$/)'
+
+  fuzz:
+    name: Fuzz (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 75
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-rust
+        with:
+          toolchain: nightly
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: fuzz
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Install cargo-fuzz
+        run: cargo install cargo-fuzz@0.13.2 --locked
+      - run: cargo fetch --locked
+        working-directory: fuzz
+      # The corpus CI's fuzz job keeps, its own architecture's or else the
+      # other's (ci.yml).
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: fuzz/corpus
+          key: fuzz-corpus-${{ runner.arch }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            fuzz-corpus-${{ runner.arch }}-
+            fuzz-corpus-
+      # Twenty minutes a target, against CI's 45 seconds.
+      - name: Fuzz every target
+        run: bash fuzz/run.sh 1200
+      # The corpus cut to the fewest inputs that reach everything it
+      # reaches, so that it stays small however long it is kept, and saved
+      # for CI's runs to start from.
+      - name: Minimise the corpus
+        run: |
+          host=$(rustc -vV | sed -n 's/^host: //p')
+          mapfile -t targets < <(cargo fuzz list)
+          du -sh fuzz/corpus
+          for target in "${targets[@]}"; do
+            cargo fuzz cmin --target "$host" "$target" -- -timeout=60 -rss_limit_mb=4096
+          done
+          du -sh fuzz/corpus
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: fuzz/corpus
+          key: fuzz-corpus-${{ runner.arch }}-${{ github.run_id }}-${{ github.run_attempt }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure()
+        with:
+          name: fuzz-artifacts-${{ runner.arch }}-${{ github.run_attempt }}
+          path: fuzz/artifacts
+          if-no-files-found: ignore
