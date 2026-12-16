@@ -77,12 +77,33 @@ cargo +1.89 check --all-targets --no-default-features
 
 The long sweeps, the fast decoder against its reference on four million
 blocks at every instruction set the machine has, and the reference
-encoder over made-up images of every kind, run in release:
+encoder over made-up images of every kind, run in release, in CI on
+x86-64 and on AArch64:
 
 ```
 cargo test --release --lib _at_length -- --ignored
 cargo test --release --test encode _at_length -- --ignored
 ```
+
+## Releases
+
+The decoders and the encoder have code that runs only at AVX-512, and
+CI's hosted x86-64 runners have it or not by the machine a run lands on
+(its log lists the levels the tests ran at). So before each release, the
+tests and the long sweeps run on a machine whose levels include `Avx512`,
+which takes AVX-512 with the extensions Ice Lake brought to it: an AMD
+Zen 4 or later, say, or an Intel Xeon from Ice Lake on. The first command
+lists the levels:
+
+```
+cargo run --example levels
+cargo nextest run --cargo-profile ci
+cargo test --release --lib _at_length -- --ignored
+cargo test --release --test encode _at_length -- --ignored
+```
+
+The release's annotated tag records the run: the commit, the machine's
+processor, the levels printed, and that every test passed.
 
 ## Fuzzing
 

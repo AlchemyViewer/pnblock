@@ -135,6 +135,12 @@ jobs:
       # tests build in the ci profile (Cargo.toml), optimised a little,
       # with debug assertions and overflow checks on.
       - run: cargo nextest run --locked --no-fail-fast --cargo-profile ci
+      # The instruction set levels the runner has, which the tests above
+      # held to the reference's bytes: a hosted x86-64 runner has AVX-512
+      # or not by the machine it lands on, so a release is also tested by
+      # hand on one that has it (CONTRIBUTING.md). Built after the tests,
+      # it takes their build of the library.
+      - run: cargo run --locked --profile ci --example levels
       # Without `std` the crate cannot ask the machine for its instruction
       # sets and takes the target's, on x86-64 none of `Level`'s: the
       # tests' digests hold the scalar code to the bytes every level makes.
@@ -163,8 +169,12 @@ jobs:
       - run: cargo check --all-targets --locked --no-default-features
 
   long:
-    name: Long tests
-    runs-on: ubuntu-latest
+    name: Long tests (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@master
@@ -175,6 +185,7 @@ jobs:
       # every instruction set the runner has, and the reference encoder
       # over made-up images of every kind, each block held to everything
       # an encode promises of it: seconds in release, too long unoptimised.
+      # On x86-64 and on AArch64, whose NEON code is its own.
       - run: cargo test --release --locked --lib _at_length -- --ignored
       - run: cargo test --release --locked --test encode _at_length -- --ignored
 
