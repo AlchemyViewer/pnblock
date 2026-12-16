@@ -267,10 +267,12 @@ jobs:
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       # The fast decoder against its reference on four million blocks at
-      # every instruction set the runner has, and the reference encoder
-      # over made-up images of every kind, each block held to everything
-      # an encode promises of it: seconds in release, too long unoptimised.
-      # On x86-64 and on AArch64, whose NEON code is its own.
+      # every instruction set the runner has, the reference encoder over
+      # made-up images of every kind, and the encoder with random settings
+      # and images, each block held to everything an encode promises of
+      # it; then the encoder's property tests at their release case counts.
+      # About a minute in release, too long unoptimised. On x86-64 and on
+      # AArch64, whose NEON code is its own.
       - run: cargo test --release --locked --lib _at_length -- --ignored
       - run: cargo test --release --locked --test encode _at_length -- --ignored
 

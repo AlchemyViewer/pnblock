@@ -115,10 +115,11 @@ cargo +1.89 check --all-targets --no-default-features
 ### The long sweeps
 
 The long sweeps check the fast decoder against its reference on four
-million blocks, at every instruction set the machine has, and the
-reference encoder over made-up images of every kind. They take seconds in
-release and far too long unoptimised. CI runs them on x86-64 and on
-AArch64:
+million blocks, at every instruction set the machine has; the reference
+encoder over made-up images of every kind; and the encoder with random
+settings and images. They also run the encoder's property tests at their
+full release case counts. They take about a minute in release and far too
+long unoptimised. CI runs them on x86-64 and on AArch64:
 
 ```
 cargo test --release --lib _at_length -- --ignored
@@ -403,6 +404,10 @@ The target varies its pixels itself because the fuzz build encodes
 slowly: with debug assertions on, the encoder's kernels are not inlined
 into their SIMD code, so libFuzzer gets too few runs to grow long inputs
 on its own.
+
+The checks live in `tests/encode/input.rs`. The encoder's tests run them
+too, on inputs that proptest generates, so `cargo nextest run` covers them
+without a fuzz build.
 
 [cargo-fuzz]: https://github.com/rust-fuzz/cargo-fuzz
 

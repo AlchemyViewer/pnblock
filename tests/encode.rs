@@ -14,6 +14,11 @@ use pnblock::bc7::{Block, Choice, Encoder, Mode, Rdo, Report, Scratch, Settings}
 use pnblock::{Decoder, Effort, Error, Format, Level, Metric, PixelFormat, Pixels, PixelsMut};
 use proptest::prelude::*;
 
+// The fuzz target's checks, which it includes too; a file of `tests/`
+// would be a test of its own.
+#[path = "encode/input.rs"]
+mod input;
+
 /// The reference encoder with the uniform metric.
 fn reference() -> Encoder {
     Encoder::new(Settings::new(Effort::Reference))
@@ -363,12 +368,280 @@ proptest! {
 }
 
 proptest! {
+    #![proptest_config(cases(96, 768))]
+
+    #[test]
+    #[ignore = "the release count of the property above: run it in release"]
+    fn the_quick_efforts_keep_their_promises_at_length(
+        image in images(17),
+        effort in 0..QUICK.len(),
+    ) {
+        an_effort_keeps_its_promises(&image, QUICK[effort]);
+    }
+}
+
+/// Images whose encodes once broke a promise, as proptest shrank them, at
+/// the effort each broke it at.
+#[test]
+fn the_efforts_keep_their_promises_where_they_once_broke_them() {
+    let image = |width, height, rgba: &[u8]| Image {
+        width,
+        height,
+        rgba: rgba.to_vec(),
+    };
+    let broken = [
+        (
+            image(
+                2,
+                2,
+                &[
+                    79, 69, 9, 255, 236, 129, 76, 255, 155, 116, 168, 255, 234, 162, 126, 255,
+                ],
+            ),
+            Effort::Fast,
+        ),
+        (
+            image(1, 2, &[79, 69, 9, 255, 236, 129, 76, 255]),
+            Effort::Default,
+        ),
+        (
+            image(
+                9,
+                3,
+                &[
+                    18, 112, 61, 255, 18, 112, 61, 255, 183, 71, 247, 255, 18, 112, 61, 255, 18,
+                    112, 61, 0, 18, 112, 61, 255, 183, 71, 247, 255, 18, 112, 61, 255, 183, 71,
+                    247, 255, 18, 112, 61, 255, 18, 112, 61, 255, 18, 112, 61, 255, 183, 71, 247,
+                    255, 183, 71, 247, 255, 183, 71, 247, 255, 18, 112, 61, 255, 183, 71, 247, 255,
+                    183, 71, 247, 0, 18, 112, 61, 0, 18, 112, 61, 255, 183, 71, 247, 255, 183, 71,
+                    247, 255, 18, 112, 61, 0, 183, 71, 247, 255, 18, 112, 61, 255, 18, 112, 61,
+                    255, 183, 71, 247, 255,
+                ],
+            ),
+            Effort::Default,
+        ),
+    ];
+    for (image, effort) in broken {
+        an_effort_keeps_its_promises(&image, effort);
+    }
+}
+
+proptest! {
     #![proptest_config(cases(8, 400))]
 
     #[test]
     #[ignore = "minutes unoptimised: run it in release"]
     fn the_reference_effort_keeps_its_promises_at_length(image in images(13)) {
         an_effort_keeps_its_promises(&image, Effort::Reference);
+    }
+}
+
+/// What the sixteen bytes that choose an encode for [`input::check`] say,
+/// field by field, as its layout has them.
+#[derive(Clone, Copy, Debug)]
+struct Header {
+    width: u8,
+    height: u8,
+    /// The bytes a row's stride runs past it, up to 7.
+    past: u8,
+    /// RGBA, BGRA or RGB.
+    order: u8,
+    /// The bands' block rows less 1.
+    band: u8,
+    /// In `Effort`'s order.
+    effort: u8,
+    /// Uniform, perceptual or the weights.
+    metric: u8,
+    /// None, standard or for normal maps.
+    rdo: u8,
+    exact_extremes: bool,
+    threshold: Option<u8>,
+    /// The effort that encodes again, in `Effort`'s order.
+    escalation: Option<u8>,
+    alpha_counts: bool,
+    clear_colour_ignored: bool,
+    /// Whether `encode_as` is checked, told the encode's own choices and
+    /// then choices read from the pixels' bytes.
+    told: bool,
+    /// The machine's best, then in `Level`'s order.
+    level: u8,
+    /// None, then pixels a byte short, a stride a byte short, a block too
+    /// few and a block too many.
+    fault: u8,
+    /// The bytes the buffer runs past the image, up to 3.
+    extra: u8,
+    step: u8,
+    flat: u8,
+    weights: [u16; 4],
+}
+
+impl Header {
+    /// The sixteen bytes.
+    fn bytes(&self) -> [u8; 16] {
+        let mut bytes = [
+            self.width | self.past << 5,
+            self.height | self.order << 5 | self.band << 7,
+            self.effort | self.metric << 3 | self.rdo << 5 | u8::from(self.exact_extremes) << 7,
+            u8::from(self.threshold.is_some())
+                | u8::from(self.escalation.is_some()) << 1
+                | self.escalation.unwrap_or(0) << 2
+                | u8::from(self.alpha_counts) << 5
+                | u8::from(self.clear_colour_ignored) << 6
+                | u8::from(self.told) << 7,
+            self.threshold.unwrap_or(0),
+            self.level | self.fault << 3 | self.extra << 6,
+            self.step,
+            self.flat,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+        ];
+        for (c, weight) in self.weights.iter().enumerate() {
+            bytes[8 + 2 * c..][..2].copy_from_slice(&weight.to_le_bytes());
+        }
+        bytes
+    }
+}
+
+/// Headers of images up to 31 pixels a side, most up to 9, in every pixel
+/// order, with every setting and at every level, of sizes that agree but
+/// for one in eight.
+fn headers() -> impl Strategy<Value = Header> {
+    let side = || prop_oneof![3 => 1..=9u8, 1 => 0..32u8];
+    let image = (side(), side(), 0..8u8, 0..3u8, 0..2u8);
+    let settings = (
+        0..5u8,
+        0..3u8,
+        0..3u8,
+        any::<bool>(),
+        prop::option::of(prop_oneof![0..24u8, any::<u8>()]),
+        prop::option::of(0..5u8),
+        any::<bool>(),
+        any::<bool>(),
+        any::<bool>(),
+    );
+    let rest = (
+        0..6u8,
+        prop_oneof![7 => Just(0u8), 1 => 1..=4u8],
+        0..4u8,
+        prop_oneof![Just(0u8), any::<u8>()],
+        any::<u8>(),
+        prop_oneof![any::<[u16; 4]>(), prop::array::uniform4(0..3u16)],
+    );
+    (image, settings, rest).prop_map(
+        |(
+            (width, height, past, order, band),
+            (effort, metric, rdo, exact_extremes, threshold, escalation, alpha_counts, clear, told),
+            (level, fault, extra, step, flat, weights),
+        )| Header {
+            width,
+            height,
+            past,
+            order,
+            band,
+            effort,
+            metric,
+            rdo,
+            exact_extremes,
+            threshold,
+            escalation,
+            alpha_counts,
+            clear_colour_ignored: clear,
+            told,
+            level,
+            fault,
+            extra,
+            step,
+            flat,
+            weights,
+        },
+    )
+}
+
+/// The bytes of an input for [`input::check`] after its header's.
+#[derive(Clone, Debug)]
+enum Source {
+    /// A few bytes, repeated and stepped to fill the buffer.
+    Repeated(Vec<u8>),
+    /// A made-up image, each pixel in its place in the header's order and
+    /// stride, and bytes of the seed's between its rows.
+    Made { color: u8, alpha: u8, seed: u64 },
+}
+
+impl Source {
+    /// The bytes for `header`'s image: a made-up image's run past it, so
+    /// that none is repeated.
+    fn bytes(&self, header: &Header) -> Vec<u8> {
+        let (width, height) = (usize::from(header.width), usize::from(header.height));
+        match *self {
+            Self::Repeated(ref bytes) => bytes.clone(),
+            Self::Made { .. } if width == 0 || height == 0 => Vec::new(),
+            Self::Made { color, alpha, seed } => {
+                let image = Image::made(width as u32, height as u32, color, alpha, seed);
+                let bytes = if header.order == 2 { 3 } else { 4 };
+                let stride = bytes * width + usize::from(header.past);
+                let mut random = Random(!seed);
+                let mut out: Vec<u8> = (0..stride * height + 4)
+                    .map(|_| random.next() as u8)
+                    .collect();
+                for (at, &[r, g, b, a]) in image.rgba.as_chunks::<4>().0.iter().enumerate() {
+                    let pixel = if header.order == 1 {
+                        [b, g, r, a]
+                    } else {
+                        [r, g, b, a]
+                    };
+                    let to = at / width * stride + at % width * bytes;
+                    out[to..to + bytes].copy_from_slice(&pixel[..bytes]);
+                }
+                out
+            }
+        }
+    }
+}
+
+/// The bytes after a header: made-up images most often, with alpha of
+/// every kind, opaque ones most often, and a few bytes repeated else.
+fn sources() -> impl Strategy<Value = Source> {
+    let alpha = prop_oneof![4 => Just(4u8), 1 => Just(5u8), 2 => 0..4u8];
+    prop_oneof![
+        1 => prop::collection::vec(any::<u8>(), 0..=12).prop_map(Source::Repeated),
+        3 => (0..4u8, alpha, any::<u64>())
+            .prop_map(|(color, alpha, seed)| Source::Made { color, alpha, seed }),
+    ]
+}
+
+proptest! {
+    #![proptest_config(cases(512, 2048))]
+
+    /// Every promise an encode makes, under every setting, pixel order and
+    /// stride, at every level the machine has, with a scratch, in bands and
+    /// told each block's choice, as the fuzz target holds them:
+    /// [`input::check`]. A failing case's header's bytes and then its
+    /// source's are an input to replay in the fuzz target.
+    #[test]
+    fn every_setting_keeps_the_encoders_promises(
+        header in headers(),
+        source in sources(),
+    ) {
+        input::check(&[&header.bytes()[..], &source.bytes(&header)].concat());
+    }
+}
+
+proptest! {
+    #![proptest_config(cases(512, 16384))]
+
+    #[test]
+    #[ignore = "minutes unoptimised: run it in release"]
+    fn every_setting_keeps_the_encoders_promises_at_length(
+        header in headers(),
+        source in sources(),
+    ) {
+        input::check(&[&header.bytes()[..], &source.bytes(&header)].concat());
     }
 }
 
@@ -494,6 +767,16 @@ proptest! {
 
     #[test]
     fn the_reference_effort_keeps_exact_extremes(image in extreme_images(6)) {
+        exact_extremes_are_kept(&image, Effort::Reference);
+    }
+}
+
+proptest! {
+    #![proptest_config(cases(3, 32))]
+
+    #[test]
+    #[ignore = "the release count of the property above: run it in release"]
+    fn the_reference_effort_keeps_exact_extremes_at_length(image in extreme_images(6)) {
         exact_extremes_are_kept(&image, Effort::Reference);
     }
 }
@@ -656,6 +939,21 @@ proptest! {
 
     #[test]
     fn every_choice_is_obeyed_and_the_reference_effort_is_the_best_of_them(
+        (width, height) in (1..=4u32, 1..=4u32),
+        color in 0..4u8,
+        alpha in prop_oneof![3 => Just(4u8), 1 => Just(5u8), 2 => 0..4u8],
+        seed in any::<u64>(),
+    ) {
+        every_choice_is_obeyed(&Image::made(width, height, color, alpha, seed));
+    }
+}
+
+proptest! {
+    #![proptest_config(cases(3, 48))]
+
+    #[test]
+    #[ignore = "the release count of the property above: run it in release"]
+    fn every_choice_is_obeyed_and_the_reference_effort_is_the_best_of_them_at_length(
         (width, height) in (1..=4u32, 1..=4u32),
         color in 0..4u8,
         alpha in prop_oneof![3 => Just(4u8), 1 => Just(5u8), 2 => 0..4u8],
@@ -840,46 +1138,98 @@ proptest! {
         effort in efforts(),
     ) {
         let image = Image::made(4, 4, color, alpha, seed);
-        let settings = Settings::new(effort).with_metric(Metric::Weights(weights));
-        let encoder = Encoder::new(settings);
-        prop_assert_eq!(encoder.settings(), settings);
-        let mut bytes = [0u8; 16];
+        weights_count_each_channel(&image, weights, choice, effort)?;
+    }
+}
+
+/// `weights` count each channel of the block `image` by its weight, told
+/// `choice` at `effort`, and in an encode of the effort's own where it is
+/// quick.
+fn weights_count_each_channel(
+    image: &Image,
+    weights: [u16; 4],
+    choice: Choice,
+    effort: Effort,
+) -> Result<(), TestCaseError> {
+    let settings = Settings::new(effort).with_metric(Metric::Weights(weights));
+    let encoder = Encoder::new(settings);
+    prop_assert_eq!(encoder.settings(), settings);
+    let mut bytes = [0u8; 16];
+    let report = encoder
+        .encode_as(image.pixels(), &[choice], &mut bytes)
+        .expect("sizes that agree");
+    let decoded = decode(&bytes, 4, 4);
+    let weighted = errors(image, &decoded, weights.map(u64::from));
+    prop_assert_eq!(report.error(), weighted[0]);
+    prop_assert_eq!(report.worst(), weighted[0]);
+    let block = Block::parse(&bytes).expect("a block");
+    prop_assert_eq!(block.pack(), Ok(bytes));
+    prop_assert_eq!(Choice::of(&block), Some(choice));
+    // An opaque block stays opaque wherever alpha counts, and is never far
+    // from it where alpha does not.
+    if image.opaque(0) {
+        let least = if weights[3] != 0 || choice.mode().alpha_bits() == 0 {
+            255
+        } else {
+            247
+        };
+        prop_assert!(
+            decoded
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .all(|pixel| pixel[3] >= least)
+        );
+    }
+    // Weights of one are the uniform metric.
+    if weights == [1; 4] {
+        let mut uniform = [0u8; 16];
+        Encoder::new(Settings::new(effort))
+            .encode_as(image.pixels(), &[choice], &mut uniform)
+            .expect("sizes that agree");
+        prop_assert_eq!(uniform, bytes);
+    }
+    // An encode of its own counts by the weights too, where it is quick,
+    // and keeps an opaque block opaque where alpha counts.
+    if effort != Effort::Reference {
         let report = encoder
-            .encode_as(image.pixels(), &[choice], &mut bytes)
+            .encode(image.pixels(), &mut bytes)
             .expect("sizes that agree");
         let decoded = decode(&bytes, 4, 4);
-        let weighted = errors(&image, &decoded, weights.map(u64::from));
+        let weighted = errors(image, &decoded, weights.map(u64::from));
         prop_assert_eq!(report.error(), weighted[0]);
-        prop_assert_eq!(report.worst(), weighted[0]);
-        let block = Block::parse(&bytes).expect("a block");
-        prop_assert_eq!(block.pack(), Ok(bytes));
-        prop_assert_eq!(Choice::of(&block), Some(choice));
-        // An opaque block stays opaque wherever alpha counts, and is
-        // never far from it where alpha does not.
-        if image.opaque(0) {
-            let least = if weights[3] != 0 || choice.mode().alpha_bits() == 0 { 255 } else { 247 };
-            prop_assert!(decoded.as_chunks::<4>().0.iter().all(|pixel| pixel[3] >= least));
-        }
-        // Weights of one are the uniform metric.
-        if weights == [1; 4] {
-            let mut uniform = [0u8; 16];
-            Encoder::new(Settings::new(effort))
-                .encode_as(image.pixels(), &[choice], &mut uniform)
-                .expect("sizes that agree");
-            prop_assert_eq!(uniform, bytes);
-        }
-        // An encode of its own counts by the weights too, where it is
-        // quick, and keeps an opaque block opaque where alpha counts.
-        if effort != Effort::Reference {
-            let report = encoder.encode(image.pixels(), &mut bytes).expect("sizes that agree");
-            let decoded = decode(&bytes, 4, 4);
-            let weighted = errors(&image, &decoded, weights.map(u64::from));
-            prop_assert_eq!(report.error(), weighted[0]);
-            if image.opaque(0) && weights[3] != 0 {
-                prop_assert!(decoded.as_chunks::<4>().0.iter().all(|pixel| pixel[3] == 255));
-            }
+        if image.opaque(0) && weights[3] != 0 {
+            prop_assert!(
+                decoded
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .all(|pixel| pixel[3] == 255)
+            );
         }
     }
+    Ok(())
+}
+
+/// Blocks whose weighed encodes once broke a promise, as proptest shrank
+/// them, each with the weights, the choice and the effort it broke it at.
+#[test]
+fn weights_count_each_channel_where_they_once_did_not() -> Result<(), TestCaseError> {
+    let choice = |mode, partition| {
+        Choice::new(Mode::new(mode).expect("a mode"), partition, 0, false).expect("a choice")
+    };
+    weights_count_each_channel(
+        &Image::made(4, 4, 0, 0, 0),
+        [0; 4],
+        choice(7, 10),
+        Effort::Fast,
+    )?;
+    weights_count_each_channel(
+        &Image::made(4, 4, 0, 0, 939_843_854_472_649_758),
+        [35063, 55614, 21960, 0],
+        choice(0, 0),
+        Effort::Fastest,
+    )
 }
 
 #[test]
