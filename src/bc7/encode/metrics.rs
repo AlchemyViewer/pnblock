@@ -291,6 +291,7 @@ fn check(pixels: &Pixels<'_>, rows: &Range<u32>, blocks: &[u8]) -> Result<usize,
         return Err(Error::Stride {
             width,
             stride: pixels.stride,
+            row,
         });
     }
     if h != 0 {

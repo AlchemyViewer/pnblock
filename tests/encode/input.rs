@@ -110,6 +110,61 @@ impl Order {
     }
 }
 
+/// A refusal of sizes, as its fields read. An [`Error`]'s variants may
+/// gain fields, so only the crate makes one; a test reads them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Refusal {
+    Blocks {
+        width: u32,
+        height: u32,
+        expected: usize,
+        found: usize,
+    },
+    Stride {
+        width: u32,
+        stride: usize,
+        row: usize,
+    },
+    Pixels {
+        expected: usize,
+        found: usize,
+    },
+    Choices {
+        expected: usize,
+        found: usize,
+    },
+}
+
+impl Refusal {
+    /// The refusal `error` is.
+    fn of(error: Error) -> Self {
+        match error {
+            Error::Blocks {
+                width,
+                height,
+                expected,
+                found,
+                ..
+            } => Self::Blocks {
+                width,
+                height,
+                expected,
+                found,
+            },
+            Error::Stride {
+                width, stride, row, ..
+            } => Self::Stride { width, stride, row },
+            Error::Pixels {
+                expected, found, ..
+            } => Self::Pixels { expected, found },
+            Error::Choices {
+                expected, found, ..
+            } => Self::Choices { expected, found },
+            error => panic!("not a refusal of sizes: {error}"),
+        }
+    }
+}
+
 /// Sizes an encode refuses.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Fault {
@@ -331,7 +386,7 @@ pub(crate) fn check(data: &[u8]) {
 
     // What the sizes come to, in the order an encode checks them.
     let refusal = if blocks_len != expected {
-        Some(Error::Blocks {
+        Some(Refusal::Blocks {
             width,
             height,
             expected,
@@ -340,9 +395,9 @@ pub(crate) fn check(data: &[u8]) {
     } else if count == 0 {
         None
     } else if stride < row {
-        Some(Error::Stride { width, stride })
+        Some(Refusal::Stride { width, stride, row })
     } else if buffer.len() < needed {
-        Some(Error::Pixels {
+        Some(Refusal::Pixels {
             expected: needed,
             found: buffer.len(),
         })
@@ -359,9 +414,10 @@ pub(crate) fn check(data: &[u8]) {
         Box::new(NEW)
     });
     if let Some(refusal) = refusal {
-        assert_eq!(result, Err(refusal), "{settings:?}");
+        assert_eq!(result.map_err(Refusal::of), Err(refusal), "{settings:?}");
         assert!(blocks.iter().all(|&byte| byte == 0xE7), "written");
         let result = chosen.job(image, &mut blocks).scratch(scratch).encode();
+        let result = result.map_err(Refusal::of);
         assert_eq!(result, Err(refusal), "{settings:?}, with a scratch");
         assert!(blocks.iter().all(|&byte| byte == 0xE7), "written");
         return;
@@ -621,10 +677,10 @@ pub(crate) fn check(data: &[u8]) {
     };
     let mut blocks = vec![0x3Cu8; expected];
     let result = encoder.job(image, &mut blocks).choices(wrong).encode();
-    let refusal = Error::Choices {
+    let refusal = Refusal::Choices {
         expected: count,
         found: wrong.len(),
     };
-    assert_eq!(result, Err(refusal), "{settings:?}");
+    assert_eq!(result.map_err(Refusal::of), Err(refusal), "{settings:?}");
     assert!(blocks.iter().all(|&byte| byte == 0x3C), "written");
 }

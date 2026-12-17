@@ -284,11 +284,11 @@ impl Image {
         }
         let row = pixels.row_bytes(width).ok_or(too_large)?;
         if stride < row {
-            return Err(Error::Stride { width, stride });
+            return Err(Error::Stride { width, stride, row });
         }
         let expected = pixels.len(width, height, stride).ok_or(too_large)?;
         if data < expected {
-            return Err(Error::Output {
+            return Err(Error::Pixels {
                 expected,
                 found: data,
             });

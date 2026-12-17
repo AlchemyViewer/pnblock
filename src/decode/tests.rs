@@ -128,7 +128,11 @@ fn a_row_of_the_stride_is_a_pixels_bytes_for_every_pixel_across() {
         for pixels in PIXELS {
             let (row, blocks) = (5 * pixels.bytes_per_pixel(), 6 * format.block_bytes());
             let stride = row - 1;
-            let error = Error::Stride { width: 5, stride };
+            let error = Error::Stride {
+                width: 5,
+                stride,
+                row,
+            };
             let image = five_by_nine(format, pixels, stride);
             assert_eq!(
                 image.sizes(blocks, 9 * row),
@@ -139,7 +143,7 @@ fn a_row_of_the_stride_is_a_pixels_bytes_for_every_pixel_across() {
             for stride in [row, row + 3] {
                 let image = five_by_nine(format, pixels, stride);
                 let expected = 8 * stride + row;
-                let error = Error::Output {
+                let error = Error::Pixels {
                     expected,
                     found: expected - 1,
                 };

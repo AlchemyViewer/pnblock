@@ -382,6 +382,7 @@ fn rewrite(
         return Err(Error::Stride {
             width,
             stride: pixels.stride,
+            row,
         });
     }
     let expected = pixels

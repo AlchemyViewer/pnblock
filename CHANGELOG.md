@@ -134,6 +134,11 @@ The first release, 0.1.0.
 
 #### General
 
+- `Error` says why a decode or an encode was refused. It and each of its
+  variants are `#[non_exhaustive]`, so a later release can add variants
+  and fields: match a variant's fields with `..`. `Error::Stride` gives
+  the length of a row in bytes, and `Error::Pixels` is the one error for
+  pixels too short for the image, whether to decode into or to encode.
 - `Pixels`, `PixelsMut`, `Encoder` and `Job` print briefly with `{:?}`,
   however large the image. `Pixels` and `PixelsMut` show their width,
   height, stride, pixel format and buffer length, never the bytes.

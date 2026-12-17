@@ -2352,55 +2352,69 @@ fn sizes_that_do_not_agree_are_refused_and_nothing_is_written() {
     // Five pixels by nine are two blocks by three.
     for found in [0, 16, 95, 97, 112] {
         let mut blocks = vec![7u8; found];
-        let error = Error::Blocks {
-            width: 5,
-            height: 9,
-            expected: 96,
-            found,
+        let refused = |result: Result<Report, Error>| {
+            matches!(
+                result,
+                Err(Error::Blocks {
+                    width: 5,
+                    height: 9,
+                    expected: 96,
+                    found: given,
+                    ..
+                }) if given == found
+            )
         };
-        assert_eq!(encoder.encode(image.pixels(), &mut blocks), Err(error));
-        assert_eq!(
-            encoder
-                .job(image.pixels(), &mut blocks)
-                .choices(&[choice; 6])
-                .encode(),
-            Err(error)
-        );
+        let result = encoder.encode(image.pixels(), &mut blocks);
+        assert!(refused(result), "{result:?}");
+        let result = encoder
+            .job(image.pixels(), &mut blocks)
+            .choices(&[choice; 6])
+            .encode();
+        assert!(refused(result), "{result:?}");
         assert!(blocks.iter().all(|&byte| byte == 7), "nothing is written");
     }
     let mut blocks = vec![7u8; 96];
     for found in [0, 5, 7] {
-        let error = Error::Choices { expected: 6, found };
         let choices = vec![choice; found];
-        assert_eq!(
-            encoder
-                .job(image.pixels(), &mut blocks)
-                .choices(&choices)
-                .encode(),
-            Err(error)
+        let result = encoder
+            .job(image.pixels(), &mut blocks)
+            .choices(&choices)
+            .encode();
+        let refused = matches!(
+            result,
+            Err(Error::Choices { expected: 6, found: given, .. }) if given == found
         );
-        assert!(error.to_string().contains("6 blocks"));
+        assert!(refused, "{result:?}");
+        assert!(result.is_err_and(|error| error.to_string().contains("6 blocks")));
     }
     for (pixels, bytes) in [
         (Pixels::rgba8(&image.rgba, 5, 9, 19), 4),
         (Pixels::bgra8(&image.rgba, 5, 9, 19), 4),
         (Pixels::rgb8(&image.rgba, 5, 9, 14), 3),
     ] {
-        let stride = 5 * bytes - 1;
-        let error = Error::Stride { width: 5, stride };
-        assert_eq!(encoder.encode(pixels, &mut blocks), Err(error));
+        let result = encoder.encode(pixels, &mut blocks);
+        let refused = matches!(
+            result,
+            Err(Error::Stride { width: 5, stride, row, .. }) if (stride, row) == (5 * bytes - 1, 5 * bytes)
+        );
+        assert!(refused, "{result:?}");
     }
     // Eight strides and the last row's twenty bytes.
     for stride in [20, 33] {
         let expected = 8 * stride + 20;
         let data = vec![0u8; expected];
         let pixels = Pixels::rgba8(&data[..expected - 1], 5, 9, stride);
-        let error = Error::Pixels {
-            expected,
-            found: expected - 1,
-        };
-        assert_eq!(encoder.encode(pixels, &mut blocks), Err(error));
-        assert!(error.to_string().contains("bytes of pixels"));
+        let result = encoder.encode(pixels, &mut blocks);
+        let refused = matches!(
+            result,
+            Err(Error::Pixels { expected: e, found: f, .. }) if (e, f) == (expected, expected - 1)
+        );
+        assert!(refused, "{result:?}");
+        let message = format!(
+            "the pixels take {expected} bytes, and {} were given",
+            expected - 1
+        );
+        assert_eq!(result.map_err(|error| error.to_string()), Err(message));
         assert!(blocks.iter().all(|&byte| byte == 7), "nothing is written");
         let pixels = Pixels::rgba8(&data, 5, 9, stride);
         encoder
@@ -2413,11 +2427,16 @@ fn sizes_that_do_not_agree_are_refused_and_nothing_is_written() {
     // Three bytes a pixel: eight strides and fifteen bytes.
     let data = vec![0u8; 8 * 16 + 15];
     let pixels = Pixels::rgb8(&data[..data.len() - 1], 5, 9, 16);
-    let error = Error::Pixels {
-        expected: 143,
-        found: 142,
-    };
-    assert_eq!(encoder.encode(pixels, &mut blocks), Err(error));
+    let result = encoder.encode(pixels, &mut blocks);
+    let refused = matches!(
+        result,
+        Err(Error::Pixels {
+            expected: 143,
+            found: 142,
+            ..
+        })
+    );
+    assert!(refused, "{result:?}");
     let pixels = Pixels::rgb8(&data, 5, 9, 16);
     encoder
         .job(pixels, &mut blocks)
@@ -2477,46 +2496,42 @@ fn pixels_of_a_format_the_encoder_does_not_read_are_refused() {
         PixelFormat::Rg32f,
     ];
     for pixels in others {
-        let error = Err(Error::Source {
-            format: Format::Bc7,
-            pixels,
-        });
+        let refused = |result: Result<Report, Error>| {
+            matches!(
+                result,
+                Err(Error::Source { format: Format::Bc7, pixels: p, .. }) if p == pixels
+            )
+        };
         // The blocks of five pixels by nine, too few of them, and an image
         // of none.
         for (width, height, count) in [(5, 9, 96), (5, 9, 16), (0, 0, 0)] {
             let given = Pixels::new(&data, width, height, 80, pixels);
             let mut blocks = vec![7u8; count];
-            assert_eq!(encoder.encode(given, &mut blocks), error);
-            assert_eq!(
-                encoder
-                    .job(given, &mut blocks)
-                    .scratch(&mut scratch)
-                    .encode(),
-                error
-            );
-            assert_eq!(
-                encoder
-                    .job(given, &mut blocks)
-                    .scratch(&mut scratch)
-                    .below(&[])
-                    .encode(),
-                error
-            );
+            let result = encoder.encode(given, &mut blocks);
+            assert!(refused(result), "{result:?}");
+            let result = encoder
+                .job(given, &mut blocks)
+                .scratch(&mut scratch)
+                .encode();
+            assert!(refused(result), "{result:?}");
+            let result = encoder
+                .job(given, &mut blocks)
+                .scratch(&mut scratch)
+                .below(&[])
+                .encode();
+            assert!(refused(result), "{result:?}");
             let choices = vec![choice; count / 16];
-            assert_eq!(
-                encoder.job(given, &mut blocks).choices(&choices).encode(),
-                error
-            );
+            let result = encoder.job(given, &mut blocks).choices(&choices).encode();
+            assert!(refused(result), "{result:?}");
             assert!(blocks.iter().all(|&byte| byte == 7), "nothing is written");
         }
     }
-    let error = Error::Source {
-        format: Format::Bc7,
-        pixels: PixelFormat::R16,
-    };
+    let given = Pixels::new(&data, 5, 9, 80, PixelFormat::R16);
     assert_eq!(
-        error.to_string(),
-        "Bc7 blocks are not encoded from R16 pixels"
+        encoder
+            .encode(given, &mut [0; 96])
+            .map_err(|error| error.to_string()),
+        Err("Bc7 blocks are not encoded from R16 pixels".to_string())
     );
 }
 
@@ -2607,11 +2622,16 @@ fn an_image_of_no_pixels_takes_no_blocks_under_every_setting() {
 #[test]
 fn an_image_past_what_can_be_addressed_is_refused() {
     let pixels = Pixels::rgba8(&[], u32::MAX, u32::MAX, 0);
-    let too_large = Error::TooLarge {
-        width: u32::MAX,
-        height: u32::MAX,
-    };
-    assert_eq!(reference().encode(pixels, &mut []), Err(too_large));
+    let result = reference().encode(pixels, &mut []);
+    let refused = matches!(
+        result,
+        Err(Error::TooLarge {
+            width: u32::MAX,
+            height: u32::MAX,
+            ..
+        })
+    );
+    assert!(refused, "{result:?}");
 }
 
 #[test]
@@ -3170,11 +3190,6 @@ fn a_row_above_of_another_width_is_refused() {
     let mut scratch = Box::new(NEW);
     let image = Image::made(10, 8, 0, 4, 13);
     let encoder = Encoder::new(Settings::new(Effort::Fast).with_rdo(Rdo::Standard));
-    let error = Error::Above {
-        width: 10,
-        expected: 48,
-        found: 32,
-    };
     let told = vec![Choice::all().next().expect("a choice"); image.blocks()];
     let mut blocks = vec![7u8; 16 * image.blocks()];
     for mix in 0..3 {
@@ -3184,13 +3199,23 @@ fn a_row_above_of_another_width_is_refused() {
             1 => job.scratch(&mut scratch),
             _ => job.choices(&told),
         };
-        assert_eq!(job.encode(), Err(error), "{mix}");
+        let result = job.encode();
+        let refused = matches!(
+            result,
+            Err(Error::Above {
+                width: 10,
+                expected: 48,
+                found: 32,
+                ..
+            })
+        );
+        assert!(refused, "{result:?}: {mix}");
+        assert_eq!(
+            result.map_err(|error| error.to_string()),
+            Err("a row of blocks above a band 10 pixels wide takes 48 bytes, not 32".to_string())
+        );
     }
     assert!(blocks.iter().all(|&b| b == 7));
-    assert_eq!(
-        error.to_string(),
-        "a row of blocks above a band 10 pixels wide takes 48 bytes, not 32"
-    );
 }
 
 /// A job's options make the same blocks and report in any mix and in any
@@ -3265,11 +3290,12 @@ fn a_jobs_options_make_the_same_blocks_in_any_mix() {
             .scratch(&mut scratch)
             .choices(&told[1..])
             .encode();
-        let error = Error::Choices {
-            expected: image.blocks(),
-            found: image.blocks() - 1,
-        };
-        assert_eq!(wrong, Err(error), "{effort:?}");
+        let refused = matches!(
+            wrong,
+            Err(Error::Choices { expected, found, .. })
+                if (expected, found) == (image.blocks(), image.blocks() - 1)
+        );
+        assert!(refused, "{wrong:?}: {effort:?}");
         assert!(blocks.iter().all(|&b| b == 7), "{effort:?}");
     }
 }

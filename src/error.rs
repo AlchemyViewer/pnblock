@@ -13,6 +13,22 @@ use crate::pixels::PixelFormat;
 /// to something, and any pixels encode to something. What can go wrong is
 /// a size that doesn't fit, a pixel format the blocks don't decode to, or
 /// pixels the encoder can't read.
+///
+/// Later releases may add variants, and fields to a variant, so a `match`
+/// needs a wildcard arm, and a variant's pattern needs `..`:
+///
+/// ```
+/// use pnblock::{Error, Format, PixelFormat, PixelsMut};
+///
+/// let blocks = [0u8; 16];
+/// let mut pixels = [0u8; 4 * 4 * 4];
+/// // A stride of 8 bytes is less than a row of 4 RGBA8 pixels.
+/// let out = PixelsMut::new(&mut pixels, 4, 4, 8, PixelFormat::Rgba8);
+/// match pnblock::decode(Format::Bc7, &blocks, out) {
+///     Err(Error::Stride { stride, row, .. }) => assert_eq!((stride, row), (8, 16)),
+///     other => panic!("{other:?}"),
+/// }
+/// ```
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum Error {
@@ -23,6 +39,7 @@ pub enum Error {
     /// ([`Format::block_size`]), both rounded up, as
     /// [`Format::blocks_len`] gives it.
     #[error("an image of {width} by {height} takes {expected} bytes of blocks, not {found}")]
+    #[non_exhaustive]
     Blocks {
         /// The image's width in pixels.
         width: u32,
@@ -34,30 +51,26 @@ pub enum Error {
         found: usize,
     },
     /// The stride is shorter than a row of the image's pixels.
-    #[error("a stride of {stride} bytes is less than a row of {width} pixels")]
+    #[error("a stride of {stride} bytes is less than a row of {width} pixels, which takes {row}")]
+    #[non_exhaustive]
     Stride {
         /// The image's width in pixels.
         width: u32,
         /// The stride given, in bytes.
         stride: usize,
+        /// The length of a row of the image's pixels, in bytes: the least
+        /// stride there can be ([`PixelFormat::row_bytes`]).
+        row: usize,
     },
-    /// The output is too short for the image's rows at its stride.
+    /// The pixels' buffer is too short for the image's rows at its stride:
+    /// the pixels to encode, or the buffer a decode writes to.
     ///
-    /// The last row doesn't need to fill a whole stride.
-    #[error("the pixels take {expected} bytes of output, and {found} were given")]
-    Output {
-        /// The length of output the image takes, in bytes.
-        expected: usize,
-        /// The length given, in bytes.
-        found: usize,
-    },
-    /// The pixels to encode are too short for the image's rows at its
-    /// stride.
-    ///
-    /// The last row doesn't need to fill a whole stride.
-    #[error("the image takes {expected} bytes of pixels, and {found} were given")]
+    /// The last row doesn't need to fill a whole stride
+    /// ([`PixelFormat::len`]).
+    #[error("the pixels take {expected} bytes, and {found} were given")]
+    #[non_exhaustive]
     Pixels {
-        /// The length of pixels the image takes, in bytes.
+        /// The length the pixels take, in bytes.
         expected: usize,
         /// The length given, in bytes.
         found: usize,
@@ -68,6 +81,7 @@ pub enum Error {
     /// empty, or one row of the band's blocks: a block's bytes for every
     /// four pixels across, rounded up.
     #[error("a row of blocks above a band {width} pixels wide takes {expected} bytes, not {found}")]
+    #[non_exhaustive]
     Above {
         /// The band's width in pixels.
         width: u32,
@@ -79,6 +93,7 @@ pub enum Error {
     /// There isn't exactly one choice for each of the image's blocks
     /// ([`Job::choices`](crate::bc7::Job::choices)).
     #[error("the image has {expected} blocks, and {found} choices were given")]
+    #[non_exhaustive]
     Choices {
         /// The number of blocks in the image.
         expected: usize,
@@ -87,6 +102,7 @@ pub enum Error {
     },
     /// Blocks of this format don't decode to the pixel format asked for.
     #[error("{format:?} blocks do not decode to {pixels:?} pixels")]
+    #[non_exhaustive]
     Format {
         /// The blocks' format.
         format: Format,
@@ -95,6 +111,7 @@ pub enum Error {
     },
     /// The encoder for this format can't read pixels of this pixel format.
     #[error("{format:?} blocks are not encoded from {pixels:?} pixels")]
+    #[non_exhaustive]
     Source {
         /// The blocks' format.
         format: Format,
@@ -103,6 +120,7 @@ pub enum Error {
     },
     /// The image is larger, in bytes, than this platform can address.
     #[error("an image of {width} by {height} is more than this platform can address")]
+    #[non_exhaustive]
     TooLarge {
         /// The image's width in pixels.
         width: u32,
