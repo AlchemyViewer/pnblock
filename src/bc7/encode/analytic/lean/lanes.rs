@@ -38,6 +38,8 @@
 //! every value of every function inlined into it, more than half a main
 //! thread's stack.
 
+use core::hint::select_unpredictable;
+
 use fearless_simd::prelude::*;
 use fearless_simd::u8x16;
 
@@ -88,6 +90,8 @@ struct Kept {
 #[derive(Clone, Copy, Debug, Default)]
 struct Job {
     block: u8,
+    /// The choice's place among the block's choices.
+    slot: u8,
     /// The plane among its choice's.
     at: u8,
     /// The choice's bits, and whether its alpha is held, as
@@ -136,18 +140,16 @@ pub(crate) struct Work {
     kept: [Kept; BATCH],
     /// Each block's axis in mode 6's channels.
     axis: [[f32; 4]; BATCH],
-    /// How many choices each block is fitted as.
-    choices: [u8; BATCH],
+    /// Each block's choices as fitted, a slot each in the order it is
+    /// fitted as them: the block's bits, its choice's header and each
+    /// plane's fields put in as the plane is fitted, and its error, each
+    /// plane's added; a slot of no choice at an error never the least.
+    bits: [[u128; 4]; BATCH],
+    error: [[u64; 4]; BATCH],
     /// The planes of every block's choices, in the order of the blocks.
     jobs: [Job; PLANES],
     /// The kind of each plane.
     kinds: [u8; PLANES],
-    /// Each plane's fields as fitted, in their places in the block's bits:
-    /// the low 64 and the high 64.
-    low: [u64; PLANES],
-    high: [u64; PLANES],
-    /// Each plane's error.
-    errors: [u64; PLANES],
     /// The planes by kind.
     order: [u16; PLANES],
 }
@@ -167,18 +169,17 @@ impl Work {
                 cost: [0.0; 3],
             }; BATCH],
             axis: [[0.0; 4]; BATCH],
-            choices: [0; BATCH],
+            bits: [[0; 4]; BATCH],
+            error: [[u64::MAX; 4]; BATCH],
             jobs: [Job {
                 block: 0,
+                slot: 0,
                 at: 0,
                 plan: 0,
                 channels: 0,
                 present: 0,
             }; PLANES],
             kinds: [0; PLANES],
-            low: [0; PLANES],
-            high: [0; PLANES],
-            errors: [0; PLANES],
             order: [0; PLANES],
         }
     }
@@ -300,12 +301,20 @@ fn told_batch<S: Simd>(
         work.grey[at] = u64::MAX;
         work.ruled[at] = false;
         work.kept[at].choice[0] = choice.bits();
-        work.choices[at] = 1;
         let plan = (choice.bits() & 511) << 1 | u16::from(work.held[at]);
         let layout = &LAYOUTS[usize::from(plan)];
+        // Alpha held at 0 sets none of the block's bits: the header of the
+        // choice with alpha free, the same fields but alpha's.
+        work.bits[at][0] = if is_clear {
+            LAYOUTS[usize::from((choice.bits() & 511) << 1)].header
+        } else {
+            layout.header
+        };
+        work.error[at][0] = 0;
         for index in 0..usize::from(layout.count) % 4 {
             work.jobs[jobs & (PLANES - 1)] = Job {
                 block: at as u8,
+                slot: 0,
                 at: index as u8,
                 plan,
                 channels: layout.channels[index],
@@ -347,19 +356,13 @@ fn told_batch<S: Simd>(
     }
     // The blocks, each of its one choice's planes. A mode that stores no
     // alpha decodes it to 255, its error counted by alpha's weight.
-    let mut job = 0;
     for (at, bytes) in out.iter_mut().enumerate() {
         if work.ruled[at] {
             continue;
         }
         let mask = work.mask[at];
         let bits = work.kept[at].choice[0];
-        let layout = &LAYOUTS[usize::from((bits & 511) << 1 | u16::from(work.held[at]))];
-        let count = usize::from(layout.count);
-        let mut error = 0;
-        for &plane in &work.errors[job..job + count] {
-            error += plane;
-        }
+        let mut error = work.error[at][0];
         if choice_of(bits).mode().info().alpha_bits == 0 {
             let opaque_weights = &weigh.at(texels_at(work, at).opaque()).weights;
             let mut below = 0u64;
@@ -371,18 +374,7 @@ fn told_batch<S: Simd>(
             }
             error += u64::from(opaque_weights[3]) * below;
         }
-        // Alpha held at 0 sets none of the block's bits: the header of the
-        // choice with alpha free, the same fields but alpha's.
-        let mut packed = if work.clear[at] {
-            LAYOUTS[usize::from((bits & 511) << 1)].header
-        } else {
-            layout.header
-        };
-        for plane in job..job + count {
-            packed |= u128::from(work.low[plane]) | u128::from(work.high[plane]) << 64;
-        }
-        job += count;
-        let packed = packed.to_le_bytes();
+        let packed = work.bits[at][0].to_le_bytes();
         #[cfg(debug_assertions)]
         check_told(work, at, (simd.level(), weigh, lean), (bits, packed, error));
         *bytes = packed;
@@ -543,14 +535,24 @@ fn batch<S: Simd>(
             }
         }
         let kept = &work.kept[at];
-        work.choices[at] = choices as u8;
         let mask = work.mask[at];
-        for &bits in &kept.choice[..choices] {
+        let clear = work.clear[at];
+        work.error[at] = [u64::MAX; 4];
+        for (slot, &bits) in kept.choice[..choices].iter().enumerate() {
             let plan = (bits & 511) << 1 | u16::from(block_held);
             let layout = &LAYOUTS[usize::from(plan)];
+            // Alpha held at 0 sets none of the block's bits: the header of
+            // the choice with alpha free, the same fields but alpha's.
+            work.bits[at][slot & 3] = if clear {
+                LAYOUTS[usize::from((bits & 511) << 1)].header
+            } else {
+                layout.header
+            };
+            work.error[at][slot & 3] = 0;
             for index in 0..usize::from(layout.count) % 4 {
                 work.jobs[jobs & (PLANES - 1)] = Job {
                     block: at as u8,
+                    slot: slot as u8,
                     at: index as u8,
                     plan,
                     channels: layout.channels[index],
@@ -594,43 +596,21 @@ fn batch<S: Simd>(
     }
 
     // The blocks: of each one's choices, the first of the least error, its
-    // planes' bits and its own.
-    let mut job = 0;
+    // bits as its planes left them. A slot of no choice is never the least.
     for (at, bytes) in out.iter_mut().enumerate() {
         let mask = work.mask[at];
         if work.ruled[at] {
             continue;
         }
-        let kept = &work.kept[at];
-        let block_held = u16::from(work.held[at]);
-        let (mut best, mut best_error, mut best_job) = (0, u64::MAX, job);
-        for (slot, &bits) in kept.choice[..usize::from(work.choices[at])]
-            .iter()
-            .enumerate()
-        {
-            let count = usize::from(LAYOUTS[usize::from((bits & 511) << 1 | block_held)].count);
-            let mut error = 0;
-            for &plane in &work.errors[job..job + count] {
-                error += plane;
-            }
-            if error < best_error {
-                (best, best_error, best_job) = (slot, error, job);
-            }
-            job += count;
+        let errors = work.error[at];
+        let (mut best, mut best_error) = (0, errors[0]);
+        for (slot, &error) in errors.iter().enumerate().skip(1) {
+            let less = error < best_error;
+            best = select_unpredictable(less, slot, best);
+            best_error = select_unpredictable(less, error, best_error);
         }
-        let bits = kept.choice[best];
-        let layout = &LAYOUTS[usize::from((bits & 511) << 1 | block_held)];
-        // Alpha held at 0 sets none of the block's bits: the header of the
-        // choice with alpha free, the same fields but alpha's.
-        let mut packed = if work.clear[at] {
-            LAYOUTS[usize::from((bits & 511) << 1)].header
-        } else {
-            layout.header
-        };
-        for plane in best_job..best_job + usize::from(layout.count) {
-            packed |= u128::from(work.low[plane]) | u128::from(work.high[plane]) << 64;
-        }
-        let packed = packed.to_le_bytes();
+        let bits = work.kept[at].choice[best];
+        let packed = work.bits[at][best].to_le_bytes();
         #[cfg(debug_assertions)]
         check(
             work,
@@ -1336,7 +1316,7 @@ fn fit<S: Simd, const N: usize>(
     }
     let mut packer = LeanPacker {
         work,
-        group: (group, &jobs, count),
+        group: (&jobs, count),
         shape,
         weights: (&wv, unit, narrow),
     };
@@ -1352,10 +1332,10 @@ fn fit<S: Simd, const N: usize>(
 }
 
 /// Where the lean fit's planes go: each plane's share of its block's bits
-/// and its error, kept in `work` ([`shares`]).
+/// and its error, put in its choice's in `work` ([`shares`]).
 struct LeanPacker<'a, S: Simd, const N: usize> {
     work: &'a mut Work,
-    group: (&'a [u16; LANES], &'a [Job; LANES], usize),
+    group: (&'a [Job; LANES], usize),
     shape: Shape,
     weights: (&'a [F<S>; N], bool, bool),
 }
@@ -1390,25 +1370,25 @@ fn selects_cost<S: Simd>(simd: S) -> bool {
     true
 }
 
-/// Each plane of `group`, its first `count` lanes, left as its share of
-/// its block's bits, with its error: its ends as `rounded`, its last
-/// `indices` and their `errors` by channel, each channel's weighed by `w`
-/// (one total where every weight is 1, `unit`; in 32-bit lanes where the
-/// weights allow, `narrow`). The fields go where
+/// Each plane of `jobs`, its first `count` lanes, put in its block's bits
+/// in its choice's slot, its error added to the choice's: its ends as
+/// `rounded`, its last `indices` and their `errors` by channel, each
+/// channel's weighed by `w` (one total where every weight is 1, `unit`; in
+/// 32-bit lanes where the weights allow, `narrow`). The fields go where
 /// `one::put` puts them: where the anchor's index has its top bit set,
 /// the ends change places and every index turns about, which decodes the
 /// same. A plane of no pixel has no ends, its P-bits held as its shape
 /// holds them, its indices nothing, and no error.
 ///
 /// Each field is put in its place a lane a plane, as two halves of 64 bits,
-/// the places turned from [`PLACES`]; each lane's share and error are then
-/// kept at its job.
+/// the places turned from [`PLACES`]; each lane's share and error then go
+/// to its block's choice.
 #[cfg_attr(debug_assertions, inline(never))]
 #[cfg_attr(not(debug_assertions), inline(always))]
 fn shares<S: Simd, const N: usize>(
     simd: S,
     work: &mut Work,
-    (group, jobs, count): (&[u16; LANES], &[Job; LANES], usize),
+    (jobs, count): (&[Job; LANES], usize),
     shape: Shape,
     weights: (&[F<S>; N], bool, bool),
     rounded: &kernel::Ends<S, N>,
@@ -1439,11 +1419,10 @@ fn shares<S: Simd, const N: usize>(
         low[half].store_slice(&mut lows[8 * half..8 * half + 8]);
         high[half].store_slice(&mut highs[8 * half..8 * half + 8]);
     }
-    for (lane, &at) in group.iter().enumerate().take(count) {
-        let at = usize::from(at);
-        work.low[at] = lows[lane];
-        work.high[at] = highs[lane];
-        work.errors[at] = error[lane];
+    for (lane, job) in jobs.iter().enumerate().take(count) {
+        let (block, slot) = (usize::from(job.block), usize::from(job.slot) & 3);
+        work.bits[block][slot] |= u128::from(lows[lane]) | u128::from(highs[lane]) << 64;
+        work.error[block][slot] += error[lane];
     }
 }
 
