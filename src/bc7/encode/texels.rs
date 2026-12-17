@@ -43,6 +43,32 @@ pub(crate) fn rgb_rows<S: Simd>(
     rows
 }
 
+/// The four rows of the whole block whose top left pixel is `left` across
+/// and `top` down in `pixels`, an image of blue, green, red and alpha
+/// whose sizes the caller has checked, each as four pixels of red, green,
+/// blue and alpha: the bytes [`Texels::cut`] makes of them, in vectors.
+///
+/// Each row's sixteen bytes are read whole, and each pixel's blue and red
+/// change places.
+#[inline(always)]
+pub(crate) fn bgra_rows<S: Simd>(
+    simd: S,
+    pixels: &Pixels<'_>,
+    left: usize,
+    top: usize,
+) -> [u8x16<S>; 4] {
+    const SWAP: [u8; 16] = [2, 1, 0, 3, 6, 5, 4, 7, 10, 9, 8, 11, 14, 13, 12, 15];
+    debug_assert_eq!(pixels.order, Order::Bgra);
+    let swap = u8x16::from_slice(simd, &SWAP);
+    let mut rows = [u8x16::splat(simd, 0); 4];
+    for (y, row) in rows.iter_mut().enumerate() {
+        let from = (top + y) * pixels.stride + 4 * left;
+        let bytes = u8x16::from_slice(simd, &pixels.data[from..from + 16]);
+        *row = simd.swizzle_dyn_u8x16(bytes, swap);
+    }
+    rows
+}
+
 /// The sixteen pixels of a block as RGBA, in rows from the top left, and
 /// which of them the image has.
 ///
