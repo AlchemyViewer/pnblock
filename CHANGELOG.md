@@ -80,7 +80,9 @@ The first release, 0.1.0.
   read with a getter for each. Its default is
   `Settings::new(Effort::Default)`. `Effort` defaults to
   `Effort::Default`, and efforts compare in the order of the work they
-  do, from `Fastest` to `Reference`.
+  do, from `Fastest` to `Reference`. Each effort's value as an integer
+  never changes: `Fastest` is 0, `Faster` 1, `Fast` 2, `Default` 3 and
+  `Reference` 8, which leaves room for efforts added later.
 - `Pixels::new` takes the pixels' `PixelFormat`, and `Pixels::rgba8`,
   `Pixels::bgra8` and `Pixels::rgb8` are shorthands for the three the
   encoder reads. Pixels of another format are rejected with

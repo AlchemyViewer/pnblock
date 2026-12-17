@@ -3160,6 +3160,17 @@ fn settings_read_back_as_they_were_set() {
     }
 }
 
+/// Each effort's value as an integer is the one its docs give, which never
+/// changes.
+#[test]
+fn the_efforts_values_never_change() {
+    assert_eq!(Effort::Fastest as u8, 0);
+    assert_eq!(Effort::Faster as u8, 1);
+    assert_eq!(Effort::Fast as u8, 2);
+    assert_eq!(Effort::Default as u8, 3);
+    assert_eq!(Effort::Reference as u8, 8);
+}
+
 /// The default effort is [`Effort::Default`] and the default settings are
 /// its own, and the efforts compare in the order of the work they do.
 #[test]

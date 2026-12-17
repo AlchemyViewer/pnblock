@@ -62,6 +62,12 @@ use texels::Texels;
 ///
 /// Efforts compare in that order, from [`Effort::Fastest`] up, and the
 /// default is [`Effort::Default`].
+///
+/// Each effort's value as an integer, such as `Effort::Reference as u8`,
+/// never changes: [`Fastest`](Effort::Fastest) is 0,
+/// [`Faster`](Effort::Faster) 1, [`Fast`](Effort::Fast) 2,
+/// [`Default`](Effort::Default) 3 and [`Reference`](Effort::Reference) 8.
+/// The gap leaves room for efforts added later.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[non_exhaustive]
 pub enum Effort {
@@ -90,7 +96,7 @@ pub enum Effort {
     /// It all runs as SIMD code, 16 blocks at a time, on the machine's best
     /// instruction set or the one the encoder is pinned to ([`Encoder::at`]),
     /// and makes the same bytes on every one.
-    Fastest,
+    Fastest = 0,
     /// [`Effort::Fastest`] with more estimates.
     ///
     /// - It estimates partitions wherever mode 6's estimate is over a quarter
@@ -101,7 +107,7 @@ pub enum Effort {
     ///   also fits its second best, where that is estimated close to its first.
     /// - In modes 6 and 1, each pixel takes the index nearest along the line,
     ///   then the next level wherever that decodes closer.
-    Faster,
+    Faster = 1,
     /// Predicts the best way to code each block from its statistics, with one
     /// partition per mode, and fits it in closed form.
     ///
@@ -116,7 +122,7 @@ pub enum Effort {
     /// [`Metric::Weights`] that the SIMD code can't hold, blocks are fitted, or
     /// predicted and fitted, one at a time instead: the same blocks, more
     /// slowly.
-    Fast,
+    Fast = 2,
     /// Predicts the few best ways to code each block, across every partition,
     /// fits each in closed form as [`Effort::Fast`] does, and keeps the block
     /// that decodes nearest the pixels.
@@ -128,7 +134,7 @@ pub enum Effort {
     /// fitted, or predicted and fitted, one at a time instead: the same blocks,
     /// more slowly.
     #[default]
-    Default,
+    Default = 3,
     /// Tries everything: every mode the block's alpha allows, every partition,
     /// and every rotation and index selection.
     ///
@@ -139,7 +145,7 @@ pub enum Effort {
     /// It is scalar code and takes milliseconds per block. It is there to show
     /// what the format can do for a block: it is the yardstick the faster
     /// efforts are measured against.
-    Reference,
+    Reference = 8,
 }
 
 /// What an encode counts as error.
