@@ -31,7 +31,9 @@ SIMD code on every modern CPU, and gives the same bytes on every machine.
   textures as they stream in, up to an exhaustive reference search.
 - **The same output everywhere.** Every decoder and every effort level
   writes identical bytes whether it runs on AVX-512, AVX2, SSE4.2, NEON,
-  WebAssembly SIMD or plain scalar code.
+  WebAssembly SIMD or plain scalar code. An encode does so with the same
+  version of pnblock and the same settings; a later release may write
+  different, better blocks.
 - **Safe and lightweight.** No `unsafe` code, no allocations, no threads
   of its own, and `no_std` support.
 - **Built for streaming and caching.** Spot blocks that came out too lossy

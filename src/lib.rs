@@ -183,7 +183,9 @@
 //! A [`bc7::Encoder`] is made from [`Settings`](bc7::Settings), and turns
 //! pixels into BC7 blocks at any width and height. Each encode returns a
 //! [`Report`](bc7::Report) with the error of the blocks it wrote, as they
-//! decode.
+//! decode. The same pixels make the same blocks on every machine and at
+//! every instruction set, with the same version of pnblock and the same
+//! settings; a later release may write different, better blocks.
 //!
 //! The [`Effort`] trades speed for quality:
 //!

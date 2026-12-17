@@ -74,8 +74,9 @@ The first release, 0.1.0.
 - `Encoder::encode` chooses how to code each block itself, and
   `Job::choices` takes the choices it's given. The same pixels make
   the same bytes at every instruction set and on every machine, with
-  `std` and without. `Encoder::at` pins an encoder to one instruction
-  set.
+  `std` and without, with the same version of pnblock and the same
+  settings; a later release may write different, better blocks.
+  `Encoder::at` pins an encoder to one instruction set.
 - `bc7::Settings` is a `Copy` value, built with its `with_*` methods and
   read with a getter for each. Its default is
   `Settings::new(Effort::Default)`, and `Settings::with_effort` changes

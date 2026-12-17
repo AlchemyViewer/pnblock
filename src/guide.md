@@ -40,8 +40,10 @@ rank the same way on the textures with alpha and on the reference set.
   per block, and is for measuring the others.
 
 Every effort writes the same bytes on every instruction set and
-platform, so blocks cached on one machine are exactly the blocks another
-machine would make.
+platform, with the same version of pnblock and the same settings; a
+later release may write different, better blocks. So blocks cached on
+one machine are exactly the blocks another machine would make with that
+version.
 
 If you encode a band of rows at a time, keep the encoder's working memory
 in a [`Scratch`](crate::bc7::Scratch) between encodes, with

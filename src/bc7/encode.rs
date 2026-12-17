@@ -896,8 +896,10 @@ impl core::fmt::Debug for Scratch {
 
 /// A BC7 encoder: its settings chosen once, and used for any number of images.
 ///
-/// The same pixels and settings make the same blocks on every machine, on every
-/// instruction set. An encode starts no threads and allocates nothing. Encodes
+/// The same pixels make the same blocks on every machine and at every
+/// instruction set, with the same version of pnblock and the same settings; a
+/// later release may write different, better blocks. An encode starts no
+/// threads and allocates nothing. Encodes
 /// of separate rows of blocks are independent, so if you want threads, give
 /// each one a band of the image and [merge](Report::merge) the reports.
 ///
