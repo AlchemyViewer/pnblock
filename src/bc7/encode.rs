@@ -56,7 +56,10 @@ use texels::Texels;
 /// Each effort takes longer than the one before it, and [`Effort::Reference`]
 /// far longer than the rest. The [guide](crate#which-effort) compares their
 /// speed and quality.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+///
+/// Efforts compare in that order, from [`Effort::Fastest`] up, and the
+/// default is [`Effort::Default`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[non_exhaustive]
 pub enum Effort {
     /// Estimates how to code each block from a few statistics of its pixels,
@@ -121,6 +124,7 @@ pub enum Effort {
     /// Under [`Metric::Weights`] that the SIMD code can't hold, blocks are
     /// fitted, or predicted and fitted, one at a time instead: the same blocks,
     /// more slowly.
+    #[default]
     Default,
     /// Tries everything: every mode the block's alpha allows, every partition,
     /// and every rotation and index selection.
@@ -232,6 +236,8 @@ pub enum Rdo {
 /// let encoder = Encoder::new(settings);
 /// assert_eq!(encoder.settings().threshold(), Some(16));
 /// ```
+///
+/// The default settings are those of [`Effort::Default`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub struct Settings {
@@ -532,6 +538,13 @@ impl Settings {
     #[must_use]
     pub const fn exact_extremes(&self) -> bool {
         self.exact_extremes
+    }
+}
+
+impl Default for Settings {
+    /// The settings of [`Effort::Default`], as [`Settings::new`] makes them.
+    fn default() -> Self {
+        Self::new(Effort::Default)
     }
 }
 

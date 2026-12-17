@@ -2926,6 +2926,27 @@ fn settings_read_back_as_they_were_set() {
     }
 }
 
+/// The default effort is [`Effort::Default`] and the default settings are
+/// its own, and the efforts compare in the order of the work they do.
+#[test]
+fn the_defaults_are_the_default_effort_and_efforts_rise_in_order() {
+    assert_eq!(Effort::default(), Effort::Default);
+    assert_eq!(Settings::default(), Settings::new(Effort::Default));
+    let rising = [
+        Effort::Fastest,
+        Effort::Faster,
+        Effort::Fast,
+        Effort::Default,
+        Effort::Reference,
+    ];
+    for (n, a) in rising.into_iter().enumerate() {
+        for (m, b) in rising.into_iter().enumerate() {
+            assert_eq!(a.cmp(&b), n.cmp(&m), "{a:?} {b:?}");
+            assert_eq!(a.partial_cmp(&b), Some(n.cmp(&m)), "{a:?} {b:?}");
+        }
+    }
+}
+
 /// A row above of another width is refused with an error of its own, and
 /// nothing is written.
 #[test]

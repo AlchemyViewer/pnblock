@@ -77,7 +77,10 @@ The first release, 0.1.0.
   `std` and without. `Encoder::at` pins an encoder to one instruction
   set.
 - `bc7::Settings` is a `Copy` value, built with its `with_*` methods and
-  read with a getter for each.
+  read with a getter for each. Its default is
+  `Settings::new(Effort::Default)`. `Effort` defaults to
+  `Effort::Default`, and efforts compare in the order of the work they
+  do, from `Fastest` to `Reference`.
 - `Pixels::new` takes the pixels' `PixelFormat`, and `Pixels::rgba8`,
   `Pixels::bgra8` and `Pixels::rgb8` are shorthands for the three the
   encoder reads. Pixels of another format are rejected with
