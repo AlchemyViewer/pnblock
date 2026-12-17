@@ -372,6 +372,7 @@ fn rewrite_in<S: Simd>(
     let mut tally = Tally::default();
     let mut carry = None;
     let mut exact = false;
+    let mut tables = Tables::new();
     for n in 0..blocks.len() {
         // The guard's growth, and the error it allows any block of this
         // row, from the blocks given before the row is rewritten; and
@@ -438,7 +439,15 @@ fn rewrite_in<S: Simd>(
             tally.kinds[KEPT] += 1;
             continue;
         }
-        let chosen = choose(simd, &texels, &weights, (rdo, guard), given, &window);
+        let chosen = choose(
+            simd,
+            &texels,
+            &weights,
+            (rdo, guard),
+            given,
+            &window,
+            &mut tables,
+        );
         blocks[n] = chosen.bits.to_le_bytes();
         carry = chosen.trail;
         tally.blocks += 1;
@@ -855,11 +864,43 @@ struct Table {
     layout: &'static Layout,
     /// The error of each index of each pixel, `[set][index][pixel]`:
     /// [`BARRED`] added where a candidate may not take it, 0 for a pixel
-    /// the image lacks.
+    /// the image lacks. Only the levels of the sets the layout has are
+    /// read, and index 0 of a set it lacks, which is 0; [`Table::fill`]
+    /// writes those and leaves the rest as they were.
     cost: [[[u32; 16]; 16]; 2],
 }
 
-/// The nearest indices under a head, and their error.
+/// The tables a block's search makes, kept from block to block and filled
+/// in place: a table is 2 KB, which a value of its own would set to zeros
+/// and copy for every block.
+struct Tables {
+    /// The block's own head.
+    own: Table,
+    /// The block before's head.
+    left: Table,
+    /// The block above's head, where it is not the block before's.
+    above: Table,
+    /// A neighbour's indices with endpoints fitted to the block.
+    fitted: Table,
+    /// The nearest indices under the head a search is at.
+    nearest: Nearest,
+}
+
+impl Tables {
+    fn new() -> Self {
+        Self {
+            own: Table::empty(),
+            left: Table::empty(),
+            above: Table::empty(),
+            fitted: Table::empty(),
+            nearest: Nearest::empty(),
+        }
+    }
+}
+
+/// The nearest indices under a head, and their error. Only the indices of
+/// the sets the head's layout has are read; [`Table::nearest`] writes those
+/// and leaves the rest as they were.
 struct Nearest {
     bits: u128,
     /// The error, or [`BARRED`] or more where some pixel has no index a
@@ -870,11 +911,41 @@ struct Nearest {
     costs: [u32; 32],
 }
 
+impl Nearest {
+    /// No indices, at nothing.
+    fn empty() -> Self {
+        Self {
+            bits: 0,
+            error: 0,
+            indices: [0; 32],
+            costs: [0; 32],
+        }
+    }
+}
+
 impl Table {
+    /// A table of no head, every cost 0.
+    fn empty() -> Self {
+        Self {
+            head: 0,
+            layout: &LAYOUTS[0],
+            cost: [[[0; 16]; 16]; 2],
+        }
+    }
+
     /// The table of the head of `block`, whose bits are `bits`, for
-    /// `target`.
-    #[cfg_attr(not(debug_assertions), inline(always))]
+    /// `target`, every cost it does not read 0.
+    #[cfg(test)]
     fn new<S: Simd>(simd: S, block: &Block, bits: u128, target: &Target<S>) -> Self {
+        let mut table = Self::empty();
+        table.fill(simd, block, bits, target);
+        table
+    }
+
+    /// Makes this the table of the head of `block`, whose bits are `bits`,
+    /// for `target`.
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    fn fill<S: Simd>(&mut self, simd: S, block: &Block, bits: u128, target: &Target<S>) {
         let m = block.mode.info();
         let layout = Layout::of(block);
 
@@ -906,9 +977,12 @@ impl Table {
         }
 
         let (round, flag) = (H::splat(simd, 32), H::splat(simd, 0x4000));
-        let mut cost = [[[0u32; 16]; 16]; 2];
+        let cost = &mut self.cost;
         for (set, &width) in layout.widths.iter().enumerate() {
             if width == 0 {
+                // A block of one set has 0 for every index of the second,
+                // whose cost is none.
+                cost[set][0] = [0; 16];
                 continue;
             }
             let interpolated = (0..4).filter(|&c| {
@@ -949,16 +1023,15 @@ impl Table {
                 ((sum.1 | fq << 16) & target.present[1]).store_slice(&mut cost[8..]);
             }
         }
-        Self {
-            head: bits & ((1u128 << layout.start) - 1),
-            layout,
-            cost,
-        }
+        self.head = bits & ((1u128 << layout.start) - 1);
+        self.layout = layout;
     }
 
     /// The error of index `name` at `value`.
     fn at(&self, name: usize, value: u32) -> u64 {
-        u64::from(self.cost[name / 16][value as usize][name % 16])
+        // A name is under 32 and a value under 16: the masks change
+        // neither, and spare a check of each.
+        u64::from(self.cost[name / 16 % 2][value as usize & 15][name % 16])
     }
 
     /// The error of the indices `indices`, by name.
@@ -977,18 +1050,15 @@ impl Table {
         (0..32).map(|name| self.of(name, bits)).sum()
     }
 
-    /// The head with each pixel at its nearest index, or at its index in
-    /// `toward` (by name) where that is as near, as `toward` has it for a
-    /// pixel the image lacks.
+    /// Makes `out` the head with each pixel at its nearest index, or at
+    /// its index in `toward` (by name) where that is as near, as `toward`
+    /// has it for a pixel the image lacks: filled in place, as a value of
+    /// its own would be copied out for every head.
     #[cfg_attr(not(debug_assertions), inline(always))]
-    fn nearest<S: Simd>(&self, simd: S, toward: &[u32; 32]) -> Nearest {
+    fn nearest<S: Simd>(&self, simd: S, toward: &[u32; 32], out: &mut Nearest) {
         let layout = self.layout;
-        let mut out = Nearest {
-            bits: self.head,
-            error: 0,
-            indices: [0; 32],
-            costs: [0; 32],
-        };
+        out.bits = self.head;
+        out.error = 0;
         let anchors = M::from_bitmask(simd, u64::from(layout.anchors));
         let most = U::splat(simd, u32::MAX);
         for (set, &width) in layout.widths.iter().enumerate() {
@@ -1030,13 +1100,12 @@ impl Table {
                 out.bits |= u128::from(out.indices[name]) << first;
             }
         }
-        out
     }
 }
 
 /// End `e` of stored channel `c` at each pixel, of the pixel's subset, from
 /// `ends`, by subset, and `subset_of`, each pixel's subset, for
-/// [`Table::new`]: a function, not a closure, which would be built without
+/// [`Table::fill`]: a function, not a closure, which would be built without
 /// its caller's instruction set.
 #[cfg_attr(not(debug_assertions), inline(always))]
 fn spread<S: Simd>(
@@ -1233,7 +1302,7 @@ fn held<S: Simd>(simd: S, given: &[u8; 16], texels: &Texels, counted: u64) -> He
 
 /// The block for `texels` among those made from `given` and its
 /// neighbours in `window`, under `rdo` and its guard's growth and floor
-/// here.
+/// here, its tables made in `tables`.
 #[cfg_attr(not(debug_assertions), inline(always))]
 fn choose<S: Simd>(
     simd: S,
@@ -1242,6 +1311,7 @@ fn choose<S: Simd>(
     (rdo, guard): (&Rdo, Option<(f64, u64)>),
     given: [u8; 16],
     window: &Window,
+    tables: &mut Tables,
 ) -> Chosen {
     let bits = u128::from_le_bytes(given);
     let (left, above) = window.same(bits);
@@ -1276,7 +1346,14 @@ fn choose<S: Simd>(
         (limit < u8::MAX).then(|| limits(limit, counted))
     });
     let target = Target::new(simd, texels, weights, given_held.exact, caps.as_ref());
-    let own = Table::new(simd, &parsed, bits, &target);
+    let Tables {
+        own,
+        left,
+        above,
+        fitted,
+        nearest,
+    } = tables;
+    own.fill(simd, &parsed, bits, &target);
     // The block given is never barred: its error is the table's.
     let before = own.sum(&indices_of(&parsed));
     // Each channel's budget, and their sum, which bounds the whole error:
@@ -1318,37 +1395,35 @@ fn choose<S: Simd>(
     // The block before, and then the block above, unless it is the same;
     // the head of the block before is kept for the block above where
     // theirs is the same.
-    let mut left_table = None;
+    let mut left_made = false;
     if let Some(theirs) = window.left
         && let Some(block) = Block::parse(&theirs.to_le_bytes())
     {
-        let table = Table::new(simd, &block, theirs, &target);
+        left.fill(simd, &block, theirs, &target);
         search.neighbour(
             simd,
-            (&block, &table, theirs),
+            (&block, &*left, theirs),
             Source::Left,
-            &own,
+            (&*own, &mut *fitted, &mut *nearest),
             &target,
             &mut chosen,
         );
-        left_table = Some(table);
+        left_made = true;
     }
     if let Some(theirs) = window.above.filter(|&a| Some(a) != window.left)
         && let Some(block) = Block::parse(&theirs.to_le_bytes())
     {
-        let built;
-        let table = match &left_table {
-            Some(left) if left.head == theirs & ((1u128 << left.layout.start) - 1) => left,
-            _ => {
-                built = Table::new(simd, &block, theirs, &target);
-                &built
-            }
+        let table = if left_made && left.head == theirs & ((1u128 << left.layout.start) - 1) {
+            &*left
+        } else {
+            above.fill(simd, &block, theirs, &target);
+            &*above
         };
         search.neighbour(
             simd,
             (&block, table, theirs),
             Source::Above,
-            &own,
+            (&*own, &mut *fitted, &mut *nearest),
             &target,
             &mut chosen,
         );
@@ -1385,14 +1460,16 @@ impl Search<'_> {
 
     /// Offers `chosen` the candidates made with a neighbour, `source`: its
     /// parsed block, the table of its head and its bits; this block's own
-    /// head `own`; and its indices with endpoints fitted to `target`.
+    /// head `own`; and its indices with endpoints fitted to `target`, whose
+    /// table is made in `fitted_table`. The nearest indices under each head
+    /// are made in `nearest`.
     #[cfg_attr(not(debug_assertions), inline(always))]
     fn neighbour<S: Simd>(
         &self,
         simd: S,
         (block, table, theirs): (&Block, &Table, u128),
         source: Source,
-        own: &Table,
+        (own, fitted_table, nearest): (&Table, &mut Table, &mut Nearest),
         target: &Target<S>,
         chosen: &mut Chosen,
     ) {
@@ -1407,14 +1484,16 @@ impl Search<'_> {
         let headed = self.texels.opaque() || block.mode.alpha_bits() != 0;
         // Their head, and their bytes or this block's indices.
         if headed {
-            self.run(simd, table, (theirs, &their), true, (head, whole), chosen);
+            let found = (&mut *chosen, &mut *nearest);
+            self.run(simd, table, (theirs, &their), true, (head, whole), found);
         }
         // This block's head with runs of their bytes, unless the heads are
         // one.
         if own.head != table.head {
             let their_here = own.layout.indices(theirs);
             let theirs = (theirs, &their_here);
-            self.run(simd, own, theirs, false, (mine, whole), chosen);
+            let found = (&mut *chosen, &mut *nearest);
+            self.run(simd, own, theirs, false, (mine, whole), found);
         }
         if !headed {
             return;
@@ -1428,14 +1507,14 @@ impl Search<'_> {
         if fitted_bits & keep == theirs & keep || fitted_bits & keep == own.head {
             return;
         }
-        let table = Table::new(simd, &fitted, fitted_bits, target);
+        fitted_table.fill(simd, &fitted, fitted_bits, target);
         self.run(
             simd,
-            &table,
+            fitted_table,
             (theirs, &their),
             false,
             (refitted, whole),
-            chosen,
+            (chosen, nearest),
         );
     }
 
@@ -1446,7 +1525,8 @@ impl Search<'_> {
     /// byte of indices to a byte. Where `shared` the head is theirs and a
     /// run may start in the head's bytes; otherwise at the first byte
     /// wholly of indices, so the head stays the table's. `kinds` names the
-    /// candidates, and theirs whole.
+    /// candidates, and theirs whole. The nearest indices are made in
+    /// `nearest`.
     #[cfg_attr(not(debug_assertions), inline(always))]
     fn run<S: Simd>(
         &self,
@@ -1455,7 +1535,7 @@ impl Search<'_> {
         (theirs, their): (u128, &[u32; 32]),
         shared: bool,
         (kind, whole): (usize, usize),
-        chosen: &mut Chosen,
+        (chosen, nearest): (&mut Chosen, &mut Nearest),
     ) {
         let layout = table.layout;
         let from = usize::from(if shared {
@@ -1466,7 +1546,8 @@ impl Search<'_> {
         if from >= 16 {
             return;
         }
-        let nearest = table.nearest(simd, their);
+        table.nearest(simd, their, nearest);
+        let nearest = &*nearest;
         let least = nearest.error;
         if least >= u64::from(BARRED) || least > chosen.budget || least as f64 >= chosen.cost {
             return;
@@ -1517,15 +1598,17 @@ impl Search<'_> {
         let mut errors = [u64::MAX; 32];
         errors[0] = least;
         let mut count = 1;
+        // At most 1 + 16 + 15 candidates: the count masked by 31, which
+        // changes none, spares a check of each.
         for a in from..16 {
-            take[count] = 0xFFFF & !((1 << a) - 1);
-            errors[count] = below[a] + theirs_on[a] + mixed[0][a];
+            take[count & 31] = 0xFFFF & !((1 << a) - 1);
+            errors[count & 31] = below[a] + theirs_on[a] + mixed[0][a];
             count += 1;
         }
         for c in from + 1..16 {
-            take[count] = ((1 << c) - 1) & !((1 << from) - 1);
+            take[count & 31] = ((1 << c) - 1) & !((1 << from) - 1);
             let run = theirs_on[from] - theirs_on[c] - cross[1][c];
-            errors[count] = below[from] + mixed[0][from] + run + mixed[1][c] + near_on[c];
+            errors[count & 31] = below[from] + mixed[0][from] + run + mixed[1][c] + near_on[c];
             count += 1;
         }
         if errors[..count]
@@ -1725,16 +1808,37 @@ fn refit<S: Simd>(simd: S, block: &Block, target: &Target<S>) -> Block {
 /// which would be built without their caller's instruction set.
 #[cfg_attr(not(debug_assertions), inline(always))]
 fn weights_of<S: Simd>(simd: S, indices: &[u8; 16], bits: u8) -> H<S> {
-    let mut by_index = [0u8; 16];
-    let weights = bptc::weights(bits);
-    by_index[..weights.len()].copy_from_slice(weights);
+    // A row of sixteen, where a copy of the width's own weights would be a
+    // copy of a length known only as the code runs.
+    let by_index = match bits {
+        2 => &WEIGHTS_BY_INDEX[0],
+        3 => &WEIGHTS_BY_INDEX[1],
+        _ => &WEIGHTS_BY_INDEX[2],
+    };
     let picked = simd.swizzle_dyn_u8x16(
-        u8x16::from_slice(simd, &by_index),
+        u8x16::from_slice(simd, by_index),
         u8x16::from_slice(simd, indices),
     );
     let (a, b) = simd.widen_u8x16(picked);
     simd.combine_u16x8(a, b)
 }
+
+/// The weights of indices of 2, 3 and 4 bits
+/// ([`bptc::weights`]), each row filled with 0 to sixteen.
+static WEIGHTS_BY_INDEX: [[u8; 16]; 3] = {
+    let mut all = [[0; 16]; 3];
+    let mut bits = 2;
+    while bits <= 4 {
+        let weights = bptc::weights(bits as u8);
+        let mut index = 0;
+        while index < weights.len() {
+            all[bits - 2][index] = weights[index];
+            index += 1;
+        }
+        bits += 1;
+    }
+    all
+};
 
 /// The sum of the lanes of two halves.
 #[cfg_attr(not(debug_assertions), inline(always))]
@@ -2517,6 +2621,51 @@ mod tests {
                 }
             }
         });
+    }
+
+    #[test]
+    fn a_table_filled_again_reads_as_a_new_one() {
+        // Every block of three encodes, one after another into one table
+        // and one set of nearest indices, as the pass fills them: each
+        // candidate's error and the nearest indices are a new table's,
+        // whatever block came before, of one set of indices or two.
+        let (width, height) = (24, 16);
+        let data = image(width, height);
+        let pixels = Pixels::rgba8(&data, width as u32, height as u32, 4 * width);
+        let mut seed = 0x0123_4567_89AB_CDEF_u64;
+        let mut noise = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        let across = width / 4;
+        for level in crate::decode::every_level() {
+            fearless_simd::dispatch!(level, simd => {
+                let (mut table, mut nearest) = (Table::empty(), Nearest::empty());
+                for effort in [Effort::Fastest, Effort::Fast, Effort::Default] {
+                    for (n, given) in encoded(&pixels, effort).iter().enumerate() {
+                        let texels = Texels::cut(&pixels, 4 * (n % across), 4 * (n / across));
+                        let block = Block::parse(given).unwrap();
+                        let bits = u128::from_le_bytes(*given);
+                        let target = Target::new(simd, &texels, &[2, 1, 3, 1], 0, None);
+                        let new = Table::new(simd, &block, bits, &target);
+                        table.fill(simd, &block, bits, &target);
+                        let own = indices_of(&block);
+                        assert_eq!(table.sum(&own), new.sum(&own), "{level:?} {effort:?} block {n}");
+                        for _ in 0..8 {
+                            let tail = u128::from(noise()) << 64 | u128::from(noise());
+                            let candidate = new.head | (tail & !0u128 << new.layout.start);
+                            assert_eq!(table.error(candidate), new.error(candidate), "block {n}");
+                        }
+                        let mut fresh = Nearest::empty();
+                        new.nearest(simd, &own, &mut fresh);
+                        table.nearest(simd, &own, &mut nearest);
+                        assert_eq!((nearest.bits, nearest.error), (fresh.bits, fresh.error), "block {n}");
+                    }
+                }
+            });
+        }
     }
 
     #[test]
