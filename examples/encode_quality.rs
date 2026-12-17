@@ -333,9 +333,7 @@ fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Option<Options>, St
     if let Some(rdo) = rdo {
         settings = settings.with_rdo(rdo);
     }
-    if exact {
-        settings = settings.with_exact_extremes();
-    }
+    settings = settings.with_exact_extremes(exact);
     let weights = match metric {
         Metric::Uniform => Some([1; 4]),
         Metric::Weights(weights) => Some(weights),

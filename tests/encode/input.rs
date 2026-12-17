@@ -307,21 +307,16 @@ pub(crate) fn check(data: &[u8]) {
         _ => None,
     };
     let mut settings = Settings::new(effort).with_metric(metric);
-    if how >> 7 == 1 {
-        settings = settings.with_exact_extremes();
-    }
+    settings = settings.with_exact_extremes(how >> 7 == 1);
     if asks & 1 == 1 {
         settings = settings.with_threshold(threshold);
     }
     if asks >> 1 & 1 == 1 {
         settings = settings.with_escalation(slow(EFFORTS[usize::from(asks >> 2 & 7) % 5]));
     }
-    if asks >> 5 & 1 == 1 {
-        settings = settings.with_alpha_counts();
-    }
-    if asks >> 6 & 1 == 1 {
-        settings = settings.with_clear_color_ignored();
-    }
+    settings = settings
+        .with_alpha_counts(asks >> 5 & 1 == 1)
+        .with_clear_color_ignored(asks >> 6 & 1 == 1);
     // The settings without the pass for size, and with it where it is
     // asked for.
     let plain = settings;

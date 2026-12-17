@@ -707,7 +707,7 @@ fn exact_extremes_are_kept(image: &Image, effort: Effort) {
         let counts = !matches!(metric, Metric::Weights([_, _, _, 0]));
         let settings = Settings::new(effort)
             .with_metric(metric)
-            .with_exact_extremes();
+            .with_exact_extremes(true);
         let mut first: Option<(Vec<u8>, Report)> = None;
         for level in Level::available() {
             let encoder = Encoder::at(settings, level).expect("a level it has");
@@ -1616,7 +1616,7 @@ fn checks_count_what_the_blocks_decode_to_and_change_nothing() {
                     .expect("sizes that agree");
                 assert_eq!((report.over(), report.alpha()), (None, None));
                 for threshold in [0, 8, 16] {
-                    let checked = settings.with_threshold(threshold).with_alpha_counts();
+                    let checked = settings.with_threshold(threshold).with_alpha_counts(true);
                     let mut blocks = vec![0u8; plain.len()];
                     let with = Encoder::new(checked)
                         .encode(image.pixels(), &mut blocks)
@@ -1655,7 +1655,7 @@ fn merged_reports_count_what_every_block_was_counted_for() {
     let plain = Settings::new(Effort::Fast);
     let asked = plain
         .with_threshold(0)
-        .with_alpha_counts()
+        .with_alpha_counts(true)
         .with_rdo(Rdo::Standard);
     let (_, counted) = encoded(&image, asked);
     let (_, uncounted) = encoded(&image, plain);
@@ -1707,7 +1707,7 @@ fn rgb_pixels_are_all_opaque_and_bands_add_their_counts() {
         .collect();
     let settings = Settings::new(Effort::Fast)
         .with_threshold(16)
-        .with_alpha_counts();
+        .with_alpha_counts(true);
     let encoder = Encoder::new(settings);
     let mut blocks = vec![0u8; 16 * image.blocks()];
     let whole = encoder
@@ -1791,13 +1791,9 @@ fn blocks_over_the_threshold_are_encoded_again_and_kept_where_better() {
                 let before = errors(image, &decoded, wide);
                 for (threshold, clear) in [(0, false), (16, false), (16, true)] {
                     let over = over_each(image, &decoded, weights, threshold, clear);
-                    let counted = if clear {
-                        settings
-                            .with_threshold(threshold)
-                            .with_clear_color_ignored()
-                    } else {
-                        settings.with_threshold(threshold)
-                    };
+                    let counted = settings
+                        .with_threshold(threshold)
+                        .with_clear_color_ignored(clear);
                     let mut alone = vec![0u8; plain.len()];
                     let report = Encoder::new(counted)
                         .encode(image.pixels(), &mut alone)
@@ -2080,32 +2076,34 @@ fn every_machine_makes_the_same_bytes_under_every_setting() {
         ("weights without alpha", Call::Encode, |s| {
             s.with_metric(Metric::Weights([3, 5, 1, 0]))
         }),
-        ("exact extremes", Call::Encode, |s| s.with_exact_extremes()),
+        ("exact extremes", Call::Encode, |s| {
+            s.with_exact_extremes(true)
+        }),
         ("exact extremes, RDO", Call::Encode, |s| {
-            s.with_exact_extremes().with_rdo(Rdo::NormalMap)
+            s.with_exact_extremes(true).with_rdo(Rdo::NormalMap)
         }),
         ("escalation", Call::Encode, |s| {
             s.with_threshold(6).with_escalation(Effort::Default)
         }),
         ("escalation, clear colour ignored, RDO", Call::Encode, |s| {
             s.with_threshold(6)
-                .with_clear_color_ignored()
+                .with_clear_color_ignored(true)
                 .with_escalation(Effort::Default)
                 .with_rdo(Rdo::Standard)
         }),
         ("alpha counts", Call::Encode, |s| {
-            s.with_threshold(16).with_alpha_counts()
+            s.with_threshold(16).with_alpha_counts(true)
         }),
         ("told its choices", Call::As(0), |s| {
-            s.with_threshold(8).with_alpha_counts()
+            s.with_threshold(8).with_alpha_counts(true)
         }),
         ("told its choices, exact extremes", Call::As(5), |s| {
-            s.with_metric(Metric::Perceptual).with_exact_extremes()
+            s.with_metric(Metric::Perceptual).with_exact_extremes(true)
         }),
         ("bands below one another", Call::Below, |s| {
             s.with_metric(Metric::Perceptual)
                 .with_threshold(6)
-                .with_alpha_counts()
+                .with_alpha_counts(true)
                 .with_rdo(Rdo::NormalMap)
         }),
     ];
@@ -2113,9 +2111,9 @@ fn every_machine_makes_the_same_bytes_under_every_setting() {
         ("reference", Call::Encode, |s| s),
         ("reference, every other setting", Call::Encode, |s| {
             s.with_metric(Metric::Perceptual)
-                .with_exact_extremes()
+                .with_exact_extremes(true)
                 .with_threshold(8)
-                .with_alpha_counts()
+                .with_alpha_counts(true)
                 .with_rdo(Rdo::Standard)
         }),
         ("reference told its choices", Call::As(208), |s| {
@@ -2575,9 +2573,9 @@ fn an_image_of_no_pixels_takes_no_blocks_under_every_setting() {
             plain,
             plain.with_threshold(8),
             plain.with_threshold(8).with_escalation(Effort::Default),
-            plain.with_threshold(8).with_clear_color_ignored(),
-            plain.with_alpha_counts(),
-            plain.with_exact_extremes(),
+            plain.with_threshold(8).with_clear_color_ignored(true),
+            plain.with_alpha_counts(true),
+            plain.with_exact_extremes(true),
             plain.with_metric(Metric::Perceptual),
             plain.with_rdo(Rdo::Standard),
             plain.with_rdo(Rdo::NormalMap).with_threshold(8),
@@ -2939,10 +2937,7 @@ fn a_pass_for_size_codes_a_block_with_alpha_in_a_mode_with_alpha() {
         let across = image.across();
         for effort in QUICK {
             for exact in [false, true] {
-                let mut settings = Settings::new(effort);
-                if exact {
-                    settings = settings.with_exact_extremes();
-                }
+                let settings = Settings::new(effort).with_exact_extremes(exact);
                 for rdo in [Rdo::Standard, Rdo::NormalMap] {
                     let (blocks, report) = encoded(&image, settings.with_rdo(rdo));
                     assert!(
@@ -2991,10 +2986,9 @@ fn a_threshold_caps_the_pass_for_size() {
     for image in mixed_images() {
         for clear_color_ignored in [false, true] {
             for escalation in [None, Some(Effort::Default)] {
-                let mut settings = Settings::new(Effort::Fastest).with_threshold(6);
-                if clear_color_ignored {
-                    settings = settings.with_clear_color_ignored();
-                }
+                let mut settings = Settings::new(Effort::Fastest)
+                    .with_threshold(6)
+                    .with_clear_color_ignored(clear_color_ignored);
                 if let Some(effort) = escalation {
                     settings = settings.with_escalation(effort);
                 }
@@ -3027,7 +3021,7 @@ fn an_encode_told_its_choices_chooses_none_again() {
     let image = Image::made(40, 36, 0, 5, 12);
     let settings = Settings::new(Effort::Fast)
         .with_threshold(0)
-        .with_alpha_counts();
+        .with_alpha_counts(true);
     let (plain, counted) = encoded(&image, settings);
     assert!(counted.over().is_some_and(|n| n > 0));
     let told = settings
@@ -3143,10 +3137,10 @@ fn settings_read_back_as_they_were_set() {
         .with_metric(Metric::Perceptual)
         .with_threshold(16)
         .with_escalation(Effort::Default)
-        .with_clear_color_ignored()
-        .with_alpha_counts()
+        .with_clear_color_ignored(true)
+        .with_alpha_counts(true)
         .with_rdo(Rdo::NormalMap)
-        .with_exact_extremes();
+        .with_exact_extremes(true);
     assert_eq!(all.effort(), Effort::Fast);
     assert_eq!(all.metric(), Metric::Perceptual);
     assert_eq!(all.threshold(), Some(16));
@@ -3155,7 +3149,22 @@ fn settings_read_back_as_they_were_set() {
     assert!(all.alpha_counts());
     assert_eq!(all.rdo(), Some(Rdo::NormalMap));
     assert!(all.exact_extremes());
-    for settings in [plain, all] {
+    // Each switch turns off as it turns on, and the effort changes alone.
+    let off = all
+        .with_clear_color_ignored(false)
+        .with_alpha_counts(false)
+        .with_exact_extremes(false);
+    assert!(!off.clear_color_ignored());
+    assert!(!off.alpha_counts());
+    assert!(!off.exact_extremes());
+    let slower = all.with_effort(Effort::Default);
+    assert_eq!(slower.effort(), Effort::Default);
+    assert_eq!(slower.with_effort(Effort::Fast), all);
+    assert_eq!(
+        Settings::new(Effort::Default),
+        plain.with_effort(Effort::Default)
+    );
+    for settings in [plain, all, off, slower] {
         assert_eq!(Encoder::new(settings).settings(), settings);
     }
 }
@@ -3242,7 +3251,7 @@ fn a_jobs_options_make_the_same_blocks_in_any_mix() {
     for effort in QUICK {
         let settings = Settings::new(effort)
             .with_threshold(6)
-            .with_alpha_counts()
+            .with_alpha_counts(true)
             .with_rdo(Rdo::Standard);
         let encoder = Encoder::new(settings);
         let whole = encoded(&image, settings);

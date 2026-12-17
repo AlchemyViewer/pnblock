@@ -78,11 +78,12 @@ The first release, 0.1.0.
   set.
 - `bc7::Settings` is a `Copy` value, built with its `with_*` methods and
   read with a getter for each. Its default is
-  `Settings::new(Effort::Default)`. `Effort` defaults to
-  `Effort::Default`, and efforts compare in the order of the work they
-  do, from `Fastest` to `Reference`. Each effort's value as an integer
-  never changes: `Fastest` is 0, `Faster` 1, `Fast` 2, `Default` 3 and
-  `Reference` 8, which leaves room for efforts added later.
+  `Settings::new(Effort::Default)`, and `Settings::with_effort` changes
+  the effort alone. `Effort` defaults to `Effort::Default`, and efforts
+  compare in the order of the work they do, from `Fastest` to
+  `Reference`. Each effort's value as an integer never changes:
+  `Fastest` is 0, `Faster` 1, `Fast` 2, `Default` 3 and `Reference` 8,
+  which leaves room for efforts added later.
 - `Pixels::new` takes the pixels' `PixelFormat`, and `Pixels::rgba8`,
   `Pixels::bgra8` and `Pixels::rgb8` are shorthands for the three the
   encoder reads. Pixels of another format are rejected with
@@ -100,16 +101,16 @@ The first release, 0.1.0.
   compared or added up.
 - `Settings::with_threshold` counts the blocks that decode further than a
   threshold from their pixels, and `Settings::with_escalation` re-encodes
-  those at another effort. `Settings::with_clear_color_ignored` leaves
-  the colour of clear pixels out of the threshold, and
-  `Settings::with_alpha_counts` counts the pixels' alpha by class.
+  those at another effort. `Settings::with_clear_color_ignored(true)`
+  leaves the colour of clear pixels out of the threshold, and
+  `Settings::with_alpha_counts(true)` counts the pixels by their alpha.
   `Report::over` and `Report::alpha` return the counts. Each is `None`
   when the settings don't ask for it, so `Some(0)` always means a count
   was made. A merged report gives `None` if some of its blocks weren't
   counted.
-- `Settings::with_exact_extremes` decodes every pixel whose alpha is 0 or
-  255 to exactly that, at every effort: for alpha testing, for telling
-  clear pixels from opaque ones, and for premultiplied edges.
+- `Settings::with_exact_extremes(true)` decodes every pixel whose alpha
+  is 0 or 255 to exactly that, at every effort: for alpha testing, for
+  telling clear pixels from opaque ones, and for premultiplied edges.
 - `Settings::with_rdo` adds a rate-distortion optimisation (RDO) pass,
   for blocks kept in a compressed cache. After Zstandard at level 3, the
   blocks came to 0.86 to 0.96 of their size without it, depending on the

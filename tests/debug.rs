@@ -64,10 +64,10 @@ fn an_encoder_prints_its_settings_and_its_level() {
             .with_metric(Metric::Weights([u16::MAX; 4]))
             .with_threshold(u8::MAX)
             .with_escalation(Effort::Reference)
-            .with_clear_color_ignored()
-            .with_alpha_counts()
+            .with_clear_color_ignored(true)
+            .with_alpha_counts(true)
             .with_rdo(Rdo::NormalMap)
-            .with_exact_extremes();
+            .with_exact_extremes(true);
         for settings in [Settings::new(effort), all] {
             let mut encoders = vec![Encoder::new(settings)];
             encoders.extend(Level::available().filter_map(|level| Encoder::at(settings, level)));

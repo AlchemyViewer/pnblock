@@ -595,18 +595,18 @@ mod tests {
             ] {
                 let plain = Settings::new(Effort::Fastest).with_metric(metric);
                 for settings in [
-                    plain.with_alpha_counts(),
-                    plain.with_threshold(0).with_alpha_counts(),
+                    plain.with_alpha_counts(true),
+                    plain.with_threshold(0).with_alpha_counts(true),
                     plain
                         .with_threshold(8)
-                        .with_clear_color_ignored()
-                        .with_alpha_counts(),
+                        .with_clear_color_ignored(true)
+                        .with_alpha_counts(true),
                     plain.with_threshold(6).with_escalation(Effort::Fast),
                     plain
                         .with_threshold(6)
-                        .with_clear_color_ignored()
+                        .with_clear_color_ignored(true)
                         .with_escalation(Effort::Default)
-                        .with_alpha_counts(),
+                        .with_alpha_counts(true),
                     plain.with_threshold(12).with_rdo(Rdo::Standard),
                 ] {
                     for level in crate::level::every_level() {

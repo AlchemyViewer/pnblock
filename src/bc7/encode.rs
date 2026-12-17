@@ -291,6 +291,13 @@ impl Settings {
         }
     }
 
+    /// Returns these settings with `effort`, and the rest as they are.
+    #[must_use]
+    pub const fn with_effort(mut self, effort: Effort) -> Self {
+        self.effort = effort;
+        self
+    }
+
     /// Returns these settings with `metric`.
     #[must_use]
     pub const fn with_metric(mut self, metric: Metric) -> Self {
@@ -355,7 +362,7 @@ impl Settings {
     }
 
     /// Returns these settings with the threshold ignoring the colour of clear
-    /// pixels.
+    /// pixels if `ignored` is true, or counting it if false.
     ///
     /// A pixel whose alpha is 0 is then held to the threshold
     /// ([`Settings::with_threshold`]) in alpha alone. Its red, green and blue
@@ -373,23 +380,27 @@ impl Settings {
     /// draws. On a texture whose clear pixels hold colour unrelated to their
     /// neighbours', most blocks can be over without this setting. An RGB image
     /// has no clear pixels.
+    ///
+    /// It is off by default.
     #[must_use]
-    pub const fn with_clear_color_ignored(mut self) -> Self {
-        self.clear_color_ignored = true;
+    pub const fn with_clear_color_ignored(mut self, ignored: bool) -> Self {
+        self.clear_color_ignored = ignored;
         self
     }
 
-    /// Returns these settings with the image's pixels counted by their alpha:
-    /// clear, opaque and in between ([`Report::alpha`]). It doesn't change any
-    /// block.
+    /// Returns these settings with the image's pixels counted by their alpha
+    /// if `counted` is true: clear, opaque and in between ([`Report::alpha`]).
+    /// It doesn't change any block.
+    ///
+    /// It is off by default.
     #[must_use]
-    pub const fn with_alpha_counts(mut self) -> Self {
-        self.alpha_counts = true;
+    pub const fn with_alpha_counts(mut self, counted: bool) -> Self {
+        self.alpha_counts = counted;
         self
     }
 
-    /// Returns these settings with exact extremes: every pixel whose alpha is 0
-    /// or 255 decodes to exactly that, at every effort.
+    /// Returns these settings with exact extremes if `exact` is true: every
+    /// pixel whose alpha is 0 or 255 decodes to exactly that, at every effort.
     ///
     /// It holds whatever that costs the rest of the block. Use it when your
     /// renderer treats those pixels specially: for alpha testing, for sorting
@@ -420,9 +431,11 @@ impl Settings {
     /// - An escalation ([`Settings::with_escalation`]) and RDO
     ///   ([`Settings::with_rdo`]) keep every such pixel exact.
     /// - Every [`Level`] writes the same blocks.
+    ///
+    /// It is off by default.
     #[must_use]
-    pub const fn with_exact_extremes(mut self) -> Self {
-        self.exact_extremes = true;
+    pub const fn with_exact_extremes(mut self, exact: bool) -> Self {
+        self.exact_extremes = exact;
         self
     }
 
