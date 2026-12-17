@@ -210,7 +210,7 @@ fn main() -> Result<(), pnblock::Error> {
   Give each band the last row of blocks of the band above, and the bands
   give the same blocks as encoding the image whole.
 - `choices` encodes each block the way a `bc7::Choice` you supply says.
-  Its working memory is always on the stack: about 135 KB at `Fastest`
+  Its working memory is always on the stack: about 115 KB at `Fastest`
   and `Faster`, and up to 195 KB at `Fast` and `Default`.
 
 ## Decoding in detail

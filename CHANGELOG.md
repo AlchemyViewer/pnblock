@@ -129,7 +129,7 @@ The first release, 0.1.0.
     report. A row above of another width is rejected with `Error::Above`.
   - `Job::choices` codes each block as the `bc7::Choice` given for it
     says. Choices of the wrong count are rejected with `Error::Choices`.
-    Its working memory is always on the stack: about 135 KB at `Fastest`
+    Its working memory is always on the stack: about 115 KB at `Fastest`
     and `Faster`, and up to 195 KB at `Fast` and `Default`.
 
 #### General

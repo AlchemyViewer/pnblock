@@ -735,8 +735,8 @@ fn sum<T>(counts: [Option<T>; 2], empty: [bool; 2], add: impl FnOnce(T, T) -> T)
 ///
 /// | Effort | Stack |
 /// |---|---|
-/// | [`Effort::Fastest`], [`Effort::Faster`] | 140 KB |
-/// | [`Effort::Fast`] | 210 KB |
+/// | [`Effort::Fastest`], [`Effort::Faster`] | 115 KB |
+/// | [`Effort::Fast`] | 220 KB |
 /// | [`Effort::Default`], or with an escalation | 240 KB |
 ///
 /// With a scratch, an encode takes about 90 KB at most. That is what a thread
@@ -747,7 +747,7 @@ fn sum<T>(counts: [Option<T>; 2], empty: [bool; 2], add: impl FnOnce(T, T) -> T)
 /// nothing an encode reads before writing, so the blocks are the same with it
 /// and without.
 ///
-/// A scratch is about 190 KB, so keep it on the heap. [`Scratch::boxed`] makes
+/// A scratch is about 230 KB, so keep it on the heap. [`Scratch::boxed`] makes
 /// one there. Without `std`, box one from a constant (`const NEW: Scratch =
 /// Scratch::new();` then `Box::new(NEW)`), which writes it in place, as `boxed`
 /// does. `Box::new(Scratch::new())` makes it on the stack before moving it, and
@@ -767,7 +767,7 @@ pub struct Scratch {
 impl Scratch {
     /// Creates a scratch for any encode.
     ///
-    /// It is about 190 KB, so keep it on the heap ([`Scratch`] says how).
+    /// It is about 230 KB, so keep it on the heap ([`Scratch`] says how).
     #[must_use]
     pub const fn new() -> Self {
         Self {
