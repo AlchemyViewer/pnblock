@@ -59,10 +59,10 @@ use super::super::cut;
 use super::super::kernel;
 use super::super::kernel::assign::{Outline, nearest, outline, part, scatter, sums, weighed};
 use super::super::kernel::layout::{KIND_LIST, KINDS, LAYOUTS, PLACES, Shape};
-use super::super::kernel::load::{gather, lanes, turn, vector};
+use super::super::kernel::load::{gather_in, lanes_in, turn, vector};
 use super::super::kernel::place::fields;
 use super::super::kernel::settle::lean::Extremes;
-use super::super::kernel::{BATCH, F, LANES, M, U, bit, pick};
+use super::super::kernel::{BATCH, F, LANES, M, Room, U, bit, channels, pick};
 use super::super::model::lanes::{CURVES, Reading, costs};
 use super::super::stats::{SECOND, Stats};
 use super::super::{UNLIMITED, grey_kept, offers_within};
@@ -204,10 +204,21 @@ pub(super) fn encode_in<S: Simd>(
     lean: &Lean,
 ) -> Report {
     let mut report = Report::default();
+    // The groups' arrays of lanes, set up once.
+    let mut room = Room::new(simd);
     let mut start = 0;
     for chunk in blocks.chunks_mut(BATCH) {
         let place = Place { start, across };
-        batch(simd, work, pixels, chunk, place, weigh, lean, &mut report);
+        batch(
+            simd,
+            (work, &mut room),
+            pixels,
+            chunk,
+            place,
+            weigh,
+            lean,
+            &mut report,
+        );
         start += chunk.len();
     }
     report
@@ -234,12 +245,14 @@ pub(super) fn told_in<S: Simd>(
     lean: &Lean,
 ) -> Report {
     let mut report = Report::default();
+    // The groups' arrays of lanes, set up once.
+    let mut room = Room::new(simd);
     let mut start = 0;
     for (chunk, told) in blocks.chunks_mut(BATCH).zip(told.chunks(BATCH)) {
         let place = Place { start, across };
         told_batch(
             simd,
-            work,
+            (work, &mut room),
             pixels,
             (chunk, told),
             place,
@@ -261,7 +274,7 @@ pub(super) fn told_in<S: Simd>(
 #[cfg_attr(not(debug_assertions), inline(always))]
 fn told_batch<S: Simd>(
     simd: S,
-    work: &mut Work,
+    (work, room): (&mut Work, &mut Room<S>),
     pixels: &Pixels<'_>,
     (out, told): (&mut [[u8; 16]], &[Choice]),
     place: Place,
@@ -350,10 +363,10 @@ fn told_batch<S: Simd>(
             group[..end - at].copy_from_slice(&work.order[at..end]);
             let shape = kind.shape;
             match kind.n {
-                1 => fit::<S, 1>(simd, work, &group, end - at, shape, weigh, lean),
-                2 => fit::<S, 2>(simd, work, &group, end - at, shape, weigh, lean),
-                3 => fit::<S, 3>(simd, work, &group, end - at, shape, weigh, lean),
-                _ => fit::<S, 4>(simd, work, &group, end - at, shape, weigh, lean),
+                1 => fit::<S, 1>(simd, (work, room), &group, end - at, shape, weigh, lean),
+                2 => fit::<S, 2>(simd, (work, room), &group, end - at, shape, weigh, lean),
+                3 => fit::<S, 3>(simd, (work, room), &group, end - at, shape, weigh, lean),
+                _ => fit::<S, 4>(simd, (work, room), &group, end - at, shape, weigh, lean),
             }
             at = end;
         }
@@ -432,7 +445,7 @@ struct Place {
 #[cfg_attr(not(debug_assertions), inline(always))]
 fn batch<S: Simd>(
     simd: S,
-    work: &mut Work,
+    (work, room): (&mut Work, &mut Room<S>),
     pixels: &Pixels<'_>,
     out: &mut [[u8; 16]],
     place: Place,
@@ -486,7 +499,7 @@ fn batch<S: Simd>(
     let (held_wf, wf) = (weigh.at(true).floats(), weigh.at(false).floats());
 
     // The estimates, then the partitions of the blocks they leave open.
-    bins::estimate(simd, lean, work, &bins, (&held_wf, &wf));
+    bins::estimate(simd, lean, (work, room), &bins, (&held_wf, &wf));
 
     // The planes of each choice to fit, counted by kind.
     let mut jobs = 0;
@@ -593,10 +606,10 @@ fn batch<S: Simd>(
             group[..end - at].copy_from_slice(&work.order[at..end]);
             let shape = kind.shape;
             match kind.n {
-                1 => fit::<S, 1>(simd, work, &group, end - at, shape, weigh, lean),
-                2 => fit::<S, 2>(simd, work, &group, end - at, shape, weigh, lean),
-                3 => fit::<S, 3>(simd, work, &group, end - at, shape, weigh, lean),
-                _ => fit::<S, 4>(simd, work, &group, end - at, shape, weigh, lean),
+                1 => fit::<S, 1>(simd, (work, room), &group, end - at, shape, weigh, lean),
+                2 => fit::<S, 2>(simd, (work, room), &group, end - at, shape, weigh, lean),
+                3 => fit::<S, 3>(simd, (work, room), &group, end - at, shape, weigh, lean),
+                _ => fit::<S, 4>(simd, (work, room), &group, end - at, shape, weigh, lean),
             }
             at = end;
         }
@@ -815,19 +828,21 @@ impl<S: Simd> Ranked<S> {
 #[cfg_attr(not(debug_assertions), inline(always))]
 fn estimate<S: Simd, const HELD: bool, const CLEAR: bool>(
     simd: S,
-    work: &mut Work,
+    (work, room): (&mut Work, &mut Room<S>),
     group: &[u8],
     wf: &[f32; 4],
     lean: &Lean,
 ) -> u64 {
     if HELD {
-        let (x, _, n) = gather::<S, 3>(simd, (&work.x, &work.mask), group);
-        let (sum, products) = sums::<S, 3>(&x);
+        let x = channels::<_, 3>(&mut room.x);
+        let (_, n) = gather_in::<S, 3>(simd, (&work.x, &work.mask), group, x);
+        let (sum, products) = sums::<S, 3>(x);
         let s = scatter::<S, 3>(n, &sum, &products);
         held_estimate(simd, work, group, (wf, lean, CLEAR), n, &s)
     } else {
-        let (x, _, n) = gather::<S, 4>(simd, (&work.x, &work.mask), group);
-        let (sum, products) = sums::<S, 4>(&x);
+        let x = channels::<_, 4>(&mut room.x);
+        let (_, n) = gather_in::<S, 4>(simd, (&work.x, &work.mask), group, x);
+        let (sum, products) = sums::<S, 4>(x);
         let s = scatter::<S, 4>(n, &sum, &products);
         free_estimate(simd, work, group, wf, lean, n, &s)
     }
@@ -837,28 +852,29 @@ fn estimate<S: Simd, const HELD: bool, const CLEAR: bool>(
 /// them for each bin, as the effort asks.
 impl Estimates for Lean {
     type Work = Work;
+    type Room<S: Simd> = Room<S>;
     const CLEARS: bool = true;
 
     #[cfg_attr(not(debug_assertions), inline(always))]
     fn whole<S: Simd, const HELD: bool, const CLEAR: bool>(
         &self,
         simd: S,
-        work: &mut Work,
+        (work, room): (&mut Work, &mut Room<S>),
         group: &[u8],
         wf: &[f32; 4],
     ) -> u64 {
-        estimate::<S, HELD, CLEAR>(simd, work, group, wf, self)
+        estimate::<S, HELD, CLEAR>(simd, (work, room), group, wf, self)
     }
 
     #[cfg_attr(not(debug_assertions), inline(always))]
     fn partitions<S: Simd, const HELD: bool, const CLEAR: bool>(
         &self,
         simd: S,
-        work: &mut Work,
+        (work, room): (&mut Work, &mut Room<S>),
         group: &[u8],
         wf: &[f32; 4],
     ) {
-        partition::<S, HELD, CLEAR>(simd, work, group, wf, self);
+        partition::<S, HELD, CLEAR>(simd, (work, room), group, wf, self);
     }
 }
 
@@ -1054,25 +1070,31 @@ fn keep_estimates<S: Simd>(work: &mut Work, group: &[u8], ranked: &Ranked<S>, ax
 #[cfg_attr(not(debug_assertions), inline(always))]
 fn partition<S: Simd, const HELD: bool, const CLEAR: bool>(
     simd: S,
-    work: &mut Work,
+    (work, room): (&mut Work, &mut Room<S>),
     group: &[u8],
     wf: &[f32; 4],
     lean: &Lean,
 ) {
+    let (x, kept) = (&mut room.x, &mut room.fit.kept);
     if HELD {
-        let (x, masks, n) = gather::<S, 3>(simd, (&work.x, &work.mask), group);
-        partition_of::<S, 3>(simd, work, group, (wf, lean, CLEAR), &x, masks, n);
+        let x = channels::<_, 3>(x);
+        let (masks, n) = gather_in::<S, 3>(simd, (&work.x, &work.mask), group, x);
+        let kept = channels::<_, 3>(kept);
+        partition_of::<S, 3>(simd, work, group, (wf, lean, CLEAR), x, kept, (masks, n));
     } else {
-        let (x, masks, n) = gather::<S, 4>(simd, (&work.x, &work.mask), group);
-        partition_of::<S, 4>(simd, work, group, (wf, lean, false), &x, masks, n);
+        let x = channels::<_, 4>(x);
+        let (masks, n) = gather_in::<S, 4>(simd, (&work.x, &work.mask), group, x);
+        let kept = channels::<_, 4>(kept);
+        partition_of::<S, 4>(simd, work, group, (wf, lean, false), x, kept, (masks, n));
     }
 }
 
 /// [`partition`] of the blocks of `group` in `C` channels, three where
 /// their alpha is held, at 0 where `clear`: their pixels `x`, which of them
-/// the image has, `masks`, and how many, `n`. Where alpha is held at 0, mode
-/// 7 in place of modes 1 and 3, its subsets read as mode 2's, three
-/// channels of five bits and two of index.
+/// the image has, `masks`, and how many, `n`; those of a partition's second
+/// subset written in `kept`. Where alpha is held at 0, mode 7 in place of
+/// modes 1 and 3, its subsets read as mode 2's, three channels of five bits
+/// and two of index.
 #[cfg_attr(debug_assertions, inline(never))]
 #[cfg_attr(not(debug_assertions), inline(always))]
 fn partition_of<S: Simd, const C: usize>(
@@ -1081,8 +1103,8 @@ fn partition_of<S: Simd, const C: usize>(
     group: &[u8],
     (wf, lean, clear): (&[f32; 4], &Lean, bool),
     x: &[[F<S>; 16]; C],
-    masks: U<S>,
-    n: F<S>,
+    kept: &mut [[F<S>; 16]; C],
+    (masks, n): (U<S>, F<S>),
 ) {
     let held = C == 3;
     let (sum, products) = sums::<S, C>(x);
@@ -1122,14 +1144,13 @@ fn partition_of<S: Simd, const C: usize>(
         seconds[lane] = u32::from(SECOND[(parts[lane] & 63) as usize]);
     }
     let second_mask = U::from_slice(simd, &seconds) & masks;
-    let mut kept = *x;
     for p in 0..16 {
         let has = bit(simd, second_mask, p);
-        for x in &mut kept {
-            x[p] = pick(has, x[p], zero);
+        for (kept, x) in kept.iter_mut().zip(x) {
+            kept[p] = pick(has, x[p], zero);
         }
     }
-    let (second_sum, second_products) = sums::<S, C>(&kept);
+    let (second_sum, second_products) = sums::<S, C>(kept);
     let second_n = second_mask.count_ones().to_float::<F<S>>();
     let mut first_sum = sum;
     let mut first_products = products;
@@ -1248,7 +1269,7 @@ impl Best {
 #[cfg_attr(not(debug_assertions), inline(always))]
 fn fit<S: Simd, const N: usize>(
     simd: S,
-    work: &mut Work,
+    (work, room): (&mut Work, &mut Room<S>),
     group: &[u16; LANES],
     count: usize,
     shape: Shape,
@@ -1261,15 +1282,19 @@ fn fit<S: Simd, const N: usize>(
     for (lane, job) in jobs.iter_mut().enumerate().take(count) {
         *job = work.jobs[usize::from(group[lane])];
     }
-    let zero = F::splat(simd, 0.0);
+    let Room {
+        x,
+        keep,
+        fit: spare,
+    } = room;
     // Each channel's pixels, a lane a plane.
-    let mut x = [[zero; 16]; N];
+    let x = channels::<_, N>(x);
     for (k, x) in x.iter_mut().enumerate() {
         let mut rows = [&work.x[0][0]; LANES];
         for (row, job) in rows.iter_mut().zip(&jobs) {
             *row = &work.x[usize::from(job.block)][job.channel(k)];
         }
-        *x = lanes(simd, rows);
+        lanes_in(simd, rows, x);
     }
     let mut present = [0u32; LANES];
     let mut alpha = [0u32; LANES];
@@ -1323,7 +1348,6 @@ fn fit<S: Simd, const N: usize>(
             *wv = vector(simd, &w);
         }
     }
-    let mut keep = [M::from_bitmask(simd, 0); 16];
     for (p, keep) in keep.iter_mut().enumerate() {
         *keep = bit(simd, present, p);
     }
@@ -1344,11 +1368,12 @@ fn fit<S: Simd, const N: usize>(
     };
     kernel::fit_lean::<S, N>(
         simd,
-        ((&x, &keep), full),
+        ((x, keep), full),
         (n, &wv, unit),
         (&extremes, alpha, held_p),
         shape,
         (lean, weigh),
+        spare,
         &mut packer,
     );
 }

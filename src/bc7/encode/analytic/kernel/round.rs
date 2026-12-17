@@ -92,13 +92,13 @@ pub(in crate::bc7::encode::analytic) fn about<S: Simd>(n: F<S>, wide: U<S>, sum:
 /// Each setting of the P-bits of row `KIND` rounded, a lane a plane: for
 /// each, the pair of codes each channel's ends take, and where there are
 /// more settings than one, the setting's forms summed by the channels'
-/// weights; the real endpoints as whole numbers; and, where there is one
-/// setting, each end's codes in each channel.
+/// weights; and the real endpoints as whole numbers. The codes beside each
+/// end are made again for the setting taken ([`ends_of`]), the same as
+/// rounded: kept, they were set and copied for every group.
 pub(in crate::bc7::encode::analytic) struct Candidates<S: Simd, const N: usize> {
     pub(in crate::bc7::encode::analytic) values: [[U<S>; N]; 2],
     pub(in crate::bc7::encode::analytic) uppers: [[[u16; 2]; N]; 4],
     pub(in crate::bc7::encode::analytic) totals: [F<S>; 4],
-    pub(in crate::bc7::encode::analytic) kept: [[[U<S>; 4]; 2]; N],
 }
 
 /// The endpoints of the planes whose first assignment is `first`, their
@@ -165,8 +165,6 @@ pub(in crate::bc7::encode::analytic) fn each_setting<S: Simd, const N: usize, co
     // value, and each setting's forms summed by the channels' weights.
     let mut uppers = [[[0u16; 2]; N]; 4];
     let mut totals = [zero; 4];
-    // Each end's codes in each channel, kept where there is one setting.
-    let mut kept = [[[U::splat(simd, 0); 4]; 2]; N];
     for k in 0..N {
         let q = F::splat(simd, 128.0) * first.q[k];
         let sum = first.sum[k];
@@ -190,9 +188,6 @@ pub(in crate::bc7::encode::analytic) fn each_setting<S: Simd, const N: usize, co
             }
             let e0 = [about(n, low[1], sum), about(n, low[3], sum)];
             e1[row] = [about(n, high[1], sum), about(n, high[3], sum)];
-            if alone {
-                kept[k] = [low, high];
-            }
             for l in 0..2 {
                 t0[row][l] = e0[l] * (g * e0[l] + q);
                 cross[row][l] = twice_b * e0[l];
@@ -223,7 +218,6 @@ pub(in crate::bc7::encode::analytic) fn each_setting<S: Simd, const N: usize, co
         values,
         uppers,
         totals,
-        kept,
     }
 }
 
@@ -269,10 +263,26 @@ pub(in crate::bc7::encode::analytic) fn least_form<S: Simd, const N: usize, cons
     chosen
 }
 
+// A row of one setting holds both ends' P-bits alike: [`each_setting`]
+// rounds its codes under the first, and [`ends_of`] makes them again under
+// each end's own.
+const _: () = {
+    let mut kind = 0;
+    while kind < 4 {
+        assert!(
+            SETTING_COUNTS[kind] != 1 || SETTINGS[kind][0][0] == SETTINGS[kind][0][1],
+            "one setting's P-bits alike"
+        );
+        kind += 1;
+    }
+};
+
 /// The endpoints of `candidates` under the setting each lane takes,
 /// `chosen`, a bit a lane a setting, stored as `shape`, with alpha's ends
 /// as `pins` say: each end's codes beside its real value under the P-bit
-/// it takes, and of those the pair of the setting taken.
+/// it takes, and of those the pair of the setting taken. Where there is
+/// one setting, its P-bits are each lane's, both alike in every row of
+/// one ([`SETTINGS`]): the codes [`each_setting`] rounded by.
 #[cfg_attr(debug_assertions, inline(never))]
 #[cfg_attr(not(debug_assertions), inline(always))]
 pub(in crate::bc7::encode::analytic) fn ends_of<S: Simd, const N: usize, const KIND: usize>(
@@ -285,8 +295,7 @@ pub(in crate::bc7::encode::analytic) fn ends_of<S: Simd, const N: usize, const K
     let settings = &SETTINGS[KIND][..SETTING_COUNTS[KIND]];
     let paired = shape.p != PBits::None;
     let precision = shape.bits + u8::from(paired);
-    let alone = settings.len() == 1;
-    let (values, uppers, kept) = (&candidates.values, &candidates.uppers, &candidates.kept);
+    let (values, uppers) = (&candidates.values, &candidates.uppers);
     let mut p_bits = [0u16; 2];
     for (s, setting) in settings.iter().enumerate() {
         for end in 0..2 {
@@ -312,15 +321,10 @@ pub(in crate::bc7::encode::analytic) fn ends_of<S: Simd, const N: usize, const K
             for s in 0..settings.len() {
                 upper |= chosen[s] & uppers[s][k][end];
             }
-            let near = if alone {
-                kept[k][end]
-            } else {
-                let mut near = beside(values[end][k], precision, paired, p[end]);
-                if let Some(pins) = pins {
-                    pins.apply(&mut near, end, k, pins.reach(end, p_ones[end], paired));
-                }
-                near
-            };
+            let mut near = beside(values[end][k], precision, paired, p[end]);
+            if let Some(pins) = pins {
+                pins.apply(&mut near, end, k, pins.reach(end, p_ones[end], paired));
+            }
             let upper = M::from_bitmask(simd, u64::from(upper));
             stored[end][k] = upper.select(near[2], near[0]);
             wide[end][k] = upper.select(near[3], near[1]).to_float::<F<S>>();

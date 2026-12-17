@@ -28,13 +28,13 @@ pub(in crate::bc7::encode::analytic) fn clamp<S: Simd>(x: F<S>) -> F<S> {
 #[cfg_attr(not(debug_assertions), inline(always))]
 pub(in crate::bc7::encode::analytic) fn quick<S: Simd, const N: usize>(
     simd: S,
-    planes: &Planes<S, N>,
-    assigned: &Assigned<S, N>,
+    planes: &Planes<'_, S, N>,
+    assigned: &Assigned<'_, S, N>,
 ) -> First<S, N> {
     let zero = F::splat(simd, 0.0);
-    let (x, keep) = (&planes.x, &planes.keep);
+    let (x, keep) = (planes.x, planes.keep);
     let (n, sum, flat) = (assigned.n, assigned.sum, assigned.flat);
-    let weight = &assigned.weight;
+    let weight = assigned.weight;
     // The assignment's sums, `W1`, `W2` and each channel's `w * x`, over
     // the subset: whole numbers under 2^24.
     let (mut w1, mut w2) = (zero, zero);

@@ -14,8 +14,8 @@ use crate::bc7::encode::texels::Texels;
 
 use super::super::cut;
 use super::super::kernel::layout::{KIND_LIST, KINDS, LAYOUTS, Shape};
-use super::super::kernel::load::{lanes, turn};
-use super::super::kernel::{BATCH, F, LANES, M, U, bit, settle};
+use super::super::kernel::load::{lanes_in, turn};
+use super::super::kernel::{BATCH, F, LANES, M, Room, U, bit, settle};
 use super::super::model::Principal;
 use super::super::stats::{Moments, Stats};
 use super::super::{FAST, FAST_EXACT, Tuning};
@@ -340,12 +340,13 @@ pub(in crate::bc7::encode::analytic) fn extremes<S: Simd>(
 /// Fits every plane of `binned`, in order of kind, sixteen at a time,
 /// under `tuning`, a Scaled block's with its scales in `shown`: each
 /// plane's share and error kept in `work` at its place in that order,
-/// which `work.place` gives a job.
+/// which `work.place` gives a job. The groups' arrays are written in
+/// `room`.
 #[cfg_attr(debug_assertions, inline(never))]
 #[cfg_attr(not(debug_assertions), inline(always))]
 pub(in crate::bc7::encode::analytic) fn fit_planes<S: Simd>(
     simd: S,
-    work: &mut Work,
+    (work, room): (&mut Work, &mut Room<S>),
     stats: &mut Stats,
     binned: &Binned,
     weigh: &Weigh,
@@ -383,9 +384,9 @@ pub(in crate::bc7::encode::analytic) fn fit_planes<S: Simd>(
             }
             let (planes, kind) = ((at, count), (kind.n, kind.shape));
             if whole {
-                group_of::<S, false>(simd, (work, stats), planes, kind, (weigh, tuning));
+                group_of::<S, false>(simd, (work, room, stats), planes, kind, (weigh, tuning));
             } else {
-                group_of::<S, true>(simd, (work, stats), planes, kind, (weigh, tuning));
+                group_of::<S, true>(simd, (work, room, stats), planes, kind, (weigh, tuning));
             }
             at += count;
         }
@@ -441,19 +442,20 @@ pub(in crate::bc7::encode::analytic) fn scaled_group_of<S: Simd>(
 #[cfg_attr(not(debug_assertions), inline(always))]
 pub(in crate::bc7::encode::analytic) fn group_of<S: Simd, const EDGE: bool>(
     simd: S,
-    (work, stats): (&mut Work, &mut Stats),
+    (work, room, stats): (&mut Work, &mut Room<S>, &mut Stats),
     (at, count): (usize, usize),
     (n, shape): (u8, Shape),
     (w, t): (&Weigh, &Tuning),
 ) {
+    let r = (work, room);
     match (n, fit::settings_of(&shape)) {
-        (1, _) => fit::group::<S, 1, 2, EDGE>(simd, work, stats, at, count, shape, w, t),
-        (2, _) => fit::group::<S, 2, 2, EDGE>(simd, work, stats, at, count, shape, w, t),
-        (3, 0) => fit::group::<S, 3, 0, EDGE>(simd, work, stats, at, count, shape, w, t),
-        (3, 1) => fit::group::<S, 3, 1, EDGE>(simd, work, stats, at, count, shape, w, t),
-        (3, 3) => fit::group::<S, 3, 3, EDGE>(simd, work, stats, at, count, shape, w, t),
-        (3, _) => fit::group::<S, 3, 2, EDGE>(simd, work, stats, at, count, shape, w, t),
-        _ => fit::group::<S, 4, 0, EDGE>(simd, work, stats, at, count, shape, w, t),
+        (1, _) => fit::group::<S, 1, 2, EDGE>(simd, r, stats, at, count, shape, w, t),
+        (2, _) => fit::group::<S, 2, 2, EDGE>(simd, r, stats, at, count, shape, w, t),
+        (3, 0) => fit::group::<S, 3, 0, EDGE>(simd, r, stats, at, count, shape, w, t),
+        (3, 1) => fit::group::<S, 3, 1, EDGE>(simd, r, stats, at, count, shape, w, t),
+        (3, 3) => fit::group::<S, 3, 3, EDGE>(simd, r, stats, at, count, shape, w, t),
+        (3, _) => fit::group::<S, 3, 2, EDGE>(simd, r, stats, at, count, shape, w, t),
+        _ => fit::group::<S, 4, 0, EDGE>(simd, r, stats, at, count, shape, w, t),
     }
 }
 

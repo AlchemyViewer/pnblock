@@ -160,7 +160,27 @@ pub(crate) fn encode_told(
     tuning: &Tuning,
 ) -> Report {
     let mut work = Work::new();
-    fearless_simd::dispatch!(level, simd => lanes::told_in(simd, &mut work, pixels, (told, blocks), across, weigh, tuning))
+    let blocks = (told, blocks);
+    fearless_simd::dispatch!(level, simd => told_at(simd, &mut work, pixels, blocks, across, (weigh, tuning)))
+}
+
+/// [`lanes::told_in`] as a function of its own, made for `simd`'s
+/// instruction set: inlined where [`encode_told`] dispatches, a level's
+/// arrays of lanes ([`Room`](super::kernel::Room)) were held in the frame
+/// that holds `work`, beside those of the level the encode runs at.
+#[inline(never)]
+fn told_at<S: fearless_simd::Simd>(
+    simd: S,
+    work: &mut Work,
+    pixels: &Pixels<'_>,
+    blocks: (&[Choice], &mut [[u8; 16]]),
+    across: usize,
+    (weigh, tuning): (&Weigh, &Tuning),
+) -> Report {
+    simd.vectorize(
+        #[inline(always)]
+        || lanes::told_in(simd, work, pixels, blocks, across, weigh, tuning),
+    )
 }
 
 /// Encodes the image `pixels` into `blocks`, `across` a row, as

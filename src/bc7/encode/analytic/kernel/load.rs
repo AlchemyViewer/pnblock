@@ -29,23 +29,23 @@ pub(in crate::bc7::encode::analytic) fn turn<S: Simd>(
     a
 }
 
-/// The sixteen bytes of each of `rows`, one row a lane, as a vector a byte.
+/// The sixteen bytes of each of `rows`, one row a lane, as a vector a byte,
+/// written in `out`.
 #[cfg_attr(debug_assertions, inline(never))]
 #[cfg_attr(not(debug_assertions), inline(always))]
-pub(in crate::bc7::encode::analytic) fn lanes<S: Simd>(
+pub(in crate::bc7::encode::analytic) fn lanes_in<S: Simd>(
     simd: S,
     rows: [&[u8; 16]; 16],
-) -> [F<S>; 16] {
+    out: &mut [F<S>; 16],
+) {
     let mut loaded = [u8x16::splat(simd, 0); 16];
     for (loaded, row) in loaded.iter_mut().zip(rows) {
         *loaded = u8x16::from_slice(simd, row);
     }
     let turned = turn(simd, loaded);
-    let mut out = [F::splat(simd, 0.0); 16];
     for (out, bytes) in out.iter_mut().zip(turned) {
         *out = floats_of(bytes);
     }
-    out
 }
 
 /// The sixteen bytes of `bytes` as floats.
@@ -78,29 +78,29 @@ pub(in crate::bc7::encode::analytic) fn vector<S: Simd>(simd: S, values: &[f32; 
 }
 
 /// The sixteen blocks of `group` (the first repeated past its end), as a
-/// vector a pixel of each of the first `C` channels, and each block's
-/// pixels as a mask and as their count: `blocks` each block's channels,
-/// `present` the pixels the image has of each.
+/// vector a pixel of each of the first `C` channels, written in `x`, and
+/// each block's pixels as a mask and as their count: `blocks` each block's
+/// channels, `present` the pixels the image has of each.
 #[cfg_attr(debug_assertions, inline(never))]
 #[cfg_attr(not(debug_assertions), inline(always))]
-pub(in crate::bc7::encode::analytic) fn gather<S: Simd, const C: usize>(
+pub(in crate::bc7::encode::analytic) fn gather_in<S: Simd, const C: usize>(
     simd: S,
     (blocks, present): (&[[[u8; 16]; 4]; BATCH], &[u16; BATCH]),
     group: &[u8],
-) -> ([[F<S>; 16]; C], U<S>, F<S>) {
+    x: &mut [[F<S>; 16]; C],
+) -> (U<S>, F<S>) {
     // Lane by lane: a fill and a copy of the group's length would be two
     // calls to set and copy memory, for sixteen bytes.
     let mut ids = [0u8; LANES];
     for (lane, id) in ids.iter_mut().enumerate() {
         *id = *group.get(lane).unwrap_or(&group[0]);
     }
-    let mut x = [[F::splat(simd, 0.0); 16]; C];
     for (channel, x) in x.iter_mut().enumerate() {
         let mut rows = [&blocks[0][0]; LANES];
         for (row, &at) in rows.iter_mut().zip(&ids) {
             *row = &blocks[usize::from(at)][channel];
         }
-        *x = lanes(simd, rows);
+        lanes_in(simd, rows, x);
     }
     let mut masks = [0u32; LANES];
     let mut counts = [0f32; LANES];
@@ -109,7 +109,7 @@ pub(in crate::bc7::encode::analytic) fn gather<S: Simd, const C: usize>(
         masks[lane] = u32::from(mask);
         counts[lane] = mask.count_ones() as f32;
     }
-    (x, U::from_slice(simd, &masks), vector(simd, &counts))
+    (U::from_slice(simd, &masks), vector(simd, &counts))
 }
 
 /// The entries of `column` the bytes `indices` pick out, a lane each: by

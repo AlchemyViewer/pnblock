@@ -41,11 +41,12 @@ use crate::bc7::encode::analytic::model::lanes::{CURVES, costs};
 use crate::bc7::encode::analytic::model::{Curve, KINDS, KNOTS, M1, M3, M7};
 use crate::bc7::encode::analytic::stats::{PAIR, SECOND};
 
+use super::super::super::super::kernel::channels;
 use super::super::super::{Form, MARGIN, Shortlist, Tuning};
 use super::super::threes;
 use super::super::{
-    F, LANES, M, Ranked, U, Work, bit, entries_at, gather, mean_of, pick, read, scatter, sums,
-    turned, weighed,
+    F, LANES, M, Ranked, Rooms, U, Work, bit, entries_at, gather_in, mean_of, pick, read, scatter,
+    sums, turned, weighed,
 };
 
 type I<S> = fearless_simd::i32x16<S>;
@@ -202,6 +203,16 @@ const fn under(kinds: &[usize]) -> Under {
     under
 }
 
+// Every partition's second subset holds a pixel, its anchor: the sums of
+// its pixels begin at the first's ([`least_of`]).
+const _: () = {
+    let mut partition = 0;
+    while partition < 64 {
+        assert!(SECOND[partition] != 0, "a second subset of some pixel");
+        partition += 1;
+    }
+};
+
 /// How many partitions of least bound each block has predicted first: as
 /// quick as five or six, and quicker than two or three.
 const FIRST: usize = 4;
@@ -219,25 +230,39 @@ static UNDER_SEVEN: Under = under(&[M7]);
 #[cfg_attr(not(debug_assertions), inline(always))]
 pub(super) fn partitions<S: Simd, const HELD: bool>(
     simd: S,
-    work: &mut Work,
+    (work, rooms): (&mut Work, &mut Rooms<S>),
     group: &[u8],
     wf: &[f32; 4],
 ) {
+    let Rooms {
+        lanes,
+        pairs,
+        leasts,
+    } = rooms;
     if !HELD && wf[3].to_bits() == 0 {
-        colors_partitions(simd, work, group, wf);
+        colors_partitions(
+            simd,
+            work,
+            channels(&mut lanes.x),
+            (pairs, leasts),
+            group,
+            wf,
+        );
     } else if HELD {
-        let (x, _, n) = gather::<S, 3>(simd, (&work.x, &work.mask), group);
-        partitions_of::<S, 3, false>(simd, work, group, wf, &x, n);
+        let x = channels::<_, 3>(&mut lanes.x);
+        let (_, n) = gather_in::<S, 3>(simd, (&work.x, &work.mask), group, x);
+        partitions_of::<S, 3, false>(simd, work, group, wf, x, (pairs, leasts), n);
         let mut list = Ranked::<S, KEPT>::load(simd, work, group);
         // A block's partitions are offered only where nothing listed is
         // predicted under the setting.
         let wanted = list.cost[0].simd_ge(F::splat(simd, Tuning::DEFAULT.settle_three));
         let asked = (Tuning::DEFAULT.model_turns, wanted);
-        threes::by_splitting(simd, work, group, (wf, &x), asked, &mut list);
+        threes::by_splitting(simd, work, group, (wf, &*x), asked, &mut list);
         list.store(work, group);
     } else {
-        let (x, _, n) = gather::<S, 4>(simd, (&work.x, &work.mask), group);
-        partitions_of::<S, 4, true>(simd, work, group, wf, &x, n);
+        let x = channels::<_, 4>(&mut lanes.x);
+        let (_, n) = gather_in::<S, 4>(simd, (&work.x, &work.mask), group, x);
+        partitions_of::<S, 4, true>(simd, work, group, wf, x, (pairs, leasts), n);
     }
 }
 
@@ -246,28 +271,43 @@ pub(super) fn partitions<S: Simd, const HELD: bool>(
 /// for `simd`'s instruction set, so that the code of the encodes that weigh
 /// alpha is not made larger by it.
 #[inline(never)]
-fn colors_partitions<S: Simd>(simd: S, work: &mut Work, group: &[u8], wf: &[f32; 4]) {
+fn colors_partitions<S: Simd>(
+    simd: S,
+    work: &mut Work,
+    x: &mut [[F<S>; 16]; 3],
+    room: (&mut [[F<S>; 16]; 10], &mut [F<S>; 64]),
+    group: &[u8],
+    wf: &[f32; 4],
+) {
     simd.vectorize(
         #[inline(always)]
-        || colors_partitions_in(simd, work, group, wf),
+        || colors_partitions_in(simd, work, x, room, group, wf),
     );
 }
 
 /// [`colors_partitions`], made in the place it is called.
 #[cfg_attr(debug_assertions, inline(never))]
 #[cfg_attr(not(debug_assertions), inline(always))]
-fn colors_partitions_in<S: Simd>(simd: S, work: &mut Work, group: &[u8], wf: &[f32; 4]) {
-    let (x, _, n) = gather::<S, 3>(simd, (&work.x, &work.mask), group);
-    partitions_of::<S, 3, true>(simd, work, group, wf, &x, n);
+fn colors_partitions_in<S: Simd>(
+    simd: S,
+    work: &mut Work,
+    x: &mut [[F<S>; 16]; 3],
+    room: (&mut [[F<S>; 16]; 10], &mut [F<S>; 64]),
+    group: &[u8],
+    wf: &[f32; 4],
+) {
+    let (_, n) = gather_in::<S, 3>(simd, (&work.x, &work.mask), group, x);
+    partitions_of::<S, 3, true>(simd, work, group, wf, x, room, n);
 }
 
 /// What a partition's subsets are outlined and predicted from, for sixteen
 /// blocks in their first `C` channels: each block's pixels, each pixel's
-/// products of two channels, and the block's count, sums and sums of
-/// products; the channels' weights and their mean.
-struct Block<S: Simd, const C: usize> {
-    x: [[F<S>; 16]; C],
-    pairs: [[F<S>; 16]; 10],
+/// products of two channels, those two where they were written, and the
+/// block's count, sums and sums of products; the channels' weights and
+/// their mean.
+struct Block<'a, S: Simd, const C: usize> {
+    x: &'a [[F<S>; 16]; C],
+    pairs: &'a [[F<S>; 16]; 10],
     n: F<S>,
     sum: [F<S>; C],
     products: [[F<S>; C]; C],
@@ -277,7 +317,9 @@ struct Block<S: Simd, const C: usize> {
 
 /// [`partitions`] of the blocks of `group` in `C` channels, three where
 /// they are opaque or alpha has no weight, in mode 7 where `SEVEN` and in
-/// modes 1 and 3 otherwise: their pixels `x`, of which there are `n`.
+/// modes 1 and 3 otherwise: their pixels `x`, of which there are `n`, each
+/// pixel's products of two channels written in `pairs` and each partition's
+/// least in `leasts`.
 ///
 /// Every partition's least possible prediction is found for every block
 /// ([`least_of`]), from the same sums the prediction is made of. Each block
@@ -297,17 +339,17 @@ fn partitions_of<S: Simd, const C: usize, const SEVEN: bool>(
     group: &[u8],
     wf: &[f32; 4],
     x: &[[F<S>; 16]; C],
+    (pairs, leasts): (&mut [[F<S>; 16]; 10], &mut [F<S>; 64]),
     n: F<S>,
 ) {
-    let zero = F::splat(simd, 0.0);
     let (sum, products) = sums::<S, C>(x);
     let mut channels = [0usize; C];
     for (k, channel) in channels.iter_mut().enumerate() {
         *channel = k;
     }
     // Each pixel's products of two channels, at their places in `PAIR`:
-    // a subset's sums of products are those of its pixels'.
-    let mut pairs = [[zero; 16]; 10];
+    // a subset's sums of products are those of its pixels'. Only those of
+    // the block's channels are written, and only those read.
     for c in 0..C {
         for d in c..C {
             for pixel in 0..16 {
@@ -316,7 +358,7 @@ fn partitions_of<S: Simd, const C: usize, const SEVEN: bool>(
         }
     }
     let block = Block {
-        x: *x,
+        x,
         pairs,
         n,
         sum,
@@ -332,14 +374,13 @@ fn partitions_of<S: Simd, const C: usize, const SEVEN: bool>(
     );
     let under = if SEVEN { &UNDER_SEVEN } else { &UNDER_TWO };
     let mut list = Ordered::of(Ranked::<S, KEPT>::load(simd, work, group));
-    // Every partition's least, kept a block at a time, and each block's
-    // first few partitions of least bound, of two alike the lower numbered.
-    let mut leasts = [[0f32; LANES]; 64];
+    // Every partition's least, and each block's first few partitions of
+    // least bound, of two alike the lower numbered.
     let mut least = [F::splat(simd, f32::INFINITY); FIRST];
     let mut least_at = [U::splat(simd, 0); FIRST];
     for (partition, leasts) in leasts.iter_mut().enumerate() {
         let bound = least_of::<S, C>(simd, &block, partition, under);
-        *leasts = bound.into();
+        *leasts = bound;
         let number = U::splat(simd, partition as u32);
         for at in (1..FIRST).rev() {
             let before = bound.simd_lt(least[at - 1]);
@@ -368,8 +409,8 @@ fn partitions_of<S: Simd, const C: usize, const SEVEN: bool>(
     loop {
         let bar = list.list.cost[KEPT - 1];
         let mut under = [0u64; LANES];
-        for (partition, leasts) in leasts.iter().enumerate() {
-            let lanes = !F::from_slice(simd, leasts).simd_gt(bar);
+        for (partition, &leasts) in leasts.iter().enumerate() {
+            let lanes = !leasts.simd_gt(bar);
             let lanes = lanes.to_bitmask();
             for (lane, under) in under.iter_mut().enumerate() {
                 *under |= (lanes >> lane & 1) << partition;
@@ -413,15 +454,26 @@ fn partitions_of<S: Simd, const C: usize, const SEVEN: bool>(
 #[cfg_attr(not(debug_assertions), inline(always))]
 fn least_of<S: Simd, const C: usize>(
     simd: S,
-    block: &Block<S, C>,
+    block: &Block<'_, S, C>,
     partition: usize,
     under: &Under,
 ) -> F<S> {
-    let zero = F::splat(simd, 0.0);
     let mask = SECOND[partition & 63];
-    let mut second_sum = [zero; C];
-    let mut second_products = [[zero; C]; C];
+    // The sums begin at the first pixel's own, which is that added to
+    // nothing, every number here being nothing or more: an array set by
+    // the pixel needs no zeros first. Only the products at and over the
+    // diagonal are read; the rest stay the first pixel's square.
     let mut bits = mask;
+    let pixel = (bits.trailing_zeros() & 15) as usize;
+    bits &= bits.wrapping_sub(1);
+    let mut second_sum = [block.x[0][pixel]; C];
+    let mut second_products = [[block.pairs[0][pixel]; C]; C];
+    for c in 0..C {
+        second_sum[c] = block.x[c][pixel];
+        for d in c..C {
+            second_products[c][d] = block.pairs[PAIR[c][d]][pixel];
+        }
+    }
     while bits != 0 {
         let pixel = (bits.trailing_zeros() & 15) as usize;
         bits &= bits - 1;
@@ -433,59 +485,64 @@ fn least_of<S: Simd, const C: usize>(
         }
     }
     let second_n = F::splat(simd, mask.count_ones() as f32);
-    let mut first_sum = block.sum;
-    let mut first_products = block.products;
-    for c in 0..C {
-        first_sum[c] = block.sum[c] - second_sum[c];
-        for d in c..C {
-            first_products[c][d] = block.products[c][d] - second_products[c][d];
-        }
-    }
     let first_n = block.n - second_n;
     let count = mask.count_ones() as f32;
+    // The first subset's sums, the block's less the second's, are taken as
+    // they are read.
+    let second = (&second_sum, &second_products);
     let first = reach_least::<S, C>(
         (first_n, 16.0 - count),
-        &first_sum,
-        &first_products,
+        (&block.sum, &block.products),
+        Some(second),
         block,
         under,
     );
-    let second = reach_least::<S, C>(
-        (second_n, count),
-        &second_sum,
-        &second_products,
-        block,
-        under,
-    );
+    let second = reach_least::<S, C>((second_n, count), second, None, block, under);
     (first + second) * F::splat(simd, MARGIN)
 }
 
+/// A subset's sums of each channel, and of the products of each two, a lane
+/// a block.
+type Sums<'a, S, const C: usize> = (&'a [F<S>; C], &'a [[F<S>; C]; C]);
+
 /// The least the curve `under` can cost a subset of `n` pixels, the same
 /// count in every lane, whose sums are `sum` and, at and over the
-/// diagonal, `products`, of the channels of `block`, whatever its largest
-/// eigenvalue: [`Model::reach`] and [`Curve::least`] a lane a block. The
-/// eigenvalue is at most the trace, and at most the most the trace and the
-/// sum of the squares of the matrix's entries allow, taken a little wide
-/// for its rounding.
+/// diagonal, `products`, less those of `less` where given, of the channels
+/// of `block`, whatever its largest eigenvalue: [`Model::reach`] and
+/// [`Curve::least`] a lane a block. The eigenvalue is at most the trace,
+/// and at most the most the trace and the sum of the squares of the
+/// matrix's entries allow, taken a little wide for its rounding.
 ///
 /// [`Model::reach`]: super::super::super::Model::reach
 #[cfg_attr(not(debug_assertions), inline(always))]
 fn reach_least<S: Simd, const C: usize>(
     (n, count): (F<S>, f32),
-    sum: &[F<S>; C],
-    products: &[[F<S>; C]; C],
-    block: &Block<S, C>,
+    (sum, products): Sums<'_, S, C>,
+    less: Option<Sums<'_, S, C>>,
+    block: &Block<'_, S, C>,
     under: &Under,
 ) -> F<S> {
     let simd = n.simd;
     let w = &block.w;
     let (mut trace, mut squares) = (F::splat(simd, 0.0), F::splat(simd, 0.0));
     for c in 0..C {
-        let entry = w[c] * (n * products[c][c] - sum[c] * sum[c]);
+        let (sum_c, product) = match less {
+            Some((less_sum, less_products)) => {
+                (sum[c] - less_sum[c], products[c][c] - less_products[c][c])
+            }
+            None => (sum[c], products[c][c]),
+        };
+        let entry = w[c] * (n * product - sum_c * sum_c);
         trace += entry;
         squares += entry * entry;
         for d in c + 1..C {
-            let entry = n * products[c][d] - sum[c] * sum[d];
+            let (sum_d, product) = match less {
+                Some((less_sum, less_products)) => {
+                    (sum[d] - less_sum[d], products[c][d] - less_products[c][d])
+                }
+                None => (sum[d], products[c][d]),
+            };
+            let entry = n * product - sum_c * sum_d;
             squares += F::splat(simd, 2.0) * w[c] * w[d] * (entry * entry);
         }
     }
@@ -551,7 +608,7 @@ fn root_above<S: Simd>(x: F<S>) -> F<S> {
 #[cfg_attr(not(debug_assertions), inline(always))]
 fn partition_lanes<S: Simd, const C: usize, const SEVEN: bool>(
     simd: S,
-    block: &Block<S, C>,
+    block: &Block<'_, S, C>,
     partition: U<S>,
     live: M<S>,
     list: &mut Ordered<S>,

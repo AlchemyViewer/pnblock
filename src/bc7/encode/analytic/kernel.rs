@@ -74,19 +74,84 @@ pub(in crate::bc7::encode::analytic) fn pick<S: Simd>(take: M<S>, a: F<S>, b: F<
     take.select(a, b)
 }
 
+/// Room for the lanes' arrays of sixteen vectors, a vector a pixel: set up
+/// once an encode and written in place group after group. Below AVX-512 a
+/// vector of sixteen lanes is two or four registers, and such an array
+/// lives in memory: as a value of its own it would be set to zeros and
+/// copied out for every group.
+pub(in crate::bc7::encode::analytic) struct Room<S: Simd> {
+    /// A group's pixels in up to four channels.
+    pub(in crate::bc7::encode::analytic) x: [[F<S>; 16]; 4],
+    /// For each pixel, the lanes whose plane fits it.
+    pub(in crate::bc7::encode::analytic) keep: [M<S>; 16],
+    /// What a fit writes as it goes.
+    pub(in crate::bc7::encode::analytic) fit: Spare<S>,
+}
+
+/// The room a fit of sixteen planes writes as it goes ([`Room`]).
+pub(in crate::bc7::encode::analytic) struct Spare<S: Simd> {
+    /// The planes' pixels each lane fits, the others at nothing; at the
+    /// image's edge, those a subset lacks at its mean ([`filled`]).
+    pub(in crate::bc7::encode::analytic) kept: [[F<S>; 16]; 4],
+    /// Each pixel's place along its plane's axis, and the weight of its
+    /// first level.
+    pub(in crate::bc7::encode::analytic) at: [F<S>; 16],
+    pub(in crate::bc7::encode::analytic) weight: [F<S>; 16],
+    /// Each pixel's index: of the fit kept, of a second fit, and of a
+    /// plane of one value.
+    pub(in crate::bc7::encode::analytic) indices: [[U<S>; 16]; 3],
+    /// Each pixel's alpha, and the lanes where it is at 0 or 255
+    /// ([`Priced`]).
+    pub(in crate::bc7::encode::analytic) value: [I<S>; 16],
+    pub(in crate::bc7::encode::analytic) extreme: [M<S>; 16],
+}
+
+impl<S: Simd> Room<S> {
+    /// Room for an encode's groups at `simd`'s instruction set.
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    pub(in crate::bc7::encode::analytic) fn new(simd: S) -> Self {
+        let zero = F::splat(simd, 0.0);
+        let none = M::from_bitmask(simd, 0);
+        Self {
+            x: [[zero; 16]; 4],
+            keep: [none; 16],
+            fit: Spare {
+                kept: [[zero; 16]; 4],
+                at: [zero; 16],
+                weight: [zero; 16],
+                indices: [[U::splat(simd, 0); 16]; 3],
+                value: [I::splat(simd, 0); 16],
+                extreme: [none; 16],
+            },
+        }
+    }
+}
+
+/// The first `N` of four channels' arrays, in place.
+#[cfg_attr(not(debug_assertions), inline(always))]
+pub(in crate::bc7::encode::analytic) fn channels<T, const N: usize>(
+    all: &mut [T; 4],
+) -> &mut [T; N] {
+    match all.first_chunk_mut::<N>() {
+        Some(first) => first,
+        None => unreachable!("at most four channels"),
+    }
+}
+
 /// The planes as fitted, a lane a plane: each end's channels as stored and
-/// each end's P-bit, each pixel's index, and the error.
-pub(in crate::bc7::encode::analytic) struct Fits<S: Simd, const N: usize> {
+/// each end's P-bit, each pixel's index, and the error. The indices are
+/// written where the fit was given room for them ([`Spare::indices`]).
+pub(in crate::bc7::encode::analytic) struct Fits<'a, S: Simd, const N: usize> {
     pub(in crate::bc7::encode::analytic) stored: [[U<S>; N]; 2],
     pub(in crate::bc7::encode::analytic) p: [U<S>; 2],
-    pub(in crate::bc7::encode::analytic) indices: [U<S>; 16],
+    pub(in crate::bc7::encode::analytic) indices: &'a mut [U<S>; 16],
     pub(in crate::bc7::encode::analytic) errors: U<S>,
 }
 
-impl<S: Simd, const N: usize> Fits<S, N> {
+impl<S: Simd, const N: usize> Fits<'_, S, N> {
     /// Takes `other`'s fit of each lane of `lanes`, a bit each.
     #[cfg_attr(not(debug_assertions), inline(always))]
-    pub(in crate::bc7::encode::analytic) fn take(&mut self, other: &Self, lanes: u16) {
+    pub(in crate::bc7::encode::analytic) fn take(&mut self, other: &Fits<'_, S, N>, lanes: u16) {
         let simd = other.errors.simd;
         let lanes = M::from_bitmask(simd, u64::from(lanes));
         self.take_where(other, lanes);
@@ -94,7 +159,11 @@ impl<S: Simd, const N: usize> Fits<S, N> {
 
     /// Takes `other`'s fit of each lane of `lanes`.
     #[cfg_attr(not(debug_assertions), inline(always))]
-    pub(in crate::bc7::encode::analytic) fn take_where(&mut self, other: &Self, lanes: M<S>) {
+    pub(in crate::bc7::encode::analytic) fn take_where(
+        &mut self,
+        other: &Fits<'_, S, N>,
+        lanes: M<S>,
+    ) {
         for (stored, other) in self.stored.iter_mut().zip(&other.stored) {
             for (stored, &other) in stored.iter_mut().zip(other) {
                 *stored = lanes.select(other, *stored);
@@ -103,7 +172,7 @@ impl<S: Simd, const N: usize> Fits<S, N> {
         for (p, &other) in self.p.iter_mut().zip(&other.p) {
             *p = lanes.select(other, *p);
         }
-        for (index, &other) in self.indices.iter_mut().zip(&other.indices) {
+        for (index, &other) in self.indices.iter_mut().zip(other.indices.iter()) {
             *index = lanes.select(other, *index);
         }
         self.errors = lanes.select(other.errors, self.errors);
@@ -118,9 +187,9 @@ impl<S: Simd, const N: usize> Fits<S, N> {
     #[cfg_attr(not(debug_assertions), inline(always))]
     pub(in crate::bc7::encode::analytic) fn keep_free(
         &mut self,
-        free: &Self,
+        free: &Fits<'_, S, N>,
         margin: u32,
-        extremes: Option<&Priced<S, N>>,
+        extremes: Option<&Priced<'_, S, N>>,
     ) {
         let simd = free.errors.simd;
         let over = match extremes {
@@ -159,15 +228,16 @@ pub(in crate::bc7::encode::analytic) fn decode<S: Simd>(low: I<S>, span: I<S>, w
     low + ((w * span + I::splat(low.simd, 32)) >> 6)
 }
 
-/// Sixteen planes' pixels and weights, a lane a plane.
-pub(in crate::bc7::encode::analytic) struct Planes<S: Simd, const N: usize> {
+/// Sixteen planes' pixels and weights, a lane a plane, the pixels where
+/// they were loaded ([`Room`]).
+pub(in crate::bc7::encode::analytic) struct Planes<'a, S: Simd, const N: usize> {
     /// Each channel's sixteen pixels, as floats.
-    pub(in crate::bc7::encode::analytic) x: [[F<S>; 16]; N],
+    pub(in crate::bc7::encode::analytic) x: &'a [[F<S>; 16]; N],
     /// The pixels of each plane's subset that the image has, a bit each.
     pub(in crate::bc7::encode::analytic) mask: U<S>,
     /// For each pixel, the lanes whose subset holds it and the image has
     /// it: those its sums and errors count.
-    pub(in crate::bc7::encode::analytic) keep: [M<S>; 16],
+    pub(in crate::bc7::encode::analytic) keep: &'a [M<S>; 16],
     /// Each channel's weight, as a float and as a whole number.
     pub(in crate::bc7::encode::analytic) w: [F<S>; N],
     pub(in crate::bc7::encode::analytic) wi: [I<S>; N],
@@ -206,22 +276,28 @@ pub(in crate::bc7::encode::analytic) struct First<S: Simd, const N: usize> {
 /// ([`round::round`]), and their last indices and error, corrected,
 /// `unit` where every weight is 1 ([`index::corrected`]), and at a price
 /// on `extremes`, [`settle::priced`]. A pixel's index is written in the
-/// lanes `inside` holds for it.
+/// lanes `inside` holds for it; the indices go to `indices`.
 #[cfg_attr(not(debug_assertions), inline(always))]
-fn finish<S: Simd, const N: usize, const KIND: usize>(
+fn finish<'f, S: Simd, const N: usize, const KIND: usize>(
     simd: S,
-    (planes, inside): (&Planes<S, N>, &[M<S>; 16]),
+    (planes, inside): (&Planes<'_, S, N>, &[M<S>; 16]),
     first: &First<S, N>,
     pins: Option<&Pins<S, N>>,
     (shape, unit): (Shape, bool),
-    extremes: Option<&Priced<S, N>>,
-) -> Fits<S, N> {
+    extremes: Option<&Priced<'_, S, N>>,
+    indices: &'f mut [U<S>; 16],
+) -> Fits<'f, S, N> {
     let ends = round::round::<S, N, KIND>(simd, first, &planes.w, pins, shape);
-    let (mut indices, mut errors) =
-        index::corrected::<S, N>(simd, (planes, inside), &ends, shape.index_bits, unit);
+    let mut errors = index::corrected::<S, N>(
+        simd,
+        (planes, inside),
+        &ends,
+        (shape.index_bits, unit),
+        indices,
+    );
     if let Some(extremes) = extremes
         && let Some(changes) =
-            priced::<S, N>(simd, (&planes.x, &planes.wi), &ends, extremes, &mut indices)
+            priced::<S, N>(simd, (planes.x, &planes.wi), &ends, extremes, indices)
     {
         let mut total = errors.cast_signed();
         for (&wi, &changes) in planes.wi.iter().zip(&changes) {
@@ -281,18 +357,40 @@ pub(in crate::bc7::encode::analytic) struct LeanFits<'a, S: Simd, const N: usize
 /// pixel, the lanes whose subset holds it, whether the image has it or
 /// not. Such a plane is fitted as the quick fit fits it ([`filled`]). A bin
 /// of whole blocks has none and pays nothing for edges.
+///
+/// Every array of sixteen vectors the fit makes is written in `spare`.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the planes, how they are stored and fitted, the room and where they go"
+)]
 #[cfg_attr(debug_assertions, inline(never))]
 #[cfg_attr(not(debug_assertions), inline(always))]
 pub(in crate::bc7::encode::analytic) fn fit_quick<S: Simd, const N: usize, const KIND: usize>(
     simd: S,
-    (planes, edge): (&Planes<S, N>, Option<&[M<S>; 16]>),
+    (planes, edge): (&Planes<'_, S, N>, Option<&[M<S>; 16]>),
     (pins, count): (&[u8; 16], usize),
     shape: Shape,
     (unit, shift): (bool, u8),
     tuning: &Tuning,
-    out: &mut impl Pack<Fits<S, N>>,
+    spare: &mut Spare<S>,
+    out: &mut impl for<'f> Pack<Fits<'f, S, N>>,
 ) -> u32 {
-    let assigned = assign::spread::<S, N>(simd, planes, shape.index_bits, tuning, edge.is_some());
+    let Spare {
+        kept,
+        at,
+        weight,
+        indices,
+        value,
+        extreme,
+    } = spare;
+    let [fitted_indices, free_indices, one_indices] = indices;
+    let assigned = assign::spread::<S, N>(
+        simd,
+        planes,
+        (shape.index_bits, tuning, edge.is_some()),
+        channels(kept),
+        (at, weight),
+    );
     let first = solve::quick::<S, N>(simd, planes, &assigned);
     let pins = settle::pins_of::<S, N>(simd, pins, &first.targets, shape);
     // The pixels at 0 or 255 of the planes alpha's ends are pinned in,
@@ -301,10 +399,9 @@ pub(in crate::bc7::encode::analytic) fn fit_quick<S: Simd, const N: usize, const
     let extremes = match &pins {
         Some(pins) if price != 0 => Some(settle::extremes_of::<S, N>(
             simd,
-            (&planes.x, &planes.keep),
-            pins,
-            shape,
-            price,
+            (planes.x, planes.keep),
+            (pins, shape, price),
+            (value, extreme),
         )),
         _ => None,
     };
@@ -312,11 +409,11 @@ pub(in crate::bc7::encode::analytic) fn fit_quick<S: Simd, const N: usize, const
     // At a block's edge, each pixel of a subset the image lacks is indexed
     // at the subset's mean, as the quick fit sees it ([`filled`]).
     let lacking = match edge {
-        Some(inside) => filled::<S, N>(simd, planes, inside, &first),
+        Some(inside) => filled::<S, N>(simd, planes, inside, &first, channels(kept)),
         None => None,
     };
     let planes = lacking.as_ref().unwrap_or(planes);
-    let inside = edge.unwrap_or(&planes.keep);
+    let inside = edge.unwrap_or(planes.keep);
     let mut fitted = finish::<S, N, KIND>(
         simd,
         (planes, inside),
@@ -324,6 +421,7 @@ pub(in crate::bc7::encode::analytic) fn fit_quick<S: Simd, const N: usize, const
         pins.as_ref(),
         (shape, unit),
         extremes,
+        fitted_indices,
     );
     // Pinned, and free where the pinned fit's error is over the free one's
     // by more than the margin, or at a price, its error and the price of
@@ -337,6 +435,7 @@ pub(in crate::bc7::encode::analytic) fn fit_quick<S: Simd, const N: usize, const
             None,
             (shape, unit),
             extremes,
+            free_indices,
         );
         fitted.keep_free(&free, margin, extremes);
     }
@@ -350,10 +449,19 @@ pub(in crate::bc7::encode::analytic) fn fit_quick<S: Simd, const N: usize, const
         None => 0,
     };
     if flat != 0 {
-        let mut one = settle::one_value::<S, N, KIND>(simd, planes, &first, pins.as_ref(), shape);
+        let mut one = settle::one_value::<S, N, KIND>(
+            simd,
+            planes,
+            &first,
+            (pins.as_ref(), shape),
+            one_indices,
+        );
         alone |= u32::from(one.unreached) & flat;
         if margin != 0 && pins.is_some() {
-            let free = settle::one_value::<S, N, KIND>(simd, planes, &first, None, shape);
+            // The free fit's indices are taken where they were kept: that
+            // room is free again.
+            let free =
+                settle::one_value::<S, N, KIND>(simd, planes, &first, (None, shape), free_indices);
             one.fitted.keep_free(&free.fitted, margin, extremes);
         }
         fitted.take(&one.fitted, flat as u16);
@@ -375,6 +483,11 @@ pub(in crate::bc7::encode::analytic) fn fit_quick<S: Simd, const N: usize, const
 /// codes ([`round::to_nearest`]), the last indices ([`index::along`]), and
 /// at a price, the pixels at 0 or 255 moved to a level that keeps them
 /// ([`settle::priced`]); the planes go to `out`, which packs them in place.
+/// Every array of sixteen vectors the fit makes is written in `spare`.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the planes, how they are stored and fitted, the room and where they go"
+)]
 #[cfg_attr(debug_assertions, inline(never))]
 #[cfg_attr(not(debug_assertions), inline(always))]
 pub(in crate::bc7::encode::analytic) fn fit_lean<S: Simd, const N: usize>(
@@ -384,30 +497,35 @@ pub(in crate::bc7::encode::analytic) fn fit_lean<S: Simd, const N: usize>(
     (extremes, alpha, held_p): (&Extremes<S>, U<S>, U<S>),
     shape: Shape,
     (lean, weigh): (&super::lean::Lean, &Weigh),
+    spare: &mut Spare<S>,
     out: &mut impl for<'a> Pack<LeanFits<'a, S, N>>,
 ) {
+    let Spare {
+        kept,
+        at,
+        indices,
+        value,
+        extreme,
+        ..
+    } = spare;
+    let [indices, ..] = indices;
     // The plane's sums, over its subset's pixels: where every plane is
     // whole, its pixels as they are, read in place.
     let (sum, products) = if full {
         sums::<S, N>(x)
     } else {
-        let zero = F::splat(simd, 0.0);
-        let mut kept = *x;
-        for p in 0..16 {
-            for x in &mut kept {
-                x[p] = pick(keep[p], x[p], zero);
-            }
-        }
-        sums::<S, N>(&kept)
+        let kept = channels::<_, N>(kept);
+        masked::<S, N>(simd, x, keep, kept);
+        sums::<S, N>(kept)
     };
     let s = scatter::<S, N>(n, &sum, &products);
     let axis = outline::<S, N>(&s, wv, lean.turns).axis;
     let top = f32::from((1u16 << shape.index_bits) - 1);
     let pixels = (x, keep);
     let (targets, flat) = if full {
-        even::<S, N, true>(simd, pixels, (n, &sum), wv, &axis, top)
+        even::<S, N, true>(simd, pixels, (n, &sum), (wv, &axis, top), at)
     } else {
-        even::<S, N, false>(simd, pixels, (n, &sum), wv, &axis, top)
+        even::<S, N, false>(simd, pixels, (n, &sum), (wv, &axis, top), at)
     };
     let pins = settle::lean::pins_in::<S, N>(simd, extremes, alpha, &targets, shape);
     let rounded = to_nearest::<S, N>(
@@ -419,11 +537,12 @@ pub(in crate::bc7::encode::analytic) fn fit_lean<S: Simd, const N: usize>(
         (shape, held_p),
         flat,
     );
-    let (mut indices, mut errors) = match (full, lean.corrects(&shape)) {
-        (true, false) => along::<S, N, true, false>(simd, pixels, &rounded.wide, wv, top, unit),
-        (false, false) => along::<S, N, false, false>(simd, pixels, &rounded.wide, wv, top, unit),
-        (true, true) => along::<S, N, true, true>(simd, pixels, &rounded.wide, wv, top, unit),
-        (false, true) => along::<S, N, false, true>(simd, pixels, &rounded.wide, wv, top, unit),
+    let (line, scale) = ((&rounded.wide, wv), (top, unit));
+    let mut errors = match (full, lean.corrects(&shape)) {
+        (true, false) => along::<S, N, true, false>(simd, pixels, line, scale, indices),
+        (false, false) => along::<S, N, false, false>(simd, pixels, line, scale, indices),
+        (true, true) => along::<S, N, true, true>(simd, pixels, line, scale, indices),
+        (false, true) => along::<S, N, false, true>(simd, pixels, line, scale, indices),
     };
     // Pixels at 0 or 255 moved to a level that keeps them, at a price, and
     // each lane's error changed by what that changes. A plane of one
@@ -439,9 +558,8 @@ pub(in crate::bc7::encode::analytic) fn fit_lean<S: Simd, const N: usize>(
         let prices = settle::lean::priced_of::<S, N>(
             simd,
             extremes,
-            pins,
-            shape,
-            price_in(lean.price, weigh.shift),
+            (pins, shape, price_in(lean.price, weigh.shift)),
+            (value, extreme),
         );
         // The lanes' 32 bits hold a pixel's error by weights that sum to at
         // most 2^15; past that, a lane at a time in 64.
@@ -450,9 +568,9 @@ pub(in crate::bc7::encode::analytic) fn fit_lean<S: Simd, const N: usize>(
             for (wi, w) in wi.iter_mut().zip(wv) {
                 *wi = w.to_int::<I<S>>();
             }
-            priced::<S, N>(simd, (x, &wi), &rounded, &prices, &mut indices)
+            priced::<S, N>(simd, (x, &wi), &rounded, &prices, indices)
         } else {
-            priced_alone::<S, N>(simd, (x, &prices), (&rounded.wide, wv), &mut indices)
+            priced_alone::<S, N>(simd, (x, &prices), (&rounded.wide, wv), indices)
         };
         debug_assert!(
             N > 1 || changes.is_none(),
@@ -466,9 +584,26 @@ pub(in crate::bc7::encode::analytic) fn fit_lean<S: Simd, const N: usize>(
     }
     out.pack(&LeanFits {
         rounded: &rounded,
-        indices: &indices,
+        indices,
         errors: &errors,
     });
+}
+
+/// The pixels `x` each lane keeps, `keep`, and the others at nothing, in
+/// `kept`: each its own select, written in place.
+#[cfg_attr(not(debug_assertions), inline(always))]
+pub(in crate::bc7::encode::analytic) fn masked<S: Simd, const N: usize>(
+    simd: S,
+    x: &[[F<S>; 16]; N],
+    keep: &[M<S>; 16],
+    kept: &mut [[F<S>; 16]; N],
+) {
+    let zero = F::splat(simd, 0.0);
+    for (kept, x) in kept.iter_mut().zip(x) {
+        for ((kept, &x), &keep) in kept.iter_mut().zip(x).zip(keep) {
+            *kept = pick(keep, x, zero);
+        }
+    }
 }
 
 /// The planes `planes`, whose first assignment's counts and sums are
@@ -476,34 +611,32 @@ pub(in crate::bc7::encode::analytic) fn fit_lean<S: Simd, const N: usize>(
 /// block on the image's edge: each pixel of a lane's subset that the image
 /// lacks at the subset's mean in each channel, rounded as the quick fit
 /// rounds it, `(2 sum + n) / 2n` and its floor, whole numbers exact in a
-/// float. Nothing where no lane lacks one.
+/// float, the pixels written in `room`. Nothing where no lane lacks one.
 #[cfg_attr(debug_assertions, inline(never))]
 #[cfg_attr(not(debug_assertions), inline(always))]
-fn filled<S: Simd, const N: usize>(
+fn filled<'a, S: Simd, const N: usize>(
     simd: S,
-    planes: &Planes<S, N>,
+    planes: &Planes<'a, S, N>,
     inside: &[M<S>; 16],
     first: &First<S, N>,
-) -> Option<Planes<S, N>> {
-    let mut lacking = [M::from_bitmask(simd, 0); 16];
+    room: &'a mut [[F<S>; 16]; N],
+) -> Option<Planes<'a, S, N>> {
     let mut any = M::from_bitmask(simd, 0);
-    for (pixel, lacking) in lacking.iter_mut().enumerate() {
-        *lacking = inside[pixel] & !planes.keep[pixel];
-        any |= *lacking;
+    for (&inside, &keep) in inside.iter().zip(planes.keep) {
+        any |= inside & !keep;
     }
     if any.to_bitmask() == 0 {
         return None;
     }
     let two = F::splat(simd, 2.0);
-    let mut x = planes.x;
-    for (x, &sum) in x.iter_mut().zip(&first.sum) {
+    for ((x, room), &sum) in planes.x.iter().zip(room.iter_mut()).zip(&first.sum) {
         let mean = ((two * sum + first.n) / (two * first.n)).floor();
-        for (x, &lacking) in x.iter_mut().zip(&lacking) {
-            *x = lacking.select(mean, *x);
+        for (((room, &x), &inside), &keep) in room.iter_mut().zip(x).zip(inside).zip(planes.keep) {
+            *room = (inside & !keep).select(mean, x);
         }
     }
     Some(Planes {
-        x,
+        x: room,
         mask: planes.mask,
         keep: planes.keep,
         w: planes.w,

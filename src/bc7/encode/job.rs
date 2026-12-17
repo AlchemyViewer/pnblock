@@ -148,9 +148,9 @@ impl<'a> Job<'a> {
     /// the effort fits any block.
     ///
     /// Its working memory is on the stack, with a scratch ([`Job::scratch`])
-    /// or without. In an optimised x86-64 build it takes about 115 KB of
+    /// or without. In an optimised x86-64 build it takes about 130 KB of
     /// stack at its peak at [`Effort::Fastest`] and [`Effort::Faster`], and
-    /// up to 195 KB at [`Effort::Fast`] and [`Effort::Default`].
+    /// up to 205 KB at [`Effort::Fast`] and [`Effort::Default`].
     ///
     /// [`Effort::Fastest`]: crate::Effort::Fastest
     /// [`Effort::Faster`]: crate::Effort::Faster

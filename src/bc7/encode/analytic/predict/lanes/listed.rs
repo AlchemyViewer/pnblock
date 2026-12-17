@@ -43,6 +43,7 @@ use crate::bc7::encode::texels::Texels;
 use crate::pixels::Pixels;
 
 use super::super::super::bins::Estimates;
+use super::super::super::kernel::Room;
 use super::super::super::kernel::layout::{LANE_WEIGHT, LAYOUTS, Layout};
 use super::super::super::model::Families;
 use super::super::super::stats::Stats;
@@ -51,7 +52,7 @@ use super::super::super::{
 };
 #[cfg(any(feature = "unstable-measure", test))]
 use super::Shown;
-use super::{BATCH, Binned, LANES, PLANES, Work, extremes, fit_planes};
+use super::{BATCH, Binned, LANES, PLANES, Rooms, Work, extremes, fit_planes};
 #[cfg(all(debug_assertions, any(feature = "unstable-measure", test)))]
 use crate::bc7::encode::visible::Scales;
 use crate::bc7::encode::weigh::Weigh;
@@ -152,6 +153,8 @@ pub(in super::super) fn encode_in<S: Simd>(
     }
     // The fit's lanes hold its numbers where the weights sum to little.
     let in_lanes = weigh.sum() <= LANE_WEIGHT;
+    // The groups' arrays of lanes, set up once.
+    let mut rooms = Rooms::new(simd);
     let mut start = 0;
     for chunk in blocks.chunks_mut(BATCH) {
         let place = super::Place {
@@ -161,7 +164,7 @@ pub(in super::super) fn encode_in<S: Simd>(
         };
         super::batch::<S, true>(
             simd,
-            work,
+            (work, &mut rooms),
             &mut stats,
             pixels,
             chunk,
@@ -183,28 +186,30 @@ pub(super) struct Listed;
 
 impl Estimates for Listed {
     type Work = Work;
+    type Room<S: Simd> = Rooms<S>;
     const CLEARS: bool = false;
 
     #[cfg_attr(not(debug_assertions), inline(always))]
     fn whole<S: Simd, const HELD: bool, const CLEAR: bool>(
         &self,
         simd: S,
-        work: &mut Work,
+        (work, rooms): (&mut Work, &mut Rooms<S>),
         group: &[u8],
         wf: &[f32; 4],
     ) -> u64 {
-        super::whole::<S, HELD, { rank::KEPT }, false>(simd, work, group, wf, &Tuning::DEFAULT)
+        let room = (work, &mut rooms.lanes);
+        super::whole::<S, HELD, { rank::KEPT }, false>(simd, room, group, wf, &Tuning::DEFAULT)
     }
 
     #[cfg_attr(not(debug_assertions), inline(always))]
     fn partitions<S: Simd, const HELD: bool, const CLEAR: bool>(
         &self,
         simd: S,
-        work: &mut Work,
+        (work, rooms): (&mut Work, &mut Rooms<S>),
         group: &[u8],
         wf: &[f32; 4],
     ) {
-        rank::partitions::<S, HELD>(simd, work, group, wf);
+        rank::partitions::<S, HELD>(simd, (work, rooms), group, wf);
     }
 }
 
@@ -216,7 +221,7 @@ impl Estimates for Listed {
 #[cfg_attr(not(debug_assertions), inline(always))]
 pub(super) fn blocks<S: Simd>(
     simd: S,
-    work: &mut Work,
+    (work, room): (&mut Work, &mut Room<S>),
     stats: &mut Stats,
     out: &mut [[u8; 16]],
     (in_lanes, weigh): (bool, &Weigh),
@@ -294,15 +299,16 @@ pub(super) fn blocks<S: Simd>(
             }
             to += 1;
         }
+        let tuning = default_of(work);
         fit_planes(
             simd,
-            work,
+            (work, room),
             stats,
             &binned,
             weigh,
             #[cfg(any(feature = "unstable-measure", test))]
             shown,
-            default_of(work),
+            tuning,
         );
         let mut rest = Binned::after(&binned);
         let mut job = 0;
@@ -341,15 +347,16 @@ pub(super) fn blocks<S: Simd>(
                 }
             }
         }
+        let tuning = default_of(work);
         fit_planes(
             simd,
-            work,
+            (work, room),
             stats,
             &rest,
             weigh,
             #[cfg(any(feature = "unstable-measure", test))]
             shown,
-            default_of(work),
+            tuning,
         );
         // Each block from both sets' planes, as they were added.
         let (mut job, mut later) = (0, binned.jobs);

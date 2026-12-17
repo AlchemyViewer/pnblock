@@ -41,18 +41,19 @@ pub(super) fn under_whole<S: Simd, const T: usize>(simd: S, x: I<S>, sorted: &[I
 /// Every number is a whole number within 32 bits where the channels'
 /// weights sum to at most [`LANE_WEIGHT`](super::layout::LANE_WEIGHT): a
 /// projection times 128 is at most `128 * 255 * 255^2`, under 2^31.
+///
+/// The indices are written in `indices`.
 #[cfg_attr(debug_assertions, inline(never))]
 #[cfg_attr(not(debug_assertions), inline(always))]
 pub(in crate::bc7::encode::analytic) fn corrected<S: Simd, const N: usize>(
     simd: S,
-    (planes, inside): (&Planes<S, N>, &[M<S>; 16]),
+    (planes, inside): (&Planes<'_, S, N>, &[M<S>; 16]),
     ends: &Ends<S, N>,
-    index_bits: u8,
-    unit: bool,
-) -> ([U<S>; 16], U<S>) {
+    (index_bits, unit): (u8, bool),
+    indices: &mut [U<S>; 16],
+) -> U<S> {
     let levels = bptc::weights(index_bits);
     let top = levels.len() as i32 - 1;
-    let half = levels.len() / 2 - 1;
     let zero = I::splat(simd, 0);
     let one = I::splat(simd, 1);
     // Each channel's first endpoint, the step to the second, and the
@@ -66,31 +67,30 @@ pub(in crate::bc7::encode::analytic) fn corrected<S: Simd, const N: usize>(
         let square = span[k] * span[k];
         length += if unit { square } else { planes.wi[k] * square };
     }
-    // Each pixel's projection from the first endpoint.
-    let mut place = [zero; 16];
-    for k in 0..N {
-        for (place, &x) in place.iter_mut().zip(&planes.x[k]) {
-            let term = span[k] * (x.to_int::<I<S>>() - from[k]);
-            *place += if unit { term } else { planes.wi[k] * term };
-        }
-    }
     // The lower half's points of the levels, `2 * w * L` each, and the
     // midpoints between them, `(w + w') * L`: a pair for each level but
-    // the half's last, then its point. Pairs of the array and of the
-    // levels, zipped, need no check of a place in either.
-    let lower = &levels[..=half];
+    // the half's last, then its point. All fifteen places are written,
+    // of levels past the half's last at it, which no count reads: an array
+    // set in full needs no zeros first.
+    let lower = &LOWER[usize::from(index_bits - 2) % 3];
     let mut points = [zero; 15];
-    let (pairs, _) = points.as_chunks_mut::<2>();
+    let (pairs, last) = points.as_chunks_mut::<2>();
     for (pair, two) in pairs.iter_mut().zip(lower.windows(2)) {
         pair[0] = length * (2 * i32::from(two[0]));
         pair[1] = length * i32::from(two[0] + two[1]);
     }
-    points[2 * half] = length * (2 * i32::from(lower[half]));
+    last[0] = length * (2 * i32::from(lower[7]));
     let (middle, wide) = (length << 6, (length << 7) + one);
     let topv = I::splat(simd, top);
-    let mut indices = [U::splat(simd, 0); 16];
     let mut total = zero;
-    for (pixel, &place) in place.iter().enumerate() {
+    for (pixel, index) in indices.iter_mut().enumerate() {
+        // The pixel's projection from the first endpoint, each channel's
+        // term added to nothing in the channels' order.
+        let mut place = zero;
+        for k in 0..N {
+            let term = span[k] * (planes.x[k][pixel].to_int::<I<S>>() - from[k]);
+            place += if unit { term } else { planes.wi[k] * term };
+        }
         // Turned about the middle where past it, and counted against the
         // points: the level, and the side of it the projection is on.
         let scaled = place << 7;
@@ -125,13 +125,31 @@ pub(in crate::bc7::encode::analytic) fn corrected<S: Simd, const N: usize>(
         }
         let take = error.simd_lt(least) | (error.simd_eq(least) & other.simd_lt(level));
         let (keep, inside) = (planes.keep[pixel], inside[pixel]);
-        indices[pixel] = inside
+        *index = inside
             .select(take.select(other, level), zero)
             .cast_unsigned();
         total += keep.select(take.select(error, least), zero);
     }
-    (indices, total.cast_unsigned())
+    total.cast_unsigned()
 }
+
+/// The lower half of the format's weights of 2-, 3- and 4-bit indices,
+/// each row past the half's last repeated to eight.
+const LOWER: [[u8; 8]; 3] = {
+    let mut lower = [[0; 8]; 3];
+    let mut row = 0;
+    while row < 3 {
+        let levels = bptc::weights(row as u8 + 2);
+        let half = levels.len() / 2 - 1;
+        let mut at = 0;
+        while at < 8 {
+            lower[row][at] = levels[if at < half { at } else { half }];
+            at += 1;
+        }
+        row += 1;
+    }
+    lower
+};
 
 /// The lean fit's `last` a lane a plane: each pixel's index on the line between
 /// the endpoints `ends` as they widen, and each lane's squared error over
@@ -141,7 +159,7 @@ pub(in crate::bc7::encode::analytic) fn corrected<S: Simd, const N: usize>(
 /// `CORRECTED` where a pixel's index is then the next level on the side of
 /// its place wherever that decodes nearer, each channel by its weight in
 /// `w`, summed in the channels' order, the nearest along the line on a
-/// tie.
+/// tie. The indices are written in `levels`.
 #[cfg_attr(debug_assertions, inline(never))]
 #[cfg_attr(not(debug_assertions), inline(always))]
 pub(in crate::bc7::encode::analytic) fn along<
@@ -152,11 +170,10 @@ pub(in crate::bc7::encode::analytic) fn along<
 >(
     simd: S,
     (x, keep): (&[[F<S>; 16]; N], &[M<S>; 16]),
-    ends: &[[F<S>; N]; 2],
-    w: &[F<S>; N],
-    top: f32,
-    unit: bool,
-) -> ([U<S>; 16], [F<S>; N]) {
+    (ends, w): (&[[F<S>; N]; 2], &[F<S>; N]),
+    (top, unit): (f32, bool),
+    levels: &mut [U<S>; 16],
+) -> [F<S>; N] {
     let zero = F::splat(simd, 0.0);
     let one = F::splat(simd, 1.0);
     let round = F::splat(simd, ROUND);
@@ -176,7 +193,6 @@ pub(in crate::bc7::encode::analytic) fn along<
     let half = F::splat(simd, 32.0);
     let sixty_fourth = F::splat(simd, 1.0 / 64.0);
     let low = U::splat(simd, 15);
-    let mut levels = [U::splat(simd, 0); 16];
     let mut squares = zero;
     let mut errors = [zero; N];
     for p in 0..16 {
@@ -267,5 +283,5 @@ pub(in crate::bc7::encode::analytic) fn along<
     if unit {
         errors[0] = squares;
     }
-    (levels, errors)
+    errors
 }

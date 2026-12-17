@@ -89,21 +89,18 @@ pub(in crate::bc7::encode::analytic) fn pins_in<S: Simd, const N: usize>(
 /// [`super::extremes_of`] of the planes whose pixels at 0 and 255 are
 /// `extremes`, whose pins are `pins`, stored as `shape`, at a price of
 /// `price`: each pixel's lanes at either, and its alpha there, read from the
-/// bits in place of the pixels.
+/// bits in place of the pixels, and written in `at` and `value`.
 #[cfg_attr(debug_assertions, inline(never))]
 #[cfg_attr(not(debug_assertions), inline(always))]
-pub(in crate::bc7::encode::analytic) fn priced_of<S: Simd, const N: usize>(
+pub(in crate::bc7::encode::analytic) fn priced_of<'a, S: Simd, const N: usize>(
     simd: S,
     extremes: &Extremes<S>,
-    pins: &Pins<S, N>,
-    shape: Shape,
-    price: u32,
-) -> Priced<S, N> {
+    (pins, shape, price): (&Pins<S, N>, Shape, u32),
+    (value, at): (&'a mut [I<S>; 16], &'a mut [M<S>; 16]),
+) -> Priced<'a, S, N> {
     let zero = I::splat(simd, 0);
     let top = I::splat(simd, 255);
     let either = extremes.high | extremes.low;
-    let mut value = [zero; 16];
-    let mut at = [M::from_bitmask(simd, 0); 16];
     for pixel in 0..16 {
         at[pixel] = bit(simd, either, pixel);
         value[pixel] = bit(simd, extremes.high, pixel).select(top, zero);
@@ -125,7 +122,7 @@ pub(in crate::bc7::encode::analytic) fn priced_of<S: Simd, const N: usize>(
 #[cfg_attr(not(debug_assertions), inline(always))]
 pub(in crate::bc7::encode::analytic) fn priced_alone<S: Simd, const N: usize>(
     simd: S,
-    (x, extremes): (&[[F<S>; 16]; N], &Priced<S, N>),
+    (x, extremes): (&[[F<S>; 16]; N], &Priced<'_, S, N>),
     (ends, w): (&[[F<S>; N]; 2], &[F<S>; N]),
     indices: &mut [U<S>; 16],
 ) -> Option<[I<S>; N]> {

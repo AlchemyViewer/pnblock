@@ -24,12 +24,12 @@ use super::super::super::kernel::LANES;
 use super::super::super::kernel::layout::Shape;
 #[cfg(debug_assertions)]
 use super::super::super::kernel::layout::Spec;
-use super::super::super::kernel::load::lanes;
+use super::super::super::kernel::load::lanes_in;
 use super::super::super::kernel::scaled::{self, Scales};
 use super::super::super::quick::Fitted;
 use super::super::super::stats::Stats;
 use super::fit::{Job, Packer, load, plane_of, share_of};
-use super::{M, Shown, Work};
+use super::{F, M, Shown, Work};
 
 /// [`fit`] as a function of its own, made for `simd`'s instruction set, as
 /// [`super::fit::group`] is.
@@ -65,9 +65,12 @@ fn fit<S: Simd, const N: usize, const KIND: usize>(
     for (job, &plane) in jobs.iter_mut().zip(&work.order[at..at + count]) {
         *job = work.jobs[usize::from(plane)];
     }
-    // A Scaled plane's weights are its scales alone.
+    // A Scaled plane's weights are its scales alone. Its pixels in arrays
+    // of this group's own: Scaled planes are only ever measured.
     let uniform = Weigh::weights([1; 4]);
-    let planes = load::<S, N, false>(simd, work, &jobs, &uniform);
+    let mut x = [[F::splat(simd, 0.0); 16]; N];
+    let mut keep = [M::from_bitmask(simd, 0); 16];
+    let planes = load::<S, N, false>(simd, work, &jobs, &uniform, (&mut x, &mut keep));
     let scales = scales_of::<S, N>(simd, shown, &jobs);
     let mut codes = [0u8; LANES];
     for (code, job) in codes.iter_mut().zip(&jobs) {
@@ -152,11 +155,14 @@ fn scales_of<S: Simd, const N: usize>(simd: S, shown: &Shown, jobs: &[Job; LANES
     for (mask, &bits) in masks.iter_mut().zip(&is_alpha) {
         *mask = M::from_bitmask(simd, u64::from(bits));
     }
-    Scales {
-        color: lanes(simd, color),
-        alpha: lanes(simd, alpha),
+    let mut scales = Scales {
+        color: [F::splat(simd, 0.0); 16],
+        alpha: [F::splat(simd, 0.0); 16],
         is_alpha: masks,
-    }
+    };
+    lanes_in(simd, color, &mut scales.color);
+    lanes_in(simd, alpha, &mut scales.alpha);
+    scales
 }
 
 /// The error of the plane `job` as `fitted`, stored as `shape`, its

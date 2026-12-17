@@ -735,9 +735,8 @@ fn sum<T>(counts: [Option<T>; 2], empty: [bool; 2], add: impl FnOnce(T, T) -> T)
 ///
 /// | Effort | Stack |
 /// |---|---|
-/// | [`Effort::Fastest`], [`Effort::Faster`] | 115 KB |
-/// | [`Effort::Fast`] | 220 KB |
-/// | [`Effort::Default`], or with an escalation | 240 KB |
+/// | [`Effort::Fastest`], [`Effort::Faster`] | 130 KB |
+/// | [`Effort::Fast`], [`Effort::Default`], or with an escalation | 240 KB |
 ///
 /// With a scratch, an encode takes about 90 KB at most. That is what a thread
 /// with a small stack (a job system's are often 64 to 256 KB) must have to

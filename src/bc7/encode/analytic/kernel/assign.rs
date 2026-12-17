@@ -15,29 +15,32 @@ use super::{Planes, level_weight, pick};
 /// The first assignment of sixteen planes, a lane a plane: the count of
 /// each subset's pixels, each channel's sum over them, each pixel's weight,
 /// that of the level it is assigned, nothing for a pixel the plane does not
-/// fit; and the lanes whose plane has no axis, a bit each.
-pub(in crate::bc7::encode::analytic) struct Assigned<S: Simd, const N: usize> {
+/// fit, where it was written; and the lanes whose plane has no axis, a bit
+/// each.
+pub(in crate::bc7::encode::analytic) struct Assigned<'a, S: Simd, const N: usize> {
     pub(in crate::bc7::encode::analytic) n: F<S>,
     pub(in crate::bc7::encode::analytic) sum: [F<S>; N],
-    pub(in crate::bc7::encode::analytic) weight: [F<S>; 16],
+    pub(in crate::bc7::encode::analytic) weight: &'a [F<S>; 16],
     pub(in crate::bc7::encode::analytic) flat: u16,
 }
 
 /// The first assignment of the planes `planes` of `index_bits`-bit indices:
 /// the quick fit's axis, span and spread, the levels spread evenly over the
 /// span of the pixels' places along the axis, drawn in by the tuning's
-/// insets, each pixel at the level nearest it.
+/// insets, each pixel at the level nearest it. The pixels each lane keeps,
+/// their places and their weights are written in `kept`, `at` and
+/// `weight`.
 #[cfg_attr(debug_assertions, inline(never))]
 #[cfg_attr(not(debug_assertions), inline(always))]
-pub(in crate::bc7::encode::analytic) fn spread<S: Simd, const N: usize>(
+pub(in crate::bc7::encode::analytic) fn spread<'a, S: Simd, const N: usize>(
     simd: S,
-    planes: &Planes<S, N>,
-    index_bits: u8,
-    tuning: &Tuning,
-    edge: bool,
-) -> Assigned<S, N> {
+    planes: &Planes<'_, S, N>,
+    (index_bits, tuning, edge): (u8, &Tuning, bool),
+    kept: &mut [[F<S>; 16]; N],
+    (at, weight): (&mut [F<S>; 16], &'a mut [F<S>; 16]),
+) -> Assigned<'a, S, N> {
     let zero = F::splat(simd, 0.0);
-    let (x, keep, w) = (&planes.x, &planes.keep, &planes.w);
+    let (x, keep, w) = (planes.x, planes.keep, &planes.w);
     // At the image's edge, a subset of no pixel the image has is counted as
     // one, so that its lane holds numbers: it is fitted alone
     // ([`super::fit`]).
@@ -49,12 +52,7 @@ pub(in crate::bc7::encode::analytic) fn spread<S: Simd, const N: usize>(
     }
     .to_float::<F<S>>();
     // The subset's sums: whole numbers under 2^24, exact in any order.
-    let mut kept = *x;
-    for (pixel, keep) in keep.iter().enumerate() {
-        for kept in &mut kept {
-            kept[pixel] = pick(*keep, kept[pixel], zero);
-        }
-    }
+    super::masked::<S, N>(simd, x, keep, kept);
     let mut sum = [zero; N];
     let mut products = [[zero; N]; N];
     for c in 0..N {
@@ -86,7 +84,6 @@ pub(in crate::bc7::encode::analytic) fn spread<S: Simd, const N: usize>(
     for k in 0..N {
         scale[k] = w[k] * axis[k];
     }
-    let mut at = [zero; 16];
     let mut low = F::splat(simd, f32::INFINITY);
     let mut high = F::splat(simd, f32::NEG_INFINITY);
     for (pixel, at) in at.iter_mut().enumerate() {
@@ -108,24 +105,34 @@ pub(in crate::bc7::encode::analytic) fn spread<S: Simd, const N: usize>(
     let from = low + F::splat(simd, inset_low) * span;
     let to = high - F::splat(simd, inset_high) * span;
     let reach = to - from;
-    let levels = bptc::weights(index_bits);
-    let mut weight = [zero; 16];
     if index_bits == 2 {
-        for pair in levels.windows(2) {
-            let middle = from + reach * F::splat(simd, f32::from(pair[0] + pair[1]) / 128.0);
-            let step = F::splat(simd, f32::from(pair[1] - pair[0]));
-            for (weight, &at) in weight.iter_mut().zip(&at) {
-                *weight += pick(at.simd_gt(middle), step, zero);
+        // Each pixel's steps passed, summed from the first, which is the
+        // sum from nothing: the three midpoints of four levels.
+        let levels = &PADDED[0];
+        let mut middle = [zero; 3];
+        let mut step = [zero; 3];
+        for (k, pair) in levels.windows(2).take(3).enumerate() {
+            middle[k] = from + reach * F::splat(simd, f32::from(pair[0] + pair[1]) / 128.0);
+            step[k] = F::splat(simd, f32::from(pair[1] - pair[0]));
+        }
+        for (weight, &at) in weight.iter_mut().zip(at.iter()) {
+            let mut passed = pick(at.simd_gt(middle[0]), step[0], zero);
+            for k in 1..3 {
+                passed += pick(at.simd_gt(middle[k]), step[k], zero);
             }
+            *weight = passed;
         }
     } else {
         // Of more levels, the count found by halves, and its weight by the
-        // format's rounding.
+        // format's rounding. Every one of fifteen midpoints is written, of
+        // levels past the last at the last, which no count reads: an array
+        // set in full needs no zeros first.
+        let levels = &PADDED[usize::from(index_bits == 4) + 1];
         let mut middles = [zero; 15];
         for (middle, pair) in middles.iter_mut().zip(levels.windows(2)) {
             *middle = from + reach * F::splat(simd, f32::from(pair[0] + pair[1]) / 128.0);
         }
-        for (weight, &at) in weight.iter_mut().zip(&at) {
+        for (weight, &at) in weight.iter_mut().zip(at.iter()) {
             let count = if index_bits == 3 {
                 under::<S, 7>(simd, at, &middles)
             } else {
@@ -141,6 +148,27 @@ pub(in crate::bc7::encode::analytic) fn spread<S: Simd, const N: usize>(
         flat,
     }
 }
+
+/// The format's weights of 2-, 3- and 4-bit indices, each row past its
+/// last repeated to sixteen.
+const PADDED: [[u8; 16]; 3] = {
+    let mut padded = [[0; 16]; 3];
+    let mut row = 0;
+    while row < 3 {
+        let levels = bptc::weights(row as u8 + 2);
+        let mut at = 0;
+        while at < 16 {
+            padded[row][at] = levels[if at < levels.len() {
+                at
+            } else {
+                levels.len() - 1
+            }];
+            at += 1;
+        }
+        row += 1;
+    }
+    padded
+};
 
 /// The quick fit's axis of the scatter matrices `s` of `N` channels weighed
 /// by `w`, a lane a plane, by `turns` multiplications: the same floats by the
@@ -426,16 +454,16 @@ pub(in crate::bc7::encode::analytic) fn outline<S: Simd, const N: usize>(
 /// over the span of the places of the pixels `keep` has, and the line
 /// through the pixels against their levels' weights. Also where a lane's
 /// pixels all take one level, whose ends are the mean. `FULL` where every
-/// lane's plane fits all sixteen pixels, which `keep` then marks.
+/// lane's plane fits all sixteen pixels, which `keep` then marks. Each
+/// pixel's place is written in `at`.
 #[cfg_attr(debug_assertions, inline(never))]
 #[cfg_attr(not(debug_assertions), inline(always))]
 pub(in crate::bc7::encode::analytic) fn even<S: Simd, const N: usize, const FULL: bool>(
     simd: S,
     (x, keep): (&[[F<S>; 16]; N], &[M<S>; 16]),
     (n, sum): (F<S>, &[F<S>; N]),
-    wv: &[F<S>; N],
-    axis: &[F<S>; 4],
-    top: f32,
+    (wv, axis, top): (&[F<S>; N], &[F<S>; 4], f32),
+    at: &mut [F<S>; 16],
 ) -> ([[F<S>; N]; 2], M<S>) {
     let zero = F::splat(simd, 0.0);
     let topv = F::splat(simd, top);
@@ -447,7 +475,6 @@ pub(in crate::bc7::encode::analytic) fn even<S: Simd, const N: usize, const FULL
     for k in 0..N {
         scale[k] = wv[k] * axis[k];
     }
-    let mut at = [zero; 16];
     let mut low = F::splat(simd, f32::INFINITY);
     let mut high = F::splat(simd, f32::NEG_INFINITY);
     for p in 0..16 {

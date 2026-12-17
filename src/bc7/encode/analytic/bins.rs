@@ -51,9 +51,12 @@ impl Bins {
 /// A family's estimates of a group of blocks, kept in its `Work`: of the
 /// whole blocks, and of the partitions of those the whole blocks leave
 /// open; of blocks whose alpha is held where `HELD`, at 0 where `CLEAR`.
+/// Their arrays of lanes are written in its `Room`, set up once an encode.
 pub(super) trait Estimates {
     /// Where the family's estimates and fits keep their numbers.
     type Work;
+    /// Where they write their arrays of lanes at an instruction set.
+    type Room<S: Simd>;
     /// Whether any block's alpha is held at 0 ([`Bin::Clear`]).
     const CLEARS: bool;
 
@@ -62,7 +65,7 @@ pub(super) trait Estimates {
     fn whole<S: Simd, const HELD: bool, const CLEAR: bool>(
         &self,
         simd: S,
-        work: &mut Self::Work,
+        places: (&mut Self::Work, &mut Self::Room<S>),
         group: &[u8],
         wf: &[f32; 4],
     ) -> u64;
@@ -72,7 +75,7 @@ pub(super) trait Estimates {
     fn partitions<S: Simd, const HELD: bool, const CLEAR: bool>(
         &self,
         simd: S,
-        work: &mut Self::Work,
+        places: (&mut Self::Work, &mut Self::Room<S>),
         group: &[u8],
         wf: &[f32; 4],
     );
@@ -84,15 +87,15 @@ pub(super) trait Estimates {
 pub(super) fn estimate<S: Simd, E: Estimates>(
     simd: S,
     family: &E,
-    work: &mut E::Work,
+    (work, room): (&mut E::Work, &mut E::Room<S>),
     bins: &Bins,
     (held_wf, wf): (&[f32; 4], &[f32; 4]),
 ) {
-    bin::<S, E, true, false>(simd, family, work, bins.of(Bin::Held), held_wf);
+    bin::<S, E, true, false>(simd, family, (work, room), bins.of(Bin::Held), held_wf);
     if E::CLEARS {
-        bin::<S, E, true, true>(simd, family, work, bins.of(Bin::Clear), wf);
+        bin::<S, E, true, true>(simd, family, (work, room), bins.of(Bin::Clear), wf);
     }
-    bin::<S, E, false, false>(simd, family, work, bins.of(Bin::Free), wf);
+    bin::<S, E, false, false>(simd, family, (work, room), bins.of(Bin::Free), wf);
 }
 
 /// [`estimate`] of the blocks `blocks` of one bin.
@@ -101,14 +104,14 @@ pub(super) fn estimate<S: Simd, E: Estimates>(
 fn bin<S: Simd, E: Estimates, const HELD: bool, const CLEAR: bool>(
     simd: S,
     family: &E,
-    work: &mut E::Work,
+    (work, room): (&mut E::Work, &mut E::Room<S>),
     blocks: &[u8],
     wf: &[f32; 4],
 ) {
     let mut open = [0u8; BATCH];
     let mut open_count = 0;
     for group in blocks.chunks(LANES) {
-        let settled = family.whole::<S, HELD, CLEAR>(simd, work, group, wf);
+        let settled = family.whole::<S, HELD, CLEAR>(simd, (work, room), group, wf);
         for (lane, &at) in group.iter().enumerate() {
             if settled >> lane & 1 == 0 {
                 // The blocks open are a batch's at most, as in `Bins::add`.
@@ -118,6 +121,6 @@ fn bin<S: Simd, E: Estimates, const HELD: bool, const CLEAR: bool>(
         }
     }
     for group in open[..open_count].chunks(LANES) {
-        family.partitions::<S, HELD, CLEAR>(simd, work, group, wf);
+        family.partitions::<S, HELD, CLEAR>(simd, (work, room), group, wf);
     }
 }

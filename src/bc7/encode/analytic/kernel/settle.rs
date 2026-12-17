@@ -20,11 +20,12 @@ pub(in crate::bc7::encode::analytic) mod lean;
 /// a plane ([`Tuning::extreme_price`](super::super::Tuning::extreme_price)): which channel of each plane is
 /// alpha, each pixel's alpha, and the lanes where the pixel is in the
 /// plane's subset and its alpha is 0 or 255, nowhere for a plane without
-/// alpha; how the planes are stored, and the price.
-pub(in crate::bc7::encode::analytic) struct Priced<S: Simd, const N: usize> {
+/// alpha, those two where they were written; how the planes are stored, and
+/// the price.
+pub(in crate::bc7::encode::analytic) struct Priced<'a, S: Simd, const N: usize> {
     pub(in crate::bc7::encode::analytic) alpha: [M<S>; N],
-    pub(in crate::bc7::encode::analytic) value: [I<S>; 16],
-    pub(in crate::bc7::encode::analytic) at: [M<S>; 16],
+    pub(in crate::bc7::encode::analytic) value: &'a [I<S>; 16],
+    pub(in crate::bc7::encode::analytic) at: &'a [M<S>; 16],
     pub(in crate::bc7::encode::analytic) any: u16,
     pub(in crate::bc7::encode::analytic) shape: Shape,
     pub(in crate::bc7::encode::analytic) price: u32,
@@ -32,23 +33,21 @@ pub(in crate::bc7::encode::analytic) struct Priced<S: Simd, const N: usize> {
 
 /// The extremes of the planes whose pixels are `x`, those each keeps
 /// `keep`, whose alpha `pins` says, stored as `shape`, at a price of
-/// `price`.
+/// `price`: each pixel's alpha and the lanes where it is at 0 or 255
+/// written in `value` and `at`.
 #[cfg_attr(debug_assertions, inline(never))]
 #[cfg_attr(not(debug_assertions), inline(always))]
-pub(in crate::bc7::encode::analytic) fn extremes_of<S: Simd, const N: usize>(
+pub(in crate::bc7::encode::analytic) fn extremes_of<'a, S: Simd, const N: usize>(
     simd: S,
     (x, keep): (&[[F<S>; 16]; N], &[M<S>; 16]),
-    pins: &Pins<S, N>,
-    shape: Shape,
-    price: u32,
-) -> Priced<S, N> {
+    (pins, shape, price): (&Pins<S, N>, Shape, u32),
+    (value, at): (&'a mut [I<S>; 16], &'a mut [M<S>; 16]),
+) -> Priced<'a, S, N> {
     let zero = I::splat(simd, 0);
     let mut has = M::from_bitmask(simd, 0);
     for &alpha in &pins.alpha {
         has |= alpha;
     }
-    let mut value = [zero; 16];
-    let mut at = [has; 16];
     let mut any = 0;
     for pixel in 0..16 {
         let mut alpha = zero;
@@ -70,13 +69,13 @@ pub(in crate::bc7::encode::analytic) fn extremes_of<S: Simd, const N: usize>(
     }
 }
 
-impl<S: Simd, const N: usize> Priced<S, N> {
+impl<S: Simd, const N: usize> Priced<'_, S, N> {
     /// How many of the pixels at 0 or 255 decode to something else in each
     /// lane of `fitted`: alpha's ends as stored widened, over their P-bits
     /// where the planes have them, as the decoder widens them.
     #[cfg_attr(debug_assertions, inline(never))]
     #[cfg_attr(not(debug_assertions), inline(always))]
-    pub(in crate::bc7::encode::analytic) fn lost(&self, fitted: &Fits<S, N>) -> U<S> {
+    pub(in crate::bc7::encode::analytic) fn lost(&self, fitted: &Fits<'_, S, N>) -> U<S> {
         let simd = fitted.errors.simd;
         let shape = self.shape;
         let mut wide = [U::splat(simd, 0); 2];
@@ -122,7 +121,7 @@ pub(in crate::bc7::encode::analytic) fn priced<S: Simd, const N: usize>(
     simd: S,
     (x, wi): (&[[F<S>; 16]; N], &[I<S>; N]),
     ends: &Ends<S, N>,
-    extremes: &Priced<S, N>,
+    extremes: &Priced<'_, S, N>,
     indices: &mut [U<S>; 16],
 ) -> Option<[I<S>; N]> {
     let index_bits = extremes.shape.index_bits;
@@ -322,8 +321,8 @@ impl<S: Simd, const N: usize> Pins<S, N> {
 
 /// The fit of planes of one value in their channels, and the lanes where
 /// no setting and index keeps alpha as pinned, a bit each.
-pub(in crate::bc7::encode::analytic) struct OneValue<S: Simd, const N: usize> {
-    pub(in crate::bc7::encode::analytic) fitted: Fits<S, N>,
+pub(in crate::bc7::encode::analytic) struct OneValue<'a, S: Simd, const N: usize> {
+    pub(in crate::bc7::encode::analytic) fitted: Fits<'a, S, N>,
     pub(in crate::bc7::encode::analytic) unreached: u16,
 }
 
@@ -335,16 +334,22 @@ pub(in crate::bc7::encode::analytic) struct OneValue<S: Simd, const N: usize> {
 /// the lower half is tried, every pixel at that index, and each channel
 /// takes the pair of the two codes beside its value under each end's P-bit
 /// that decodes nearest it, the first of those as near, alpha only where it
-/// decodes exactly where pinned; the first of the least error is kept.
+/// decodes exactly where pinned; the first of the least error is kept. The
+/// indices are written in `indices`.
 #[cfg_attr(debug_assertions, inline(never))]
 #[cfg_attr(not(debug_assertions), inline(always))]
-pub(in crate::bc7::encode::analytic) fn one_value<S: Simd, const N: usize, const KIND: usize>(
+pub(in crate::bc7::encode::analytic) fn one_value<
+    'a,
+    S: Simd,
+    const N: usize,
+    const KIND: usize,
+>(
     simd: S,
-    planes: &Planes<S, N>,
+    planes: &Planes<'_, S, N>,
     first: &First<S, N>,
-    pins: Option<&Pins<S, N>>,
-    shape: Shape,
-) -> OneValue<S, N> {
+    (pins, shape): (Option<&Pins<S, N>>, Shape),
+    indices: &'a mut [U<S>; 16],
+) -> OneValue<'a, S, N> {
     let settings = &SETTINGS[KIND][..SETTING_COUNTS[KIND]];
     let paired = shape.p != PBits::None;
     let precision = shape.bits + u8::from(paired);
@@ -378,12 +383,8 @@ pub(in crate::bc7::encode::analytic) fn one_value<S: Simd, const N: usize, const
         }
     }
     let mut least = most;
-    let mut best = Fits {
-        stored: [[U::splat(simd, 0); N]; 2],
-        p: [U::splat(simd, 0); 2],
-        indices: [U::splat(simd, 0); 16],
-        errors: U::splat(simd, 0),
-    };
+    let mut stored = [[U::splat(simd, 0); N]; 2];
+    let mut p_bits = [U::splat(simd, 0); 2];
     let mut level_kept = U::splat(simd, 0);
     for setting in settings {
         let (p0, p1) = (usize::from(setting[0] & 1), usize::from(setting[1] & 1));
@@ -414,24 +415,30 @@ pub(in crate::bc7::encode::analytic) fn one_value<S: Simd, const N: usize, const
             let total = dead.select(most, total);
             let take = total.simd_lt(least);
             least = take.select(total, least);
-            for (stored, pair) in best.stored.iter_mut().zip(&pair) {
+            for (stored, pair) in stored.iter_mut().zip(&pair) {
                 for (stored, &pair) in stored.iter_mut().zip(pair) {
                     *stored = take.select(pair, *stored);
                 }
             }
-            for (end, p) in best.p.iter_mut().enumerate() {
+            for (end, p) in p_bits.iter_mut().enumerate() {
                 *p = take.select(U::splat(simd, u32::from(setting[end])), *p);
             }
             level_kept = take.select(U::splat(simd, level as u32), level_kept);
         }
     }
     // Every pixel at the index kept, each as far from the value as any.
-    best.indices = [level_kept; 16];
+    for index in indices.iter_mut() {
+        *index = level_kept;
+    }
     let count = first.n.to_int::<I<S>>();
-    best.errors = (count * least).cast_unsigned();
     OneValue {
         unreached: least.simd_eq(most).to_bitmask() as u16,
-        fitted: best,
+        fitted: Fits {
+            stored,
+            p: p_bits,
+            indices,
+            errors: (count * least).cast_unsigned(),
+        },
     }
 }
 

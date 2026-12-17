@@ -52,11 +52,11 @@ use crate::bc7::block::PBits;
 
 use super::super::super::kernel::layout::{LANE_WEIGHT, PLACES, PLANS, Shape, Spec};
 use super::super::super::kernel::place::fields;
-use super::super::super::kernel::{self, Fits, Planes};
+use super::super::super::kernel::{self, Fits, Planes, Room, channels};
 use super::super::super::quick::{Fitted, Keep, Plane};
 use super::super::super::stats::Stats;
 use super::super::super::{Extremes, Tuning};
-use super::{F, LANES, M, U, Work, bit, lanes, turn};
+use super::{F, LANES, M, U, Work, bit, lanes_in, turn};
 use crate::bc7::encode::weigh::Weigh;
 
 type I<S> = i32x16<S>;
@@ -166,9 +166,9 @@ pub(super) struct Packer<'a> {
     pub(super) shape: Shape,
 }
 
-impl<S: Simd, const N: usize> kernel::Pack<Fits<S, N>> for Packer<'_> {
+impl<'f, S: Simd, const N: usize> kernel::Pack<Fits<'f, S, N>> for Packer<'_> {
     #[cfg_attr(not(debug_assertions), inline(always))]
-    fn pack(&mut self, fitted: &Fits<S, N>) {
+    fn pack(&mut self, fitted: &Fits<'f, S, N>) {
         let simd = fitted.errors.simd;
         pack::<S, N>(simd, self.work, self.at, self.jobs, fitted, self.shape);
     }
@@ -186,7 +186,7 @@ impl<S: Simd, const N: usize> kernel::Pack<Fits<S, N>> for Packer<'_> {
 #[inline(never)]
 pub(super) fn group<S: Simd, const N: usize, const KIND: usize, const EDGE: bool>(
     simd: S,
-    work: &mut Work,
+    (work, room): (&mut Work, &mut Room<S>),
     stats: &mut Stats,
     at: usize,
     count: usize,
@@ -196,7 +196,7 @@ pub(super) fn group<S: Simd, const N: usize, const KIND: usize, const EDGE: bool
 ) {
     simd.vectorize(
         #[inline(always)]
-        || fit::<S, N, KIND, EDGE>(simd, work, stats, at, count, shape, weigh, tuning),
+        || fit::<S, N, KIND, EDGE>(simd, (work, room), stats, at, count, shape, weigh, tuning),
     );
 }
 
@@ -206,7 +206,7 @@ pub(super) fn group<S: Simd, const N: usize, const KIND: usize, const EDGE: bool
 /// share of its block and its error are kept in `work` in the same order;
 /// a plane fitted alone has its block's statistics made in `stats`.
 /// `EDGE` where a plane's block is at the image's edge, which only then
-/// costs its work.
+/// costs its work. The planes' arrays are written in `room`.
 #[expect(
     clippy::too_many_arguments,
     reason = "the planes, where they are kept, and how they are stored, weighed and fitted"
@@ -215,7 +215,7 @@ pub(super) fn group<S: Simd, const N: usize, const KIND: usize, const EDGE: bool
 #[cfg_attr(not(debug_assertions), inline(always))]
 fn fit<S: Simd, const N: usize, const KIND: usize, const EDGE: bool>(
     simd: S,
-    work: &mut Work,
+    (work, room): (&mut Work, &mut Room<S>),
     stats: &mut Stats,
     at: usize,
     count: usize,
@@ -235,7 +235,12 @@ fn fit<S: Simd, const N: usize, const KIND: usize, const EDGE: bool>(
         *job = work.jobs[usize::from(plane)];
     }
     let unit = weigh.unit();
-    let planes = load::<S, N, EDGE>(simd, work, &jobs, weigh);
+    let Room {
+        x,
+        keep,
+        fit: spare,
+    } = room;
+    let planes = load::<S, N, EDGE>(simd, work, &jobs, weigh, (channels(x), keep));
     // For each pixel, the subsets' lanes, where a block is at the edge.
     #[expect(
         clippy::if_then_some_else_none,
@@ -263,6 +268,7 @@ fn fit<S: Simd, const N: usize, const KIND: usize, const EDGE: bool>(
         shape,
         (unit, weigh.shift),
         tuning,
+        spare,
         &mut packer,
     );
     // A plane of one value where no setting and index keeps alpha as
@@ -374,22 +380,24 @@ fn inside_of<S: Simd>(simd: S, jobs: &[Job; LANES]) -> [M<S>; 16] {
 }
 
 /// The pixels and weights of the planes `jobs`: of each plane's subset,
-/// the pixels the image has where `EDGE`, and all of them otherwise.
+/// the pixels the image has where `EDGE`, and all of them otherwise. The
+/// pixels, and for each the lanes that keep it, are written in `x` and
+/// `keep`.
 #[cfg_attr(debug_assertions, inline(never))]
 #[cfg_attr(not(debug_assertions), inline(always))]
-pub(super) fn load<S: Simd, const N: usize, const EDGE: bool>(
+pub(super) fn load<'a, S: Simd, const N: usize, const EDGE: bool>(
     simd: S,
     work: &Work,
     jobs: &[Job; LANES],
     weigh: &Weigh,
-) -> Planes<S, N> {
-    let mut x = [[F::splat(simd, 0.0); 16]; N];
+    (x, keep): (&'a mut [[F<S>; 16]; N], &'a mut [M<S>; 16]),
+) -> Planes<'a, S, N> {
     for (k, x) in x.iter_mut().enumerate() {
         let mut rows = [&work.x[0][0]; LANES];
         for (row, job) in rows.iter_mut().zip(jobs) {
             *row = &work.x[usize::from(job.block)][job.channel(k)];
         }
-        *x = lanes(simd, rows);
+        lanes_in(simd, rows, x);
     }
     // Of each subset, the pixels the image has.
     let mut masks = [0u32; LANES];
@@ -401,7 +409,6 @@ pub(super) fn load<S: Simd, const N: usize, const EDGE: bool>(
         };
     }
     let mask = U::from_slice(simd, &masks);
-    let mut keep = [M::from_bitmask(simd, 0); 16];
     for (pixel, keep) in keep.iter_mut().enumerate() {
         *keep = bit(simd, mask, pixel);
     }
@@ -447,10 +454,10 @@ fn pack<S: Simd, const N: usize>(
     work: &mut Work,
     at: usize,
     jobs: &[Job; LANES],
-    fitted: &Fits<S, N>,
+    fitted: &Fits<'_, S, N>,
     shape: Shape,
 ) {
-    let (indices, errors) = (&fitted.indices, fitted.errors);
+    let (indices, errors) = (&*fitted.indices, fitted.errors);
     let mut rows = [u8x16::splat(simd, 0); 16];
     for (row, job) in rows.iter_mut().zip(jobs) {
         let places = &PLACES[usize::from(job.plan) & 1023][usize::from(job.at) % 3];
