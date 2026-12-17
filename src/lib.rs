@@ -56,9 +56,9 @@
 //! |---|---|---|---|
 //! | [`Bc1Rgb`](Format::Bc1Rgb), [`Bc1Rgba`](Format::Bc1Rgba) | 8 | [`Rgba8`](PixelFormat::Rgba8), [`Bgra8`](PixelFormat::Bgra8) | `Rgba8` |
 //! | [`Bc2`](Format::Bc2), [`Bc3`](Format::Bc3) | 16 | `Rgba8`, `Bgra8` | `Rgba8` |
-//! | [`Bc4Unorm`](Format::Bc4Unorm) | 8 | [`R8`](PixelFormat::R8), [`R16`](PixelFormat::R16), [`R32f`](PixelFormat::R32f); `Rgba8` and `Bgra8` as (R, 0, 0, 1) | `R16` |
+//! | [`Bc4Unorm`](Format::Bc4Unorm) | 8 | [`R8`](PixelFormat::R8), [`R16`](PixelFormat::R16), [`R32f`](PixelFormat::R32f); `Rgba8` and `Bgra8` as (R, 0, 0, 255) | `R16` |
 //! | [`Bc4Snorm`](Format::Bc4Snorm) | 8 | `R8`, `R16`, `R32f` | `R16` |
-//! | [`Bc5Unorm`](Format::Bc5Unorm) | 16 | [`Rg8`](PixelFormat::Rg8), [`Rg16`](PixelFormat::Rg16), [`Rg32f`](PixelFormat::Rg32f); `Rgba8` and `Bgra8` as (R, G, 0, 1) | `Rg16` |
+//! | [`Bc5Unorm`](Format::Bc5Unorm) | 16 | [`Rg8`](PixelFormat::Rg8), [`Rg16`](PixelFormat::Rg16), [`Rg32f`](PixelFormat::Rg32f); `Rgba8` and `Bgra8` as (R, G, 0, 255) | `Rg16` |
 //! | [`Bc5Snorm`](Format::Bc5Snorm) | 16 | `Rg8`, `Rg16`, `Rg32f` | `Rg16` |
 //! | [`Bc6hUfloat`](Format::Bc6hUfloat), [`Bc6hSfloat`](Format::Bc6hSfloat) | 16 | [`Rgba16f`](PixelFormat::Rgba16f), [`Rgba32f`](PixelFormat::Rgba32f), with alpha 1.0 | `Rgba16f` |
 //! | [`Bc7`](Format::Bc7) | 16 | `Rgba8`, `Bgra8` | `Rgba8` |
@@ -84,8 +84,8 @@
 //! pass:
 //!
 //! - [`Format::blocks_len`] gives the length of an image's blocks: one
-//!   block for each block's width of pixels across and each block's
-//!   height down ([`Format::block_size`]), both rounded up.
+//!   block for each tile of [`Format::block_size`] pixels, with the width
+//!   and height rounded up to whole blocks.
 //! - [`PixelFormat::row_bytes`] gives the smallest row stride.
 //! - [`PixelFormat::len`] gives the length of the pixels at a given
 //!   stride, where the last row needs only its own pixels.
@@ -192,7 +192,7 @@
 //! - [`Effort::Fastest`] and [`Effort::Faster`] estimate how to code each
 //!   block from a few statistics of its pixels, and fit it once.
 //! - [`Effort::Fast`] and [`Effort::Default`] predict the best one or few
-//!   ways to code each block, and fit each in closed form.
+//!   ways to code each block, and fit each directly by least squares.
 //! - [`Effort::Reference`] fits every way a block can be coded as well as
 //!   scalar code can. It takes milliseconds per block, and is the
 //!   yardstick the other efforts are measured against.
@@ -338,7 +338,7 @@ pub use pixels::{PixelFormat, Pixels, PixelsMut};
 #[doc(inline)]
 pub use profile::Profile;
 
-/// The example in `README.md`, compiled and run with the doctests.
+/// The examples in `README.md`, compiled and run with the doctests.
 #[cfg(doctest)]
 #[doc = include_str!("../README.md")]
 pub struct ReadmeDoctests;

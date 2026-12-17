@@ -27,15 +27,15 @@ SIMD code on every modern CPU, and gives the same bytes on every machine.
   correct answer, and pnblock gives it. BC1 to BC5 leave the rounding to
   each decoder, so you choose: exact values (the default), or bit-for-bit
   what AMD, Intel or NVIDIA hardware produces.
-- **A BC7 encoder with five effort levels,** from 53 ns per block for
+- **A BC7 encoder with five efforts,** from 53 ns per block for
   textures as they stream in, up to an exhaustive reference search.
-- **The same output everywhere.** Every decoder and every effort level
+- **The same output everywhere.** Every decoder and every effort
   writes identical bytes whether it runs on AVX-512, AVX2, SSE4.2, NEON,
   WebAssembly SIMD or plain scalar code. An encode does so with the same
   version of pnblock and the same settings; a later release may write
   different, better blocks.
-- **Safe and lightweight.** No `unsafe` code, no allocations, no threads
-  of its own, and `no_std` support.
+- **Safe and lightweight.** No `unsafe` code, no allocations unless you
+  box a `Scratch`, no threads of its own, and `no_std` support.
 - **Built for streaming and caching.** Spot blocks that came out too lossy
   and re-encode only those, keep alpha 0 and 255 exact for cutouts,
   shrink blocks for a compressed disk cache, and encode large images a
@@ -124,6 +124,20 @@ also includes a guide for viewers and games, which covers choosing an
 effort, making blocks smaller for a disk cache, and handling
 alpha-tested textures.
 
+### Debug builds
+
+In a debug build, the encoder is much slower than in an optimised one,
+and needs more stack: its SIMD kernels aren't inlined, and every block
+they make is checked against the same block fitted one at a time. To
+build pnblock optimised in your debug builds, add this to your
+`Cargo.toml`:
+
+```toml
+[profile.dev.package.pnblock]
+opt-level = 3
+debug-assertions = false
+```
+
 ## Choosing an effort
 
 | `Effort` | Per block, AVX2 | Per block, AVX-512 | 1024×1024 texture, AVX2 | Median RGB PSNR | Good for |
@@ -134,10 +148,16 @@ alpha-tested textures.
 | `Default` | 438 ns | 252 ns | 28.7 ms | 52.1 dB | Build steps, where an asset is encoded once for everyone |
 | `Reference` | milliseconds | | | | Measuring the others |
 
+Each effort ran with its default settings (`Settings::new(effort)`).
 Timings are for one thread of a Ryzen 9 9950X3D (Zen 5) on Windows 11,
-over 44 textures from a virtual world's asset cache, in a release build
-with one codegen unit and thin LTO, made by Rust 1.100. PSNR is the
-median over the 26 of those textures without alpha.
+over 44 textures from a virtual world's asset cache. The 1024×1024 column
+is the time per block times 65,536 blocks. PSNR is the median over the
+26 of those textures without alpha.
+
+The build was this repository's release profile: one codegen unit and
+thin LTO, made by Rust 1.100. Cargo doesn't apply a dependency's profile
+to your build, so your own release profile decides how pnblock is built
+in your program, and its speed may differ.
 
 `Fastest` and `Faster` estimate how to code each block from a few
 statistics of its pixels. `Fast` and `Default` predict the best one or
@@ -160,8 +180,9 @@ coded, and is the yardstick the other efforts are measured against.
   255 decodes exactly, for alpha testing and premultiplied edges.
 - **Rate-distortion optimisation** (`with_rdo`). Re-pick blocks so that
   they compress better afterwards, for blocks kept in a compressed cache.
-  Blocks come out 4 to 14% smaller after Zstandard, for about 2 µs more
-  per block.
+  On the textures measured, the blocks came out 4 to 14% smaller in all
+  after Zstandard, for about 2 µs more per block. A few textures grew
+  instead, by up to 17%, and the guide shows how to keep the smaller.
 
 Whatever the settings, a block whose pixels are all opaque decodes
 opaque (unless the metric gives alpha no weight), and a block of a single
@@ -207,10 +228,17 @@ fn main() -> Result<(), pnblock::Error> {
   encodes (`Scratch::boxed` puts one on the heap). Otherwise each encode
   sets it up on the stack. In an optimised x86-64 build, an encode with a
   scratch uses at most about 90 KB of stack, against up to 240 KB
-  without.
+  without. A thread needs more than that for its own frames, and on
+  Windows for the guard page: in a release build on Windows, allow 128 KB
+  with a scratch and 320 KB without. The `Scratch` docs give each
+  effort's figures.
 - `below` encodes an image in horizontal bands, one below the other.
-  Give each band the last row of blocks of the band above, and the bands
-  give the same blocks as encoding the image whole.
+  Give each band the last row of blocks of the band above (the last
+  `Format::Bc7.blocks_len(width, 1)` bytes of its blocks), and the bands
+  give the same blocks as encoding the image whole. Encode the bands in
+  order from the top, and make every band but the last a multiple of 4
+  rows of pixels. Without RDO, bands are independent, and can be encoded
+  in any order, on separate threads.
 - `choices` encodes each block the way a `bc7::Choice` you supply says.
   Its working memory is always on the stack: about 130 KB at `Fastest`
   and `Faster`, and up to 205 KB at `Fast` and `Default`.
@@ -223,9 +251,9 @@ fn main() -> Result<(), pnblock::Error> {
 |---|---|---|---|
 | `Bc1Rgb`, `Bc1Rgba` | 8 | `Rgba8`, `Bgra8` | `Rgba8` |
 | `Bc2`, `Bc3` | 16 | `Rgba8`, `Bgra8` | `Rgba8` |
-| `Bc4Unorm` | 8 | `R8`, `R16`, `R32f`; `Rgba8` and `Bgra8` as (R, 0, 0, 1) | `R16` |
+| `Bc4Unorm` | 8 | `R8`, `R16`, `R32f`; `Rgba8` and `Bgra8` as (R, 0, 0, 255) | `R16` |
 | `Bc4Snorm` | 8 | `R8`, `R16`, `R32f` | `R16` |
-| `Bc5Unorm` | 16 | `Rg8`, `Rg16`, `Rg32f`; `Rgba8` and `Bgra8` as (R, G, 0, 1) | `Rg16` |
+| `Bc5Unorm` | 16 | `Rg8`, `Rg16`, `Rg32f`; `Rgba8` and `Bgra8` as (R, G, 0, 255) | `Rg16` |
 | `Bc5Snorm` | 16 | `Rg8`, `Rg16`, `Rg32f` | `Rg16` |
 | `Bc6hUfloat`, `Bc6hSfloat` | 16 | `Rgba16f`, `Rgba32f`, with alpha 1.0 | `Rgba16f` |
 | `Bc7` | 16 | `Rgba8`, `Bgra8` | `Rgba8` |
@@ -299,8 +327,8 @@ love to hear what it reports.
 
 ### Decoding speed
 
-Megapixels per second on one thread, decoding each format to its usual
-pixel format with the default profile:
+Megapixels per second on one thread, decoding each format to the pixel
+format in the table, with the default profile:
 
 | `Format` | Decodes to | AVX2 | AVX-512 |
 |---|---|---:|---:|
@@ -318,7 +346,8 @@ pixel format with the default profile:
 The machine and build are the same as in
 [Choosing an effort](#choosing-an-effort). BC1 to BC6H were timed on
 4,096 blocks taken from real textures, few enough to stay in the cache.
-BC7 was timed on whole textures.
+BC7 was timed another way, on whole textures, so its row isn't directly
+comparable with the others.
 
 ### Working with BC7 blocks directly
 
@@ -348,20 +377,34 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 ## Platform support
 
 pnblock needs Rust 1.89 or later and a little-endian target. It uses SIMD
-on x86 (AVX-512, AVX2 and SSE4.2), AArch64 (NEON) and WebAssembly
-(128-bit SIMD), and scalar code everywhere else, with identical output on
-all of them.
+on x86 (AVX-512 on Ice Lake or later, which adds VBMI and VBMI2; AVX2;
+and SSE4.2), AArch64 (NEON) and WebAssembly (128-bit SIMD, in a build
+with `-C target-feature=+simd128`), and scalar code everywhere else, with
+identical output on all of them.
 
 ### Cargo features
 
 - **`std`** (on by default) detects the CPU's instruction sets at run
-  time. Without it, the crate is `no_std` and uses only the instruction
-  sets the build's target enables, so build for the instruction set you
-  want.
+  time, and provides `Scratch::boxed`. Without it, the crate is `no_std`
+  and uses only the instruction sets the build's target enables, so build
+  for the instruction set you want.
 - **`unstable-measure`** exposes hooks into the encoder for this
   repository's own tools. The feature and its hooks aren't covered by
   semantic versioning: they may change, or go, in any release. It also
   needs `RUSTFLAGS="--cfg pnblock_unstable"`.
+
+## Examples
+
+The repository's `examples` folder has three programs:
+
+- `encode_quality` encodes PNG files to BC7, and prints the time, PSNR
+  and the blocks of each mode, with options for most settings.
+- `decode_speed` times the decoders on made-up blocks, at each
+  instruction set the machine has.
+- `levels` prints the instruction sets pnblock finds on this machine.
+
+Run one with, for example,
+`cargo run --release --example encode_quality -- texture.png`.
 
 ## Status
 
@@ -382,6 +425,11 @@ define them: [`EXT_texture_compression_s3tc`],
 
 Licensed under either the [Apache License, Version 2.0](LICENSE-APACHE)
 or the [MIT license](LICENSE-MIT), at your option.
+
+Unless you explicitly state otherwise, any contribution intentionally
+submitted for inclusion in the work by you, as defined in the Apache-2.0
+license, shall be dual licensed as above, without any additional terms or
+conditions.
 
 [`EXT_texture_compression_s3tc`]: https://registry.khronos.org/OpenGL/extensions/EXT/EXT_texture_compression_s3tc.txt
 [`ARB_texture_compression_rgtc`]: https://registry.khronos.org/OpenGL/extensions/ARB/ARB_texture_compression_rgtc.txt

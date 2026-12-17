@@ -35,8 +35,14 @@ use crate::s3tc;
 /// Every decoder with the same [`Profile`] gives the same pixels for the
 /// same blocks, the fast decoder at every instruction set and the
 /// reference decoder alike. A decode starts no threads and allocates
-/// nothing. Separate rows of blocks decode independently, so if you want
-/// to use threads, give each one a band of the image.
+/// nothing.
+///
+/// Separate rows of blocks decode independently, so if you want to use
+/// threads, give each one a band of the image. Split the image at whole
+/// rows of blocks, so that every band but the last is a multiple of the
+/// block's height ([`Format::block_size`]): 4 rows of pixels for every
+/// format here. Each band's blocks are then a slice of the image's blocks,
+/// and [`Format::blocks_len`] gives its length.
 #[derive(Clone, Copy)]
 pub struct Decoder {
     path: Path,
@@ -130,19 +136,23 @@ impl Decoder {
     /// height.
     ///
     /// `blocks` holds the image's blocks in rows from the top, each
-    /// [`Format::block_bytes`] long. There's one block for every block's
-    /// width of pixels across and every block's height down
-    /// ([`Format::block_size`]), both rounded up, as
-    /// [`Format::blocks_len`] counts them. Blocks that reach past the right
-    /// or bottom edge are cropped to the image.
+    /// [`Format::block_bytes`] long: one block for each tile of
+    /// [`Format::block_size`] pixels, with the width and height rounded up
+    /// to whole blocks. [`Format::blocks_len`] gives its length. Blocks that
+    /// reach past the right or bottom edge are cropped to the image.
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Format`] if blocks of `format` don't decode to
-    /// `out`'s pixel format. Returns another [`Error`] if `blocks` is the
-    /// wrong length for the image, if `out`'s stride is shorter than a row
-    /// of pixels, or if `out` is too short. Nothing is written when an
-    /// error is returned.
+    /// Nothing is written when an error is returned. The error is:
+    ///
+    /// - [`Error::Format`] if blocks of `format` don't decode to `out`'s
+    ///   pixel format;
+    /// - [`Error::Blocks`] if `blocks` is the wrong length for the image;
+    /// - [`Error::Stride`] if `out`'s stride is shorter than a row of its
+    ///   pixels;
+    /// - [`Error::Pixels`] if `out` is too short for its rows;
+    /// - [`Error::TooLarge`] if the image is larger than this platform can
+    ///   address.
     pub fn decode(&self, format: Format, blocks: &[u8], out: PixelsMut<'_>) -> Result<(), Error> {
         let PixelsMut {
             data,

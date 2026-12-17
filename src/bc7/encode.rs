@@ -71,80 +71,109 @@ use texels::Texels;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[non_exhaustive]
 pub enum Effort {
-    /// Estimates how to code each block from a few statistics of its pixels,
-    /// and fits it once.
+    /// The quickest effort, for textures as they stream in.
     ///
-    /// For an opaque block, it estimates:
+    /// It estimates the best way to code each block from a few statistics of
+    /// its pixels, and fits the block once.
+    ///
+    /// It runs as SIMD code, 16 blocks at a time, on the machine's best
+    /// instruction set or the one the encoder is pinned to ([`Encoder::at`]),
+    /// and writes the same bytes on every one.
+    ///
+    /// # How it works (BC7)
+    ///
+    /// For an opaque block, it estimates the error of:
     ///
     /// - mode 6;
     /// - modes 5 and 4 with each rotation, and mode 4 with both index
     ///   selections;
-    /// - where mode 6 isn't estimated low, modes 1 and 3 with one partition:
-    ///   the one nearest to splitting the pixels by which side of the block's
-    ///   mean they lie on, along the block's axis.
+    /// - where mode 6's estimate isn't low, modes 1 and 3, each with one
+    ///   partition: the one closest to splitting the pixels into those on
+    ///   either side of the block's mean colour, along the direction in which
+    ///   the colours vary most.
     ///
-    /// For a block with alpha, it estimates mode 6, modes 5 and 4 with alpha
-    /// alone, and mode 7 with such a partition. It fits the two it estimates
-    /// best, and keeps the one with less error.
+    /// For a block with alpha, it estimates mode 6, modes 5 and 4 without a
+    /// rotation (so alpha keeps its own channel), and mode 7 with a partition
+    /// found the same way. It fits the two it estimates best, and keeps the
+    /// one with less error.
     ///
-    /// The fit spreads a plane's pixels over the levels along its axis, solves
-    /// once for the endpoints by least squares, and rounds each endpoint to the
-    /// nearest value the block can store. Each index then takes one
-    /// multiplication and a rounding. Each block's error is measured once, at
-    /// the end, for the [`Report`].
-    ///
-    /// It all runs as SIMD code, 16 blocks at a time, on the machine's best
-    /// instruction set or the one the encoder is pinned to ([`Encoder::at`]),
-    /// and makes the same bytes on every one.
+    /// To fit a subset, it gives each pixel an index by where the pixel falls
+    /// along that direction, solves once for the endpoints by least squares,
+    /// and rounds each endpoint to the nearest value the block can store. Each
+    /// pixel's index then takes one multiplication and a rounding. Each
+    /// block's error is measured once, at the end, for the [`Report`].
     Fastest = 0,
-    /// [`Effort::Fastest`] with more estimates.
+    /// A little slower than [`Effort::Fastest`], for a little more quality:
+    /// for re-encoding textures when there's time to spare.
     ///
-    /// - It estimates partitions wherever mode 6's estimate is over a quarter
-    ///   of the error [`Effort::Fastest`] settles for.
-    /// - Where nothing before them is estimated low, it estimates modes 0 and 2
-    ///   with one partition each, found by splitting the block twice.
-    /// - A block with alpha fits the three it estimates best. An opaque block
-    ///   also fits its second best, where that is estimated close to its first.
-    /// - In modes 6 and 1, each pixel takes the index nearest along the line,
-    ///   then the next level wherever that decodes closer.
+    /// It works as [`Effort::Fastest`] does, but estimates more ways to code
+    /// each block and fits more of them.
+    ///
+    /// # How it works (BC7)
+    ///
+    /// - It estimates partitions wherever mode 6's estimated error is more than
+    ///   a quarter of what [`Effort::Fastest`] counts as low.
+    /// - Where nothing before them has a low estimate, it estimates modes 0 and
+    ///   2, each with one partition, found by splitting the block twice.
+    /// - A block with alpha fits the three ways it estimates best. An opaque
+    ///   block also fits its second best, where that one's estimate is close to
+    ///   the first's.
+    /// - In modes 6 and 1, each pixel takes the nearest index along the line
+    ///   between the endpoints, then the index next to it wherever that decodes
+    ///   closer.
     Faster = 1,
-    /// Predicts the best way to code each block from its statistics, with one
-    /// partition per mode, and fits it in closed form.
+    /// For blocks written once and read many times, as in a disk cache.
     ///
-    /// Where the next prediction comes close to the first, it fits that too,
-    /// and keeps whichever block decodes nearest the pixels. A block with alpha
-    /// whose pixels take two colours at most is also fitted in mode 4, which
-    /// often holds such a block exactly.
+    /// It predicts the best way to code each block from its statistics, and
+    /// fits it. Where a second way comes close, it fits that too, and keeps
+    /// whichever block decodes closer to the pixels.
     ///
-    /// The prediction and the fit run as SIMD code, 16 blocks (or 16 planes of
-    /// them) at a time, on the machine's best instruction set or the one the
-    /// encoder is pinned to, and make the same blocks on every one. Under
-    /// [`Metric::Weights`] that the SIMD code can't hold, blocks are fitted, or
-    /// predicted and fitted, one at a time instead: the same blocks, more
-    /// slowly.
+    /// It runs as SIMD code, 16 blocks at a time, on the machine's best
+    /// instruction set or the one the encoder is pinned to, and writes the
+    /// same bytes on every one. Under [`Metric::Weights`] that the SIMD code
+    /// can't hold (that variant says which), it codes one block at a time
+    /// instead: the same blocks, more slowly.
+    ///
+    /// # How it works (BC7)
+    ///
+    /// It predicts each mode's error with one partition for each mode, and
+    /// fits the best by least squares directly, with no search. A block with
+    /// alpha whose pixels take two colours at most is also fitted in mode 4,
+    /// which often holds such a block exactly.
     Fast = 2,
-    /// Predicts the few best ways to code each block, across every partition,
-    /// fits each in closed form as [`Effort::Fast`] does, and keeps the block
-    /// that decodes nearest the pixels.
+    /// The default: for build steps, where an asset is encoded once for
+    /// everyone.
     ///
-    /// The prediction and the fit run as SIMD code, 16 blocks (or 16 planes of
-    /// the blocks' choices) at a time, on the machine's best instruction set or
-    /// the one the encoder is pinned to, and make the same blocks on every one.
-    /// Under [`Metric::Weights`] that the SIMD code can't hold, blocks are
-    /// fitted, or predicted and fitted, one at a time instead: the same blocks,
-    /// more slowly.
+    /// It predicts the few best ways to code each block, fits each as
+    /// [`Effort::Fast`] does, and keeps the block that decodes closest to the
+    /// pixels.
+    ///
+    /// It runs as SIMD code, 16 blocks at a time, on the machine's best
+    /// instruction set or the one the encoder is pinned to, and writes the
+    /// same bytes on every one. Under [`Metric::Weights`] that the SIMD code
+    /// can't hold (that variant says which), it codes one block at a time
+    /// instead: the same blocks, more slowly.
+    ///
+    /// # How it works (BC7)
+    ///
+    /// Its predictions cover every partition of every mode, where
+    /// [`Effort::Fast`]'s cover one partition for each mode.
     #[default]
     Default = 3,
-    /// Tries everything: every mode the block's alpha allows, every partition,
-    /// and every rotation and index selection.
+    /// Tries every way to code each block. It takes milliseconds per block,
+    /// and is the yardstick the other efforts are measured against.
     ///
-    /// Each is fitted by least squares, by every ordered grouping of the pixels
-    /// where there are few, and by searching the stored endpoints until no step
-    /// lowers the error. It always judges a block by its error as it decodes.
+    /// It shows what the format can do for a block. It is scalar code, and
+    /// far too slow for anything but measuring.
     ///
-    /// It is scalar code and takes milliseconds per block. It is there to show
-    /// what the format can do for a block: it is the yardstick the faster
-    /// efforts are measured against.
+    /// # How it works (BC7)
+    ///
+    /// It tries every mode the block's alpha allows, every partition, and
+    /// every rotation and index selection. It fits each by least squares; by
+    /// every way of giving the pixels indices in their order along the line,
+    /// where a subset has few pixels; and by searching the stored endpoints
+    /// until no step lowers the error. It judges every block by its error as
+    /// it decodes.
     Reference = 8,
 }
 
@@ -163,26 +192,61 @@ pub enum Metric {
     /// Squared error, with each channel counted by its weight: red, green, blue
     /// and alpha. A channel of weight 0 isn't fitted at all.
     ///
-    /// The weights are relative. The efforts read them in units of
-    /// [`Metric::Uniform`]'s error, so weights that are all alike encode just
-    /// as [`Metric::Uniform`] does: the same blocks in the same time. How much
-    /// work an encode does follows the weights' ratios, not their size. The
-    /// unit is the power of two nearest the mean weight of the colours that
-    /// count (or of alpha, if none does), after dividing the weights by their
-    /// greatest common divisor. The error an encode reports is in the weights'
-    /// own units.
+    /// Only the weights' ratios matter. Weights that are all alike encode just
+    /// as [`Metric::Uniform`] does, in the same time, and `[2, 2, 2, 2]` makes
+    /// the same blocks as `[1, 1, 1, 1]`. The efforts scale the weights to
+    /// [`Metric::Uniform`]'s error before they compare it with their own
+    /// limits: they divide the weights by their greatest common divisor, then
+    /// by the power of two nearest the mean weight of red, green and blue
+    /// (counting only those above 0, or alpha where none is). The error an
+    /// encode reports is in the weights' own units.
     ///
     /// A weight of 0 on alpha means alpha isn't looked at, as with an image
     /// that has none. An opaque block is then no longer kept opaque: its alpha
     /// may decode to 254, and in modes 6 and 7 its colours gain the low bit
     /// that keeping it opaque would cost them.
     ///
-    /// [`Effort::Fast`] and [`Effort::Default`] hold the weights in their SIMD
-    /// code when red, green and blue are each above 0 and the weights sum to
-    /// 255 or less after dividing by their greatest common divisor. Alpha may
-    /// be 0, as in `[1, 1, 1, 0]`. Other weights, such as `[0, 1, 1, 1]` or
-    /// `[299, 587, 114, 1000]`, send them to code that encodes one block at a
-    /// time: the same blocks, more slowly.
+    /// # Heavy weights
+    ///
+    /// Divide the weights by their greatest common divisor. Where they then
+    /// sum past 255, or red, green or blue is 0, some features are slower or
+    /// off:
+    ///
+    /// - [`Effort::Fast`] and [`Effort::Default`] need red, green and blue
+    ///   above 0 and a sum of 255 or less to run in their SIMD code. Other
+    ///   weights, such as `[0, 1, 1, 1]` or `[299, 587, 114, 1000]`, send them
+    ///   to code that encodes one block at a time: the same blocks, more
+    ///   slowly. Alpha may be 0, as in `[1, 1, 1, 0]`.
+    /// - RDO ([`Settings::with_rdo`]) needs a sum of 255 or less. With more,
+    ///   it leaves every block as the effort made it, and
+    ///   [`Report::rewritten`] gives `Some(0)`.
+    ///
+    /// To keep both, scale the weights down until they sum to 255 or less. The
+    /// blocks change a little, since the ratios round:
+    ///
+    /// ```
+    /// use pnblock::bc7::{Encoder, Rdo, Settings};
+    /// use pnblock::{Effort, Format, Metric, Pixels};
+    ///
+    /// // A 16×16 gradient, to give RDO something to do.
+    /// let rgba: Vec<u8> = (0..16 * 16u32)
+    ///     .flat_map(|i| [i as u8, 128, 255 - i as u8, 255])
+    ///     .collect();
+    /// let pixels = Pixels::rgba8(&rgba, 16, 16, 16 * 4);
+    /// let mut blocks = vec![0u8; Format::Bc7.blocks_len(16, 16).unwrap()];
+    /// let rdo = Settings::new(Effort::Fast).with_rdo(Rdo::Standard);
+    ///
+    /// // These sum to 2,000, so RDO leaves every block as it is.
+    /// let heavy = rdo.with_metric(Metric::Weights([299, 587, 114, 1000]));
+    /// let report = Encoder::new(heavy).encode(pixels, &mut blocks)?;
+    /// assert_eq!(report.rewritten(), Some(0));
+    ///
+    /// // About the same ratios, summing to 200.
+    /// let light = rdo.with_metric(Metric::Weights([30, 59, 11, 100]));
+    /// let report = Encoder::new(light).encode(pixels, &mut blocks)?;
+    /// assert!(report.rewritten().unwrap() > 0);
+    /// # Ok::<(), pnblock::Error>(())
+    /// ```
     Weights([u16; 4]),
     /// Squared error weighted for colour as the eye sees it. Use it for colour
     /// textures: base colour, albedo, diffuse and emission.
@@ -195,7 +259,8 @@ pub enum Metric {
     ///
     /// The weights are tuned for each effort on whole colour textures, against
     /// the error in each channel, in luma and across the blocks' edges, and
-    /// against SSIMULACRA 2 scores. So the efforts don't count error alike;
+    /// against SSIMULACRA 2 scores (a measure of how alike two images look to
+    /// people). So the efforts don't count error alike;
     /// [`Effort::Reference`] weighs as [`Effort::Default`] does. A grey error,
     /// the same in red, green and blue, counts as it does under
     /// [`Metric::Uniform`].
@@ -220,11 +285,11 @@ pub enum Metric {
 pub enum Rdo {
     /// The trade for any texture but a normal map.
     ///
-    /// Each effort has its own: as much error for size as left its scores on a
-    /// set of textures at or above those of the encoders it is measured
-    /// against, under [`Metric::Uniform`] and [`Metric::Perceptual`] alike.
-    /// [`Effort::Reference`] has none: it writes the same blocks with RDO as
-    /// without.
+    /// Each effort has its own trade, tuned on colour, normal and material
+    /// textures so that the quality it gives up stays small, under
+    /// [`Metric::Uniform`] and [`Metric::Perceptual`] alike. The
+    /// [guide](crate#a-disk-cache) gives figures. [`Effort::Reference`] has
+    /// none: it writes the same blocks with RDO as without.
     Standard,
     /// The trade for normal maps: [`Effort::Fastest`]'s, at every effort.
     ///
@@ -356,21 +421,18 @@ impl Settings {
     /// [`Report::over`] counts the blocks still over.
     ///
     /// This suits a viewer that keeps a texture's pixels when too many of its
-    /// blocks are over. [`Effort::Fastest`] escalating to [`Effort::Default`]
-    /// leaves as few blocks over as [`Effort::Default`] alone, in a fraction of
-    /// its time, because only the blocks over are encoded again. In an earlier
-    /// reading, on a set of textures with a threshold of 16, 1.5% of the blocks
-    /// were over after [`Effort::Fastest`]. Encoding them again took the encode
-    /// from 82 to 110 ns per block pinned to AVX2, a fifth of
-    /// [`Effort::Default`]'s 499 ns then, and left fewer blocks over than
-    /// [`Effort::Default`] did.
+    /// blocks are over: the [guide](crate#re-encoding-the-worst-blocks) shows
+    /// how. [`Effort::Fastest`] escalating to [`Effort::Default`] leaves about
+    /// as few blocks over as [`Effort::Default`] alone, in under a third of its
+    /// time, because only the blocks over are encoded again. On the guide's
+    /// 44 textures, with a threshold of 16, that is about 1.5% of the blocks.
     ///
     /// Some details:
     ///
     /// - Without a threshold, it changes nothing.
     /// - An effort no higher than the encoder's own seldom finds a better
     ///   block.
-    /// - An encode told its choices ([`Job::choices`]) follows them, and
+    /// - An encode given its choices ([`Job::choices`]) follows them, and
     ///   encodes no block again.
     /// - A block at the image's edge is encoded again with the pixels it lacks
     ///   copied from those it has. Its error counts only the pixels it has, as
@@ -521,16 +583,19 @@ impl Settings {
     ///
     /// - A band encoded below the row of blocks above it ([`Job::below`]) is
     ///   chosen as the whole image's encode chooses it. Bands encoded this
-    ///   way, one below another, write the whole image's blocks.
+    ///   way, in order from the top, write the whole image's blocks, as long
+    ///   as every band but the last is a whole number of rows of blocks: a
+    ///   multiple of 4 rows of pixels.
     /// - A band encoded without the row above it is chosen as if no row lay
-    ///   above.
-    /// - An encode told its choices ([`Job::choices`]) follows them, and
+    ///   above. So bands encoded apart, on separate threads for example, write
+    ///   other blocks than the whole image's, depending on where it is split.
+    /// - An encode given its choices ([`Job::choices`]) follows them, and
     ///   changes no block afterwards.
     /// - [`Effort::Reference`] has no RDO: it writes the same blocks with this
     ///   setting as without.
     /// - Under [`Metric::Weights`], weights that sum past 255 after dividing by
     ///   their greatest common divisor leave the blocks as the effort made
-    ///   them.
+    ///   them. That variant shows how to scale them down.
     /// - Every [`Level`] writes the same blocks.
     #[must_use]
     pub const fn with_rdo(mut self, rdo: Rdo) -> Self {
@@ -703,9 +768,15 @@ impl Report {
     /// written differently from how the effort made them. `None` if the
     /// settings don't ask for RDO.
     ///
-    /// `Some(0)` means RDO was asked for and no block changed, as always at
-    /// [`Effort::Reference`] and in an encode told its choices
-    /// ([`Job::choices`]), which change no block for size.
+    /// `Some(0)` means RDO was asked for and no block changed. It is always
+    /// `Some(0)`:
+    ///
+    /// - at [`Effort::Reference`], which has no RDO;
+    /// - in an encode given its choices ([`Job::choices`]), which changes no
+    ///   block for size;
+    /// - under [`Metric::Weights`] that sum past 255 after dividing by their
+    ///   greatest common divisor, where RDO leaves every block as it is (that
+    ///   variant shows how to scale them down).
     #[must_use]
     pub const fn rewritten(&self) -> Option<u64> {
         self.rewritten
@@ -863,17 +934,46 @@ fn sum<T>(counts: [Option<T>; 2], empty: [bool; 2], add: impl FnOnce(T, T) -> T)
 ///
 /// An encode without one, at every effort but [`Effort::Reference`], sets up
 /// its working memory on the stack on every call. That takes a few hundred
-/// nanoseconds, whatever the image's size. In an optimised x86-64 build, such
-/// an encode takes about this much stack at its peak:
+/// nanoseconds, whatever the image's size, and a good deal of stack.
 ///
-/// | Effort | Stack |
-/// |---|---|
-/// | [`Effort::Fastest`], [`Effort::Faster`] | 130 KB |
-/// | [`Effort::Fast`], [`Effort::Default`], or with an escalation | 240 KB |
+/// # Stack
 ///
-/// With a scratch, an encode takes about 90 KB at most. That is what a thread
-/// with a small stack (a job system's are often 64 to 256 KB) must have to
-/// spare. An unoptimised build takes much more.
+/// These are the most stack an encode takes itself, beyond its caller's, in
+/// an optimised x86-64 build, at AVX-512, AVX2 or SSE4.2. A threshold and RDO
+/// add nothing to them, and neither does the image's size.
+///
+/// | Effort | Without a scratch | With a scratch | Given choices ([`Job::choices`]) |
+/// |---|---|---|---|
+/// | [`Effort::Fastest`], [`Effort::Faster`] | 130 KB | 55 KB | 130 KB |
+/// | [`Effort::Fast`], [`Effort::Default`] | 240 KB | 90 KB | 205 KB |
+/// | Any, escalating to [`Effort::Default`] | 240 KB | 90 KB | As its effort |
+/// | [`Effort::Reference`] | 35 KB | 35 KB | 35 KB |
+///
+/// A thread needs more than this: room for your own frames and, on Windows,
+/// about 33 KB for the guard page and Rust's handler for stack overflows.
+/// Windows also reserves a thread's stack in steps of 64 KB. So in a release
+/// build on Windows:
+///
+/// - an encode with a scratch runs on a 128 KB thread, with little to spare
+///   for your own frames, so allow 192 KB if they are deep;
+/// - one without needs 192 KB at [`Effort::Fastest`] and [`Effort::Faster`],
+///   and 320 KB at [`Effort::Fast`] and [`Effort::Default`] or with an
+///   escalation;
+/// - one given choices needs 192 KB at [`Effort::Fastest`] and
+///   [`Effort::Faster`], and 256 KB at [`Effort::Fast`] and
+///   [`Effort::Default`];
+/// - [`Effort::Reference`] needs 128 KB, unless it escalates.
+///
+/// A debug build needs much more, and more again at SSE4.2. In a debug build
+/// on Windows, allow these thread sizes, or build pnblock optimised in your
+/// debug builds as [`Encoder`] shows:
+///
+/// | Debug build | With a scratch | Without a scratch |
+/// |---|---|---|
+/// | AVX-512, AVX2 | 256 KB, or 320 KB with an escalation | 384 KB, or 448 KB with an escalation |
+/// | SSE4.2 | 320 KB, or 448 KB with an escalation | 512 KB |
+///
+/// # Reuse
 ///
 /// One encode after another with the same scratch sets it up once. It holds
 /// nothing an encode reads before writing, so the blocks are the same with it
@@ -933,12 +1033,40 @@ impl core::fmt::Debug for Scratch {
 
 /// A BC7 encoder: its settings chosen once, and used for any number of images.
 ///
-/// The same pixels make the same blocks on every machine and at every
-/// instruction set, with the same version of pnblock and the same settings; a
-/// later release may write different, better blocks. An encode starts no
-/// threads and allocates nothing. Encodes
-/// of separate rows of blocks are independent, so if you want threads, give
-/// each one a band of the image and [merge](Report::merge) the reports.
+/// The same pixels and settings make the same blocks on every machine, on every
+/// instruction set, with the same version of pnblock; a later release may write
+/// different, better blocks. An encode starts no threads and allocates nothing.
+///
+/// # Threads and bands
+///
+/// You can encode an image a band of rows at a time, and
+/// [merge](Report::merge) the bands' reports. Every band but the last must be
+/// a whole number of rows of blocks: a multiple of 4 rows of pixels
+/// ([`Format::block_size`](crate::Format::block_size)). A band of another
+/// height is accepted, but its blocks differ from the whole image's.
+///
+/// - **Without RDO,** bands are independent: encode them in any order, on as
+///   many threads as you like, and they write the whole image's blocks.
+/// - **With RDO** ([`Settings::with_rdo`]), each row of blocks is chosen with
+///   the row above it in view. Encode the bands in order from the top, giving
+///   each the last row of blocks of the band above ([`Job::below`]). Bands
+///   encoded apart write other blocks, depending on where the image is split.
+///
+/// # Debug builds
+///
+/// In a debug build, the encoder is much slower than in an optimised one:
+/// its SIMD kernels aren't inlined, and every block they make is checked
+/// against the same block fitted one at a time. It also needs more stack
+/// ([`Scratch`] gives figures). To build pnblock optimised in your debug
+/// builds, add this to your `Cargo.toml`:
+///
+/// ```toml
+/// [profile.dev.package.pnblock]
+/// opt-level = 3
+/// debug-assertions = false
+/// ```
+///
+/// # Example
 ///
 /// ```
 /// use pnblock::bc7::{Encoder, Settings};
@@ -1034,7 +1162,8 @@ impl Encoder {
     ///
     /// `blocks` takes the image's blocks in rows from the top, 16 bytes each:
     /// one block for every 4×4 pixels, with the width and height rounded up to
-    /// a multiple of 4. A block that reaches past the right or bottom edge is
+    /// a multiple of 4. [`Format::Bc7.blocks_len(width, height)`](crate::Format::blocks_len)
+    /// gives its length. A block that reaches past the right or bottom edge is
     /// fitted to the pixels the image has there, and to nothing else.
     ///
     /// Every encode promises that:
@@ -1047,11 +1176,13 @@ impl Encoder {
     ///   always makes the same bytes.
     ///
     /// Every effort but [`Effort::Reference`] sets up its working memory on the
-    /// stack. That takes an encode to about 240 KB of stack at its peak in an
-    /// optimised x86-64 build, and much more in an unoptimised one ([`Scratch`]
-    /// gives each effort's figure). On a thread with a small stack, give the
-    /// encode a scratch on the heap instead ([`Job::scratch`]), which takes
-    /// about 90 KB at most.
+    /// stack. In an optimised x86-64 build, that takes an encode to about
+    /// 130 KB of stack at [`Effort::Fastest`] and [`Effort::Faster`], and
+    /// about 240 KB at [`Effort::Fast`] and [`Effort::Default`] or with an
+    /// escalation; a debug build takes much more. On a thread with a small
+    /// stack, give the encode a scratch on the heap instead ([`Job::scratch`]),
+    /// which brings it to about 90 KB at most. [`Scratch`] gives the figures,
+    /// and the thread sizes to allow.
     ///
     /// # Errors
     ///

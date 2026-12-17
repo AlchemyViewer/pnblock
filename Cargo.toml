@@ -1,6 +1,6 @@
 [package]
 name = "pnblock"
-description = "BCn texture blocks: decoders for BC1 to BC7 in safe SIMD, exact or as GPU vendors' hardware decodes, and a BC7 encoder"
+description = "Fast, exact decoders for every BC texture format (BC1 to BC7), and a BC7 encoder, in safe Rust with SIMD"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.89"

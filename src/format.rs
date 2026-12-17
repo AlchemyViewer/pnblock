@@ -102,9 +102,18 @@ impl Format {
     /// Returns the length of a `width` by `height` image's blocks, in
     /// bytes.
     ///
-    /// The image takes one block for every block's width of pixels across
-    /// and every block's height down ([`Format::block_size`]), both
-    /// rounded up. Returns `None` if the length doesn't fit in a `usize`.
+    /// The image takes one block for each tile of [`Format::block_size`]
+    /// pixels, with the width and height rounded up to whole blocks. Returns
+    /// `None` if the length doesn't fit in a `usize`.
+    ///
+    /// ```
+    /// use pnblock::Format;
+    ///
+    /// // A 10×6 image is 3 blocks across and 2 down.
+    /// assert_eq!(Format::Bc7.blocks_len(10, 6), Some(3 * 2 * 16));
+    /// // One row of blocks: the row above that `bc7::Job::below` takes.
+    /// assert_eq!(Format::Bc7.blocks_len(10, 1), Some(3 * 16));
+    /// ```
     #[must_use]
     pub fn blocks_len(self, width: u32, height: u32) -> Option<usize> {
         let (block_width, block_height) = self.block_size();

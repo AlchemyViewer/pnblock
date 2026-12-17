@@ -15,9 +15,9 @@
 ///   the pixels a GPU would show, or to measure an encoder's error as such
 ///   a GPU would decode its blocks.
 ///
-/// Every vendor profile stays within one level, plus 3% of the endpoints'
-/// difference, of [`Profile::Exact`]'s values, as graphics APIs allow a
-/// decoder.
+/// Every vendor profile stays within one unit of its precision, plus 3% of
+/// the endpoints' difference, of [`Profile::Exact`]'s values, as graphics
+/// APIs allow a decoder.
 ///
 /// Each profile works at its hardware's precision. BC1 to BC3, and BC3's
 /// alpha, are 8 bits under all of them. BC4 and BC5 are 16 bits, except
@@ -115,7 +115,7 @@ pub enum Profile {
     /// values lie between the endpoints, or 48 where four do. BC3's alpha
     /// adds an eighth of the difference to that, making 36.125 or 48.125
     /// parts in 256, and rounds. BC4 and BC5 widen their endpoints to 16
-    /// bits first, and step by 36 or 48 for each level of difference
+    /// bits first, and step by 36 or 48 for each unit of difference
     /// between the 8-bit endpoints.
     Nvidia,
 }

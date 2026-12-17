@@ -15,7 +15,7 @@ use crate::pixels::Pixels;
 /// - [`Job::scratch`] keeps the encoder's working memory in a [`Scratch`]
 ///   instead of on the stack;
 /// - [`Job::below`] encodes a band of rows below the row of blocks above it;
-/// - [`Job::choices`] codes each block as it's told.
+/// - [`Job::choices`] codes each block the way you choose.
 ///
 /// With none of them, a job encodes just as [`Encoder::encode`] does.
 ///
@@ -74,8 +74,9 @@ impl<'a> Job<'a> {
     ///
     /// It also suits a thread with a small stack. In an optimised x86-64
     /// build, an encode with a scratch takes about 90 KB of stack at most,
-    /// against up to 240 KB without ([`Scratch`] gives each effort's figure).
-    /// An encode given its choices ([`Job::choices`]) doesn't use a scratch.
+    /// against up to 240 KB without. [`Scratch`] gives each effort's figure,
+    /// and the thread sizes to allow. An encode given its choices
+    /// ([`Job::choices`]) doesn't use a scratch.
     #[inline]
     pub fn scratch(mut self, scratch: &'a mut Scratch) -> Self {
         self.scratch = Some(scratch);
@@ -84,40 +85,56 @@ impl<'a> Job<'a> {
 
     /// Encodes the image as a band of rows that lies just below `above`.
     ///
-    /// `above` is the last row of blocks an earlier encode wrote, or empty at
-    /// the top of the image.
+    /// `above` is the last row of blocks an earlier encode wrote: the last
+    /// [`Format::Bc7.blocks_len(width, 1)`](crate::Format::blocks_len) bytes of
+    /// the band above's blocks. At the top of the image, it's empty.
     ///
     /// With RDO ([`Settings::with_rdo`](super::Settings::with_rdo)), the
     /// band's first row is chosen next to the row above, just as an encode of
-    /// the whole image chooses it. So bands encoded one after another, each
-    /// below the last, write the whole image's blocks, and their reports,
+    /// the whole image chooses it. So bands encoded in order from the top,
+    /// each below the last, write the whole image's blocks, and their reports,
     /// [merged](Report::merge), make the whole image's report. Without RDO,
     /// or given choices ([`Job::choices`]), `above` isn't read, but its length
     /// is still checked.
     ///
+    /// Every band but the last must be a whole number of rows of blocks: a
+    /// multiple of 4 rows of pixels. A band of another height is accepted, but
+    /// its blocks differ from the whole image's.
+    ///
     /// ```
     /// use pnblock::bc7::{Encoder, Rdo, Scratch, Settings};
-    /// use pnblock::{Effort, Pixels};
+    /// use pnblock::{Effort, Format, Pixels};
     ///
-    /// // A 16×16 image is 4 rows of 4 blocks, 16 bytes each. Encode it in
-    /// // two bands of 8 rows of pixels, 2 rows of blocks each.
-    /// let pixels = [90u8, 160, 220, 255].repeat(16 * 16);
-    /// let (top, bottom) = pixels.split_at(16 * 8 * 4);
-    /// let mut blocks = vec![0u8; 16 * 16];
+    /// // A 16×16 gradient is 4 rows of 4 blocks. Encode it in two bands of
+    /// // 8 rows of pixels, 2 rows of blocks each.
+    /// let rgba: Vec<u8> = (0..16 * 16u32)
+    ///     .flat_map(|i| [i as u8, 128, 255 - i as u8, 255])
+    ///     .collect();
+    /// let (top, bottom) = rgba.split_at(16 * 8 * 4);
+    /// let mut blocks = vec![0u8; Format::Bc7.blocks_len(16, 16).unwrap()];
     /// let encoder = Encoder::new(Settings::new(Effort::Default).with_rdo(Rdo::Standard));
     /// let mut scratch = Scratch::boxed();
-    /// let (upper, lower) = blocks.split_at_mut(8 * 16);
+    /// let (upper, lower) = blocks.split_at_mut(Format::Bc7.blocks_len(16, 8).unwrap());
     /// let mut report = encoder
     ///     .job(Pixels::rgba8(top, 16, 8, 16 * 4), upper)
     ///     .scratch(&mut scratch)
     ///     .encode()?;
+    ///
+    /// // The upper band's last row of blocks.
+    /// let row = Format::Bc7.blocks_len(16, 1).unwrap();
+    /// let above = &upper[upper.len() - row..];
     /// let band = encoder
     ///     .job(Pixels::rgba8(bottom, 16, 8, 16 * 4), lower)
     ///     .scratch(&mut scratch)
-    ///     .below(&upper[4 * 16..])
+    ///     .below(above)
     ///     .encode()?;
     /// report.merge(&band);
-    /// assert_eq!(report.blocks(), 16);
+    ///
+    /// // The same blocks and report as encoding the image whole.
+    /// let mut whole = vec![0u8; blocks.len()];
+    /// let whole_report = encoder.encode(Pixels::rgba8(&rgba, 16, 16, 16 * 4), &mut whole)?;
+    /// assert_eq!(blocks, whole);
+    /// assert_eq!(report, whole_report);
     /// # Ok::<(), pnblock::Error>(())
     /// ```
     #[inline]
@@ -129,12 +146,13 @@ impl<'a> Job<'a> {
     /// Codes each block as `choices` says: one choice per block, in the order
     /// of the blocks.
     ///
-    /// Each block is fitted to its choice the way the encoder's effort fits:
+    /// Each block is fitted to its choice the way the encoder's effort fits
+    /// any block:
     ///
-    /// - once, along each plane's axis, at [`Effort::Fastest`] and
-    ///   [`Effort::Faster`];
-    /// - in closed form at [`Effort::Fast`] and [`Effort::Default`];
-    /// - by a search at [`Effort::Reference`].
+    /// - once, at [`Effort::Fastest`] and [`Effort::Faster`];
+    /// - directly by least squares, at [`Effort::Fast`] and
+    ///   [`Effort::Default`];
+    /// - by a search, at [`Effort::Reference`].
     ///
     /// A choice is followed, whatever it costs. A block with alpha that is
     /// given a mode without alpha decodes opaque, and the report counts the
@@ -142,15 +160,44 @@ impl<'a> Job<'a> {
     /// ([`Settings::with_escalation`](super::Settings::with_escalation)) or
     /// changed by RDO ([`Settings::with_rdo`](super::Settings::with_rdo)).
     ///
-    /// The choices of the blocks an encode made ([`Choice::of`] each block)
-    /// make the same blocks again with the same settings. The exceptions are
-    /// blocks an escalation or RDO changed: those are fitted to their choice as
-    /// the effort fits any block.
+    /// The choices of the blocks an encode made make the same blocks again
+    /// with the same settings. The exceptions are blocks an escalation or RDO
+    /// changed: those are fitted to their choice as the effort fits any block.
+    ///
+    /// ```
+    /// use pnblock::bc7::{Block, Choice, Encoder, Settings};
+    /// use pnblock::{Effort, Format, Pixels};
+    ///
+    /// // An 8×8 gradient, 2×2 blocks.
+    /// let rgba: Vec<u8> = (0..8 * 8u32)
+    ///     .flat_map(|i| [(4 * i) as u8, 128, 255 - (4 * i) as u8, 255])
+    ///     .collect();
+    /// let pixels = Pixels::rgba8(&rgba, 8, 8, 8 * 4);
+    /// let encoder = Encoder::new(Settings::new(Effort::Fast));
+    /// let mut blocks = vec![0u8; Format::Bc7.blocks_len(8, 8).unwrap()];
+    /// encoder.encode(pixels, &mut blocks)?;
+    ///
+    /// // Read how each block was coded.
+    /// let choices: Vec<Choice> = blocks
+    ///     .chunks_exact(16)
+    ///     .map(|bytes| {
+    ///         let block = Block::parse(bytes.try_into().unwrap()).unwrap();
+    ///         Choice::of(&block).unwrap()
+    ///     })
+    ///     .collect();
+    ///
+    /// // Coding each block as its choice says gives the same blocks again.
+    /// let mut again = vec![0u8; blocks.len()];
+    /// encoder.job(pixels, &mut again).choices(&choices).encode()?;
+    /// assert_eq!(again, blocks);
+    /// # Ok::<(), pnblock::Error>(())
+    /// ```
     ///
     /// Its working memory is on the stack, with a scratch ([`Job::scratch`])
     /// or without. In an optimised x86-64 build it takes about 130 KB of
     /// stack at its peak at [`Effort::Fastest`] and [`Effort::Faster`], and
-    /// up to 205 KB at [`Effort::Fast`] and [`Effort::Default`].
+    /// up to 205 KB at [`Effort::Fast`] and [`Effort::Default`]. [`Scratch`]
+    /// gives the thread sizes to allow.
     ///
     /// [`Effort::Fastest`]: crate::Effort::Fastest
     /// [`Effort::Faster`]: crate::Effort::Faster

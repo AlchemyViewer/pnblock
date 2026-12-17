@@ -30,6 +30,29 @@ use crate::bc7::block::{Block, Mode};
 /// low three, and above them the partition, or the rotation with the index
 /// selector above it. Only what a mode has can be chosen, so every choice
 /// is one a block can hold.
+///
+/// [`Choice::of`] reads the choice a block was coded with, and
+/// [`Job::choices`](crate::bc7::Job::choices) encodes each block as the
+/// choice you give it says:
+///
+/// ```
+/// use pnblock::bc7::{Block, Choice, Mode};
+///
+/// // A mode 1 block in partition 13, packed to its 16 bytes.
+/// let mode = Mode::new(1).unwrap();
+/// let mut block = Block::new(mode);
+/// block.partition = 13;
+/// let bytes = block.pack()?;
+///
+/// // The choice it was coded with, read back from the bytes.
+/// let choice = Choice::of(&Block::parse(&bytes).unwrap()).unwrap();
+/// assert_eq!(choice, Choice::new(mode, 13, 0, false).unwrap());
+/// assert_eq!((choice.mode(), choice.partition()), (mode, 13));
+///
+/// // Choices store as nine bits.
+/// assert_eq!(Choice::from_bits(choice.bits()), Some(choice));
+/// # Ok::<(), pnblock::bc7::PackError>(())
+/// ```
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Choice(u16);
 

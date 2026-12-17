@@ -67,8 +67,9 @@ The first release, 0.1.0.
 - `bc7::Encoder` encodes RGBA8, BGRA8 or RGB8 pixels (`Pixels`) at any
   width and height, at five efforts (`Effort`). `Fastest` and `Faster`
   estimate how to code each block from a few statistics of its pixels;
-  `Fast` and `Default` predict the best one or few ways and fit each in
-  closed form. All four run in SIMD code, 16 blocks at a time.
+  `Fast` and `Default` predict the best one or few ways and fit each
+  directly by least squares. All four run in SIMD code, 16 blocks at a
+  time.
   `Reference` tries every way, each fitted as well as scalar code can,
   and is the yardstick the others are measured against.
 - `Encoder::encode` chooses how to code each block itself, and
@@ -128,8 +129,9 @@ The first release, 0.1.0.
   - `Job::scratch` keeps the encoder's working memory in a `Scratch` from
     one encode to the next, instead of on the stack. In an optimised
     x86-64 build, an encode then takes about 90 KB of stack at most,
-    against up to 240 KB without. `Scratch::boxed`, with `std`, puts one
-    on the heap.
+    against up to 240 KB without. `Scratch`'s docs give each effort's
+    figures, and the thread sizes to allow. `Scratch::boxed`, with `std`,
+    puts one on the heap.
   - `Job::below` encodes a band of rows below the row of blocks above it,
     so bands encoded one below another give the whole image's blocks and
     report. A row above of another width is rejected with `Error::Above`.
