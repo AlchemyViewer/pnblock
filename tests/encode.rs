@@ -1908,7 +1908,15 @@ fn every_machine_makes_the_same_blocks() {
 /// 2. the ramp under blended alpha, from 255 down;
 /// 3. one colour, the ramp's at the block's first pixel, its alpha 255, 0
 ///    and in between by turns;
-/// 4. noise, opaque.
+/// 4. noise, opaque;
+/// 5. grey: the ramp's green in every colour, opaque;
+/// 6. grey with a tint: the ramp's green, red 9 above it and blue 7 below,
+///    opaque;
+/// 7. one colour that varies, the ramp's red, the others each one odd
+///    value, opaque.
+///
+/// A block of kind 5, 6 or 7 is of one channel, which the encoder codes
+/// by its rule for grey blocks.
 fn varied(width: u32, height: u32, kind: impl Fn(usize) -> u8) -> Image {
     let mut image = smooth(width, height, 3);
     let mut random = Random((u64::from(width) << 32) | u64::from(height));
@@ -1924,11 +1932,15 @@ fn varied(width: u32, height: u32, kind: impl Fn(usize) -> u8) -> Image {
         for (place, at) in pixels {
             let noise = random.next().to_le_bytes();
             let pixel = &mut image.rgba[at..at + 4];
+            let green = pixel[1];
             match kind(n) {
                 1 => pixel[3] = if noise[0].is_multiple_of(3) { 0 } else { 255 },
                 2 => pixel[3] = 255 - 12 * place as u8,
                 3 => pixel.copy_from_slice(&[r, g, b, alpha]),
                 4 => pixel.copy_from_slice(&[noise[0], noise[1], noise[2], 255]),
+                5 => pixel[..3].fill(green),
+                6 => pixel[..3].copy_from_slice(&[green + 9, green, green - 7]),
+                7 => pixel[1..3].copy_from_slice(&[101, 33]),
                 _ => {}
             }
         }
@@ -1973,6 +1985,8 @@ enum Call {
     /// Bands of a row of blocks, each below the last (`Job::below`), with
     /// a scratch.
     Below,
+    /// An encode told the choices of the blocks the encoder makes itself.
+    Own,
 }
 
 /// The blocks `encoder` writes of `image` as `call` says, and the bytes
@@ -2000,6 +2014,28 @@ fn written(encoder: &Encoder, image: &Image, call: Call) -> Vec<u8> {
             (blocks, report)
         }
         Call::Below => banded(image, encoder, 1),
+        Call::Own => {
+            let mut own = vec![0u8; 16 * image.blocks()];
+            encoder
+                .encode(image.pixels(), &mut own)
+                .expect("sizes that agree");
+            let told: Vec<Choice> = own
+                .as_chunks::<16>()
+                .0
+                .iter()
+                .map(|bytes| {
+                    let block = Block::parse(bytes).expect("a block");
+                    Choice::of(&block).expect("a block's own choice")
+                })
+                .collect();
+            let mut blocks = vec![0u8; 16 * image.blocks()];
+            let report = encoder
+                .job(image.pixels(), &mut blocks)
+                .choices(&told)
+                .encode()
+                .expect("sizes that agree");
+            (blocks, report)
+        }
     };
     blocks.extend(report_bytes(&report));
     blocks
@@ -2133,6 +2169,97 @@ fn every_machine_makes_the_same_bytes_under_every_setting() {
         ("reference", 0x6525_8901_5471_9a1c),
         ("reference, every other setting", 0x6e78_520a_cb3f_2665),
         ("reference told its choices", 0x056e_1aa8_fd16_a8ab),
+    ];
+    assert!(digests == expected, "{digests:#x?}");
+}
+
+/// What the quick efforts make, on the paths
+/// [`every_machine_makes_the_same_bytes_under_every_setting`] leaves out, of
+/// a [`varied`] image with grey blocks, blocks and report alike, as
+/// digests: the same on every machine and at every instruction set. Under
+/// weights that give a colour none, `Fast` and `Default` encode a block at
+/// a time; told their choices under weights the lanes can't hold, they fit
+/// them a block at a time; and an escalation may go to any effort. Each
+/// quick effort's bytes are the same at every level the machine has.
+#[test]
+fn every_machine_makes_the_same_bytes_on_every_path() {
+    type Case = (&'static str, Call, fn(Settings) -> Settings);
+    let quick: [Case; 7] = [
+        // A normal map of two channels.
+        ("no weight on blue or alpha", Call::Encode, |s| {
+            s.with_metric(Metric::Weights([1, 1, 0, 0]))
+        }),
+        ("no weight on red", Call::Encode, |s| {
+            s.with_metric(Metric::Weights([0, 5, 1, 2]))
+        }),
+        (
+            "told its choices, no weight on blue or alpha",
+            Call::As(3),
+            |s| s.with_metric(Metric::Weights([1, 1, 0, 0])),
+        ),
+        ("told its choices, weights past 255", Call::As(11), |s| {
+            s.with_metric(Metric::Weights([299, 587, 114, 1000]))
+        }),
+        ("told its own choices, weights past 255", Call::Own, |s| {
+            s.with_metric(Metric::Weights([299, 587, 114, 1000]))
+        }),
+        ("escalation to Faster", Call::Encode, |s| {
+            s.with_threshold(6).with_escalation(Effort::Faster)
+        }),
+        ("escalation to Fast, perceptual", Call::Encode, |s| {
+            s.with_metric(Metric::Perceptual)
+                .with_threshold(6)
+                .with_escalation(Effort::Fast)
+        }),
+    ];
+    let image = varied(38, 23, |n| [5, 0, 6, 1, 7, 0, 2, 5, 3, 4, 0][n % 11]);
+    let small = varied(7, 7, |n| [5, 2, 6, 4][n]);
+    let mut digests = Vec::new();
+    for (name, call, settings) in quick {
+        let mut all = Vec::new();
+        for effort in QUICK {
+            let settings = settings(Settings::new(effort));
+            let bytes = written(&Encoder::new(settings), &image, call);
+            for level in Level::available() {
+                let encoder = Encoder::at(settings, level).expect("a level the machine has");
+                assert!(
+                    written(&encoder, &image, call) == bytes,
+                    "{name}: {effort:?} at {level:?}"
+                );
+            }
+            all.extend(bytes);
+        }
+        digests.push((name, digest(&all)));
+    }
+    // Escalation to the reference effort, from the quickest, of a smaller
+    // image: the reference takes milliseconds a block.
+    let settings = Settings::new(Effort::Fastest)
+        .with_threshold(2)
+        .with_escalation(Effort::Reference);
+    let bytes = written(&Encoder::new(settings), &small, Call::Encode);
+    for level in Level::available() {
+        let encoder = Encoder::at(settings, level).expect("a level the machine has");
+        assert!(
+            written(&encoder, &small, Call::Encode) == bytes,
+            "escalation to the reference at {level:?}"
+        );
+    }
+    digests.push(("escalation to the reference", digest(&bytes)));
+    let expected: [(&str, u64); 8] = [
+        ("no weight on blue or alpha", 0xe020_f693_0505_eae1),
+        ("no weight on red", 0xddb9_1bea_1710_1a42),
+        (
+            "told its choices, no weight on blue or alpha",
+            0xd2c2_61d0_6eec_3427,
+        ),
+        ("told its choices, weights past 255", 0x3e91_b360_f0e2_1f1a),
+        (
+            "told its own choices, weights past 255",
+            0x0efe_52b7_db64_075d,
+        ),
+        ("escalation to Faster", 0x92e4_20e0_0347_dadc),
+        ("escalation to Fast, perceptual", 0xff56_5e6a_ec24_bbeb),
+        ("escalation to the reference", 0xaa9d_41ad_e6df_4559),
     ];
     assert!(digests == expected, "{digests:#x?}");
 }
