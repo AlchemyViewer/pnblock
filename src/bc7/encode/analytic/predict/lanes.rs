@@ -400,13 +400,16 @@ fn blocks<S: Simd>(
             threes_count += 1;
         }
     }
+    // Each group's predictions of the partitions' subsets, in room set up
+    // once a batch.
+    let mut costs = threes::Costs::new(simd);
     for group in threes[..threes_count].chunks(LANES) {
         let (x, _, _) = gather::<S, 3>(simd, (&work.x, &work.mask), group);
         let mut ranked = Ranked::<S, KEPT>::load(simd, work, group);
         let every = M::from_bitmask(simd, 0xFFFF);
         let partitions = (&held_wf, &x);
         let asked = (FAST.model_turns, every);
-        threes::every(simd, partitions, asked, &mut ranked);
+        threes::every(simd, partitions, asked, &mut ranked, &mut costs);
         ranked.store(work, group);
     }
     let mut binned = Binned::NONE;
