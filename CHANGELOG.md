@@ -104,10 +104,11 @@ The first release, 0.1.0.
   those at another effort. `Settings::with_clear_color_ignored(true)`
   leaves the colour of clear pixels out of the threshold, and
   `Settings::with_alpha_counts(true)` counts the pixels by their alpha.
-  `Report::over` and `Report::alpha` return the counts. Each is `None`
-  when the settings don't ask for it, so `Some(0)` always means a count
-  was made. A merged report gives `None` if some of its blocks weren't
-  counted.
+  `Report::over` returns the count of blocks over, and `Report::alpha`
+  the pixels by alpha as a `bc7::AlphaCounts`, with `clear`, `opaque`
+  and `partial` counts. Each is `None` when the settings don't ask for
+  it, so `Some(0)` always means a count was made. A merged report gives
+  `None` if some of its blocks weren't counted.
 - `Settings::with_exact_extremes(true)` decodes every pixel whose alpha
   is 0 or 255 to exactly that, at every effort: for alpha testing, for
   telling clear pixels from opaque ones, and for premultiplied edges.

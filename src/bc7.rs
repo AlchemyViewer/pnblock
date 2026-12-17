@@ -39,7 +39,7 @@ pub(crate) mod tables;
 
 pub use block::{Block, Mode, PBits, PackError};
 pub use choice::Choice;
-pub use encode::{Encoder, Job, Rdo, Report, Scratch, Settings};
+pub use encode::{AlphaCounts, Encoder, Job, Rdo, Report, Scratch, Settings};
 
 use crate::pixels::PixelFormat;
 

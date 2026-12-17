@@ -10,7 +10,7 @@
 //! default efforts take microseconds, and every promise is held for them
 //! on many more images.
 
-use pnblock::bc7::{Block, Choice, Encoder, Mode, Rdo, Report, Scratch, Settings};
+use pnblock::bc7::{AlphaCounts, Block, Choice, Encoder, Mode, Rdo, Report, Scratch, Settings};
 use pnblock::{Decoder, Effort, Error, Format, Level, Metric, PixelFormat, Pixels, PixelsMut};
 use proptest::prelude::*;
 
@@ -1628,7 +1628,7 @@ fn checks_count_what_the_blocks_decode_to_and_change_nothing() {
                     );
                     let (over, alpha) = counted(image, &blocks, weights, threshold);
                     assert_eq!(
-                        (with.over(), with.alpha()),
+                        (with.over(), input::alpha_of(&with)),
                         (Some(over), Some(alpha)),
                         "{effort:?}, weights {weights:?}, over {threshold}"
                     );
@@ -1661,7 +1661,7 @@ fn merged_reports_count_what_every_block_was_counted_for() {
     let (_, uncounted) = encoded(&image, plain);
     assert!(counted.over().is_some_and(|n| n > 0));
     assert!(counted.rewritten().is_some_and(|n| n > 0));
-    let counts = |report: &Report| (report.over(), report.alpha(), report.rewritten());
+    let counts = |report: &Report| (report.over(), input::alpha_of(report), report.rewritten());
     let mut merged = Report::default();
     assert_eq!(counts(&merged), (None, None, None));
     merged.merge(&counted);
@@ -1672,7 +1672,7 @@ fn merged_reports_count_what_every_block_was_counted_for() {
         counts(&merged),
         (
             counted.over().map(twice),
-            counted.alpha().map(|alpha| alpha.map(twice)),
+            input::alpha_of(&counted).map(|alpha| alpha.map(twice)),
             counted.rewritten().map(twice)
         )
     );
@@ -1713,7 +1713,7 @@ fn rgb_pixels_are_all_opaque_and_bands_add_their_counts() {
     let whole = encoder
         .encode(Pixels::rgb8(&rgb, 37, 29, 3 * 37), &mut blocks)
         .expect("sizes that agree");
-    assert_eq!(whole.alpha(), Some([0, 37 * 29, 0]));
+    assert_eq!(input::alpha_of(&whole), Some([0, 37 * 29, 0]));
     let mut merged = Report::default();
     for top in (0..29u32).step_by(8) {
         let rows = 8.min(29 - top);
@@ -1957,9 +1957,9 @@ fn report_bytes(report: &Report) -> Vec<u8> {
     let alpha = report.alpha();
     for count in [
         report.over(),
-        alpha.map(|alpha| alpha[0]),
-        alpha.map(|alpha| alpha[1]),
-        alpha.map(|alpha| alpha[2]),
+        alpha.map(|alpha| alpha.clear()),
+        alpha.map(|alpha| alpha.opaque()),
+        alpha.map(|alpha| alpha.partial()),
         report.rewritten(),
     ] {
         bytes.push(u8::from(count.is_some()));
@@ -2590,7 +2590,10 @@ fn an_image_of_no_pixels_takes_no_blocks_under_every_setting() {
                     (0, 0, 0, 0)
                 );
                 assert_eq!(none.over(), settings.threshold().map(|_| 0));
-                assert_eq!(none.alpha(), settings.alpha_counts().then_some([0; 3]));
+                assert_eq!(
+                    input::alpha_of(&none),
+                    settings.alpha_counts().then_some([0; 3])
+                );
                 assert_eq!(none.rewritten(), settings.rdo().map(|_| 0));
                 let none = Ok(none);
                 assert_eq!(
@@ -3178,6 +3181,31 @@ fn the_efforts_values_never_change() {
     assert_eq!(Effort::Fast as u8, 2);
     assert_eq!(Effort::Default as u8, 3);
     assert_eq!(Effort::Reference as u8, 8);
+}
+
+/// The alpha counts read back by class, and add up when merged.
+#[test]
+fn the_alpha_counts_read_back_by_class() {
+    // Two clear pixels and three in between; the rest are opaque.
+    let image = Image::made(7, 5, 0, 4, 1);
+    let mut rgba = image.rgba.clone();
+    for (n, alpha) in [(0, 0), (6, 0), (9, 1), (17, 128), (34, 254)] {
+        rgba[4 * n + 3] = alpha;
+    }
+    let settings = Settings::new(Effort::Fastest).with_alpha_counts(true);
+    let mut blocks = vec![0u8; 16 * image.blocks()];
+    let report = Encoder::new(settings)
+        .encode(Pixels::rgba8(&rgba, 7, 5, 4 * 7), &mut blocks)
+        .expect("sizes that agree");
+    let alpha = report.alpha().expect("counted");
+    assert_eq!((alpha.clear(), alpha.opaque(), alpha.partial()), (2, 30, 3));
+    let mut merged = report;
+    merged.merge(&report);
+    let twice = merged.alpha().expect("counted");
+    assert_eq!((twice.clear(), twice.opaque(), twice.partial()), (4, 60, 6));
+    // The default counts are of no pixels.
+    let none = AlphaCounts::default();
+    assert_eq!((none.clear(), none.opaque(), none.partial()), (0, 0, 0));
 }
 
 /// The default effort is [`Effort::Default`] and the default settings are

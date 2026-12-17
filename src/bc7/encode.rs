@@ -606,7 +606,7 @@ pub struct Report {
     over: Option<u64>,
     /// The pixels with alpha 0, 255 and between; none where the settings
     /// do not ask for them.
-    alpha: Option<[u64; 3]>,
+    alpha: Option<AlphaCounts>,
     /// The blocks the settings' pass for size changed; none without one.
     rewritten: Option<u64>,
 }
@@ -652,13 +652,13 @@ impl Report {
         self.over
     }
 
-    /// Returns how many of the image's pixels have alpha 0, alpha 255 and alpha
-    /// in between, in that order, or `None` if the settings didn't ask
+    /// Returns how many of the image's pixels are clear, opaque and in between
+    /// ([`AlphaCounts`]), or `None` if the settings didn't ask
     /// ([`Settings::with_alpha_counts`]).
     ///
-    /// An image of three bytes per pixel has every pixel at 255.
+    /// An image of three bytes per pixel has every pixel opaque.
     #[must_use]
-    pub const fn alpha(&self) -> Option<[u64; 3]> {
+    pub const fn alpha(&self) -> Option<AlphaCounts> {
         self.alpha
     }
 
@@ -702,9 +702,7 @@ impl Report {
             *count += other;
         }
         self.over = sum([self.over, other.over], empty, |a, b| a + b);
-        self.alpha = sum([self.alpha, other.alpha], empty, |a, b| {
-            [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
-        });
+        self.alpha = sum([self.alpha, other.alpha], empty, AlphaCounts::plus);
         self.rewritten = sum([self.rewritten, other.rewritten], empty, |a, b| a + b);
     }
 
@@ -723,9 +721,88 @@ impl Report {
     /// and nothing else.
     fn counting(mut self, settings: &Settings) -> Self {
         self.over = settings.threshold.map(|_| 0);
-        self.alpha = settings.alpha_counts.then_some([0; 3]);
+        self.alpha = settings.alpha_counts.then_some(AlphaCounts::NONE);
         self.rewritten = settings.rdo.map(|_| 0);
         self
+    }
+}
+
+/// How many of an image's pixels have alpha 0, alpha 255 and alpha in between
+/// ([`Report::alpha`]).
+///
+/// A texture with no pixels in between is a cutout, and one with none clear
+/// or in between is opaque.
+///
+/// ```
+/// use pnblock::bc7::{Encoder, Settings};
+/// use pnblock::{Effort, Pixels};
+///
+/// // A block of white pixels: two clear, one half clear, and 13 opaque.
+/// let mut pixels = [255u8; 4 * 4 * 4];
+/// pixels[3] = 0;
+/// pixels[7] = 0;
+/// pixels[11] = 128;
+/// let settings = Settings::new(Effort::Fastest).with_alpha_counts(true);
+/// let mut block = [0u8; 16];
+/// let report = Encoder::new(settings).encode(Pixels::rgba8(&pixels, 4, 4, 16), &mut block)?;
+///
+/// let alpha = report.alpha().expect("counted");
+/// assert_eq!((alpha.clear(), alpha.opaque(), alpha.partial()), (2, 13, 1));
+/// # Ok::<(), pnblock::Error>(())
+/// ```
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct AlphaCounts {
+    /// The pixels with alpha 0.
+    clear: u64,
+    /// The pixels with alpha 255.
+    opaque: u64,
+    /// The pixels with alpha 1 to 254.
+    partial: u64,
+}
+
+impl AlphaCounts {
+    /// The counts of no pixels.
+    const NONE: Self = Self {
+        clear: 0,
+        opaque: 0,
+        partial: 0,
+    };
+
+    /// Returns the number of clear pixels: those whose alpha is 0.
+    #[must_use]
+    pub const fn clear(&self) -> u64 {
+        self.clear
+    }
+
+    /// Returns the number of opaque pixels: those whose alpha is 255.
+    #[must_use]
+    pub const fn opaque(&self) -> u64 {
+        self.opaque
+    }
+
+    /// Returns the number of pixels whose alpha is in between: 1 to 254.
+    #[must_use]
+    pub const fn partial(&self) -> u64 {
+        self.partial
+    }
+
+    /// The counts of `self`'s pixels and `other`'s together.
+    const fn plus(self, other: Self) -> Self {
+        Self {
+            clear: self.clear + other.clear,
+            opaque: self.opaque + other.opaque,
+            partial: self.partial + other.partial,
+        }
+    }
+
+    /// These counts with more pixels added: clear, opaque and in between, in
+    /// that order.
+    const fn with(self, [clear, opaque, partial]: [u64; 3]) -> Self {
+        self.plus(Self {
+            clear,
+            opaque,
+            partial,
+        })
     }
 }
 

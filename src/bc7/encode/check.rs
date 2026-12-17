@@ -87,9 +87,7 @@ pub(super) fn check(
             }
         }
         if let (Some(alpha), Some(counts)) = (alpha, &mut report.alpha) {
-            for (to, from) in counts.iter_mut().zip(alpha) {
-                *to += from;
-            }
+            *counts = counts.with(alpha);
         }
     });
 }
@@ -325,7 +323,7 @@ mod tests {
 
     use super::{Limit, RUN, over};
     use crate::bc7::encode::weigh::Weigh;
-    use crate::bc7::encode::{Effort, Encoder, Metric, Rdo, Settings};
+    use crate::bc7::encode::{AlphaCounts, Effort, Encoder, Metric, Rdo, Settings};
     use crate::pixels::{Order, PixelFormat, Pixels, PixelsMut};
 
     /// Each run's mask marks the blocks with a pixel off by more than the
@@ -637,9 +635,10 @@ mod tests {
                             "RGB, {what}"
                         );
                         if settings.alpha_counts {
-                            assert_eq!(want.1.alpha(), Some(alpha), "{what}");
                             let all = (width * height) as u64;
-                            assert_eq!(opaque.1.alpha(), Some([0, all, 0]), "{what}");
+                            let none = AlphaCounts::NONE;
+                            assert_eq!(want.1.alpha(), Some(none.with(alpha)), "{what}");
+                            assert_eq!(opaque.1.alpha(), Some(none.with([0, all, 0])), "{what}");
                         }
                         for (seen, (_, report)) in some_over.iter_mut().zip([&want, &opaque]) {
                             *seen |= report.over().is_some_and(|n| n > 0);

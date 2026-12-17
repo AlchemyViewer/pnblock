@@ -87,6 +87,33 @@ fn an_encoder_prints_its_settings_and_its_level() {
 }
 
 #[test]
+fn a_report_prints_its_counts_by_name() {
+    // Two clear pixels, one in between, and 13 opaque.
+    let mut data = [255u8; 4 * 4 * 4];
+    data[3] = 0;
+    data[7] = 0;
+    data[11] = 128;
+    let settings = Settings::new(Effort::Fastest)
+        .with_threshold(255)
+        .with_alpha_counts(true);
+    let mut block = [0u8; 16];
+    let report = Encoder::new(settings)
+        .encode(Pixels::rgba8(&data, 4, 4, 16), &mut block)
+        .expect("a block");
+    let alpha = report.alpha().expect("counted");
+    assert_eq!(
+        format!("{alpha:?}"),
+        "AlphaCounts { clear: 2, opaque: 13, partial: 1 }"
+    );
+    let printed = format!("{report:?}");
+    assert!(
+        printed.contains(", over: Some(0), alpha: Some(AlphaCounts { clear: 2, opaque: 13, partial: 1 }), rewritten: None }"),
+        "{printed}"
+    );
+    assert!(printed.len() <= SHORT, "{printed}");
+}
+
+#[test]
 fn a_job_prints_its_encoder_its_pixels_and_the_lengths_it_holds() {
     const NEW: Scratch = Scratch::new();
     let mut scratch = Box::new(NEW);

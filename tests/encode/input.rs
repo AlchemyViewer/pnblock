@@ -191,6 +191,14 @@ fn counted(metric: Metric, effort: Effort, opaque: bool) -> [u64; 4] {
     }
 }
 
+/// The report's counts of pixels by alpha: clear, opaque and in between,
+/// in that order; none where the settings don't ask for them.
+pub(crate) fn alpha_of(report: &Report) -> Option<[u64; 3]> {
+    report
+        .alpha()
+        .map(|alpha| [alpha.clear(), alpha.opaque(), alpha.partial()])
+}
+
 /// `blocks` decoded as RGBA, a pixel each.
 fn decode(blocks: &[u8], width: u32, height: u32) -> Vec<[u8; 4]> {
     let (w, h) = (width as usize, height as usize);
@@ -517,7 +525,7 @@ pub(crate) fn check(data: &[u8]) {
     let over = settings.threshold().map(|_| over);
     assert_eq!(report.over(), over, "{settings:?}");
     let alpha = settings.alpha_counts().then_some(alpha);
-    assert_eq!(report.alpha(), alpha, "{settings:?}");
+    assert_eq!(alpha_of(&report), alpha, "{settings:?}");
     if settings.rdo().is_none() {
         assert_eq!(report.rewritten(), None, "{settings:?}");
     } else if effort == Effort::Reference {
