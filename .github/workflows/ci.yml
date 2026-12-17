@@ -203,8 +203,9 @@ jobs:
       # it takes their build of the library.
       - run: cargo run --locked --profile ci --example levels
       # Without `std` the crate cannot ask the machine for its instruction
-      # sets and takes the target's, on x86-64 none of `Level`'s: the
-      # tests' digests hold the scalar code to the bytes every level makes.
+      # sets and takes the target's, on x86-64 SSE2 alone, none of
+      # `Level`'s: the tests' digests hold its SSE2 code to the bytes every
+      # level makes.
       - if: matrix.os == 'ubuntu-latest'
         run: cargo nextest run --locked --no-fail-fast --no-default-features --cargo-profile ci
       # The encoder's tests again with the measuring hooks, which one of
@@ -275,6 +276,15 @@ jobs:
       # AArch64, whose NEON code is its own.
       - run: cargo test --release --locked --lib _at_length -- --ignored
       - run: cargo test --release --locked --test encode _at_length -- --ignored
+      # The golden digests again, in the build a program ships: optimised,
+      # with no debug assertions, every kernel inlined into its instruction
+      # set's code. The test job holds them in the ci profile only, and the
+      # release property tests above compare the levels with one another,
+      # so a miscompile that moved every level alike would pass both. With
+      # `std` the digests take the sweeps' build of the encoder's tests;
+      # without it, the target's instruction sets alone.
+      - run: cargo test --release --locked --test encode every_machine
+      - run: cargo test --release --locked --no-default-features --test encode every_machine
 
   docs-rs:
     name: docs.rs

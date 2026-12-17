@@ -25,9 +25,9 @@ the `ci` profile: lightly optimised, with debug assertions and overflow
 checks on.
 
 Without `std`, the crate can only use the instruction sets the target
-enables (on x86-64, the scalar code), and the tests' digests check that
-it still gives the same bytes. The encoder's tests run once more with the
-measuring hooks, which one of them checks.
+enables (on x86-64, SSE2, which every x86-64 processor has), and the
+tests' digests check that it still gives the same bytes. The encoder's
+tests run once more with the measuring hooks, which one of them checks.
 
 ```
 cargo fmt --check
@@ -126,6 +126,16 @@ cargo test --release --lib _at_length -- --ignored
 cargo test --release --test encode _at_length -- --ignored
 ```
 
+The same job runs the golden digests in a release build, with `std` and
+without. The `ci` profile has debug assertions on, so the tests there
+never see the optimised code a program ships, where every kernel is
+inlined. These runs hold that code to the same bytes:
+
+```
+cargo test --release --test encode every_machine
+cargo test --release --no-default-features --test encode every_machine
+```
+
 ## Continuous integration
 
 Three workflows live in `.github/workflows`:
@@ -199,6 +209,8 @@ cargo run --example levels
 cargo nextest run --cargo-profile ci
 cargo test --release --lib _at_length -- --ignored
 cargo test --release --test encode _at_length -- --ignored
+cargo test --release --test encode every_machine
+cargo test --release --no-default-features --test encode every_machine
 ```
 
 Record the run in the release's annotated tag: the commit, the machine's
