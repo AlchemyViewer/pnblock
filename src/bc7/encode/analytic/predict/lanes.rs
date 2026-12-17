@@ -315,7 +315,7 @@ fn batch<S: Simd, const LISTED: bool>(
             work,
             stats,
             out,
-            weigh,
+            (place.in_lanes, weigh),
             #[cfg(any(feature = "unstable-measure", test))]
             shown.as_deref(),
             report,

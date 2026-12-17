@@ -119,8 +119,8 @@ pub enum Effort {
     /// the blocks' choices) at a time, on the machine's best instruction set or
     /// the one the encoder is pinned to, and make the same blocks on every one.
     /// Under [`Metric::Weights`] that the SIMD code can't hold, blocks are
-    /// predicted and fitted one at a time instead: the same blocks, more
-    /// slowly.
+    /// fitted, or predicted and fitted, one at a time instead: the same blocks,
+    /// more slowly.
     Default,
     /// Tries everything: every mode the block's alpha allows, every partition,
     /// and every rotation and index selection.

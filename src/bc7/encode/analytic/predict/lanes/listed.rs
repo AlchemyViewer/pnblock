@@ -24,12 +24,13 @@
 //!
 //! The planes are fitted as many blocks at a time as their places hold. A
 //! block of one colour is coded by rule. Under a metric that gives some
-//! colour no weight, or whose weights sum to more than the fit's lanes
-//! hold, the image is encoded a block at a time; alpha of none is left out
-//! of the predictor's planes in the lanes, as a block at a time. A block
-//! the image has only some pixels of is predicted a block at a time, over
-//! the pixels it has ([`listed_alone`]), and its planes are fitted in the
-//! lanes with the rest.
+//! colour no weight, the image is encoded a block at a time; alpha of none
+//! is left out of the predictor's planes in the lanes, as a block at a
+//! time. Under one whose weights sum to more than the fit's lanes hold,
+//! each block's choices are fitted a block at a time ([`fitted_alone`]). A
+//! block the image has only some pixels of is predicted a block at a time,
+//! over the pixels it has ([`listed_alone`]), and its planes are fitted in
+//! the lanes with the rest.
 
 pub(super) mod rank;
 
@@ -45,7 +46,9 @@ use super::super::super::bins::Estimates;
 use super::super::super::kernel::layout::{LANE_WEIGHT, LAYOUTS, Layout};
 use super::super::super::model::Families;
 use super::super::super::stats::Stats;
-use super::super::super::{DEFAULT, DEFAULT_EXACT, Tuning, encode_by, grey_kept};
+use super::super::super::{
+    DEFAULT, DEFAULT_EXACT, IN_ORDER, Tuning, encode_by, fit_under, grey_kept, order,
+};
 #[cfg(any(feature = "unstable-measure", test))]
 use super::Shown;
 use super::{BATCH, Binned, LANES, PLANES, Work, extremes, fit_planes};
@@ -139,20 +142,22 @@ pub(in super::super) fn encode_in<S: Simd>(
 ) -> Report {
     let mut report = Report::default();
     let mut stats = Stats::EMPTY;
-    // The lanes hold the fit's numbers where every colour counts and the
-    // weights sum to little; otherwise a block at a time.
-    if !super::predicts_in_lanes(weigh) || weigh.sum() > LANE_WEIGHT {
+    // The predictor's lanes hold the weights where every colour counts;
+    // otherwise a block at a time.
+    if !super::predicts_in_lanes(weigh) {
         let tuning = default_of(work);
         return blockwise(pixels, blocks, (across, weigh, false), |_, texels| {
             encode_by(&mut stats, texels, weigh, tuning, &FAMILIES)
         });
     }
+    // The fit's lanes hold its numbers where the weights sum to little.
+    let in_lanes = weigh.sum() <= LANE_WEIGHT;
     let mut start = 0;
     for chunk in blocks.chunks_mut(BATCH) {
         let place = super::Place {
             start,
             across,
-            in_lanes: true,
+            in_lanes,
         };
         super::batch::<S, true>(
             simd,
@@ -205,7 +210,8 @@ impl Estimates for Listed {
 
 /// Default's fit of the blocks `out` of a batch, their lists made, each
 /// block's statistics made in `stats` where they are wanted, a Scaled
-/// block's scales in `shown`.
+/// block's scales in `shown`: in the lanes where `in_lanes`, and each
+/// block's choices alone otherwise.
 #[cfg_attr(debug_assertions, inline(never))]
 #[cfg_attr(not(debug_assertions), inline(always))]
 pub(super) fn blocks<S: Simd>(
@@ -213,7 +219,7 @@ pub(super) fn blocks<S: Simd>(
     work: &mut Work,
     stats: &mut Stats,
     out: &mut [[u8; 16]],
-    weigh: &Weigh,
+    (in_lanes, weigh): (bool, &Weigh),
     #[cfg(any(feature = "unstable-measure", test))] shown: Option<&Shown>,
     report: &mut Report,
 ) {
@@ -234,6 +240,28 @@ pub(super) fn blocks<S: Simd>(
                 super::offer_exact(simd, work, at, (weigh, default_of(work)));
             }
         }
+    }
+    // Weights whose numbers the fit's lanes cannot hold: each block's
+    // choices fitted alone.
+    if !in_lanes {
+        for (at, bytes) in out.iter_mut().enumerate() {
+            if work.ruled[at] {
+                continue;
+            }
+            let (bits, packed, error) = fitted_alone(stats, work, at, weigh);
+            // A grey block's bytes as one channel are written already.
+            let grey = work.grey[at];
+            let (mode, error) = if grey_kept((bits & 7) as u8, error, grey) {
+                (6, grey)
+            } else {
+                *bytes = packed;
+                (usize::from(bits & 7), error)
+            };
+            #[cfg(debug_assertions)]
+            check(work, at, weigh, (*bytes, error));
+            report.count(Mode::ALL[mode], work.mask[at].count_ones(), error);
+        }
+        return;
     }
 
     // The planes of the blocks' choices, fitted as many blocks at a time as
@@ -423,6 +451,36 @@ pub(super) fn blocks<S: Simd>(
     }
 }
 
+/// The `at`th block's choices fitted alone, a block at a time, each after
+/// the first only while it may still beat the best so far, its planes of
+/// most error first, and the first of the least error kept, as the encode
+/// a block at a time keeps it: its bits, bytes and error. The fit finds
+/// its own axes, as the predictor's would be found again.
+#[cfg_attr(debug_assertions, inline(never))]
+#[cfg_attr(not(debug_assertions), inline(always))]
+fn fitted_alone(stats: &mut Stats, work: &Work, at: usize, weigh: &Weigh) -> (u16, [u8; 16], u64) {
+    let weigh = &weigh.at(work.held[at]);
+    let tuning = default_of(work);
+    let texels = super::texels_of(work, at);
+    stats.set(&work.x[at], work.mask[at], &work.moments[at]);
+    let axes = super::super::Axes::NONE;
+    let mut best = (0, [0; 16], u64::MAX);
+    let count = usize::from(work.listed_count[at]);
+    for (place, &bits) in work.listed[at][..count].iter().enumerate() {
+        let choice = super::choice_of(bits);
+        let (bound, order) = if place == 0 {
+            (u64::MAX, IN_ORDER)
+        } else {
+            (best.2, order(choice, stats, &weigh.weights))
+        };
+        let fitted = fit_under(&texels, stats, choice, weigh, tuning, bound, &axes, order);
+        if place == 0 || fitted.error < best.2 {
+            best = (bits, fitted.block.bytes(), fitted.error);
+        }
+    }
+    best
+}
+
 /// The layout of the choice `bits` of the `at`th block.
 #[cfg_attr(not(debug_assertions), inline(always))]
 fn layout_of(work: &Work, at: usize, bits: u16) -> &'static Layout {
@@ -576,10 +634,11 @@ mod tests {
     /// instruction set the machine has, the scalar fallback included, under
     /// several metrics: weights that sum, over their greatest common
     /// divisor, to as much as the fit's lanes hold or less; with alpha of no
-    /// weight; to more, and with a colour of none, where the image is
-    /// encoded a block at a time; and the perceptual metric's. On a thread
-    /// of a large stack, since the fallback's lanes, one at a time and
-    /// unoptimised, take far more than a test thread has.
+    /// weight; to more, where each block's choices are fitted alone; with a
+    /// colour of none, where the image is encoded a block at a time; and the
+    /// perceptual metric's. On a thread of a large stack, since the
+    /// fallback's lanes, one at a time and unoptimised, take far more than a
+    /// test thread has.
     #[test]
     fn every_level_makes_the_blocks_of_a_block_at_a_time() {
         std::thread::Builder::new()
