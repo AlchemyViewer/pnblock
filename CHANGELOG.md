@@ -143,6 +143,9 @@ The first release, 0.1.0.
   and fields: match a variant's fields with `..`. `Error::Stride` gives
   the length of a row in bytes, and `Error::Pixels` is the one error for
   pixels too short for the image, whether to decode into or to encode.
+- Every public type is `Send`, `Sync` and `Unpin`, and all but `Job` and
+  `PixelsMut` are `UnwindSafe` and `RefUnwindSafe`. Tests hold them to
+  it.
 - `Pixels`, `PixelsMut`, `Encoder` and `Job` print briefly with `{:?}`,
   however large the image. `Pixels` and `PixelsMut` show their width,
   height, stride, pixel format and buffer length, never the bytes.
