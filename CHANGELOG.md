@@ -57,8 +57,8 @@ The first release, 0.1.0.
 #### BC7 encoding
 
 - The `bc7` module holds what belongs to BC7 alone: the encoder,
-  `bc7::Encoder`, with `bc7::Settings`, `bc7::Report`, `bc7::Rdo` and
-  `bc7::Scratch`, and the block types. `bc7::Block` holds a block's
+  `bc7::Encoder`, with `bc7::Settings`, `bc7::Report`, `bc7::Rdo`,
+  `bc7::Job` and `bc7::Scratch`, and the block types. `bc7::Block` holds a block's
   fields, with `Block::parse` and `Block::pack` to convert to and from
   its 16 bytes. `bc7::Choice` says how a block is coded: its mode, and
   the mode's partition, or its rotation and index selection. Types that
@@ -72,7 +72,7 @@ The first release, 0.1.0.
   `Reference` tries every way, each fitted as well as scalar code can,
   and is the yardstick the others are measured against.
 - `Encoder::encode` chooses how to code each block itself, and
-  `Encoder::encode_as` takes the choices it's given. The same pixels make
+  `Job::choices` takes the choices it's given. The same pixels make
   the same bytes at every instruction set and on every machine, with
   `std` and without. `Encoder::at` pins an encoder to one instruction
   set.
@@ -117,22 +117,28 @@ The first release, 0.1.0.
   as it is, and so is a block of one colour. A block with alpha is never
   coded in a mode that stores none. `Report::rewritten` counts the blocks
   the pass changed, and is `None` without the pass.
-- `Encoder::encode_with` keeps the encoder's working memory in a
-  `Scratch` from one encode to the next, instead of on the stack. In an
-  optimised x86-64 build, an encode then takes about 90 KB of stack at
-  most, against up to 240 KB without. `Scratch::boxed`, with `std`, puts
-  one on the heap.
-- `Encoder::encode_below` encodes a band of rows below the row of blocks
-  above it, so bands encoded one below another give the whole image's
-  blocks and report. A row above of another width is rejected with
-  `Error::Above`.
+- `Encoder::job` starts an encode with options, a `bc7::Job`. Its
+  methods add them in any mix, and `Job::encode` runs it:
+  - `Job::scratch` keeps the encoder's working memory in a `Scratch` from
+    one encode to the next, instead of on the stack. In an optimised
+    x86-64 build, an encode then takes about 90 KB of stack at most,
+    against up to 240 KB without. `Scratch::boxed`, with `std`, puts one
+    on the heap.
+  - `Job::below` encodes a band of rows below the row of blocks above it,
+    so bands encoded one below another give the whole image's blocks and
+    report. A row above of another width is rejected with `Error::Above`.
+  - `Job::choices` codes each block as the `bc7::Choice` given for it
+    says. Choices of the wrong count are rejected with `Error::Choices`.
+    Its working memory is always on the stack: about 135 KB at `Fastest`
+    and `Faster`, and up to 195 KB at `Fast` and `Default`.
 
 #### General
 
-- `Pixels`, `PixelsMut` and `Encoder` print briefly with `{:?}`, however
-  large the image. `Pixels` and `PixelsMut` show their width, height,
-  stride, pixel format and buffer length, never the bytes. `Encoder`
-  shows its `Settings` and its `Level`, as `Decoder` does.
+- `Pixels`, `PixelsMut`, `Encoder` and `Job` print briefly with `{:?}`,
+  however large the image. `Pixels` and `PixelsMut` show their width,
+  height, stride, pixel format and buffer length, never the bytes.
+  `Encoder` shows its `Settings` and its `Level`, as `Decoder` does, and
+  `Job` its encoder, its pixels and the length of each buffer it holds.
 - The crate is `no_std` without its `std` feature, has no `unsafe` code,
   starts no threads, and allocates nothing except the box
   `Scratch::boxed` makes.

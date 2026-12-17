@@ -202,17 +202,21 @@
 //! The way a block is coded (its mode, and the mode's partition, or its
 //! rotation and index selection) is a [`bc7::Choice`].
 //! [`Encoder::encode`](bc7::Encoder::encode) makes that choice for each
-//! block itself, and [`Encoder::encode_as`](bc7::Encoder::encode_as) takes
-//! the choices you give it. Both fit the blocks the same way.
+//! block itself, and [`Job::choices`](bc7::Job::choices) takes the choices
+//! you give it. Both fit the blocks the same way.
 //!
 //! A few more tools:
 //!
 //! - [`Encoder::at`](bc7::Encoder::at) pins an encoder to one instruction
 //!   set. That changes how fast it runs, but never what it writes.
-//! - [`Encoder::encode_with`](bc7::Encoder::encode_with) keeps the
-//!   encoder's working memory in a [`Scratch`](bc7::Scratch) between
-//!   encodes. It helps when you encode small images or a band of rows at a
-//!   time, or encode on a thread with a small stack.
+//! - [`Encoder::job`](bc7::Encoder::job) starts an encode with options, a
+//!   [`bc7::Job`]. [`Job::scratch`](bc7::Job::scratch) keeps the encoder's
+//!   working memory in a [`Scratch`](bc7::Scratch) between encodes, which
+//!   helps when you encode small images or a band of rows at a time, or
+//!   encode on a thread with a small stack.
+//!   [`Job::below`](bc7::Job::below) encodes a band of rows below the
+//!   blocks above it, and [`Job::choices`](bc7::Job::choices) codes each
+//!   block as you choose.
 //!
 //! A block of one colour is coded by rule, and decodes to exactly that
 //! colour at every effort:

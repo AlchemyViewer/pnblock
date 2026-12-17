@@ -356,11 +356,11 @@ nothing. Otherwise its blocks must keep every promise an encode makes:
   every alpha of 0 or 255 decodes exactly.
 - A block of one colour decodes to exactly that colour, and always as the
   same bytes, with or without RDO.
-- `encode`, `encode_with` (with a scratch reused from input to input, and
-  every byte outside the image changed), bands of block rows written with
-  `encode_below`, and every `Level` the machine has all give the same
-  blocks and report.
-- Told how to lay out each block (`encode_as`, one `Choice` a block),
+- `encode`, an encode with a scratch (`Job::scratch`, with the scratch
+  reused from input to input, and every byte outside the image changed),
+  bands of block rows written with `Job::below`, and every `Level` the
+  machine has all give the same blocks and report.
+- Told how to lay out each block (`Job::choices`, one `Choice` a block),
   the encoder obeys, whatever it costs, and the report counts the blocks
   it made. Told the choices an encode made, it makes the same blocks and
   report again, except where an escalation or RDO changed blocks. Told
@@ -382,7 +382,7 @@ nothing. Otherwise its blocks must keep every promise an encode makes:
 | 3 | 2-4 | The escalation's effort |
 | 3 | 5 | Alpha counts |
 | 3 | 6 | The clear colour ignored |
-| 3 | 7 | Check `encode_as`: with the encode's own choices, then with choices read from the pixel bytes, two bytes a block, little-endian, modulo the 285 in `Choice::all`'s order |
+| 3 | 7 | Check `Job::choices`: with the encode's own choices, then with choices read from the pixel bytes, two bytes a block, little-endian, modulo the 285 in `Choice::all`'s order |
 | 4 | all | The threshold |
 | 5 | 0-2 | The `Level` for the scratch's and the bands' encodes: 0 for the machine's best, then `Level`'s order |
 | 5 | 3-5 | Sizes that don't fit: 1, the pixels a byte short; 2, the stride a byte short; 3, a block too few; 4, a block too many |

@@ -341,7 +341,10 @@ fn an_effort_keeps_its_promises(image: &Image, effort: Effort) {
     // Its own choices make its blocks again.
     let choices = choices(&blocks);
     let mut told = vec![0u8; blocks.len()];
-    let retold = encoder.encode_as(image.pixels(), &choices, &mut told);
+    let retold = encoder
+        .job(image.pixels(), &mut told)
+        .choices(&choices)
+        .encode();
     assert_eq!(retold, Ok(report));
     assert_eq!(told, blocks, "an encode's own choices");
 }
@@ -460,7 +463,7 @@ struct Header {
     escalation: Option<u8>,
     alpha_counts: bool,
     clear_color_ignored: bool,
-    /// Whether `encode_as` is checked, told the encode's own choices and
+    /// Whether `Job::choices` is checked, told the encode's own choices and
     /// then choices read from the pixels' bytes.
     told: bool,
     /// The machine's best, then in `Level`'s order.
@@ -724,7 +727,10 @@ fn exact_extremes_are_kept(image: &Image, effort: Effort) {
                 }
                 let choices = choices(&blocks);
                 let mut told = vec![0u8; blocks.len()];
-                let retold = encoder.encode_as(image.pixels(), &choices, &mut told);
+                let retold = encoder
+                    .job(image.pixels(), &mut told)
+                    .choices(&choices)
+                    .encode();
                 assert_eq!(retold, Ok(report), "{metric:?}: told");
                 assert_eq!(told, blocks, "{metric:?}: an encode's own choices");
                 first = Some((blocks, report));
@@ -854,7 +860,9 @@ fn every_choice_is_obeyed(image: &Image) {
     for choice in Choice::all() {
         let mut bytes = [0u8; 16];
         let report = encoder
-            .encode_as(image.pixels(), &[choice], &mut bytes)
+            .job(image.pixels(), &mut bytes)
+            .choices(&[choice])
+            .encode()
             .expect("sizes that agree");
         // Told a mode without alpha, a block with alpha decodes opaque,
         // which `check` would take for a fault.
@@ -902,7 +910,9 @@ fn every_choice_is_obeyed_by_the_quick_fit(image: &Image, effort: Effort) {
     for choice in Choice::all() {
         let mut bytes = [0u8; 16];
         let report = encoder
-            .encode_as(image.pixels(), &[choice], &mut bytes)
+            .job(image.pixels(), &mut bytes)
+            .choices(&[choice])
+            .encode()
             .expect("sizes that agree");
         let decoded = decode(&bytes, image.width, image.height);
         assert_eq!(
@@ -1017,7 +1027,10 @@ fn a_block_of_one_color_comes_back_exactly(effort: Effort) {
                     let told = choices(&blocks);
                     let mut again = vec![0u8; blocks.len()];
                     assert_eq!(
-                        encoder.encode_as(image.pixels(), &told, &mut again),
+                        encoder
+                            .job(image.pixels(), &mut again)
+                            .choices(&told)
+                            .encode(),
                         Ok(report)
                     );
                     assert_eq!(again, blocks);
@@ -1042,7 +1055,10 @@ fn pixels_without_alpha_are_opaque_ones() {
         vec![Choice::new(Mode::new(6).expect("a mode"), 0, 0, false).expect("a choice"); 4];
     let mut from_rgba = vec![0u8; 64];
     let mut from_rgb = vec![1u8; 64];
-    let report = encoder.encode_as(image.pixels(), &choices, &mut from_rgba);
+    let report = encoder
+        .job(image.pixels(), &mut from_rgba)
+        .choices(&choices)
+        .encode();
     // Three bytes a pixel, and a stride with two bytes over.
     let stride = 3 * 7 + 2;
     let mut padded = vec![0xA5u8; stride * 5];
@@ -1051,7 +1067,13 @@ fn pixels_without_alpha_are_opaque_ones() {
     }
     let pixels = Pixels::rgb8(&padded, 7, 5, stride);
     assert_eq!((pixels.width(), pixels.height()), (7, 5));
-    assert_eq!(encoder.encode_as(pixels, &choices, &mut from_rgb), report);
+    assert_eq!(
+        encoder
+            .job(pixels, &mut from_rgb)
+            .choices(&choices)
+            .encode(),
+        report
+    );
     assert_eq!(from_rgb, from_rgba);
     check(
         &image,
@@ -1081,7 +1103,7 @@ proptest! {
         let choices = vec![choice; image.blocks()];
         let mut blocks = vec![0u8; 16 * image.blocks()];
         let report = encoder
-            .encode_as(image.pixels(), &choices, &mut blocks)
+            .job(image.pixels(), &mut blocks).choices(&choices).encode()
             .expect("sizes that agree");
         let (w, h) = (width as usize, height as usize);
         for fill in fill {
@@ -1092,7 +1114,7 @@ proptest! {
             }
             let pixels = Pixels::rgba8(&wide, width, height, stride);
             let mut again = vec![0u8; blocks.len()];
-            prop_assert_eq!(encoder.encode_as(pixels, &choices, &mut again), Ok(report));
+            prop_assert_eq!(encoder.job(pixels, &mut again).choices(&choices).encode(), Ok(report));
             prop_assert_eq!(&again, &blocks);
         }
         // The last row need not run on to a whole stride.
@@ -1103,7 +1125,7 @@ proptest! {
         }
         let pixels = Pixels::rgba8(&short, width, height, stride);
         let mut again = vec![0u8; blocks.len()];
-        prop_assert_eq!(encoder.encode_as(pixels, &choices, &mut again), Ok(report));
+        prop_assert_eq!(encoder.job(pixels, &mut again).choices(&choices).encode(), Ok(report));
         prop_assert_eq!(&again, &blocks);
 
         // And the error is of the image's own pixels, whatever the mode.
@@ -1156,7 +1178,9 @@ fn weights_count_each_channel(
     prop_assert_eq!(encoder.settings(), settings);
     let mut bytes = [0u8; 16];
     let report = encoder
-        .encode_as(image.pixels(), &[choice], &mut bytes)
+        .job(image.pixels(), &mut bytes)
+        .choices(&[choice])
+        .encode()
         .expect("sizes that agree");
     let decoded = decode(&bytes, 4, 4);
     let weighted = errors(image, &decoded, weights.map(u64::from));
@@ -1185,7 +1209,9 @@ fn weights_count_each_channel(
     if weights == [1; 4] {
         let mut uniform = [0u8; 16];
         Encoder::new(Settings::new(effort))
-            .encode_as(image.pixels(), &[choice], &mut uniform)
+            .job(image.pixels(), &mut uniform)
+            .choices(&[choice])
+            .encode()
             .expect("sizes that agree");
         prop_assert_eq!(uniform, bytes);
     }
@@ -1489,7 +1515,9 @@ fn a_scratch_changes_no_block() {
                         let (mut alone, mut kept) = (vec![0u8; across], vec![1u8; across]);
                         let report = encoder.encode(band, &mut alone).expect("sizes that agree");
                         let with = encoder
-                            .encode_with(&mut scratch, band, &mut kept)
+                            .job(band, &mut kept)
+                            .scratch(&mut scratch)
+                            .encode()
                             .expect("sizes that agree");
                         assert!(
                             kept == alone && with == report,
@@ -1816,16 +1844,22 @@ fn blocks_over_the_threshold_are_encoded_again_and_kept_where_better() {
                     }
                     let mut within = vec![0u8; plain.len()];
                     let again = Encoder::new(escalated)
-                        .encode_with(&mut scratch, image.pixels(), &mut within)
+                        .job(image.pixels(), &mut within)
+                        .scratch(&mut scratch)
+                        .encode()
                         .expect("sizes that agree");
                     assert!(within == blocks && again == report, "in a scratch");
                     let told = choices(&plain);
                     let (mut obeyed, mut alone) = (vec![0u8; plain.len()], vec![0u8; plain.len()]);
                     Encoder::new(escalated)
-                        .encode_as(image.pixels(), &told, &mut obeyed)
+                        .job(image.pixels(), &mut obeyed)
+                        .choices(&told)
+                        .encode()
                         .expect("sizes that agree");
                     Encoder::new(settings)
-                        .encode_as(image.pixels(), &told, &mut alone)
+                        .job(image.pixels(), &mut alone)
+                        .choices(&told)
+                        .encode()
                         .expect("sizes that agree");
                     assert!(obeyed == alone, "choices obeyed");
                 }
@@ -1932,10 +1966,12 @@ fn report_bytes(report: &Report) -> Vec<u8> {
 enum Call {
     /// [`Encoder::encode`].
     Encode,
-    /// [`Encoder::encode_as`], told every 37th choice there is in turn,
-    /// from the one numbered here: every mode, alpha or not.
+    /// An encode told its choices (`Job::choices`), every 37th choice
+    /// there is in turn, from the one numbered here: every mode, alpha or
+    /// not.
     As(usize),
-    /// [`Encoder::encode_below`], a band of a row of blocks at a time.
+    /// Bands of a row of blocks, each below the last (`Job::below`), with
+    /// a scratch.
     Below,
 }
 
@@ -1957,7 +1993,9 @@ fn written(encoder: &Encoder, image: &Image, call: Call) -> Vec<u8> {
                 .collect();
             let mut blocks = vec![0u8; 16 * image.blocks()];
             let report = encoder
-                .encode_as(image.pixels(), &told, &mut blocks)
+                .job(image.pixels(), &mut blocks)
+                .choices(&told)
+                .encode()
                 .expect("sizes that agree");
             (blocks, report)
         }
@@ -2157,7 +2195,9 @@ fn bands_of_an_image_encode_apart_and_their_reports_add_up() {
     let choices = vec![choice; image.blocks()];
     let mut whole = vec![0u8; 16 * image.blocks()];
     let report = encoder
-        .encode_as(image.pixels(), &choices, &mut whole)
+        .job(image.pixels(), &mut whole)
+        .choices(&choices)
+        .encode()
         .expect("sizes that agree");
     // Three rows of blocks, each a band of four rows of pixels.
     let mut bands = vec![0u8; whole.len()];
@@ -2166,7 +2206,9 @@ fn bands_of_an_image_encode_apart_and_their_reports_add_up() {
         let rows = &image.rgba[4 * 10 * 4 * band..][..4 * 10 * 4];
         let pixels = Pixels::rgba8(rows, 10, 4, 40);
         let part = encoder
-            .encode_as(pixels, &choices[..3], blocks)
+            .job(pixels, blocks)
+            .choices(&choices[..3])
+            .encode()
             .expect("sizes that agree");
         merged.merge(&part);
     }
@@ -2191,7 +2233,10 @@ fn sizes_that_do_not_agree_are_refused_and_nothing_is_written() {
         };
         assert_eq!(encoder.encode(image.pixels(), &mut blocks), Err(error));
         assert_eq!(
-            encoder.encode_as(image.pixels(), &[choice; 6], &mut blocks),
+            encoder
+                .job(image.pixels(), &mut blocks)
+                .choices(&[choice; 6])
+                .encode(),
             Err(error)
         );
         assert!(blocks.iter().all(|&byte| byte == 7), "nothing is written");
@@ -2201,7 +2246,10 @@ fn sizes_that_do_not_agree_are_refused_and_nothing_is_written() {
         let error = Error::Choices { expected: 6, found };
         let choices = vec![choice; found];
         assert_eq!(
-            encoder.encode_as(image.pixels(), &choices, &mut blocks),
+            encoder
+                .job(image.pixels(), &mut blocks)
+                .choices(&choices)
+                .encode(),
             Err(error)
         );
         assert!(error.to_string().contains("6 blocks"));
@@ -2229,7 +2277,9 @@ fn sizes_that_do_not_agree_are_refused_and_nothing_is_written() {
         assert!(blocks.iter().all(|&byte| byte == 7), "nothing is written");
         let pixels = Pixels::rgba8(&data, 5, 9, stride);
         encoder
-            .encode_as(pixels, &[choice; 6], &mut blocks)
+            .job(pixels, &mut blocks)
+            .choices(&[choice; 6])
+            .encode()
             .expect("pixels enough for the image");
         blocks.fill(7);
     }
@@ -2243,7 +2293,9 @@ fn sizes_that_do_not_agree_are_refused_and_nothing_is_written() {
     assert_eq!(encoder.encode(pixels, &mut blocks), Err(error));
     let pixels = Pixels::rgb8(&data, 5, 9, 16);
     encoder
-        .encode_as(pixels, &[choice; 6], &mut blocks)
+        .job(pixels, &mut blocks)
+        .choices(&[choice; 6])
+        .encode()
         .expect("pixels enough for the image");
 }
 
@@ -2308,13 +2360,26 @@ fn pixels_of_a_format_the_encoder_does_not_read_are_refused() {
             let given = Pixels::new(&data, width, height, 80, pixels);
             let mut blocks = vec![7u8; count];
             assert_eq!(encoder.encode(given, &mut blocks), error);
-            assert_eq!(encoder.encode_with(&mut scratch, given, &mut blocks), error);
             assert_eq!(
-                encoder.encode_below(&mut scratch, given, &[], &mut blocks),
+                encoder
+                    .job(given, &mut blocks)
+                    .scratch(&mut scratch)
+                    .encode(),
+                error
+            );
+            assert_eq!(
+                encoder
+                    .job(given, &mut blocks)
+                    .scratch(&mut scratch)
+                    .below(&[])
+                    .encode(),
                 error
             );
             let choices = vec![choice; count / 16];
-            assert_eq!(encoder.encode_as(given, &choices, &mut blocks), error);
+            assert_eq!(
+                encoder.job(given, &mut blocks).choices(&choices).encode(),
+                error
+            );
             assert!(blocks.iter().all(|&byte| byte == 7), "nothing is written");
         }
     }
@@ -2335,7 +2400,7 @@ fn an_image_of_no_pixels_takes_no_blocks() {
         let pixels = Pixels::rgba8(&[], width, height, 0);
         assert_eq!(encoder.encode(pixels, &mut []), Ok(Report::default()));
         assert_eq!(
-            encoder.encode_as(pixels, &[], &mut []),
+            encoder.job(pixels, &mut []).choices(&[]).encode(),
             Ok(Report::default())
         );
         let mut blocks = [7u8; 16];
@@ -2389,17 +2454,21 @@ fn an_image_of_no_pixels_takes_no_blocks_under_every_setting() {
                 assert_eq!(none.rewritten(), settings.rdo().map(|_| 0));
                 let none = Ok(none);
                 assert_eq!(
-                    encoder.encode_with(&mut scratch, pixels, &mut []),
+                    encoder.job(pixels, &mut []).scratch(&mut scratch).encode(),
                     none,
                     "{settings:?}"
                 );
                 assert_eq!(
-                    encoder.encode_below(&mut scratch, pixels, &[], &mut []),
+                    encoder
+                        .job(pixels, &mut [])
+                        .scratch(&mut scratch)
+                        .below(&[])
+                        .encode(),
                     none,
                     "{settings:?}"
                 );
                 assert_eq!(
-                    encoder.encode_as(pixels, &[], &mut []),
+                    encoder.job(pixels, &mut []).choices(&[]).encode(),
                     none,
                     "{settings:?}"
                 );
@@ -2819,7 +2888,9 @@ fn an_encode_told_its_choices_chooses_none_again() {
         .with_rdo(Rdo::Standard);
     let mut blocks = vec![0u8; plain.len()];
     let report = Encoder::new(told)
-        .encode_as(image.pixels(), &choices(&plain), &mut blocks)
+        .job(image.pixels(), &mut blocks)
+        .choices(&choices(&plain))
+        .encode()
         .expect("sizes that agree");
     assert_eq!(blocks, plain);
     assert_eq!(
@@ -2830,10 +2901,28 @@ fn an_encode_told_its_choices_chooses_none_again() {
 }
 
 /// `image` encoded by `encoder` a band of `rows` block rows at a time,
-/// each below the last: its blocks and the bands' reports merged.
+/// each below the last, with a scratch: its blocks and the bands' reports
+/// merged.
 fn banded(image: &Image, encoder: &Encoder, rows: usize) -> (Vec<u8>, Report) {
     const NEW: Scratch = Scratch::new();
     let mut scratch = Box::new(NEW);
+    banded_by(image, rows, |pixels, above, band| {
+        encoder
+            .job(pixels, band)
+            .scratch(&mut scratch)
+            .below(above)
+            .encode()
+    })
+}
+
+/// `image` encoded by `encode` a band of `rows` block rows at a time, each
+/// below the last row of blocks it wrote: its blocks and the bands' reports
+/// merged.
+fn banded_by(
+    image: &Image,
+    rows: usize,
+    mut encode: impl FnMut(Pixels<'_>, &[u8], &mut [u8]) -> Result<Report, Error>,
+) -> (Vec<u8>, Report) {
     let (width, across) = (image.width as usize, image.across());
     let mut blocks = vec![0u8; 16 * image.blocks()];
     let mut merged = Report::default();
@@ -2852,9 +2941,7 @@ fn banded(image: &Image, encoder: &Encoder, rows: usize) -> (Vec<u8>, Report) {
             .checked_sub(16 * across)
             .map_or(&[][..], |at| &done[at..]);
         let band = &mut band[..16 * across * height.div_ceil(4)];
-        let report = encoder
-            .encode_below(&mut scratch, pixels, above, band)
-            .expect("sizes that agree");
+        let report = encode(pixels, above, band).expect("sizes that agree");
         merged.merge(&report);
         top += height;
     }
@@ -2948,26 +3035,116 @@ fn the_defaults_are_the_default_effort_and_efforts_rise_in_order() {
 }
 
 /// A row above of another width is refused with an error of its own, and
-/// nothing is written.
+/// nothing is written: with a scratch or without, and given choices, which
+/// never read it.
 #[test]
 fn a_row_above_of_another_width_is_refused() {
     const NEW: Scratch = Scratch::new();
     let mut scratch = Box::new(NEW);
     let image = Image::made(10, 8, 0, 4, 13);
     let encoder = Encoder::new(Settings::new(Effort::Fast).with_rdo(Rdo::Standard));
-    let mut blocks = vec![7u8; 16 * image.blocks()];
-    let result = encoder.encode_below(&mut scratch, image.pixels(), &[0; 32], &mut blocks);
     let error = Error::Above {
         width: 10,
         expected: 48,
         found: 32,
     };
-    assert_eq!(result, Err(error));
+    let told = vec![Choice::all().next().expect("a choice"); image.blocks()];
+    let mut blocks = vec![7u8; 16 * image.blocks()];
+    for mix in 0..3 {
+        let job = encoder.job(image.pixels(), &mut blocks).below(&[0; 32]);
+        let job = match mix {
+            0 => job,
+            1 => job.scratch(&mut scratch),
+            _ => job.choices(&told),
+        };
+        assert_eq!(job.encode(), Err(error), "{mix}");
+    }
+    assert!(blocks.iter().all(|&b| b == 7));
     assert_eq!(
         error.to_string(),
         "a row of blocks above a band 10 pixels wide takes 48 bytes, not 32"
     );
-    assert!(blocks.iter().all(|&b| b == 7));
+}
+
+/// A job's options make the same blocks and report in any mix and in any
+/// order. A scratch changes nothing. Bands below one another write the
+/// whole image's blocks, with a scratch or without. Told choices are
+/// obeyed alike with a scratch, which they don't use, and below a row
+/// above, which they don't read, but whose length is checked even so.
+#[test]
+fn a_jobs_options_make_the_same_blocks_in_any_mix() {
+    const NEW: Scratch = Scratch::new();
+    let mut scratch = Box::new(NEW);
+    let image = Image::made(20, 12, 2, 5, 16);
+    for effort in QUICK {
+        let settings = Settings::new(effort)
+            .with_threshold(6)
+            .with_alpha_counts()
+            .with_rdo(Rdo::Standard);
+        let encoder = Encoder::new(settings);
+        let whole = encoded(&image, settings);
+        let mut blocks = vec![0u8; whole.0.len()];
+        let report = encoder
+            .job(image.pixels(), &mut blocks)
+            .scratch(&mut scratch)
+            .encode()
+            .expect("sizes that agree");
+        assert!((blocks, report) == whole, "{effort:?}");
+        for rows in [1, 2] {
+            let alone = banded_by(&image, rows, |pixels, above, band| {
+                encoder.job(pixels, band).below(above).encode()
+            });
+            assert!(alone == whole, "{effort:?} {rows}");
+            let after = banded_by(&image, rows, |pixels, above, band| {
+                encoder
+                    .job(pixels, band)
+                    .below(above)
+                    .scratch(&mut scratch)
+                    .encode()
+            });
+            assert!(after == whole, "{effort:?} {rows}");
+        }
+        // Choices other than the encode's own, so that a row above read
+        // would show.
+        let all: Vec<Choice> = Choice::all().collect();
+        let told: Vec<Choice> = (0..image.blocks())
+            .map(|n| all[(7 + 37 * n) % all.len()])
+            .collect();
+        let mut alone = vec![0u8; whole.0.len()];
+        let report = encoder
+            .job(image.pixels(), &mut alone)
+            .choices(&told)
+            .encode()
+            .expect("sizes that agree");
+        let row = [0x55; 16 * 5];
+        let mut blocks = vec![0u8; whole.0.len()];
+        let mut job = |mix: usize| {
+            let job = encoder.job(image.pixels(), &mut blocks);
+            let job = match mix {
+                0 => job.choices(&told).scratch(&mut scratch),
+                1 => job.scratch(&mut scratch).choices(&told),
+                2 => job.below(&row).choices(&told),
+                _ => job.scratch(&mut scratch).choices(&told).below(&row),
+            };
+            job.encode()
+        };
+        for mix in 0..4 {
+            assert_eq!(job(mix), Ok(report), "{effort:?} {mix}");
+        }
+        assert!(blocks == alone, "{effort:?}");
+        let mut blocks = vec![7u8; whole.0.len()];
+        let wrong = encoder
+            .job(image.pixels(), &mut blocks)
+            .scratch(&mut scratch)
+            .choices(&told[1..])
+            .encode();
+        let error = Error::Choices {
+            expected: image.blocks(),
+            found: image.blocks() - 1,
+        };
+        assert_eq!(wrong, Err(error), "{effort:?}");
+        assert!(blocks.iter().all(|&b| b == 7), "{effort:?}");
+    }
 }
 
 /// Without the pass for size a band encodes as it does alone, whatever lies
@@ -2983,7 +3160,10 @@ fn without_a_pass_the_row_above_is_not_read() {
         let alone = encoded(&image, settings);
         let mut blocks = vec![0u8; alone.0.len()];
         let report = Encoder::new(settings)
-            .encode_below(&mut scratch, image.pixels(), &[0x55; 80], &mut blocks)
+            .job(image.pixels(), &mut blocks)
+            .scratch(&mut scratch)
+            .below(&[0x55; 80])
+            .encode()
             .expect("sizes that agree");
         assert!(blocks == alone.0 && report == alone.1, "{effort:?}");
     }

@@ -145,7 +145,9 @@ fn encode_in_mode(
     let mut decoded = vec![0; image.rgba.len()];
     for choice in Choice::of_mode(mode) {
         encoder
-            .encode_as(pixels, &vec![choice; count], &mut trial)
+            .job(pixels, &mut trial)
+            .choices(&vec![choice; count])
+            .encode()
             .expect("sizes that agree");
         let out = PixelsMut::new(
             &mut decoded,
@@ -186,7 +188,9 @@ fn encode_in_mode(
         })
         .collect();
     encoder
-        .encode_as(pixels, &choices, &mut trial)
+        .job(pixels, &mut trial)
+        .choices(&choices)
+        .encode()
         .expect("sizes that agree")
 }
 

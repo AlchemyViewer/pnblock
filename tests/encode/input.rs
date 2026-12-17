@@ -12,8 +12,9 @@
 //! The same blocks and report come again from an encode with a scratch
 //! reused from input to input, of the pixels with every byte outside the
 //! image changed, from bands of block rows encoded each below the last,
-//! and at every instruction set the machine has. Told each block's choice
-//! (`Encoder::encode_as`), an encode obeys it, whatever it costs, and
+//! every other band with the scratch, and at every instruction set the
+//! machine has. Told each block's choice (`Job::choices`), with the
+//! scratch or without, an encode obeys it, whatever it costs, and
 //! reports the blocks it made, with the counts its settings ask for; told
 //! the choices an encode made, it makes the same blocks and report again,
 //! but where an escalation or the pass for size changed blocks; told one
@@ -360,7 +361,7 @@ pub(crate) fn check(data: &[u8]) {
     if let Some(refusal) = refusal {
         assert_eq!(result, Err(refusal), "{settings:?}");
         assert!(blocks.iter().all(|&byte| byte == 0xE7), "written");
-        let result = chosen.encode_with(scratch, image, &mut blocks);
+        let result = chosen.job(image, &mut blocks).scratch(scratch).encode();
         assert_eq!(result, Err(refusal), "{settings:?}, with a scratch");
         assert!(blocks.iter().all(|&byte| byte == 0xE7), "written");
         return;
@@ -441,7 +442,9 @@ pub(crate) fn check(data: &[u8]) {
                 let one = Encoder::new(Settings::new(Effort::Fastest));
                 let mut bytes = [0u8; 16];
                 let pixels = Pixels::rgba8(&color, 1, 1, 4);
-                one.encode_with(scratch, pixels, &mut bytes)
+                one.job(pixels, &mut bytes)
+                    .scratch(scratch)
+                    .encode()
                     .expect("a pixel");
                 bytes
             });
@@ -496,11 +499,14 @@ pub(crate) fn check(data: &[u8]) {
     let mut blocks = vec![0x3Cu8; expected];
     let pixels = order.pixels(&changed, width, height, stride);
     let report = chosen
-        .encode_with(scratch, pixels, &mut blocks)
+        .job(pixels, &mut blocks)
+        .scratch(scratch)
+        .encode()
         .expect("sizes that agree");
     assert!((blocks, report) == whole, "a scratch: {settings:?}");
 
-    // In bands of block rows, each below the last.
+    // In bands of block rows, each below the last, every other one with
+    // the scratch.
     let mut blocks = vec![0x3Cu8; expected];
     let mut merged = Report::default();
     let mut top = 0;
@@ -515,9 +521,13 @@ pub(crate) fn check(data: &[u8]) {
             .checked_sub(16 * across)
             .map_or(&[][..], |at| &done[at..]);
         let blocks = &mut below[..16 * across * rows.div_ceil(4)];
-        let report = chosen
-            .encode_below(scratch, pixels, above, blocks)
-            .expect("sizes that agree");
+        let job = chosen.job(pixels, blocks).below(above);
+        let job = if top / (4 * band) % 2 == 0 {
+            job.scratch(scratch)
+        } else {
+            job
+        };
+        let report = job.encode().expect("sizes that agree");
         merged.merge(&report);
         top += rows;
     }
@@ -546,7 +556,8 @@ pub(crate) fn check(data: &[u8]) {
         return;
     }
     // Told the choices the encode made, the same blocks and report again,
-    // but where an escalation or the pass for size changed blocks.
+    // but where an escalation or the pass for size changed blocks; with the
+    // scratch, which an encode told its choices does not use.
     let made: Vec<Choice> = whole
         .0
         .as_chunks::<16>()
@@ -559,7 +570,10 @@ pub(crate) fn check(data: &[u8]) {
         .collect();
     let mut blocks = vec![0x3Cu8; expected];
     let report = encoder
-        .encode_as(image, &made, &mut blocks)
+        .job(image, &mut blocks)
+        .choices(&made)
+        .scratch(scratch)
+        .encode()
         .expect("a choice for each block");
     obeyed(&blocks, &made, &report, &settings);
     let escalated = settings.escalation().is_some() && settings.threshold().is_some();
@@ -585,7 +599,9 @@ pub(crate) fn check(data: &[u8]) {
         .collect();
     let mut blocks = vec![0x3Cu8; expected];
     let report = encoder
-        .encode_as(image, &told, &mut blocks)
+        .job(image, &mut blocks)
+        .choices(&told)
+        .encode()
         .expect("a choice for each block");
     obeyed(&blocks, &told, &report, &settings);
     let (error, worst, over) = measured(&blocks, &rgba, (w, h), &settings);
@@ -604,7 +620,7 @@ pub(crate) fn check(data: &[u8]) {
         &all[..1]
     };
     let mut blocks = vec![0x3Cu8; expected];
-    let result = encoder.encode_as(image, wrong, &mut blocks);
+    let result = encoder.job(image, &mut blocks).choices(wrong).encode();
     let refusal = Error::Choices {
         expected: count,
         found: wrong.len(),

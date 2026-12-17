@@ -165,17 +165,53 @@ Whatever the settings, a block whose pixels are all opaque decodes
 opaque (unless the metric gives alpha no weight), and a block of a single
 colour decodes to exactly that colour.
 
-A few more tools for special cases:
+For special cases, `Encoder::job` starts an encode with options. Add
+any mix of them, then call `encode`:
 
-- `Encoder::encode_as` encodes each block the way a `bc7::Choice` you
-  supply says.
-- `Encoder::encode_below` encodes an image in horizontal bands, one below
-  the other, and gives the same blocks as encoding it whole.
-- `Encoder::encode_with` keeps the encoder's working memory in a
-  `Scratch` between calls (`Scratch::boxed` puts one on the heap).
-  Otherwise each encode sets it up on the stack. In an optimised x86-64
-  build, an encode with a scratch uses at most about 90 KB of stack,
-  against up to 240 KB without.
+```rust
+use pnblock::bc7::{Encoder, Rdo, Scratch, Settings};
+use pnblock::{Effort, Pixels};
+
+fn main() -> Result<(), pnblock::Error> {
+    let encoder = Encoder::new(Settings::new(Effort::Fast).with_rdo(Rdo::Standard));
+    let mut scratch = Scratch::boxed();
+
+    // A 16×16 image, encoded in two bands of 8 rows: 2 rows of 4 blocks each.
+    let rgba: Vec<u8> = (0..16 * 16u32)
+        .flat_map(|i| [i as u8, 128, 255 - i as u8, 255])
+        .collect();
+    let (top, bottom) = rgba.split_at(16 * 8 * 4);
+    let mut blocks = vec![0u8; 16 * 16];
+    let (upper, lower) = blocks.split_at_mut(8 * 16);
+    encoder
+        .job(Pixels::rgba8(top, 16, 8, 16 * 4), upper)
+        .scratch(&mut scratch)
+        .encode()?;
+    encoder
+        .job(Pixels::rgba8(bottom, 16, 8, 16 * 4), lower)
+        .scratch(&mut scratch)
+        .below(&upper[4 * 16..]) // the last row of blocks above
+        .encode()?;
+
+    // The same blocks as encoding the image whole.
+    let mut whole = vec![0u8; 16 * 16];
+    encoder.encode(Pixels::rgba8(&rgba, 16, 16, 16 * 4), &mut whole)?;
+    assert_eq!(blocks, whole);
+    Ok(())
+}
+```
+
+- `scratch` keeps the encoder's working memory in a `Scratch` between
+  encodes (`Scratch::boxed` puts one on the heap). Otherwise each encode
+  sets it up on the stack. In an optimised x86-64 build, an encode with a
+  scratch uses at most about 90 KB of stack, against up to 240 KB
+  without.
+- `below` encodes an image in horizontal bands, one below the other.
+  Give each band the last row of blocks of the band above, and the bands
+  give the same blocks as encoding the image whole.
+- `choices` encodes each block the way a `bc7::Choice` you supply says.
+  Its working memory is always on the stack: about 135 KB at `Fastest`
+  and `Faster`, and up to 195 KB at `Fast` and `Default`.
 
 ## Decoding in detail
 

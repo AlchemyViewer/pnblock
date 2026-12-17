@@ -3,12 +3,13 @@
 //!
 //! The deciding and the fitting are apart. Whatever decides makes a
 //! [`Choice`] a block, and one fitter obeys it, so [`Encoder::encode`],
-//! which decides for itself, and [`Encoder::encode_as`], which is told,
-//! differ in nothing else. The [`Report`] holds the error of every block
-//! written as it decodes: the reference effort decodes each block again
-//! with the crate's own decoder, and the others take the error their fit
-//! has already found by the decoder's own arithmetic, which a build with
-//! debug assertions checks against a decode, as the tests do.
+//! which decides for itself, and an encode told its choices
+//! ([`Job::choices`]) differ in nothing else. The [`Report`] holds the
+//! error of every block written as it decodes: the reference effort
+//! decodes each block again with the crate's own decoder, and the others
+//! take the error their fit has already found by the decoder's own
+//! arithmetic, which a build with debug assertions checks against a
+//! decode, as the tests do.
 //!
 //! Five efforts exist so far. [`Effort::Fastest`] and [`Effort::Faster`]
 //! estimate each block's choice from a few closed forms of its statistics
@@ -25,6 +26,7 @@ mod escalate;
 mod exhaustive;
 mod fit;
 mod grey;
+mod job;
 #[cfg(feature = "unstable-measure")]
 #[cfg_attr(docsrs, doc(cfg(feature = "unstable-measure")))]
 pub mod measure;
@@ -49,6 +51,7 @@ use crate::decode::Level;
 use crate::error::Error;
 use crate::pixels::Pixels;
 use fit::Fitted;
+pub use job::Job;
 use texels::Texels;
 
 /// How much work an encode does for its quality.
@@ -334,8 +337,8 @@ impl Settings {
     /// - Without a threshold, it changes nothing.
     /// - An effort no higher than the encoder's own seldom finds a better
     ///   block.
-    /// - [`Encoder::encode_as`] follows the choices it is given, and encodes no
-    ///   block again.
+    /// - An encode told its choices ([`Job::choices`]) follows them, and
+    ///   encodes no block again.
     /// - A block at the image's edge is encoded again with the pixels it lacks
     ///   copied from those it has. Its error counts only the pixels it has, as
     ///   always.
@@ -405,9 +408,9 @@ impl Settings {
     ///
     /// - Where the metric gives alpha no weight ([`Metric::Weights`] with alpha
     ///   0), alpha isn't looked at, and the setting does nothing.
-    /// - [`Encoder::encode_as`] follows its choices. A choice of a mode that
-    ///   stores no alpha decodes every pixel's alpha to 255, which an encode's
-    ///   own choices never do for a block with alpha.
+    /// - An encode told its choices ([`Job::choices`]) follows them. A choice
+    ///   of a mode that stores no alpha decodes every pixel's alpha to 255,
+    ///   which an encode's own choices never do for a block with alpha.
     /// - An escalation ([`Settings::with_escalation`]) and RDO
     ///   ([`Settings::with_rdo`]) keep every such pixel exact.
     /// - Every [`Level`] writes the same blocks.
@@ -468,12 +471,13 @@ impl Settings {
     ///
     /// # Bands and exceptions
     ///
-    /// - [`Encoder::encode_below`] encodes a band of rows below the row of
-    ///   blocks above it, as the whole image's encode does. Bands encoded this
+    /// - A band encoded below the row of blocks above it ([`Job::below`]) is
+    ///   chosen as the whole image's encode chooses it. Bands encoded this
     ///   way, one below another, write the whole image's blocks.
-    /// - [`Encoder::encode_with`] on a band reads no row above it.
-    /// - [`Encoder::encode_as`] follows its choices, and changes no block
-    ///   afterwards.
+    /// - A band encoded without the row above it is chosen as if no row lay
+    ///   above.
+    /// - An encode told its choices ([`Job::choices`]) follows them, and
+    ///   changes no block afterwards.
     /// - [`Effort::Reference`] has no RDO: it writes the same blocks with this
     ///   setting as without.
     /// - Under [`Metric::Weights`], weights that sum past 255 after dividing by
@@ -644,8 +648,8 @@ impl Report {
     /// settings don't ask for RDO.
     ///
     /// `Some(0)` means RDO was asked for and no block changed, as always at
-    /// [`Effort::Reference`] and in [`Encoder::encode_as`], which change no
-    /// block for size.
+    /// [`Effort::Reference`] and in an encode told its choices
+    /// ([`Job::choices`]), which change no block for size.
     #[must_use]
     pub const fn rewritten(&self) -> Option<u64> {
         self.rewritten
@@ -719,7 +723,7 @@ fn sum<T>(counts: [Option<T>; 2], empty: [bool; 2], add: impl FnOnce(T, T) -> T)
 }
 
 /// Working memory for the encoder's SIMD code, kept from one encode to the next
-/// ([`Encoder::encode_with`]).
+/// ([`Job::scratch`]).
 ///
 /// It helps when you encode many small images, or an image a band at a time, or
 /// encode on a thread with a small stack.
@@ -897,8 +901,8 @@ impl Encoder {
     /// Every effort but [`Effort::Reference`] sets up its working memory on the
     /// stack. That takes an encode to about 240 KB of stack at its peak in an
     /// optimised x86-64 build, and much more in an unoptimised one ([`Scratch`]
-    /// gives each effort's figure). On a thread with a small stack, use
-    /// [`Encoder::encode_with`] and a scratch on the heap instead, which takes
+    /// gives each effort's figure). On a thread with a small stack, give the
+    /// encode a scratch on the heap instead ([`Job::scratch`]), which takes
     /// about 90 KB at most.
     ///
     /// # Errors
@@ -916,112 +920,38 @@ impl Encoder {
         self.run(&pixels, None, blocks, None, &[])
     }
 
-    /// Encodes the image `pixels` into `blocks` as [`Encoder::encode`] does,
-    /// using `scratch` as its working memory.
+    /// Starts an encode of the image `pixels` into `blocks`, with options.
     ///
-    /// The next encode with the same scratch reuses it as this one leaves it,
-    /// without setting it up again. That suits one encode after another of
-    /// small images, or of an image a band of rows at a time. With its working
-    /// memory on the heap, an encode takes about 90 KB of stack at most in an
-    /// optimised x86-64 build, against up to 240 KB without ([`Scratch`]),
-    /// which suits a thread with a small stack.
+    /// The [`Job`] it returns takes a [`Scratch`] to work in
+    /// ([`Job::scratch`]), the row of blocks above a band ([`Job::below`]),
+    /// and the choices to code each block as ([`Job::choices`]), in any mix.
+    /// [`Job::encode`] runs it. With no options, it encodes just as
+    /// [`Encoder::encode`] does.
     ///
-    /// # Errors
+    /// ```
+    /// use pnblock::bc7::{Encoder, Scratch, Settings};
+    /// use pnblock::{Effort, Pixels};
     ///
-    /// The same as [`Encoder::encode`].
-    pub fn encode_with(
-        &self,
-        scratch: &mut Scratch,
-        pixels: Pixels<'_>,
-        blocks: &mut [u8],
-    ) -> Result<Report, Error> {
-        self.run(&pixels, None, blocks, Some(scratch), &[])
+    /// let pixels = [90u8, 160, 220, 255].repeat(8 * 8);
+    /// let mut blocks = [0u8; 4 * 16];
+    /// let encoder = Encoder::new(Settings::new(Effort::Default));
+    /// let mut scratch = Scratch::boxed();
+    /// let report = encoder
+    ///     .job(Pixels::rgba8(&pixels, 8, 8, 8 * 4), &mut blocks)
+    ///     .scratch(&mut scratch)
+    ///     .encode()?;
+    /// assert_eq!(report.blocks(), 4);
+    /// # Ok::<(), pnblock::Error>(())
+    /// ```
+    #[inline]
+    pub fn job<'a>(&'a self, pixels: Pixels<'a>, blocks: &'a mut [u8]) -> Job<'a> {
+        Job::new(self, pixels, blocks)
     }
 
-    /// Encodes the band of rows `pixels` into `blocks` as
-    /// [`Encoder::encode_with`] does, for a band that lies just below `above`.
-    ///
-    /// `above` is the last row of blocks an earlier call wrote, or empty at the
-    /// top of the image.
-    ///
-    /// With RDO ([`Settings::with_rdo`]), the band's first row is chosen next
-    /// to the row above, just as an encode of the whole image chooses it. So
-    /// bands encoded one after another, each below the last, write the whole
-    /// image's blocks, and their reports, [merged](Report::merge), make the
-    /// whole image's report. Without RDO, `above` isn't read.
-    ///
-    /// # Errors
-    ///
-    /// The same as [`Encoder::encode`], and [`Error::Above`] if `above` is
-    /// neither empty nor one row of the band's blocks.
-    pub fn encode_below(
-        &self,
-        scratch: &mut Scratch,
-        pixels: Pixels<'_>,
-        above: &[u8],
-        blocks: &mut [u8],
-    ) -> Result<Report, Error> {
-        let width = pixels.width;
-        let row = usize::try_from(width.div_ceil(4))
-            .ok()
-            .and_then(|across| across.checked_mul(16))
-            .ok_or(Error::TooLarge {
-                width,
-                height: pixels.height,
-            })?;
-        if !above.is_empty() && above.len() != row {
-            return Err(Error::Above {
-                width,
-                expected: row,
-                found: above.len(),
-            });
-        }
-        let (above, _) = above.as_chunks::<16>();
-        self.run(&pixels, None, blocks, Some(scratch), above)
-    }
-
-    /// Encodes the image `pixels` into `blocks` as [`Encoder::encode`] does,
-    /// but codes each block as `choices` says: one choice per block, in the
-    /// order of the blocks.
-    ///
-    /// Each block is fitted to its choice the way the encoder's effort fits:
-    ///
-    /// - once, along each plane's axis, at [`Effort::Fastest`] and
-    ///   [`Effort::Faster`];
-    /// - in closed form at [`Effort::Fast`] and [`Effort::Default`];
-    /// - by a search at [`Effort::Reference`].
-    ///
-    /// A choice is followed, whatever it costs. A block with alpha that is
-    /// given a mode without alpha decodes opaque, and the report counts the
-    /// error. No block is encoded again ([`Settings::with_escalation`]) or
-    /// changed by RDO ([`Settings::with_rdo`]).
-    ///
-    /// The choices of the blocks an encode made ([`Choice::of`] each block)
-    /// make the same blocks again with the same settings. The exceptions are
-    /// blocks an escalation or RDO changed: those are fitted to their choice as
-    /// the effort fits any block.
-    ///
-    /// Its working memory is on the stack, as for an encode without a
-    /// [`Scratch`]. In an optimised x86-64 build it takes about 200 KB of stack
-    /// at its peak.
-    ///
-    /// # Errors
-    ///
-    /// The same as [`Encoder::encode`], and [`Error::Choices`] if `choices`
-    /// doesn't hold one choice for each block.
-    pub fn encode_as(
-        &self,
-        pixels: Pixels<'_>,
-        choices: &[Choice],
-        blocks: &mut [u8],
-    ) -> Result<Report, Error> {
-        self.run(&pixels, Some(choices), blocks, None, &[])
-    }
-
-    /// Encodes as [`Encoder::encode`] or, given `choices`,
-    /// [`Encoder::encode_as`] do, in `scratch` where it is given, below the
-    /// row of blocks `above` where it is not empty, and counts what the
-    /// settings ask beside the error ([`check`]).
+    /// Encodes as [`Encoder::encode`] does or, given `choices`, codes each
+    /// block as they say, in `scratch` where it is given, below the row of
+    /// blocks `above` where it is not empty, and counts what the settings
+    /// ask beside the error ([`check`]): the encode of a [`Job`].
     fn run(
         &self,
         pixels: &Pixels<'_>,

@@ -64,9 +64,9 @@ pub enum Error {
     },
     /// The row of blocks above a band is the wrong length.
     ///
-    /// For [`Encoder::encode_below`](crate::bc7::Encoder::encode_below),
-    /// the row above must be empty, or one row of the band's blocks: a
-    /// block's bytes for every four pixels across, rounded up.
+    /// For [`Job::below`](crate::bc7::Job::below), the row above must be
+    /// empty, or one row of the band's blocks: a block's bytes for every
+    /// four pixels across, rounded up.
     #[error("a row of blocks above a band {width} pixels wide takes {expected} bytes, not {found}")]
     Above {
         /// The band's width in pixels.
@@ -76,7 +76,8 @@ pub enum Error {
         /// The length given, in bytes.
         found: usize,
     },
-    /// There isn't exactly one choice for each of the image's blocks.
+    /// There isn't exactly one choice for each of the image's blocks
+    /// ([`Job::choices`](crate::bc7::Job::choices)).
     #[error("the image has {expected} blocks, and {found} choices were given")]
     Choices {
         /// The number of blocks in the image.

@@ -44,9 +44,11 @@ platform, so blocks cached on one machine are exactly the blocks another
 machine would make.
 
 If you encode a band of rows at a time, keep the encoder's working memory
-in a [`Scratch`](crate::bc7::Scratch) between calls, with
-[`Encoder::encode_with`](crate::bc7::Encoder::encode_with). An encode of
-a single block then takes tens of nanoseconds rather than hundreds.
+in a [`Scratch`](crate::bc7::Scratch) between encodes, with
+[`Job::scratch`](crate::bc7::Job::scratch). An encode of a single block
+then takes tens of nanoseconds rather than hundreds. It also needs less
+stack: about 90 KB at most with a scratch, against up to 240 KB without,
+which matters on a thread with a small stack.
 
 ### Checking the result
 
@@ -149,9 +151,8 @@ The RDO pass has guard rails, so it can't undo what the encode did well:
 
 Each row of blocks is chosen with only the row above it in view. So if
 you encode a band of rows at a time, with
-[`Encoder::encode_below`](crate::bc7::Encoder::encode_below), giving each
-band the last row of blocks of the band before, you still get the whole
-image's blocks.
+[`Job::below`](crate::bc7::Job::below), giving each band the last row of
+blocks of the band before, you still get the whole image's blocks.
 
 RDO takes about 1.8 to 2.1 µs per block on one core, some 25 to 30
 times `Fastest`'s encode. Run it where the cache is written, not while

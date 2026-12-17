@@ -1,7 +1,7 @@
 //! What the crate's types print with `{:?}`: short enough to read, and
 //! naming what they hold, however large the image.
 
-use pnblock::bc7::{Encoder, Rdo, Settings};
+use pnblock::bc7::{Choice, Encoder, Rdo, Scratch, Settings};
 use pnblock::{Effort, Level, Metric, PixelFormat, Pixels, PixelsMut};
 
 /// The most characters any of these prints: a few hundred, where the
@@ -84,4 +84,37 @@ fn an_encoder_prints_its_settings_and_its_level() {
             }
         }
     }
+}
+
+#[test]
+fn a_job_prints_its_encoder_its_pixels_and_the_lengths_it_holds() {
+    const NEW: Scratch = Scratch::new();
+    let mut scratch = Box::new(NEW);
+    let data = vec![7u8; 256 * 256 * 4];
+    let pixels = Pixels::rgba8(&data, 256, 256, 1024);
+    let encoder = Encoder::new(Settings::new(Effort::Fast).with_rdo(Rdo::Standard));
+    let mut blocks = vec![0u8; 64 * 64 * 16];
+    let job = encoder.job(pixels, &mut blocks);
+    let printed = format!("{job:?}");
+    let expected = format!(
+        "Job {{ encoder: {encoder:?}, pixels: {pixels:?}, blocks_len: 65536, scratch: false, \
+         below_len: None, choices_len: None }}"
+    );
+    assert_eq!(printed, expected);
+    let row = [0u8; 64 * 16];
+    let told = vec![Choice::all().next().expect("a choice"); 64 * 64];
+    let job = encoder
+        .job(pixels, &mut blocks)
+        .scratch(&mut scratch)
+        .below(&row)
+        .choices(&told);
+    let printed = format!("{job:?}");
+    let expected = format!(
+        "Job {{ encoder: {encoder:?}, pixels: {pixels:?}, blocks_len: 65536, scratch: true, \
+         below_len: Some(1024), choices_len: Some(4096) }}"
+    );
+    assert_eq!(printed, expected);
+    // An encoder and pixels, each short, and a few lengths.
+    let length = printed.len();
+    assert!(length <= 2 * SHORT, "{length} characters: {printed}");
 }

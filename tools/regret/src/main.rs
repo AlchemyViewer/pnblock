@@ -19,7 +19,7 @@
 //! a generator seeded from `--seed` and the image's place in the list,
 //! and keeps their pixels. `oracle` fits every sampled block as every
 //! choice its alpha allows with the reference effort, one choice at a
-//! time through `Encoder::encode_as`, and keeps the 285 errors a block:
+//! time through `Job::choices`, and keeps the 285 errors a block:
 //! that is the slow part, tens of milliseconds a block, done once and
 //! read from the file ever after. `--first N` does the first N blocks
 //! only, to time it before the whole is begun.
@@ -609,7 +609,9 @@ fn oracle_row(rgba: &Rgba, opaque: bool, solid: bool, all: &[Choice]) -> [u32; C
             continue;
         }
         let report = encoder
-            .encode_as(pixels, &[choice], &mut bytes)
+            .job(pixels, &mut bytes)
+            .choices(&[choice])
+            .encode()
             .expect("sizes that agree");
         *error = u32::try_from(report.error()).expect("a block's error fits 32 bits");
     }
@@ -2053,11 +2055,12 @@ fn show(args: &Args) {
         let (quick, error) = measure::fit(&block.rgba, Metric::Uniform, mode6, &args.tuning);
         let mut best = [0u8; 16];
         let report = reference
-            .encode_as(
+            .job(
                 Pixels::rgba8(block.rgba.as_flattened(), 4, 4, 16),
-                &[mode6],
                 &mut best,
             )
+            .choices(&[mode6])
+            .encode()
             .expect("sizes that agree");
         if error < 6 || error < 2 * report.error() || error > 40 {
             continue;

@@ -41,7 +41,9 @@ fn encodes_in_every_mode_fit_a_main_threads_stack() {
             for mode in Mode::ALL {
                 let choice = Choice::of_mode(mode).last().expect("a mode has choices");
                 encoder
-                    .encode_as(pixels, &[choice; 4], &mut blocks)
+                    .job(pixels, &mut blocks)
+                    .choices(&[choice; 4])
+                    .encode()
                     .expect("sizes that agree");
             }
             encoder

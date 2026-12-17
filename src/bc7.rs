@@ -5,17 +5,20 @@
 //!
 //! - [`Encoder`] turns pixels into BC7 blocks. It's made from
 //!   [`Settings`], and each encode returns a [`Report`] of what it did.
+//!   [`Encoder::job`] starts an encode with options, a [`Job`]: a scratch
+//!   to work in, the row of blocks above a band, or the choices to code
+//!   each block as.
 //! - [`Rdo`] says how an encode trades a little quality for a smaller size
 //!   after compression.
-//! - [`Scratch`] keeps an encoder's working memory from one call to the
+//! - [`Scratch`] keeps an encoder's working memory from one encode to the
 //!   next.
 //! - [`Block`] holds one block's fields. [`Block::parse`] reads them from
 //!   16 bytes, [`Block::pack`] writes them back, and [`Block::decode`]
 //!   decodes the block by the specification's steps.
 //! - [`Choice`] is how a block is coded: its mode, and the mode's
 //!   partition, or its rotation and index selection. An [`Encoder`] makes
-//!   that choice for each block, and [`Encoder::encode_as`] takes the
-//!   choices you give it.
+//!   that choice for each block, and [`Job::choices`] takes the choices you
+//!   give it.
 //!
 //! To decode whole images of BC7, use [`decode`](crate::decode) with
 //! [`Format::Bc7`](crate::Format::Bc7).
@@ -36,7 +39,7 @@ pub(crate) mod tables;
 
 pub use block::{Block, Mode, PBits, PackError};
 pub use choice::Choice;
-pub use encode::{Encoder, Rdo, Report, Scratch, Settings};
+pub use encode::{Encoder, Job, Rdo, Report, Scratch, Settings};
 
 use crate::pixels::PixelFormat;
 
