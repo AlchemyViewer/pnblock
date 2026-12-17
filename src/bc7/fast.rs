@@ -672,10 +672,10 @@ fn texels_one<S: Simd>(
 
     let (color, alpha) = weights(simd, parsed);
 
-    let [red_green, blue_alpha] = PAIRS.map(
-        #[inline(always)]
-        |pairs| ends.swizzle_dyn_within_blocks(u8x64::load_array_ref(simd, &pairs)),
-    );
+    // Plain statements, not a closure in `map`, which would be built
+    // without the caller's instruction set where it is not inlined.
+    let red_green = ends.swizzle_dyn_within_blocks(u8x64::load_array_ref(simd, &PAIRS[0]));
+    let blue_alpha = ends.swizzle_dyn_within_blocks(u8x64::load_array_ref(simd, &PAIRS[1]));
     let red_green = mix(red_green, color.combine(color));
     let blue_alpha = mix(blue_alpha, color.combine(alpha));
     rows(simd, red_green, blue_alpha, &order[parsed.rotation])
@@ -719,16 +719,18 @@ fn rows<S: Simd>(
     let (red_green0, red_green1) = (red | (green << 8)).split();
     let (blue_alpha0, blue_alpha1) = (blue | (opacity << 8)).split();
     let order = u8x16::load_array_ref(simd, order);
-    [
-        red_green0.zip_low(blue_alpha0),
-        red_green0.zip_high(blue_alpha0),
-        red_green1.zip_low(blue_alpha1),
-        red_green1.zip_high(blue_alpha1),
-    ]
-    .map(
-        #[inline(always)]
-        |row| row.bitcast::<u8x16<S>>().swizzle_dyn_within_blocks(order),
-    )
+    let mut rows: [u8x16<S>; 4] = [
+        red_green0.zip_low(blue_alpha0).bitcast(),
+        red_green0.zip_high(blue_alpha0).bitcast(),
+        red_green1.zip_low(blue_alpha1).bitcast(),
+        red_green1.zip_high(blue_alpha1).bitcast(),
+    ];
+    // A loop, not a closure in `map`, which would be built without the
+    // caller's instruction set where it is not inlined.
+    for row in &mut rows {
+        *row = row.swizzle_dyn_within_blocks(order);
+    }
+    rows
 }
 
 /// The specification's interpolation of pairs of endpoints by pairs of
