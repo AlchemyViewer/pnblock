@@ -273,8 +273,11 @@
 //! - **`unstable-measure`** exposes hooks into the encoder for this
 //!   repository's own tools: the analytical efforts' predictions, fits and
 //!   constants, the RDO model, and encodes under other measures of error,
-//!   in `measure` and `metrics`. They aren't covered by semantic
-//!   versioning, and may change in any release.
+//!   in `measure` and `metrics`. The feature and its hooks aren't covered
+//!   by semantic versioning: they may change, or go, in any release. It
+//!   also needs `RUSTFLAGS="--cfg pnblock_unstable"`, which a crate that
+//!   depends on pnblock can't set for you. Without it, the build stops
+//!   with an error.
 #![doc = include_str!("guide.md")]
 #![no_std]
 #![forbid(unsafe_code)]
@@ -286,6 +289,16 @@
 // results.
 #[cfg(target_endian = "big")]
 compile_error!("pnblock builds for little-endian targets only");
+
+// The measuring hooks change the encoder's code and the size of its
+// working memory, and may change or go in any release. A crate anywhere in
+// a build's dependencies can turn their feature on; only the build's own
+// flags can set the cfg as well.
+#[cfg(all(feature = "unstable-measure", not(pnblock_unstable)))]
+compile_error!(
+    "pnblock's `unstable-measure` feature also needs `--cfg pnblock_unstable` in RUSTFLAGS: \
+     the feature and its hooks may change, or go, in any release"
+);
 
 #[cfg(any(feature = "std", test))]
 extern crate std;

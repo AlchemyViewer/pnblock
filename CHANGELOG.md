@@ -152,6 +152,9 @@ The first release, 0.1.0.
   starts no threads, and allocates nothing except the box
   `Scratch::boxed` makes.
 - The `unstable-measure` feature exposes hooks into the encoder for the
-  repository's own tools. They aren't covered by semantic versioning.
+  repository's own tools. It also needs `--cfg pnblock_unstable` in
+  `RUSTFLAGS`, which a crate that depends on pnblock can't set. The
+  feature and its hooks aren't covered by semantic versioning, and may
+  change, or go, in any release.
 
 [Unreleased]: https://github.com/AlchemyViewer/pnblock/commits/main

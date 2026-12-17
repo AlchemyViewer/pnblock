@@ -1,6 +1,9 @@
 //! The measuring hooks on settings past what an encode gives them: each is
 //! refused with the panic its docs give, or taken as its docs say, and
 //! nothing overflows, as the ci profile, with overflow checks on, holds.
+//!
+//! They build with the `unstable-measure` feature, which also needs
+//! `RUSTFLAGS='--cfg pnblock_unstable'`.
 #![cfg(feature = "unstable-measure")]
 
 use pnblock::bc7::{Choice, Encoder, Mode, Settings};

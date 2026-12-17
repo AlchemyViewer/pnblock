@@ -35,7 +35,10 @@ default = ["std"]
 std = ["fearless_simd/std"]
 # Hooks into the encoder (the analytical efforts' predictions, fits and
 # constants, the pass for size's model, encodes under other measures of
-# error) for the repository's own tools, outside semantic versioning.
+# error) for the repository's own tools. The feature and its hooks are
+# outside semantic versioning, and may change, or go, in any release. It
+# also needs `--cfg pnblock_unstable` in RUSTFLAGS, which no crate that
+# depends on pnblock can set: the build stops with an error without it.
 unstable-measure = []
 
 [dependencies]
@@ -79,7 +82,9 @@ trivial_numeric_casts = "warn"
 unreachable_pub = "warn"
 unsafe_op_in_unsafe_fn = "deny"
 unused_lifetimes = "warn"
-unexpected_cfgs = { level = "warn", check-cfg = ["cfg(docsrs)"] }
+# `pnblock_unstable` is set by a build's own flags, beside the
+# `unstable-measure` feature.
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(docsrs)", "cfg(pnblock_unstable)"] }
 
 [lints.clippy]
 cargo = { level = "warn", priority = -1 }

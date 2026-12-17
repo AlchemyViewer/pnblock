@@ -11,6 +11,8 @@ name = "regret"
 path = "src/main.rs"
 
 [dependencies]
+# The measuring hooks, whose feature also needs `--cfg pnblock_unstable`
+# in RUSTFLAGS (README.md).
 pnblock = { path = "../..", features = ["unstable-measure"] }
 png = "0.18.1"
 

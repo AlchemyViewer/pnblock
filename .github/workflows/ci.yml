@@ -71,7 +71,10 @@ jobs:
       # linted beside them.
       - run: cargo clippy --manifest-path fuzz/Cargo.toml --locked --all-targets -- -D warnings
       - run: cargo clippy --manifest-path gpu-check/Cargo.toml --locked --all-targets -- -D warnings
+      # The measuring hooks' feature also needs its cfg (Cargo.toml).
       - run: cargo clippy --manifest-path tools/regret/Cargo.toml --locked --all-targets -- -D warnings
+        env:
+          RUSTFLAGS: --cfg pnblock_unstable
       # Without `std`, for a target with no operating system, whose
       # instruction sets are the build's alone: here none of `Level`'s.
       - run: cargo build --lib --locked --no-default-features --target thumbv7em-none-eabihf
@@ -93,6 +96,20 @@ jobs:
             echo "::error::the big-endian build failed, but not by the crate's refusal"
             exit 1
           fi
+      # The measuring hooks' feature without its cfg, which the crate
+      # refuses: a crate that depends on pnblock can turn the feature on,
+      # but only a build's own flags can set the cfg.
+      - name: Refuse the measuring hooks without their cfg
+        run: |
+          if cargo check --lib --locked --features unstable-measure 2> unstable.log; then
+            echo "::error::pnblock built with unstable-measure and without --cfg pnblock_unstable"
+            exit 1
+          fi
+          if ! grep -qF 'also needs `--cfg pnblock_unstable`' unstable.log; then
+            cat unstable.log
+            echo "::error::the build failed, but not by the crate's refusal"
+            exit 1
+          fi
       # WebAssembly, without its 128-bit SIMD and with it: the code for
       # other architectures is left out, and so must be anything only that
       # code uses.
@@ -105,10 +122,12 @@ jobs:
       - run: cargo doc --no-deps --locked
         env:
           RUSTDOCFLAGS: -D warnings
-      # The measuring hooks' docs, which docs.rs leaves out.
+      # The measuring hooks' docs, which docs.rs leaves out, with the cfg
+      # their feature needs.
       - run: cargo doc --no-deps --locked --features unstable-measure
         env:
-          RUSTDOCFLAGS: -D warnings
+          RUSTFLAGS: --cfg pnblock_unstable
+          RUSTDOCFLAGS: -D warnings --cfg pnblock_unstable
 
   deny:
     name: cargo deny (${{ matrix.name }})
@@ -170,6 +189,11 @@ jobs:
     timeout-minutes: 60
     permissions:
       contents: read
+    # The cfg the measuring hooks' feature needs (Cargo.toml), for the whole
+    # job: without the feature it changes nothing, and every step then
+    # shares one build of the dependencies.
+    env:
+      RUSTFLAGS: --cfg pnblock_unstable
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

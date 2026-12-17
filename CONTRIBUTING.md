@@ -20,9 +20,10 @@ the change that moves to it. The MSRV job uses the `rust-version` in
 ### Lints and tests
 
 The crate builds with and without `std`, and has measuring hooks behind
-the `unstable-measure` feature, so clippy runs four ways. Tests build in
-the `ci` profile: lightly optimised, with debug assertions and overflow
-checks on.
+the `unstable-measure` feature, so clippy runs four ways. The feature
+also needs `--cfg pnblock_unstable` in `RUSTFLAGS`, and the crate refuses
+to build without it. Tests build in the `ci` profile: lightly optimised,
+with debug assertions and overflow checks on.
 
 Without `std`, the crate can only use the instruction sets the target
 enables (on x86-64, SSE2, which every x86-64 processor has), and the
@@ -32,13 +33,20 @@ tests run once more with the measuring hooks, which one of them checks.
 ```
 cargo fmt --check
 cargo clippy --all-targets -- -D warnings
-cargo clippy --all-targets --features unstable-measure -- -D warnings
+RUSTFLAGS='--cfg pnblock_unstable' cargo clippy --all-targets --features unstable-measure -- -D warnings
 cargo clippy --lib --no-default-features -- -D warnings
-cargo clippy --lib --no-default-features --features unstable-measure -- -D warnings
+RUSTFLAGS='--cfg pnblock_unstable' cargo clippy --lib --no-default-features --features unstable-measure -- -D warnings
 cargo nextest run --cargo-profile ci
 cargo nextest run --no-default-features --cargo-profile ci
-cargo nextest run --cargo-profile ci --features unstable-measure --test encode
+RUSTFLAGS='--cfg pnblock_unstable' cargo nextest run --cargo-profile ci --features unstable-measure --test encode
 cargo test --doc --profile ci
+```
+
+The measuring hooks' feature without the cfg should fail, with
+"pnblock's `unstable-measure` feature also needs `--cfg pnblock_unstable`":
+
+```
+cargo check --lib --features unstable-measure
 ```
 
 A few tests check that an unoptimised build's stack frames fit in a main
@@ -85,7 +93,7 @@ cargo fmt --check --manifest-path gpu-check/Cargo.toml
 cargo fmt --check --manifest-path tools/regret/Cargo.toml
 cargo clippy --manifest-path fuzz/Cargo.toml --all-targets -- -D warnings
 cargo clippy --manifest-path gpu-check/Cargo.toml --all-targets -- -D warnings
-cargo clippy --manifest-path tools/regret/Cargo.toml --all-targets -- -D warnings
+RUSTFLAGS='--cfg pnblock_unstable' cargo clippy --manifest-path tools/regret/Cargo.toml --all-targets -- -D warnings
 ```
 
 ### Dependencies

@@ -357,8 +357,9 @@ all of them.
   sets the build's target enables, so build for the instruction set you
   want.
 - **`unstable-measure`** exposes hooks into the encoder for this
-  repository's own tools. It isn't covered by semantic versioning, and
-  may change in any release.
+  repository's own tools. The feature and its hooks aren't covered by
+  semantic versioning: they may change, or go, in any release. It also
+  needs `RUSTFLAGS="--cfg pnblock_unstable"`.
 
 ## Status
 

@@ -59,6 +59,11 @@ jobs:
     timeout-minutes: 60
     permissions:
       contents: read
+    # The cfg the measuring hooks' feature needs (Cargo.toml), for the whole
+    # job: without the feature it changes nothing, and every step then
+    # shares one build of the dependencies.
+    env:
+      RUSTFLAGS: --cfg pnblock_unstable
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
