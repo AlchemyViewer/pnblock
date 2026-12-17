@@ -328,7 +328,8 @@ pub(in crate::bc7::encode::analytic) struct OneValue<S: Simd, const N: usize> {
 }
 
 /// The fit of the planes `planes` whose pixels are each of one value in
-/// their channels, of the settings of the P-bits of row `KIND`, stored as
+/// their channels of some weight (a channel of none taken at its mean), of
+/// the settings of the P-bits of row `KIND`, stored as
 /// `shape`, with alpha's ends as `pins` say: [`Plane::fit_along`](super::super::quick::Plane::fit_along)'s fit of
 /// a plane without an axis, a lane a plane. Each setting and each index of
 /// the lower half is tried, every pixel at that index, and each channel
@@ -351,13 +352,19 @@ pub(in crate::bc7::encode::analytic) fn one_value<S: Simd, const N: usize, const
     let zero = I::splat(simd, 0);
     let most = I::splat(simd, i32::MAX);
     let none = M::from_bitmask(simd, 0);
-    // Each channel's one value, its sum over the count exactly; the codes
-    // beside it over each P-bit; and where alpha must decode exactly.
+    // Each channel's one value: its mean as the quick fit rounds it,
+    // `(2 sum + n) / 2n` and its floor, a whole number exact in a float.
+    // That is the value itself where the channel has one, and the rounded
+    // mean of a channel of no weight, whose values may differ. Then the
+    // codes beside it over each P-bit, and where alpha must decode
+    // exactly.
+    let two = F::splat(simd, 2.0);
     let mut value = [zero; N];
     let mut codes = [[[U::splat(simd, 0); 4]; N]; 2];
     let mut exact = [none; N];
     for k in 0..N {
-        value[k] = (first.sum[k] / first.n).to_int::<I<S>>();
+        let mean = (two * first.sum[k] + first.n) / (two * first.n);
+        value[k] = mean.floor().to_int::<I<S>>();
         for (bit, codes) in codes.iter_mut().enumerate() {
             codes[k] = beside(
                 value[k].cast_unsigned(),

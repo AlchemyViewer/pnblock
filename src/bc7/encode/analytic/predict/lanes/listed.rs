@@ -24,11 +24,12 @@
 //!
 //! The planes are fitted as many blocks at a time as their places hold. A
 //! block of one colour is coded by rule. Under a metric that gives some
-//! channel no weight, or whose weights sum to more than the fit's lanes
-//! hold, the image is encoded a block at a time. A block the image has
-//! only some pixels of is predicted a block at a time, over the pixels it
-//! has ([`listed_alone`]), and its planes are fitted in the lanes with the
-//! rest.
+//! colour no weight, or whose weights sum to more than the fit's lanes
+//! hold, the image is encoded a block at a time; alpha of none is left out
+//! of the predictor's planes in the lanes, as a block at a time. A block
+//! the image has only some pixels of is predicted a block at a time, over
+//! the pixels it has ([`listed_alone`]), and its planes are fitted in the
+//! lanes with the rest.
 
 pub(super) mod rank;
 
@@ -136,12 +137,11 @@ pub(in super::super) fn encode_in<S: Simd>(
     weigh: &Weigh,
     #[cfg(any(feature = "unstable-measure", test))] mut shown: Option<&mut Shown>,
 ) -> Report {
-    let weights = &weigh.weights;
     let mut report = Report::default();
     let mut stats = Stats::EMPTY;
-    // The lanes hold the fit's numbers where every weight counts and they
-    // sum to little; otherwise a block at a time.
-    if weights.contains(&0) || weigh.sum() > LANE_WEIGHT {
+    // The lanes hold the fit's numbers where every colour counts and the
+    // weights sum to little; otherwise a block at a time.
+    if !super::predicts_in_lanes(weigh) || weigh.sum() > LANE_WEIGHT {
         let tuning = default_of(work);
         return blockwise(pixels, blocks, (across, weigh, false), |_, texels| {
             encode_by(&mut stats, texels, weigh, tuning, &FAMILIES)
@@ -231,7 +231,7 @@ pub(super) fn blocks<S: Simd>(
     if work.exact {
         for at in 0..count {
             if !work.ruled[at] && !work.alone[at] {
-                super::offer_exact(simd, work, at, default_of(work));
+                super::offer_exact(simd, work, at, (weigh, default_of(work)));
             }
         }
     }
@@ -250,7 +250,7 @@ pub(super) fn blocks<S: Simd>(
         // A group's room left past the planes' places.
         while to < count && planes + MOST_PLANES <= PLANES - LANES {
             if !work.ruled[to] && !work.alone[to] {
-                let extremes = extremes(simd, work, to);
+                let extremes = extremes(simd, work, to, weigh);
                 let size = usize::from(work.listed_count[to]);
                 for place in 0..size {
                     let bits = work.listed[to][place];
@@ -282,7 +282,7 @@ pub(super) fn blocks<S: Simd>(
             if work.ruled[at] || work.alone[at] {
                 continue;
             }
-            let extremes = extremes(simd, work, at);
+            let extremes = extremes(simd, work, at, weigh);
             let size = usize::from(work.listed_count[at]);
             let mut first_error = 0;
             for place in 0..size {
@@ -575,11 +575,11 @@ mod tests {
     /// blocks and the report of the encode a block at a time, at every
     /// instruction set the machine has, the scalar fallback included, under
     /// several metrics: weights that sum, over their greatest common
-    /// divisor, to as much as the fit's lanes hold or less; to more, and
-    /// with a channel of none, where the image is encoded a block at a time;
-    /// and the perceptual metric's. On a thread of a large stack, since the
-    /// fallback's lanes, one at a time and unoptimised, take far more than a
-    /// test thread has.
+    /// divisor, to as much as the fit's lanes hold or less; with alpha of no
+    /// weight; to more, and with a colour of none, where the image is
+    /// encoded a block at a time; and the perceptual metric's. On a thread
+    /// of a large stack, since the fallback's lanes, one at a time and
+    /// unoptimised, take far more than a test thread has.
     #[test]
     fn every_level_makes_the_blocks_of_a_block_at_a_time() {
         std::thread::Builder::new()
@@ -607,16 +607,23 @@ mod tests {
             // block's apart.
             for weigh in [
                 [1; 4],
-                [3, 5, 1, 0],
+                [1, 2, 3, 4],
                 [1, 1, 1, 7],
                 [2, 1, 1, 1],
-                [1, 2, 3, 4],
+                // Alpha of no weight, carried in the lanes; a colour of
+                // none, encoded a block at a time.
+                [1, 1, 1, 0],
+                [3, 5, 1, 0],
+                [0, 1, 1, 1],
+                [1, 0, 1, 1],
                 // As much as the lanes hold, and 256 over a divisor of 2.
                 [9, 1, 1, 244],
                 [200, 30, 20, 6],
-                // More than the lanes hold, over a divisor of 1.
+                // More than the lanes hold, over a divisor of 1; alpha of
+                // no weight among them.
                 [65535, 7, 4097, 300],
                 [299, 587, 114, 1000],
+                [299, 587, 114, 0],
             ]
             .map(Weigh::normalised)
             .into_iter()

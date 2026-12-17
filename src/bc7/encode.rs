@@ -162,8 +162,9 @@ pub enum Metric {
     /// that keeping it opaque would cost them.
     ///
     /// [`Effort::Fast`] and [`Effort::Default`] hold the weights in their SIMD
-    /// code when none is 0 and they sum to 255 or less after dividing by their
-    /// greatest common divisor. Any other weights, such as `[1, 1, 1, 0]` or
+    /// code when red, green and blue are each above 0 and the weights sum to
+    /// 255 or less after dividing by their greatest common divisor. Alpha may
+    /// be 0, as in `[1, 1, 1, 0]`. Other weights, such as `[0, 1, 1, 1]` or
     /// `[299, 587, 114, 1000]`, send them to code that encodes one block at a
     /// time: the same blocks, more slowly.
     Weights([u16; 4]),

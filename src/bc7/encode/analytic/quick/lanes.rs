@@ -318,13 +318,18 @@ impl Binned {
 }
 
 /// The pixels of the `at`th block whose alpha is 255, and those whose
-/// alpha is 0, a bit each, of those the image has.
+/// alpha is 0, a bit each, of those the image has: none where alpha has no
+/// weight under `weigh`, which keeps no pixel's alpha.
 #[cfg_attr(not(debug_assertions), inline(always))]
 pub(in crate::bc7::encode::analytic) fn extremes<S: Simd>(
     simd: S,
     work: &Work,
     at: usize,
+    weigh: &Weigh,
 ) -> (u16, u16) {
+    if weigh.weights[3] == 0 {
+        return (0, 0);
+    }
     let alpha = u8x16::from_slice(simd, &work.x[at][3]);
     let mask = work.mask[at];
     let high = alpha.simd_eq(u8x16::splat(simd, 255)).to_bitmask() as u16 & mask;

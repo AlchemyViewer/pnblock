@@ -37,9 +37,11 @@
 //! Every lane takes the operations the predictor and the quick fit take for
 //! its block, on the same numbers in the same order, so each block's
 //! list is the predictor's, and its bytes those of the encode a block at a time,
-//! at every instruction set: the tests hold them so. Under a metric that
-//! gives some channel no weight, where the predictor leaves that channel
-//! out of its planes, the encode is made a block at a time; under one whose
+//! at every instruction set: the tests hold them so. The predictor leaves a
+//! channel of no weight out of its planes. Alpha of none is left out of
+//! them in the lanes too, every block's planes then in its colours as an
+//! opaque block's are, with alpha not held; under a metric that gives some
+//! colour no weight, the encode is made a block at a time. Under one whose
 //! weights sum to more than the fit's lanes hold, the choices are fitted a
 //! block at a time. A block the image has only some pixels of is offered
 //! its partitions into three a block at a time, but its planes are fitted
@@ -170,10 +172,9 @@ pub(super) fn encode_in<S: Simd>(
     across: usize,
     weigh: &Weigh,
 ) -> Report {
-    let weights = &weigh.weights;
     let mut report = Report::default();
     let mut stats = Stats::EMPTY;
-    if weights.contains(&0) {
+    if !predicts_in_lanes(weigh) {
         let tuning = work.fast();
         return blockwise(pixels, blocks, (across, weigh, false), |_, texels| {
             encode_by(&mut stats, texels, weigh, tuning, &FAMILIES)
@@ -261,10 +262,10 @@ fn batch<S: Simd, const LISTED: bool>(
         };
         work.ruled[at] = false;
         work.grey[at] = open.grey;
-        // Opaque, every pixel the image has at an alpha of 255; alpha
-        // counts, so it is held.
+        // Opaque, every pixel the image has at an alpha of 255; where alpha
+        // counts, it is held.
         let opaque = open.opaque;
-        work.held[at] = opaque;
+        work.held[at] = opaque && alpha_counts(weigh);
         // Under colour by what shows, a whole block with alpha whose pixels
         // do not all show in full is fitted with its pixels' scales, one
         // whose colour never shows included; the rest as under the metric.
@@ -432,7 +433,7 @@ fn blocks<S: Simd>(
         }
         // Under exact extremes, a block with alpha at 0 or 255 offered
         // modes 5 and 4 with alpha alone, likewise.
-        offer_exact(simd, work, at, work.fast());
+        offer_exact(simd, work, at, (weigh, work.fast()));
         // A block whose weights the lanes cannot hold is fitted alone; one
         // the image has only some pixels of has its planes fitted over
         // those, in the lanes with the rest.
@@ -441,7 +442,7 @@ fn blocks<S: Simd>(
         if alone {
             continue;
         }
-        let extremes = extremes(simd, work, at);
+        let extremes = extremes(simd, work, at, weigh);
         for place in 0..usize::from(work.listed_count[at]) {
             binned.add(work, at, work.listed[at][place], extremes);
         }
@@ -529,11 +530,27 @@ pub(super) fn told_in<S: Simd>(
     report
 }
 
+/// Whether the predictor's lanes take the weights `weigh`: where every
+/// colour has some weight. Alpha of none is left out of every plane in the
+/// lanes, as the predictor leaves it out a block at a time; a colour of
+/// none is not.
+pub(super) fn predicts_in_lanes(weigh: &Weigh) -> bool {
+    !weigh.weights[..3].contains(&0) && !weigh.opaque[..3].contains(&0)
+}
+
+/// Whether alpha counts under the weights `weigh`: where it has some
+/// weight. Where it has none, no block's alpha is held, and no pixel at 0
+/// or 255 is kept.
+#[cfg_attr(not(debug_assertions), inline(always))]
+fn alpha_counts(weigh: &Weigh) -> bool {
+    weigh.weights[3] != 0
+}
+
 /// Whether a quick effort's blocks told their choices are fitted in the
-/// lanes under the weights `weigh`: where none is 0 and they sum to as much
-/// as the lanes hold.
+/// lanes under the weights `weigh`: where every colour counts and they sum
+/// to as much as the lanes hold.
 pub(crate) fn tells_in_lanes(weigh: &Weigh) -> bool {
-    !weigh.weights.contains(&0) && weigh.sum() <= LANE_WEIGHT
+    predicts_in_lanes(weigh) && weigh.sum() <= LANE_WEIGHT
 }
 
 /// [`told_in`]'s batch: the blocks `out` of the image at `place`, its first
@@ -579,11 +596,11 @@ fn told_batch<S: Simd>(
         // The choice's planes, to be fitted in the lanes.
         stats.fill(&texels);
         work.moments[at] = stats.whole;
-        work.held[at] = opaque;
+        work.held[at] = opaque && alpha_counts(weigh);
         work.ruled[at] = false;
         work.listed[at][0] = choice.bits();
         work.listed_count[at] = 1;
-        let extremes = extremes(simd, work, at);
+        let extremes = extremes(simd, work, at, weigh);
         binned.add(work, at, choice.bits(), extremes);
     }
     debug_assert!(binned.jobs <= PLANES, "at most six planes a block");
@@ -669,11 +686,11 @@ fn threes_of(stats: &Stats, model: &Model<'_>, work: &mut Work, at: usize) {
 }
 
 /// Adds to the `at`th block's choices those [`exact_offers`] gives under
-/// `tuning` where its alpha, not all opaque, is 0 or 255 somewhere: as the
-/// encode a block at a time adds them.
+/// `tuning` where its alpha, not all opaque, is 0 or 255 somewhere and
+/// counts under `weigh`: as the encode a block at a time adds them.
 #[cfg_attr(not(debug_assertions), inline(always))]
-fn offer_exact<S: Simd>(simd: S, work: &mut Work, at: usize, tuning: &Tuning) {
-    if !work.exact || work.held[at] || extremes(simd, work, at) == (0, 0) {
+fn offer_exact<S: Simd>(simd: S, work: &mut Work, at: usize, (weigh, tuning): (&Weigh, &Tuning)) {
+    if !work.exact || work.held[at] || extremes(simd, work, at, weigh) == (0, 0) {
         return;
     }
     let count = usize::from(work.listed_count[at]);
@@ -864,7 +881,13 @@ fn check(stats: &Stats, weigh: &Weigh, work: &Work, at: usize) {
     let fitted = usize::from(work.listed_count[at]);
     assert_eq!((fitted, listed), (count, expected), "the predictor's list");
     let whole = &work.whole[at];
-    let channels: &[usize] = if opaque { &[0, 1, 2] } else { &[0, 1, 2, 3] };
+    // Mode 6's channels as the predictor reads them: alpha left out where
+    // the block is opaque or alpha has no weight.
+    let channels: &[usize] = if opaque || !alpha_counts(weigh) {
+        &[0, 1, 2]
+    } else {
+        &[0, 1, 2, 3]
+    };
     let outline = super::super::model::principal(&stats.whole, channels, &wf, FAST.model_turns);
     let bits = |outline: &Principal| {
         [
@@ -1224,12 +1247,17 @@ fn whole<S: Simd, const HELD: bool, const KEPT: usize, const AXES: bool>(
     wf: &[f32; 4],
     tuning: &Tuning,
 ) -> u64 {
+    // Alpha of no weight: every block's planes in its colours alone, made
+    // apart, so that every other metric's code is as it was.
+    if wf[3].to_bits() == 0 {
+        return colors_whole::<S, KEPT>(simd, work, group, (wf, tuning), HELD);
+    }
     if HELD {
         let (x, _, n) = gather::<S, 3>(simd, (&work.x, &work.mask), group);
         let (sum, products) = sums::<S, 3>(&x);
         keep_moments::<S, 3>(&mut work.moments, group, n, &sum, &products);
         let s = scatter::<S, 3>(n, &sum, &products);
-        held_whole::<S, KEPT, AXES>(simd, work, group, (wf, tuning), n, &s)
+        held_whole::<S, KEPT, AXES, true>(simd, work, group, (wf, tuning), n, &s)
     } else {
         let (x, _, n) = gather::<S, 4>(simd, (&work.x, &work.mask), group);
         let (sum, products) = sums::<S, 4>(&x);
@@ -1239,11 +1267,63 @@ fn whole<S: Simd, const HELD: bool, const KEPT: usize, const AXES: bool>(
     }
 }
 
-/// [`whole`] for opaque blocks, of the scatter matrix `s` of their colours
-/// and their counts of pixels `n`.
+/// [`whole`] where alpha has no weight, of opaque blocks where `opaque`
+/// and others otherwise: [`colors_whole_in`] as a function of its own, made
+/// for `simd`'s instruction set, so that the code of the encodes that weigh
+/// alpha is not made larger by it.
+#[inline(never)]
+fn colors_whole<S: Simd, const KEPT: usize>(
+    simd: S,
+    work: &mut Work,
+    group: &[u8],
+    (wf, tuning): (&[f32; 4], &Tuning),
+    opaque: bool,
+) -> u64 {
+    simd.vectorize(
+        #[inline(always)]
+        || colors_whole_in::<S, KEPT>(simd, work, group, (wf, tuning), opaque),
+    )
+}
+
+/// [`whole`] where alpha has no weight, of opaque blocks where `opaque` and
+/// others otherwise: each block's planes in its colours alone, as the
+/// predictor leaves a channel of no weight out of them, and so the planes
+/// of an opaque block's, but with alpha not held in mode 6. Every channel's
+/// moments are kept, those of a block with alpha too. No axis is kept: the
+/// fit finds its own, as a block at a time.
 #[cfg_attr(debug_assertions, inline(never))]
 #[cfg_attr(not(debug_assertions), inline(always))]
-fn held_whole<S: Simd, const KEPT: usize, const AXES: bool>(
+fn colors_whole_in<S: Simd, const KEPT: usize>(
+    simd: S,
+    work: &mut Work,
+    group: &[u8],
+    (wf, tuning): (&[f32; 4], &Tuning),
+    opaque: bool,
+) -> u64 {
+    for &at in group {
+        work.kept[usize::from(at)] = 0;
+    }
+    let (n, s) = if opaque {
+        let (x, _, n) = gather::<S, 3>(simd, (&work.x, &work.mask), group);
+        let (sum, products) = sums::<S, 3>(&x);
+        keep_moments::<S, 3>(&mut work.moments, group, n, &sum, &products);
+        (n, scatter::<S, 3>(n, &sum, &products))
+    } else {
+        let (x, _, n) = gather::<S, 4>(simd, (&work.x, &work.mask), group);
+        let (sum, products) = sums::<S, 4>(&x);
+        keep_moments::<S, 4>(&mut work.moments, group, n, &sum, &products);
+        (n, part(&scatter::<S, 4>(n, &sum, &products), [0, 1, 2]))
+    };
+    held_whole::<S, KEPT, false, false>(simd, work, group, (wf, tuning), n, &s)
+}
+
+/// [`whole`] for opaque blocks, of the scatter matrix `s` of their colours
+/// and their counts of pixels `n`, with alpha held in mode 6 where
+/// `HELD_SIX`: of blocks whose colours alone count otherwise
+/// ([`colors_whole`]).
+#[cfg_attr(debug_assertions, inline(never))]
+#[cfg_attr(not(debug_assertions), inline(always))]
+fn held_whole<S: Simd, const KEPT: usize, const AXES: bool, const HELD_SIX: bool>(
     simd: S,
     work: &mut Work,
     group: &[u8],
@@ -1259,7 +1339,13 @@ fn held_whole<S: Simd, const KEPT: usize, const AXES: bool>(
     }
     let reading = read(&six, n, mean);
     let laid = &CURVES;
-    let six_cost = costs(&laid.six, n, &reading, mean, [true, false, false, false])[0];
+    // Mode 6's kind, alpha held or not: the first of the family or the
+    // second.
+    let six_cost = if HELD_SIX {
+        costs(&laid.six, n, &reading, mean, [true, false, false, false])[0]
+    } else {
+        costs(&laid.six, n, &reading, mean, [false, true, false, false])[1]
+    };
     let settled = six_cost.simd_lt(F::splat(simd, tuning.settle));
     let mut predicted = [F::splat(simd, f32::INFINITY); 12];
     // Rotation 0's colours are mode 6's, and its lone channel the alpha
@@ -1539,21 +1625,60 @@ fn keep_axis<S: Simd, const N: usize>(
 #[cfg_attr(debug_assertions, inline(never))]
 #[cfg_attr(not(debug_assertions), inline(always))]
 fn partition<S: Simd, const HELD: bool>(simd: S, work: &mut Work, group: &[u8], wf: &[f32; 4]) {
-    if HELD {
+    // Where alpha has no weight, every block's subsets in its colours alone,
+    // made apart.
+    if wf[3].to_bits() == 0 {
+        colors_partition(simd, work, group, wf, HELD);
+    } else if HELD {
         let (x, masks, n) = gather::<S, 3>(simd, (&work.x, &work.mask), group);
-        partition_of::<S, 3>(simd, work, group, wf, &x, masks, n);
+        partition_of::<S, 3, 3, true>(simd, work, group, wf, &x, masks, n);
     } else {
         let (x, masks, n) = gather::<S, 4>(simd, (&work.x, &work.mask), group);
-        partition_of::<S, 4>(simd, work, group, wf, &x, masks, n);
+        partition_of::<S, 4, 4, true>(simd, work, group, wf, &x, masks, n);
+    }
+}
+
+/// [`partition`] where alpha has no weight, of opaque blocks where `opaque`
+/// and others otherwise: [`colors_partition_in`] as a function of its own,
+/// made for `simd`'s instruction set, as [`colors_whole`] is.
+#[inline(never)]
+fn colors_partition<S: Simd>(simd: S, work: &mut Work, group: &[u8], wf: &[f32; 4], opaque: bool) {
+    simd.vectorize(
+        #[inline(always)]
+        || colors_partition_in(simd, work, group, wf, opaque),
+    );
+}
+
+/// [`partition`] where alpha has no weight, of opaque blocks where `opaque`
+/// and others otherwise: every block's subsets in its colours alone, a
+/// block with alpha's moments still kept in all four channels, and no axis
+/// kept for the fit, which finds its own.
+#[cfg_attr(debug_assertions, inline(never))]
+#[cfg_attr(not(debug_assertions), inline(always))]
+fn colors_partition_in<S: Simd>(
+    simd: S,
+    work: &mut Work,
+    group: &[u8],
+    wf: &[f32; 4],
+    opaque: bool,
+) {
+    if opaque {
+        let (x, masks, n) = gather::<S, 3>(simd, (&work.x, &work.mask), group);
+        partition_of::<S, 3, 3, false>(simd, work, group, wf, &x, masks, n);
+    } else {
+        let (x, masks, n) = gather::<S, 4>(simd, (&work.x, &work.mask), group);
+        partition_of::<S, 4, 3, false>(simd, work, group, wf, &x, masks, n);
     }
 }
 
 /// [`partition`] of the blocks of `group` in `C` channels, three where
 /// they are opaque: their pixels `x`, which of them the image has,
-/// `masks`, and how many, `n`.
+/// `masks`, and how many, `n`. The subsets' planes are in the first `P` of
+/// those channels: the colours alone where alpha has no weight. Their axes
+/// are kept for the fit where `AXES`.
 #[cfg_attr(debug_assertions, inline(never))]
 #[cfg_attr(not(debug_assertions), inline(always))]
-fn partition_of<S: Simd, const C: usize>(
+fn partition_of<S: Simd, const C: usize, const P: usize, const AXES: bool>(
     simd: S,
     work: &mut Work,
     group: &[u8],
@@ -1566,7 +1691,7 @@ fn partition_of<S: Simd, const C: usize>(
     let zero = F::splat(simd, 0.0);
     let (sum, products) = sums::<S, C>(x);
     let mut ranked = Ranked::<S, KEPT>::load(simd, work, group);
-    let mut channels = [0usize; C];
+    let mut channels = [0usize; P];
     for (k, channel) in channels.iter_mut().enumerate() {
         *channel = k;
     }
@@ -1579,15 +1704,15 @@ fn partition_of<S: Simd, const C: usize>(
             axis[lane] = work.whole[usize::from(at)].axis[k];
         }
     }
-    let mut scale = [zero; C];
-    for k in 0..C {
+    let mut scale = [zero; P];
+    for k in 0..P {
         scale[k] = w[k] * vector(simd, &axis[k]);
     }
     let mut at = [zero; 16];
     let mut total = zero;
     for (p, at) in at.iter_mut().enumerate() {
         let mut place = scale[0] * x[0][p];
-        for k in 1..C {
+        for k in 1..P {
             place += scale[k] * x[k][p];
         }
         *at = pick(bit(simd, masks, p), place, zero);
@@ -1651,9 +1776,11 @@ fn partition_of<S: Simd, const C: usize>(
         ])
         .enumerate()
     {
-        let s = scatter::<S, C>(count, sum, products);
-        let (outline, next) = turned::<S, C>(&s, &w, Tuning::FAST.model_turns);
-        keep_axis(work, group, 2 + subset, &next, something(outline.trace));
+        let s = part(&scatter::<S, C>(count, sum, products), channels);
+        let (outline, next) = turned::<S, P>(&s, &w, Tuning::FAST.model_turns);
+        if AXES {
+            keep_axis(work, group, 2 + subset, &next, something(outline.trace));
+        }
         let parts = costs(
             &CURVES.two,
             count,
@@ -1811,8 +1938,9 @@ mod tests {
     /// every instruction set the machine has, the scalar fallback included,
     /// under several metrics: weights that sum, over their greatest common
     /// divisor, to as much as the fit's lanes hold or less; to more, where
-    /// each block of a batch is fitted alone; with a channel of none, where
-    /// the image is encoded a block at a time; and the perceptual metric's.
+    /// each block of a batch is fitted alone; with alpha of no weight; with
+    /// a colour of none, where the image is encoded a block at a time; and
+    /// the perceptual metric's.
     /// On a thread of a large stack, since the fallback's lanes, one at a
     /// time and unoptimised, take far more than a test thread has.
     #[test]
@@ -1842,17 +1970,23 @@ mod tests {
             // block's apart.
             for weigh in [
                 [1; 4],
-                [3, 5, 1, 0],
+                [1, 2, 3, 4],
                 [1, 1, 1, 7],
                 [2, 1, 1, 1],
-                [1, 2, 3, 4],
+                // Alpha of no weight, carried in the lanes; a colour of
+                // none, encoded a block at a time.
+                [1, 1, 1, 0],
+                [3, 5, 1, 0],
                 [0, 1, 1, 1],
+                [1, 0, 1, 1],
                 // As much as the lanes hold, and 256 over a divisor of 2.
                 [9, 1, 1, 244],
                 [200, 30, 20, 6],
-                // More than the lanes hold, over a divisor of 1.
+                // More than the lanes hold, over a divisor of 1; alpha of
+                // no weight among them.
                 [65535, 7, 4097, 300],
                 [299, 587, 114, 1000],
+                [299, 587, 114, 0],
             ]
             .map(Weigh::normalised)
             .into_iter()

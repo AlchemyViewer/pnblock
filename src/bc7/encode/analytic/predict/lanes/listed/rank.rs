@@ -213,7 +213,8 @@ static UNDER_SEVEN: Under = under(&[M7]);
 /// Every partition into two of the blocks of `group`, which mode 6 does not
 /// settle, predicted and offered to each block's list in the predictor's
 /// order: in modes 1 and 3 for opaque blocks (`HELD`), and in mode 7 for
-/// others.
+/// others. Where alpha has no weight, every block's subsets are in its
+/// colours alone, as the predictor reads them.
 #[cfg_attr(debug_assertions, inline(never))]
 #[cfg_attr(not(debug_assertions), inline(always))]
 pub(super) fn partitions<S: Simd, const HELD: bool>(
@@ -222,9 +223,11 @@ pub(super) fn partitions<S: Simd, const HELD: bool>(
     group: &[u8],
     wf: &[f32; 4],
 ) {
-    if HELD {
+    if !HELD && wf[3].to_bits() == 0 {
+        colors_partitions(simd, work, group, wf);
+    } else if HELD {
         let (x, _, n) = gather::<S, 3>(simd, (&work.x, &work.mask), group);
-        partitions_of::<S, 3>(simd, work, group, wf, &x, n);
+        partitions_of::<S, 3, false>(simd, work, group, wf, &x, n);
         let mut list = Ranked::<S, KEPT>::load(simd, work, group);
         // A block's partitions are offered only where nothing listed is
         // predicted under the setting.
@@ -234,8 +237,28 @@ pub(super) fn partitions<S: Simd, const HELD: bool>(
         list.store(work, group);
     } else {
         let (x, _, n) = gather::<S, 4>(simd, (&work.x, &work.mask), group);
-        partitions_of::<S, 4>(simd, work, group, wf, &x, n);
+        partitions_of::<S, 4, true>(simd, work, group, wf, &x, n);
     }
+}
+
+/// [`partitions`] of blocks with alpha where alpha has no weight, their
+/// subsets in their colours alone, in mode 7: a function of its own, made
+/// for `simd`'s instruction set, so that the code of the encodes that weigh
+/// alpha is not made larger by it.
+#[inline(never)]
+fn colors_partitions<S: Simd>(simd: S, work: &mut Work, group: &[u8], wf: &[f32; 4]) {
+    simd.vectorize(
+        #[inline(always)]
+        || colors_partitions_in(simd, work, group, wf),
+    );
+}
+
+/// [`colors_partitions`], made in the place it is called.
+#[cfg_attr(debug_assertions, inline(never))]
+#[cfg_attr(not(debug_assertions), inline(always))]
+fn colors_partitions_in<S: Simd>(simd: S, work: &mut Work, group: &[u8], wf: &[f32; 4]) {
+    let (x, _, n) = gather::<S, 3>(simd, (&work.x, &work.mask), group);
+    partitions_of::<S, 3, true>(simd, work, group, wf, &x, n);
 }
 
 /// What a partition's subsets are outlined and predicted from, for sixteen
@@ -253,7 +276,8 @@ struct Block<S: Simd, const C: usize> {
 }
 
 /// [`partitions`] of the blocks of `group` in `C` channels, three where
-/// they are opaque: their pixels `x`, of which there are `n`.
+/// they are opaque or alpha has no weight, in mode 7 where `SEVEN` and in
+/// modes 1 and 3 otherwise: their pixels `x`, of which there are `n`.
 ///
 /// Every partition's least possible prediction is found for every block
 /// ([`least_of`]), from the same sums the prediction is made of. Each block
@@ -267,7 +291,7 @@ struct Block<S: Simd, const C: usize> {
 /// in order: one whose least is over what it takes would not be taken.
 #[cfg_attr(debug_assertions, inline(never))]
 #[cfg_attr(not(debug_assertions), inline(always))]
-fn partitions_of<S: Simd, const C: usize>(
+fn partitions_of<S: Simd, const C: usize, const SEVEN: bool>(
     simd: S,
     work: &mut Work,
     group: &[u8],
@@ -306,7 +330,7 @@ fn partitions_of<S: Simd, const C: usize>(
         0xFFFF,
         "sixteen pixels a block"
     );
-    let under = if C == 3 { &UNDER_TWO } else { &UNDER_SEVEN };
+    let under = if SEVEN { &UNDER_SEVEN } else { &UNDER_TWO };
     let mut list = Ordered::of(Ranked::<S, KEPT>::load(simd, work, group));
     // Every partition's least, kept a block at a time, and each block's
     // first few partitions of least bound, of two alike the lower numbered.
@@ -336,7 +360,7 @@ fn partitions_of<S: Simd, const C: usize>(
         for (lane, done) in done.iter_mut().enumerate() {
             *done |= (lanes >> lane & 1) << (numbers_of[lane] & 63);
         }
-        partition_lanes::<S, C>(simd, &block, numbers, live, &mut list);
+        partition_lanes::<S, C, SEVEN>(simd, &block, numbers, live, &mut list);
     }
     // Then each block's others whose least is not over what its list
     // takes, in order, a lane each; once each has been offered one, those
@@ -366,7 +390,13 @@ fn partitions_of<S: Simd, const C: usize>(
             break;
         }
         let live = M::from_bitmask(simd, live);
-        partition_lanes::<S, C>(simd, &block, U::from_slice(simd, &numbers), live, &mut list);
+        partition_lanes::<S, C, SEVEN>(
+            simd,
+            &block,
+            U::from_slice(simd, &numbers),
+            live,
+            &mut list,
+        );
     }
     list.list.store(work, group);
 }
@@ -515,10 +545,11 @@ fn root_above<S: Simd>(x: F<S>) -> F<S> {
 /// subsets' moments, the second's from its pixels and the first's as the
 /// block's less those, whole numbers under 2^24, exact; each subset
 /// outlined and read, and costed as each mode's kind, the subsets' costs
-/// summed, first and second.
+/// summed, first and second: in mode 7 where `SEVEN`, and in modes 1 and 3
+/// otherwise.
 #[cfg_attr(debug_assertions, inline(never))]
 #[cfg_attr(not(debug_assertions), inline(always))]
-fn partition_lanes<S: Simd, const C: usize>(
+fn partition_lanes<S: Simd, const C: usize, const SEVEN: bool>(
     simd: S,
     block: &Block<S, C>,
     partition: U<S>,
@@ -558,10 +589,10 @@ fn partition_lanes<S: Simd, const C: usize>(
         }
     }
     let first_n = block.n - second_n;
-    let kinds = if C == 3 {
-        [true, true, false, false]
-    } else {
+    let kinds = if SEVEN {
         [false, false, true, false]
+    } else {
+        [true, true, false, false]
     };
     let mut cost = [[zero; 4]; 2];
     for (cost, (count, sum, products)) in cost.iter_mut().zip([
@@ -577,7 +608,14 @@ fn partition_lanes<S: Simd, const C: usize>(
     // two a partition, mode 1's or 7's first.
     let bits = partition << 3;
     let order = U::splat(simd, 13) + (partition << 1);
-    if C == 3 {
+    if SEVEN {
+        list.offer(
+            bits | U::splat(simd, 7),
+            cost[0][2] + cost[1][2],
+            order,
+            live,
+        );
+    } else {
         list.offer(
             bits | U::splat(simd, 1),
             cost[0][0] + cost[1][0],
@@ -589,13 +627,6 @@ fn partition_lanes<S: Simd, const C: usize>(
             bits | U::splat(simd, 3),
             cost[0][1] + cost[1][1],
             after,
-            live,
-        );
-    } else {
-        list.offer(
-            bits | U::splat(simd, 7),
-            cost[0][2] + cost[1][2],
-            order,
             live,
         );
     }
