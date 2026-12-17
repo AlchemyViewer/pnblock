@@ -48,26 +48,12 @@ pub(super) fn block<S: Simd>(
             let from = (top + y) * pixels.stride + 4 * left;
             *row = u8x16::from_slice(simd, &pixels.data[from..from + 16]);
         }
-        let at = top * pixels.stride + 4 * left;
-        let first = [
-            pixels.data[at],
-            pixels.data[at + 1],
-            pixels.data[at + 2],
-            pixels.data[at + 3],
-        ];
-        return whole_rows(simd, &rows, first, x);
+        return whole_rows(simd, &rows, x);
     }
     // A whole block of RGB: its rows spread to RGBA, and then as RGBA's.
     if pixels.order == Order::Rgb && left + 4 <= width && top + 4 <= height {
-        let at = top * pixels.stride + 3 * left;
-        let first = [
-            pixels.data[at],
-            pixels.data[at + 1],
-            pixels.data[at + 2],
-            255,
-        ];
         let rows = crate::bc7::encode::texels::rgb_rows(simd, pixels, left, top);
-        return whole_rows(simd, &rows, first, x);
+        return whole_rows(simd, &rows, x);
     }
     let texels = Texels::cut(pixels, left, top);
     let mask = texels.mask;
@@ -92,25 +78,24 @@ pub(super) fn block<S: Simd>(
     }
 }
 
-/// A whole block's four rows of RGBA `rows`, whose first pixel is
-/// `first`, as [`block`] cuts a whole block: its one colour where it has
-/// one, and otherwise its channels as planes, stored in `x` too.
+/// A whole block's four rows of RGBA `rows`, as [`block`] cuts a whole
+/// block: its one colour where it has one, and otherwise its channels as
+/// planes, stored in `x` too.
 #[cfg_attr(not(debug_assertions), inline(always))]
-fn whole_rows<S: Simd>(
-    simd: S,
-    rows: &[u8x16<S>; 4],
-    first: [u8; 4],
-    x: &mut [[u8; 16]; 4],
-) -> Cut<S> {
-    let every: u8x16<S> = simd.splat_u32x4(u32::from_le_bytes(first)).bitcast();
+fn whole_rows<S: Simd>(simd: S, rows: &[u8x16<S>; 4], x: &mut [[u8; 16]; 4]) -> Cut<S> {
+    // The first pixel in every lane, from the row already read: a read of
+    // the image's bytes again would check each one's place in it.
+    const FIRST: [u8; 16] = [0, 1, 2, 3, 0, 1, 2, 3, 0, 1, 2, 3, 0, 1, 2, 3];
+    let every = simd.swizzle_dyn_u8x16(rows[0], u8x16::from_slice(simd, &FIRST));
     let mut solid = true;
     for &row in rows {
         solid &= row.simd_eq(every).all_true();
     }
     if solid {
+        let top: [u8; 16] = rows[0].into();
         return Cut {
             mask: u16::MAX,
-            solid: Some(first),
+            solid: Some([top[0], top[1], top[2], top[3]]),
             planes: [u8x16::splat(simd, 0); 4],
         };
     }

@@ -677,7 +677,9 @@ impl Report {
         self.error = self.error.saturating_add(error);
         self.worst = self.worst.max(error);
         self.pixels += u64::from(pixels);
-        self.modes[usize::from(mode.number())] += 1;
+        // A mode's number is under 8: the mask changes none, and spares a
+        // check of each block's.
+        self.modes[usize::from(mode.number()) & 7] += 1;
     }
 
     /// This report, set to count what `settings` ask counted, each from 0,

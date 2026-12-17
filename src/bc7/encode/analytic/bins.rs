@@ -7,6 +7,8 @@ use fearless_simd::Simd;
 
 use super::kernel::{BATCH, LANES};
 
+const _: () = assert!(BATCH.is_power_of_two(), "a count masked by BATCH - 1");
+
 /// How a block's alpha is coded: held at 255, held at 0, or free.
 #[derive(Clone, Copy)]
 pub(super) enum Bin {
@@ -32,7 +34,9 @@ impl Bins {
     #[cfg_attr(not(debug_assertions), inline(always))]
     pub(super) fn add(&mut self, bin: Bin, at: usize) {
         let bin = bin as usize;
-        self.at[bin][self.count[bin]] = at as u8;
+        // A bin holds a batch at most: the mask, a power of two less one,
+        // changes no count and spares a check of each.
+        self.at[bin][self.count[bin] & (BATCH - 1)] = at as u8;
         self.count[bin] += 1;
     }
 
@@ -107,7 +111,8 @@ fn bin<S: Simd, E: Estimates, const HELD: bool, const CLEAR: bool>(
         let settled = family.whole::<S, HELD, CLEAR>(simd, work, group, wf);
         for (lane, &at) in group.iter().enumerate() {
             if settled >> lane & 1 == 0 {
-                open[open_count] = at;
+                // The blocks open are a batch's at most, as in `Bins::add`.
+                open[open_count & (BATCH - 1)] = at;
                 open_count += 1;
             }
         }
