@@ -354,18 +354,8 @@ fn rewrite_in<S: Simd>(
 ) -> Tally {
     let across = (pixels.width as usize).div_ceil(4);
     // The error of the blocks given from `n` to `end`, each by its weights.
-    let given = |blocks: &[[u8; 16]], (n, end): (usize, usize)| -> u64 {
-        (n..end)
-            .map(|n| {
-                let texels = Texels::cut(pixels, 4 * (n % across), 4 * (n / across));
-                let weights = weigh.at(texels.opaque()).weights;
-                let errors = held(simd, &blocks[n], &texels, ALL).errors;
-                (0..4)
-                    .map(|c| u64::from(weights[c]) * errors[c])
-                    .sum::<u64>()
-            })
-            .sum()
-    };
+    let given =
+        |blocks: &[[u8; 16]], span: (usize, usize)| given_error(simd, pixels, weigh, blocks, span);
     let meant = rdo.guard.is_some_and(|guard| guard.mean > 0.0);
     // Each row afresh, as an encode's pass always is; the measuring tool
     // may carry a row's last run into the next.
@@ -434,7 +424,7 @@ fn rewrite_in<S: Simd>(
         // colour, which the encode made by rule: it decodes to its colour
         // exactly, as the same bytes wherever it lies. Its error is read
         // through `given`, which keeps the decode out of this function's
-        // frame where nothing is inlined.
+        // frame.
         let solid = !exact && texels.solid().is_some();
         let kept = if solid { given(blocks, (n, n + 1)) } else { 0 };
         let given = blocks[n];
@@ -459,6 +449,46 @@ fn rewrite_in<S: Simd>(
         tally.rewritten += u64::from(blocks[n] != given);
     }
     tally
+}
+
+/// The error of the blocks given from `n` to `end`, each by its weights.
+/// Out of line, built for `simd`'s instruction set inside
+/// [`Simd::vectorize`]: it keeps the decode out of [`rewrite_in`]'s frame.
+#[inline(never)]
+fn given_error<S: Simd>(
+    simd: S,
+    pixels: &Pixels<'_>,
+    weigh: &Weigh,
+    blocks: &[[u8; 16]],
+    span: (usize, usize),
+) -> u64 {
+    simd.vectorize(
+        #[inline(always)]
+        || given_error_in(simd, pixels, weigh, blocks, span),
+    )
+}
+
+/// [`given_error`] in its caller's instruction set. Its decodes are plain
+/// statements, not a closure, which would be built without it.
+#[cfg_attr(not(debug_assertions), inline(always))]
+fn given_error_in<S: Simd>(
+    simd: S,
+    pixels: &Pixels<'_>,
+    weigh: &Weigh,
+    blocks: &[[u8; 16]],
+    (n, end): (usize, usize),
+) -> u64 {
+    let across = (pixels.width as usize).div_ceil(4);
+    let mut sum = 0u64;
+    for (n, block) in (n..end).zip(&blocks[n..end]) {
+        let texels = Texels::cut(pixels, 4 * (n % across), 4 * (n / across));
+        let weights = weigh.at(texels.opaque()).weights;
+        let errors = held(simd, block, &texels, ALL).errors;
+        sum += (0..4)
+            .map(|c| u64::from(weights[c]) * errors[c])
+            .sum::<u64>();
+    }
+    sum
 }
 
 /// The neighbour a run of bytes repeats.
@@ -544,7 +574,7 @@ fn size(left: u32, above: u32, carry: Option<Source>, rdo: &Rdo) -> (u32, u32) {
 }
 
 /// [`size`] of sixteen candidates, a lane each.
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn sizes<S: Simd>(
     simd: S,
     left: U<S>,
@@ -553,23 +583,11 @@ fn sizes<S: Simd>(
     rdo: &Rdo,
 ) -> (U<S>, U<S>) {
     let k = u32::from(rdo.min_match.clamp(1, LONGEST_RUN + 1));
-    let cover = |m: U<S>| {
-        let mut run = m;
-        for s in 1..k {
-            run &= m >> s;
-        }
-        let mut covered = run;
-        for s in 1..k {
-            covered |= run << s;
-        }
-        covered & 0xFFFF
-    };
     let (zero, one) = (U::splat(simd, 0), U::splat(simd, 1));
-    let (cl, ca) = (cover(left), cover(above));
-    let head = |m: U<S>| m & !(m + one);
+    let (cl, ca) = (cover(left, k), cover(above, k));
     let (hl, ha) = match carry {
-        Some(Source::Left) => (head(left), zero),
-        Some(Source::Above) => (zero, head(above)),
+        Some(Source::Left) => (head(left, one), zero),
+        Some(Source::Above) => (zero, head(above, one)),
         None => (zero, zero),
     };
     let covered = cl | ca | hl | ha;
@@ -581,6 +599,30 @@ fn sizes<S: Simd>(
     let (l_end, a_end) = ((cl | hl) >> 15 & one, (ca | ha) >> 15 & one);
     let trail = l_end.simd_eq(one).select(one, a_end + a_end);
     (bits, trail)
+}
+
+/// The bits of `m`, sixteen candidates' bytes a lane, that lie in runs of
+/// at least `k`, for [`sizes`]. This and [`head`] are functions, not
+/// closures, which would be built without their caller's instruction set.
+#[cfg_attr(not(debug_assertions), inline(always))]
+fn cover<S: Simd>(m: U<S>, k: u32) -> U<S> {
+    let mut run = m;
+    for s in 1..k {
+        run &= m >> s;
+    }
+    let mut covered = run;
+    for s in 1..k {
+        covered |= run << s;
+    }
+    covered & 0xFFFF
+}
+
+/// The bytes of `m`, a bit each and sixteen candidates a lane, that a
+/// neighbour repeats from the start of the block on, for [`sizes`]; `one`
+/// is 1 in every lane.
+#[cfg_attr(not(debug_assertions), inline(always))]
+fn head<S: Simd>(m: U<S>, one: U<S>) -> U<S> {
+    m & !(m + one)
 }
 
 /// The neighbour [`size`] names.
@@ -757,7 +799,7 @@ impl<S: Simd> Target<S> {
     /// The pixels of `texels` held to `weights`, the alpha of those in
     /// `exact` to what it is, and each channel of each pixel to `limit`,
     /// by channel and pixel, where it is given.
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     fn new(
         simd: S,
         texels: &Texels,
@@ -765,23 +807,37 @@ impl<S: Simd> Target<S> {
         exact: u16,
         limit: Option<&[[u8; 16]; 4]>,
     ) -> Self {
-        let x = core::array::from_fn(|c| {
+        // The vectors are made in plain statements: a closure, as
+        // `from_fn` or `map` takes, would be built without the caller's
+        // instruction set. The scalar lanes come from closures.
+        let zero = H::splat(simd, 0);
+        let mut x = [zero; 4];
+        for (c, x) in x.iter_mut().enumerate() {
             let channel: [u16; 16] = core::array::from_fn(|p| u16::from(texels.rgba[p][c]));
-            H::from_slice(simd, &channel)
-        });
-        let w = core::array::from_fn(|c| H::splat(simd, weights[c] as u16));
+            *x = H::from_slice(simd, &channel);
+        }
+        let mut w = [zero; 4];
+        for (w, &weight) in w.iter_mut().zip(weights) {
+            *w = H::splat(simd, weight as u16);
+        }
+        let limit = match limit {
+            Some(limit) => {
+                let mut lanes = [zero; 4];
+                for (c, lanes) in lanes.iter_mut().enumerate() {
+                    let limit: [u16; 16] = core::array::from_fn(|p| u16::from(limit[c][p]));
+                    *lanes = H::from_slice(simd, &limit);
+                }
+                Some(lanes)
+            }
+            None => None,
+        };
         let present: [u32; 16] = core::array::from_fn(|p| if texels.has(p) { u32::MAX } else { 0 });
         Self {
             x,
             w,
             unit: weights == &[1; 4],
             exact: mask16x16::from_bitmask(simd, u64::from(exact)),
-            limit: limit.map(|limit| {
-                core::array::from_fn(|c| {
-                    let lanes: [u16; 16] = core::array::from_fn(|p| u16::from(limit[c][p]));
-                    H::from_slice(simd, &lanes)
-                })
-            }),
+            limit,
             present: [
                 u32x8::from_slice(simd, &present[..8]),
                 u32x8::from_slice(simd, &present[8..]),
@@ -842,19 +898,13 @@ impl Table {
         let subset_of = u8x16::from_slice(simd, bptc::partition(m.subsets, block.partition & 63));
         let ends: [[[u8; 4]; 2]; 3] =
             core::array::from_fn(|subset| [block.endpoint(subset, 0), block.endpoint(subset, 1)]);
-        let end = |e: usize, c: usize| {
-            let mut by_subset = [0u8; 16];
-            for (to, from) in by_subset.iter_mut().zip(&ends) {
-                *to = from[e][c];
-            }
-            let spread = simd.swizzle_dyn_u8x16(u8x16::from_slice(simd, &by_subset), subset_of);
-            let (a, b) = simd.widen_u8x16(spread);
-            simd.combine_u16x8(a, b)
-        };
-        let low: [H<S>; 4] = core::array::from_fn(|c| end(0, c));
-        let high: [H<S>; 4] = core::array::from_fn(|c| end(1, c));
-
         let zero = H::splat(simd, 0);
+        let (mut low, mut high) = ([zero; 4], [zero; 4]);
+        for (c, (low, high)) in low.iter_mut().zip(&mut high).enumerate() {
+            *low = spread(simd, &ends, subset_of, 0, c);
+            *high = spread(simd, &ends, subset_of, 1, c);
+        }
+
         let (round, flag) = (H::splat(simd, 32), H::splat(simd, 0x4000));
         let mut cost = [[[0u32; 16]; 16]; 2];
         for (set, &width) in layout.widths.iter().enumerate() {
@@ -982,6 +1032,27 @@ impl Table {
         }
         out
     }
+}
+
+/// End `e` of stored channel `c` at each pixel, of the pixel's subset, from
+/// `ends`, by subset, and `subset_of`, each pixel's subset, for
+/// [`Table::new`]: a function, not a closure, which would be built without
+/// its caller's instruction set.
+#[cfg_attr(not(debug_assertions), inline(always))]
+fn spread<S: Simd>(
+    simd: S,
+    ends: &[[[u8; 4]; 2]; 3],
+    subset_of: u8x16<S>,
+    e: usize,
+    c: usize,
+) -> H<S> {
+    let mut by_subset = [0u8; 16];
+    for (to, from) in by_subset.iter_mut().zip(ends) {
+        *to = from[e][c];
+    }
+    let spread = simd.swizzle_dyn_u8x16(u8x16::from_slice(simd, &by_subset), subset_of);
+    let (a, b) = simd.widen_u8x16(spread);
+    simd.combine_u16x8(a, b)
 }
 
 /// A candidate as good as any so far.
@@ -1518,22 +1589,11 @@ fn refit<S: Simd>(simd: S, block: &Block, target: &Target<S>) -> Block {
     };
     let zero = H::splat(simd, 0);
     // Each set's weight of 64 at each pixel.
-    let weights_of = |indices: &[u8; 16], bits: u8| {
-        let mut by_index = [0u8; 16];
-        let weights = bptc::weights(bits);
-        by_index[..weights.len()].copy_from_slice(weights);
-        let picked = simd.swizzle_dyn_u8x16(
-            u8x16::from_slice(simd, &by_index),
-            u8x16::from_slice(simd, indices),
-        );
-        let (a, b) = simd.widen_u8x16(picked);
-        simd.combine_u16x8(a, b)
-    };
-    let first = weights_of(&block.indices, m.index_bits);
+    let first = weights_of(simd, &block.indices, m.index_bits);
     let second = if m.index_bits2 == 0 {
         first
     } else {
-        weights_of(&block.indices2, m.index_bits2)
+        weights_of(simd, &block.indices2, m.index_bits2)
     };
     // Whether the first set interpolates a stored channel.
     let firsts = |stored: usize| m.index_bits2 == 0 || (stored < 3) != block.index_selector;
@@ -1542,7 +1602,6 @@ fn refit<S: Simd>(simd: S, block: &Block, target: &Target<S>) -> Block {
         bptc::partition(m.subsets, block.partition & 63),
     ));
     let subset_of = simd.combine_u16x8(a, b);
-    let sum32 = |(p, q): (u32x8<S>, u32x8<S>)| simd.reduce_sum_u32x8(p) + simd.reduce_sum_u32x8(q);
     for subset in 0..usize::from(m.subsets) {
         let members = if m.subsets == 1 {
             target.has
@@ -1554,14 +1613,10 @@ fn refit<S: Simd>(simd: S, block: &Block, target: &Target<S>) -> Block {
             continue;
         }
         // The sums of the weights and of their squares, a set at a time.
-        let sums = |w: H<S>| {
-            let w = members.select(w, zero);
-            (
-                u32::from(simd.reduce_sum_u16x16(w)),
-                sum32(simd.widen_u16x16(w * w)),
-            )
-        };
-        let (first_sums, second_sums) = (sums(first), sums(second));
+        let (first_sums, second_sums) = (
+            weight_sums(simd, members.select(first, zero)),
+            weight_sums(simd, members.select(second, zero)),
+        );
         // The two ends of each stored channel, unrounded.
         let mut ends = [[0.0f64; 4]; 2];
         for stored in 0..4 {
@@ -1575,7 +1630,7 @@ fn refit<S: Simd>(simd: S, block: &Block, target: &Target<S>) -> Block {
             };
             let x = members.select(target.x[moved(stored)], zero);
             let sx = u32::from(simd.reduce_sum_u16x16(x));
-            let swx = sum32(simd.widening_mul_u16x16(w, x));
+            let swx = sum32(simd, simd.widening_mul_u16x16(w, x));
             // With t a weight over 64: the sums of (1 - t)^2, (1 - t) t,
             // t^2, (1 - t) x and t x, each exact as a binary fraction.
             let [n, w, ww, x, wx] = [n, sw, sww, sx, swx].map(f64::from);
@@ -1646,7 +1701,7 @@ fn refit<S: Simd>(simd: S, block: &Block, target: &Target<S>) -> Block {
                 };
                 sum = (sum.0 + a, sum.1 + b);
             }
-            let error = sum32(sum);
+            let error = sum32(simd, sum);
             if error < best.0 {
                 best = (error, stored, p);
             }
@@ -1663,6 +1718,37 @@ fn refit<S: Simd>(simd: S, block: &Block, target: &Target<S>) -> Block {
         }
     }
     out
+}
+
+/// The weight of 64 of each pixel's index in `indices`, of `bits` bits,
+/// for [`refit`]. This and the two below are functions, not closures,
+/// which would be built without their caller's instruction set.
+#[cfg_attr(not(debug_assertions), inline(always))]
+fn weights_of<S: Simd>(simd: S, indices: &[u8; 16], bits: u8) -> H<S> {
+    let mut by_index = [0u8; 16];
+    let weights = bptc::weights(bits);
+    by_index[..weights.len()].copy_from_slice(weights);
+    let picked = simd.swizzle_dyn_u8x16(
+        u8x16::from_slice(simd, &by_index),
+        u8x16::from_slice(simd, indices),
+    );
+    let (a, b) = simd.widen_u8x16(picked);
+    simd.combine_u16x8(a, b)
+}
+
+/// The sum of the lanes of two halves.
+#[cfg_attr(not(debug_assertions), inline(always))]
+fn sum32<S: Simd>(simd: S, (p, q): (u32x8<S>, u32x8<S>)) -> u32 {
+    simd.reduce_sum_u32x8(p) + simd.reduce_sum_u32x8(q)
+}
+
+/// The sums of the weights `w` and of their squares.
+#[cfg_attr(not(debug_assertions), inline(always))]
+fn weight_sums<S: Simd>(simd: S, w: H<S>) -> (u32, u32) {
+    (
+        u32::from(simd.reduce_sum_u16x16(w)),
+        sum32(simd, simd.widen_u16x16(w * w)),
+    )
 }
 
 /// `block` with its endpoints fitted to `texels` by least squares under
