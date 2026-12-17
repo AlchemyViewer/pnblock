@@ -27,7 +27,7 @@ SIMD code on every modern CPU, and gives the same bytes on every machine.
   correct answer, and pnblock gives it. BC1 to BC5 leave the rounding to
   each decoder, so you choose: exact values (the default), or bit-for-bit
   what AMD, Intel or NVIDIA hardware produces.
-- **A BC7 encoder with five effort levels,** from 57 ns per block for
+- **A BC7 encoder with five effort levels,** from 53 ns per block for
   textures as they stream in, up to an exhaustive reference search.
 - **The same output everywhere.** Every decoder and every effort level
   writes identical bytes whether it runs on AVX-512, AVX2, SSE4.2, NEON,
@@ -126,10 +126,10 @@ alpha-tested textures.
 
 | `Effort` | Per block, AVX2 | Per block, AVX-512 | 1024×1024 texture, AVX2 | Median RGB PSNR | Good for |
 |---|---|---|---|---|---|
-| `Fastest` | 80 ns | 57 ns | 5.2 ms | 50.6 dB | Textures as they stream in |
-| `Faster` | 123 ns | 89 ns | 8.0 ms | 51.0 dB | Re-encoding when there's time to spare |
-| `Fast` | 177 ns | 110 ns | 11.6 ms | 51.4 dB | Blocks written once and loaded many times |
-| `Default` | 456 ns | 262 ns | 29.9 ms | 52.1 dB | Build steps, where an asset is encoded once for everyone |
+| `Fastest` | 76 ns | 53 ns | 5.0 ms | 50.6 dB | Textures as they stream in |
+| `Faster` | 117 ns | 82 ns | 7.7 ms | 51.0 dB | Re-encoding when there's time to spare |
+| `Fast` | 159 ns | 103 ns | 10.4 ms | 51.4 dB | Blocks written once and loaded many times |
+| `Default` | 438 ns | 252 ns | 28.7 ms | 52.1 dB | Build steps, where an asset is encoded once for everyone |
 | `Reference` | milliseconds | | | | Measuring the others |
 
 Timings are for one thread of a Ryzen 9 9950X3D (Zen 5) on Windows 11,

@@ -20,10 +20,10 @@ material textures this crate is measured on.
 
 | Effort | Per block, AVX2 | Per block, AVX-512 | 1024×1024 texture, AVX2 | Median RGB PSNR | Median SSIMULACRA 2 |
 |---|---|---|---|---|---|
-| [`Fastest`](crate::Effort::Fastest) | 80 ns | 57 ns | 5.2 ms | 50.6 dB | 91.4 |
-| [`Faster`](crate::Effort::Faster) | 123 ns | 89 ns | 8.0 ms | 51.0 dB | 92.1 |
-| [`Fast`](crate::Effort::Fast) | 177 ns | 110 ns | 11.6 ms | 51.4 dB | 92.2 |
-| [`Default`](crate::Effort::Default) | 456 ns | 262 ns | 29.9 ms | 52.1 dB | 92.8 |
+| [`Fastest`](crate::Effort::Fastest) | 76 ns | 53 ns | 5.0 ms | 50.6 dB | 91.4 |
+| [`Faster`](crate::Effort::Faster) | 117 ns | 82 ns | 7.7 ms | 51.0 dB | 92.1 |
+| [`Fast`](crate::Effort::Fast) | 159 ns | 103 ns | 10.4 ms | 51.4 dB | 92.2 |
+| [`Default`](crate::Effort::Default) | 438 ns | 252 ns | 28.7 ms | 52.1 dB | 92.8 |
 
 The scores are medians over the 26 textures without alpha. The efforts
 rank the same way on the textures with alpha and on the reference set.
