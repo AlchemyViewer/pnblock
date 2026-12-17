@@ -268,10 +268,10 @@ pub(crate) fn two(grey: &Grey) -> Option<Block> {
     Some(block)
 }
 
-/// [`code`] at the machine's best vectors, to the same bytes as at any, as
-/// a fit, and whether the rule settles it ([`NEAR`]).
-pub(crate) fn fitted(grey: &Grey, weights: &[u32; 4]) -> (Fitted, bool) {
-    let coded = dispatch!(crate::decode::best(), simd => code(simd, grey, weights));
+/// [`code`] at `level`, the encoder's, to the same bytes as at any, as a
+/// fit, and whether the rule settles it ([`NEAR`]).
+pub(crate) fn fitted(level: Level, grey: &Grey, weights: &[u32; 4]) -> (Fitted, bool) {
+    let coded = dispatch!(level, simd => code(simd, grey, weights));
     let fitted = Fitted {
         block: coded.block(),
         error: coded.error,

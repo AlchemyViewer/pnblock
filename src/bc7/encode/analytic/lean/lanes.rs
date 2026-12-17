@@ -298,7 +298,7 @@ fn told_batch<S: Simd>(
         }
         let texels = texels_at(work, at);
         // The rules, where the choice is theirs.
-        if let Some(fitted) = told::ruled(&texels, choice, weigh, true) {
+        if let Some(fitted) = told::ruled(simd.level(), &texels, choice, weigh, true) {
             *bytes = fitted.block.bytes();
             report.count(fitted.block.mode, mask.count_ones(), fitted.error);
             continue;

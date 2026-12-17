@@ -571,7 +571,8 @@ fn block_in<S: Simd>(
     // A block of one channel coded exactly as one is settled, and so is a
     // grey one of two values.
     let one = crate::bc7::encode::grey::Grey::of(texels);
-    let grey = one.map(|grey| crate::bc7::encode::grey::fitted(&grey, &weigh.weights));
+    let level = simd.level();
+    let grey = one.map(|grey| crate::bc7::encode::grey::fitted(level, &grey, &weigh.weights));
     if let Some((grey, _)) = grey
         && grey.error == 0
     {

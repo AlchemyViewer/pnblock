@@ -1197,12 +1197,15 @@ pub(crate) fn encode_with(
     tuning: &Tuning,
     families: &model::Families,
 ) -> Fitted {
-    encode_by(stats, texels, &Weigh::weights(*weights), tuning, families)
+    let (level, weigh) = (crate::decode::best(), &Weigh::weights(*weights));
+    encode_by(level, stats, texels, weigh, tuning, families)
 }
 
 /// [`encode_with`] with the error counted by `weigh`, by its opaque
-/// blocks' weights where the block is.
+/// blocks' weights where the block is, and the grey rule's search at
+/// `level`, the encoder's.
 pub(crate) fn encode_by(
+    level: fearless_simd::Level,
     stats: &mut Stats,
     texels: &Texels,
     weigh: &Weigh,
@@ -1219,7 +1222,7 @@ pub(crate) fn encode_by(
     // A block of one channel coded exactly as one is settled, and so is a
     // grey one of two values.
     let one = Grey::of(texels);
-    let grey = one.map(|grey| grey::fitted(&grey, &weigh.weights));
+    let grey = one.map(|grey| grey::fitted(level, &grey, &weigh.weights));
     if let Some((grey, _)) = grey
         && grey.error == 0
     {

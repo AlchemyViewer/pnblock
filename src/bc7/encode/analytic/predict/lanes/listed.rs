@@ -146,9 +146,9 @@ pub(in super::super) fn encode_in<S: Simd>(
     // The predictor's lanes hold the weights where every colour counts;
     // otherwise a block at a time.
     if !super::predicts_in_lanes(weigh) {
-        let tuning = default_of(work);
+        let (level, tuning) = (simd.level(), default_of(work));
         return blockwise(pixels, blocks, (across, weigh, false), |_, texels| {
-            encode_by(&mut stats, texels, weigh, tuning, &FAMILIES)
+            encode_by(level, &mut stats, texels, weigh, tuning, &FAMILIES)
         });
     }
     // The fit's lanes hold its numbers where the weights sum to little.
@@ -263,7 +263,7 @@ pub(super) fn blocks<S: Simd>(
                 (usize::from(bits & 7), error)
             };
             #[cfg(debug_assertions)]
-            check(work, at, weigh, (*bytes, error));
+            check(simd.level(), work, at, weigh, (*bytes, error));
             report.count(Mode::ALL[mode], work.mask[at].count_ones(), error);
         }
         return;
@@ -435,10 +435,10 @@ pub(super) fn blocks<S: Simd>(
             {
                 check_scaled(work, at, &shown[at], (*bytes, error));
             } else {
-                check(work, at, weigh, (*bytes, error));
+                check(simd.level(), work, at, weigh, (*bytes, error));
             }
             #[cfg(all(debug_assertions, not(any(feature = "unstable-measure", test))))]
-            check(work, at, weigh, (*bytes, error));
+            check(simd.level(), work, at, weigh, (*bytes, error));
             // Under colour by what shows, every block counted in 32nds, as
             // the Scaled ones are.
             #[cfg(any(feature = "unstable-measure", test))]
@@ -595,10 +595,16 @@ fn check_scaled(work: &Work, at: usize, scales: &Scales, made: ([u8; 16], u64)) 
 /// Holds the bytes and error made of the `at`th block, `made`, to those of
 /// the encode a block at a time, and to the decoder.
 #[cfg(debug_assertions)]
-fn check(work: &Work, at: usize, weigh: &Weigh, made: ([u8; 16], u64)) {
+fn check(
+    level: fearless_simd::Level,
+    work: &Work,
+    at: usize,
+    weigh: &Weigh,
+    made: ([u8; 16], u64),
+) {
     let texels = &super::texels_of(work, at);
-    let mut stats = Stats::EMPTY;
-    let fitted = encode_by(&mut stats, texels, weigh, default_of(work), &FAMILIES);
+    let (mut stats, tuning) = (Stats::EMPTY, default_of(work));
+    let fitted = encode_by(level, &mut stats, texels, weigh, tuning, &FAMILIES);
     assert_eq!(
         made,
         (fitted.block.bytes(), fitted.error),
@@ -627,9 +633,10 @@ mod tests {
     ) -> Report {
         let mut report = Report::default();
         let mut stats = Stats::EMPTY;
+        let level = crate::decode::best();
         for (n, bytes) in blocks.iter_mut().enumerate() {
             let texels = Texels::cut(pixels, 4 * (n % across), 4 * (n / across));
-            let fitted = encode_by(&mut stats, &texels, weigh, tuning, &FAMILIES);
+            let fitted = encode_by(level, &mut stats, &texels, weigh, tuning, &FAMILIES);
             *bytes = fitted.block.bytes();
             report.count(fitted.block.mode, texels.mask.count_ones(), fitted.error);
         }

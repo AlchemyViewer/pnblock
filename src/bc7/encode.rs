@@ -1230,7 +1230,7 @@ impl Encoder {
                 let reference = matches!(path, Path::Reference);
                 fit::blockwise(pixels, blocks, (across, weigh, reference), |n, texels| {
                     if let Some(choices) = choices {
-                        return self.fit_as(texels, choices[n]);
+                        return self.fit_as(level, texels, choices[n]);
                     }
                     debug_assert!(reference, "only the reference effort's own choices");
                     // What the block counts by: under a metric that
@@ -1266,20 +1266,20 @@ impl Encoder {
         // tuning's curves laid out once.
         let mut stats = analytic::stats::Stats::EMPTY;
         let families = analytic::model::Families::of(&tuning.model);
-        let weigh = &self.weigh;
+        let (level, weigh) = (self.level.unwrap_or_else(crate::decode::best), &self.weigh);
         let report = fit::blockwise(pixels, blocks, (across, weigh, false), |_, texels| {
-            analytic::encode_by(&mut stats, texels, weigh, tuning, &families)
+            analytic::encode_by(level, &mut stats, texels, weigh, tuning, &families)
         });
         Ok(self.in_metric_units(report))
     }
 
     /// The block for `texels` coded as `choice` says, by the effort's
-    /// fitter.
-    fn fit_as(&self, texels: &Texels, choice: Choice) -> Fitted {
+    /// fitter, its vector code at `level`, the encoder's.
+    fn fit_as(&self, level: fearless_simd::Level, texels: &Texels, choice: Choice) -> Fitted {
         // A rule's choice is the rule's block, the grey rules at every
         // effort but the reference, which codes by none.
         let reference = matches!(self.path, Path::Reference);
-        if let Some(fitted) = told::ruled(texels, choice, &self.weigh, !reference) {
+        if let Some(fitted) = told::ruled(level, texels, choice, &self.weigh, !reference) {
             return fitted;
         }
         let weigh = &self.weigh.at(texels.opaque());

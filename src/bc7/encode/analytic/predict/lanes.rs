@@ -197,9 +197,9 @@ pub(super) fn encode_in<S: Simd>(
     let mut report = Report::default();
     let mut stats = Stats::EMPTY;
     if !predicts_in_lanes(weigh) {
-        let tuning = work.fast();
+        let (level, tuning) = (simd.level(), work.fast());
         return blockwise(pixels, blocks, (across, weigh, false), |_, texels| {
-            encode_by(&mut stats, texels, weigh, tuning, &FAMILIES)
+            encode_by(level, &mut stats, texels, weigh, tuning, &FAMILIES)
         });
     }
     let mut start = 0;
@@ -517,7 +517,7 @@ fn blocks<S: Simd>(
             (bits, error)
         };
         #[cfg(debug_assertions)]
-        check_block(work, at, weigh, (*bytes, error));
+        check_block(simd.level(), work, at, weigh, (*bytes, error));
         report.count(Mode::ALL[usize::from(bits & 7)], mask.count_ones(), error);
     }
 }
@@ -619,7 +619,7 @@ fn told_batch<S: Simd>(
         }
         let texels = cut::texels_of(&work.x[at], mask);
         // The rules, where the choice is theirs.
-        if let Some(fitted) = told::ruled(&texels, choice, weigh, true) {
+        if let Some(fitted) = told::ruled(simd.level(), &texels, choice, weigh, true) {
             *bytes = fitted.block.bytes();
             report.count(fitted.block.mode, mask.count_ones(), fitted.error);
             continue;
@@ -798,10 +798,16 @@ fn fitted_alone(
 /// Holds the bytes and error made of the `at`th block, `made`, to those of
 /// the encode a block at a time, and to the decoder.
 #[cfg(debug_assertions)]
-fn check_block(work: &Work, at: usize, weigh: &Weigh, made: ([u8; 16], u64)) {
+fn check_block(
+    level: fearless_simd::Level,
+    work: &Work,
+    at: usize,
+    weigh: &Weigh,
+    made: ([u8; 16], u64),
+) {
     let texels = &texels_of(work, at);
     let mut stats = Stats::EMPTY;
-    let fitted = encode_by(&mut stats, texels, weigh, work.fast(), &FAMILIES);
+    let fitted = encode_by(level, &mut stats, texels, weigh, work.fast(), &FAMILIES);
     assert_eq!(
         made,
         (fitted.block.bytes(), fitted.error),
@@ -1952,9 +1958,10 @@ mod tests {
     ) -> Report {
         let mut report = Report::default();
         let mut stats = Stats::EMPTY;
+        let level = crate::decode::best();
         for (n, bytes) in blocks.iter_mut().enumerate() {
             let texels = Texels::cut(pixels, 4 * (n % across), 4 * (n / across));
-            let fitted = encode_by(&mut stats, &texels, weigh, tuning, &FAMILIES);
+            let fitted = encode_by(level, &mut stats, &texels, weigh, tuning, &FAMILIES);
             *bytes = fitted.block.bytes();
             report.count(fitted.block.mode, texels.mask.count_ones(), fitted.error);
         }
