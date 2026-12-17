@@ -35,7 +35,7 @@ use assign::{even, outline, scatter, sums};
 use index::along;
 use layout::{Shape, WEIGHT_MAGIC};
 use round::to_nearest;
-use settle::lean::priced_alone;
+use settle::lean::{Extremes, priced_alone};
 use settle::{Pins, Priced, priced};
 
 pub(in crate::bc7::encode::analytic) mod assign;
@@ -366,21 +366,22 @@ pub(in crate::bc7::encode::analytic) fn fit_quick<S: Simd, const N: usize, const
 /// Fastest's and Faster's: the
 /// planes' pixels `x`, those each fits `keep`, and whether every lane's
 /// fits all sixteen, `full`; each subset's count `n`, each channel's weight
-/// `wv`, and `unit` where every weight is 1; what alpha's ends keep in each
-/// plane, `pins`, which channel of each is alpha, a bit each, and what the
-/// P-bits are held at where the shape holds them; under `lean` and the
-/// metric `weigh`. The subset's sums and axis, the first levels and their
-/// least squares ([`assign::even`]), the ends rounded to the nearest codes
-/// ([`round::to_nearest`]), the last indices ([`index::along`]), and at a
-/// price, the pixels at 0 or 255 moved to a level that keeps them
-/// ([`settle::lean`]); the planes go to `out`, which packs them in place.
+/// `wv`, and `unit` where every weight is 1; each plane's pixels at 0 and
+/// 255 where its alpha counts, `extremes`, which channel of each is alpha,
+/// a bit each, and what the P-bits are held at where the shape holds them;
+/// under `lean` and the metric `weigh`. The subset's sums and axis, the
+/// first levels and their least squares ([`assign::even`]), alpha's ends
+/// pinned ([`settle::lean::pins_in`]) and the ends rounded to the nearest
+/// codes ([`round::to_nearest`]), the last indices ([`index::along`]), and
+/// at a price, the pixels at 0 or 255 moved to a level that keeps them
+/// ([`settle::priced`]); the planes go to `out`, which packs them in place.
 #[cfg_attr(debug_assertions, inline(never))]
 #[cfg_attr(not(debug_assertions), inline(always))]
 pub(in crate::bc7::encode::analytic) fn fit_lean<S: Simd, const N: usize>(
     simd: S,
     ((x, keep), full): (Pixels<'_, S, N>, bool),
     (n, wv, unit): (F<S>, &[F<S>; N], bool),
-    (codes, alpha, held_p): (&[u8; LANES], U<S>, U<S>),
+    (extremes, alpha, held_p): (&Extremes<S>, U<S>, U<S>),
     shape: Shape,
     (lean, weigh): (&super::lean::Lean, &Weigh),
     out: &mut impl for<'a> Pack<LeanFits<'a, S, N>>,
@@ -408,7 +409,7 @@ pub(in crate::bc7::encode::analytic) fn fit_lean<S: Simd, const N: usize>(
     } else {
         even::<S, N, false>(simd, pixels, (n, &sum), wv, &axis, top)
     };
-    let pins = settle::pins_of::<S, N>(simd, codes, &targets, shape);
+    let pins = settle::lean::pins_in::<S, N>(simd, extremes, alpha, &targets, shape);
     let rounded = to_nearest::<S, N>(
         simd,
         pins.as_ref(),
@@ -425,34 +426,42 @@ pub(in crate::bc7::encode::analytic) fn fit_lean<S: Simd, const N: usize>(
         (false, true) => along::<S, N, false, true>(simd, pixels, &rounded.wide, wv, top, unit),
     };
     // Pixels at 0 or 255 moved to a level that keeps them, at a price, and
-    // each lane's error changed by what that changes.
+    // each lane's error changed by what that changes. A plane of one
+    // channel, alpha alone, keeps every such pixel, so none is checked: each
+    // is at an end pinned to it, so its place along the line is 0, or the
+    // top level within a rounding (a product times the top over the same
+    // product), its index is that end's, and it decodes to the end exactly.
+    // Builds with debug assertions check every one and hold it so.
     if let Some(pins) = &pins
         && lean.price != 0
+        && (N > 1 || cfg!(debug_assertions))
     {
-        let extremes = settle::extremes_of::<S, N>(
+        let prices = settle::lean::priced_of::<S, N>(
             simd,
-            (x, keep),
+            extremes,
             pins,
             shape,
             price_in(lean.price, weigh.shift),
         );
-        if extremes.any != 0 {
-            // The lanes' 32 bits hold a pixel's error by weights that sum
-            // to at most 2^15; past that, a lane at a time in 64.
-            let changes = if weigh.sum() <= 1 << 15 {
-                let mut wi = [I::splat(simd, 0); N];
-                for (wi, w) in wi.iter_mut().zip(wv) {
-                    *wi = w.to_int::<I<S>>();
-                }
-                priced::<S, N>(simd, (x, &wi), &rounded, &extremes, &mut indices)
-            } else {
-                priced_alone::<S, N>(simd, (x, &extremes), (&rounded.wide, wv), &mut indices)
-            };
-            for (k, &changes) in changes.iter().flatten().enumerate() {
-                // Whole numbers under 2^24, exact.
-                let errors = &mut errors[if unit { 0 } else { k }];
-                *errors += changes.to_float::<F<S>>();
+        // The lanes' 32 bits hold a pixel's error by weights that sum to at
+        // most 2^15; past that, a lane at a time in 64.
+        let changes = if weigh.sum() <= 1 << 15 {
+            let mut wi = [I::splat(simd, 0); N];
+            for (wi, w) in wi.iter_mut().zip(wv) {
+                *wi = w.to_int::<I<S>>();
             }
+            priced::<S, N>(simd, (x, &wi), &rounded, &prices, &mut indices)
+        } else {
+            priced_alone::<S, N>(simd, (x, &prices), (&rounded.wide, wv), &mut indices)
+        };
+        debug_assert!(
+            N > 1 || changes.is_none(),
+            "a plane of alpha alone keeps its pixels at 0 and 255"
+        );
+        for (k, &changes) in changes.iter().flatten().enumerate() {
+            // Whole numbers under 2^24, exact.
+            let errors = &mut errors[if unit { 0 } else { k }];
+            *errors += changes.to_float::<F<S>>();
         }
     }
     out.pack(&LeanFits {

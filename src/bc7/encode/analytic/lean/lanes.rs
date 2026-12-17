@@ -61,7 +61,7 @@ use super::super::kernel::assign::{Outline, nearest, outline, part, scatter, sum
 use super::super::kernel::layout::{KIND_LIST, KINDS, LAYOUTS, PLACES, Shape};
 use super::super::kernel::load::{gather, lanes, turn, vector};
 use super::super::kernel::place::fields;
-use super::super::kernel::settle;
+use super::super::kernel::settle::lean::Extremes;
 use super::super::kernel::{BATCH, F, LANES, M, U, bit, pick};
 use super::super::model::lanes::{CURVES, Reading, costs};
 use super::super::stats::{SECOND, Stats};
@@ -133,6 +133,10 @@ pub(crate) struct Work {
     /// alpha 0) in place of 255 (opaque).
     held: [bool; BATCH],
     clear: [bool; BATCH],
+    /// Each block's pixels whose alpha is 255, and those whose alpha is 0,
+    /// a bit each, as its planes hold them.
+    alpha_high: [u16; BATCH],
+    alpha_low: [u16; BATCH],
     /// Each block's colours equal to another on every pixel
     /// ([`Moments::tied`](super::super::stats::Moments::tied)).
     tied: [u8; BATCH],
@@ -163,6 +167,8 @@ impl Work {
             grey: [u64::MAX; BATCH],
             held: [false; BATCH],
             clear: [false; BATCH],
+            alpha_high: [0; BATCH],
+            alpha_low: [0; BATCH],
             tied: [0; BATCH],
             kept: [Kept {
                 choice: [0; 4],
@@ -286,14 +292,12 @@ fn told_batch<S: Simd>(
         }
         // Alpha held where it counts, at 255 on an opaque block and at 0
         // where every pixel's is, as the batch holds it.
-        let alpha = &work.x[at][3];
-        let (mut opaque, mut nothing) = (true, true);
-        for (pixel, &value) in alpha.iter().enumerate() {
-            if mask >> pixel & 1 != 0 {
-                opaque &= value == 255;
-                nothing &= value == 0;
-            }
-        }
+        let alpha = u8x16::from_slice(simd, &work.x[at][3]);
+        let high = alpha.simd_eq(u8x16::splat(simd, 255)).to_bitmask() as u16;
+        let low = alpha.simd_eq(u8x16::splat(simd, 0)).to_bitmask() as u16;
+        work.alpha_high[at] = high;
+        work.alpha_low[at] = low;
+        let (opaque, nothing) = (high | !mask == u16::MAX, low | !mask == u16::MAX);
         let is_held = opaque && weights[3] != 0;
         let is_clear = !is_held && nothing && weights[3] != 0;
         work.held[at] = is_held || is_clear;
@@ -458,6 +462,9 @@ fn batch<S: Simd>(
         };
         work.grey[at] = open.grey;
         work.ruled[at] = false;
+        let alpha = planes[3];
+        work.alpha_high[at] = alpha.simd_eq(u8x16::splat(simd, 255)).to_bitmask() as u16;
+        work.alpha_low[at] = alpha.simd_eq(u8x16::splat(simd, 0)).to_bitmask() as u16;
         // Opaque, or every pixel's alpha 0, as the pixels the image has
         // say; where alpha counts, it is held.
         let is_held = open.opaque && weights[3] != 0;
@@ -1266,27 +1273,42 @@ fn fit<S: Simd, const N: usize>(
     }
     let mut present = [0u32; LANES];
     let mut alpha = [0u32; LANES];
-    let mut pins = [0u8; LANES];
+    // Each plane's pixels whose alpha is 255 and those whose alpha is 0,
+    // where it has alpha and alpha counts, and every plane's.
+    let (mut highs, mut lows, mut any) = ([0u32; LANES], [0u32; LANES], 0u16);
     // The P-bits where the shape holds them: 1 under an opaque block's
     // alpha, 0 where every pixel's alpha is 0.
     let mut held_p = [0u32; LANES];
     for (lane, job) in jobs.iter().enumerate() {
-        held_p[lane] = u32::from(!work.clear[usize::from(job.block)]);
+        let block = usize::from(job.block);
+        held_p[lane] = u32::from(!work.clear[block]);
         present[lane] = u32::from(job.present);
         for k in 0..N {
             alpha[lane] |= u32::from(job.channel(k) == 3) << k;
         }
-        if alpha[lane] != 0 && alpha_weight != 0 {
-            let at = alpha[lane].trailing_zeros();
-            let alpha = u8x16::from_slice(simd, &work.x[usize::from(job.block)][3]);
-            let high = alpha.simd_eq(u8x16::splat(simd, 255)).to_bitmask() as u16;
-            let low = alpha.simd_eq(u8x16::splat(simd, 0)).to_bitmask() as u16;
-            pins[lane] = settle::code_of(at as u8, job.present, high, low);
-        }
+        let counts = if alpha[lane] != 0 && alpha_weight != 0 {
+            job.present
+        } else {
+            0
+        };
+        let (high, low) = (
+            work.alpha_high[block] & counts,
+            work.alpha_low[block] & counts,
+        );
+        highs[lane] = u32::from(high);
+        lows[lane] = u32::from(low);
+        any |= high | low;
     }
     let present = U::from_slice(simd, &present);
     let alpha = U::from_slice(simd, &alpha);
     let held_p = U::from_slice(simd, &held_p);
+    let (high, low) = (U::from_slice(simd, &highs), U::from_slice(simd, &lows));
+    let extremes = Extremes {
+        high,
+        low,
+        other: (present & !(high | low)).simd_ne(U::splat(simd, 0)),
+        any,
+    };
     let n = present.count_ones().to_float::<F<S>>();
     let unit = weigh.unit();
     let narrow = weigh.sum() <= NARROW_WEIGHT;
@@ -1324,7 +1346,7 @@ fn fit<S: Simd, const N: usize>(
         simd,
         ((&x, &keep), full),
         (n, &wv, unit),
-        (&pins, alpha, held_p),
+        (&extremes, alpha, held_p),
         shape,
         (lean, weigh),
         &mut packer,
