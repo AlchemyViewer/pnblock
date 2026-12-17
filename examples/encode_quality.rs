@@ -7,7 +7,8 @@
 //! ```
 //!
 //! - `--effort E`: `fastest`, `faster`, `fast`, `default` or `reference`
-//!   (the reference unless told).
+//!   (`default` unless told; the reference effort takes minutes on a
+//!   large image).
 //! - `--metric M`: `uniform` (unless told) or `perceptual`.
 //! - `--weights R,G,B,A`: the metric of those weights, what a unit of
 //!   squared error counts for in each channel; `1,1,1,0` says alpha is not
@@ -237,7 +238,7 @@ fn value<T>(
 /// The options `args` give, none where they ask for the usage alone.
 fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Option<Options>, String> {
     const EFFORTS: &str = "fastest, faster, fast, default or reference";
-    let mut effort = Effort::Reference;
+    let mut effort = Effort::default();
     let mut metric = None;
     let mut threshold = None;
     let mut rdo = None;
