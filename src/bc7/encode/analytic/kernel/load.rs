@@ -88,8 +88,12 @@ pub(in crate::bc7::encode::analytic) fn gather<S: Simd, const C: usize>(
     (blocks, present): (&[[[u8; 16]; 4]; BATCH], &[u16; BATCH]),
     group: &[u8],
 ) -> ([[F<S>; 16]; C], U<S>, F<S>) {
-    let mut ids = [group[0]; LANES];
-    ids[..group.len()].copy_from_slice(group);
+    // Lane by lane: a fill and a copy of the group's length would be two
+    // calls to set and copy memory, for sixteen bytes.
+    let mut ids = [0u8; LANES];
+    for (lane, id) in ids.iter_mut().enumerate() {
+        *id = *group.get(lane).unwrap_or(&group[0]);
+    }
     let mut x = [[F::splat(simd, 0.0); 16]; C];
     for (channel, x) in x.iter_mut().enumerate() {
         let mut rows = [&blocks[0][0]; LANES];

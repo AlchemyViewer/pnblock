@@ -75,22 +75,17 @@ pub(in crate::bc7::encode::analytic) fn corrected<S: Simd, const N: usize>(
         }
     }
     // The lower half's points of the levels, `2 * w * L` each, and the
-    // midpoints between them, `(w + w') * L`.
+    // midpoints between them, `(w + w') * L`: a pair for each level but
+    // the half's last, then its point. Pairs of the array and of the
+    // levels, zipped, need no check of a place in either.
+    let lower = &levels[..=half];
     let mut points = [zero; 15];
-    let mut count = 0;
-    for level in 0..=half {
-        points[count] = length * (2 * i32::from(levels[level]));
-        count += 1;
-        if level < half {
-            points[count] = length * i32::from(levels[level] + levels[level + 1]);
-            count += 1;
-        }
+    let (pairs, _) = points.as_chunks_mut::<2>();
+    for (pair, two) in pairs.iter_mut().zip(lower.windows(2)) {
+        pair[0] = length * (2 * i32::from(two[0]));
+        pair[1] = length * i32::from(two[0] + two[1]);
     }
-    debug_assert_eq!(
-        count,
-        levels.len() - 1,
-        "a point or a midpoint a level but the last"
-    );
+    points[2 * half] = length * (2 * i32::from(lower[half]));
     let (middle, wide) = (length << 6, (length << 7) + one);
     let topv = I::splat(simd, top);
     let mut indices = [U::splat(simd, 0); 16];
