@@ -973,12 +973,12 @@ fn sum<T>(counts: [Option<T>; 2], empty: [bool; 2], add: impl FnOnce(T, T) -> T)
 ///
 /// A debug build needs much more, and more again at SSE4.2. In a debug build
 /// on Windows, allow these thread sizes, or build pnblock optimised in your
-/// debug builds as [`Encoder`] shows:
+/// debug builds as [`Encoder`] shows. An escalation needs no more:
 ///
 /// | Debug build | With a scratch | Without a scratch |
 /// |---|---|---|
-/// | AVX-512, AVX2 | 256 KB, or 320 KB with an escalation | 384 KB, or 448 KB with an escalation |
-/// | SSE4.2 | 320 KB, or 448 KB with an escalation | 512 KB |
+/// | AVX-512, AVX2 | 256 KB | 384 KB |
+/// | SSE4.2 | 320 KB | 448 KB |
 ///
 /// # Reuse
 ///
