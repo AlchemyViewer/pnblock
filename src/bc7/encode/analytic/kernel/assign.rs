@@ -30,6 +30,10 @@ pub(in crate::bc7::encode::analytic) struct Assigned<'a, S: Simd, const N: usize
 /// insets, each pixel at the level nearest it. The pixels each lane keeps,
 /// their places and their weights are written in `kept`, `at` and
 /// `weight`.
+///
+/// Each step is a function of its own in a debug build, whose frames hold
+/// every value a function names: one after another, their frames are never
+/// on the stack together.
 #[cfg_attr(debug_assertions, inline(never))]
 #[cfg_attr(not(debug_assertions), inline(always))]
 pub(in crate::bc7::encode::analytic) fn spread<'a, S: Simd, const N: usize>(
@@ -39,8 +43,39 @@ pub(in crate::bc7::encode::analytic) fn spread<'a, S: Simd, const N: usize>(
     kept: &mut [[F<S>; 16]; N],
     (at, weight): (&mut [F<S>; 16], &'a mut [F<S>; 16]),
 ) -> Assigned<'a, S, N> {
+    let Scatter { n, sum, s } = scatter_of(simd, planes, edge, kept);
+    let (axis, flat) = axis::<S, N>(&s, &planes.w, tuning.fit_turns);
+    let ends = places_along(simd, planes, &axis, at);
+    levels_along(simd, (index_bits, tuning), at, ends, weight);
+    Assigned {
+        n,
+        sum,
+        weight,
+        flat,
+    }
+}
+
+/// A subset's count of pixels, its sums and its scatter matrix times the
+/// count, a lane a plane, for [`spread`].
+struct Scatter<S: Simd, const N: usize> {
+    n: F<S>,
+    sum: [F<S>; N],
+    s: [[F<S>; N]; N],
+}
+
+/// The subset's count of pixels, at the image's edge one where it has
+/// none, its sums, and its scatter matrix times the count, for [`spread`]:
+/// the pixels each lane keeps written in `kept`.
+#[cfg_attr(debug_assertions, inline(never))]
+#[cfg_attr(not(debug_assertions), inline(always))]
+fn scatter_of<S: Simd, const N: usize>(
+    simd: S,
+    planes: &Planes<'_, S, N>,
+    edge: bool,
+    kept: &mut [[F<S>; 16]; N],
+) -> Scatter<S, N> {
     let zero = F::splat(simd, 0.0);
-    let (x, keep, w) = (planes.x, planes.keep, &planes.w);
+    let (x, keep) = (planes.x, planes.keep);
     // At the image's edge, a subset of no pixel the image has is counted as
     // one, so that its lane holds numbers: it is fitted alone
     // ([`super::fit`]).
@@ -77,7 +112,22 @@ pub(in crate::bc7::encode::analytic) fn spread<'a, S: Simd, const N: usize>(
             s[c][d] = n.mul_sub(products[c][d], sum[c] * sum[d]);
         }
     }
-    let (axis, flat) = axis::<S, N>(&s, w, tuning.fit_turns);
+    Scatter { n, sum, s }
+}
+
+/// Each pixel's place along the axis `axis` of the planes `planes`, from
+/// nothing in the channels' order, written in `at`, and the least and
+/// greatest of the subset's, for [`spread`].
+#[cfg_attr(debug_assertions, inline(never))]
+#[cfg_attr(not(debug_assertions), inline(always))]
+fn places_along<S: Simd, const N: usize>(
+    simd: S,
+    planes: &Planes<'_, S, N>,
+    axis: &[F<S>; N],
+    at: &mut [F<S>; 16],
+) -> (F<S>, F<S>) {
+    let zero = F::splat(simd, 0.0);
+    let (x, keep, w) = (planes.x, planes.keep, &planes.w);
     // Each pixel's place along the axis, from nothing in the channels'
     // order, and the least and greatest of the subset's.
     let mut scale = [zero; N];
@@ -95,6 +145,23 @@ pub(in crate::bc7::encode::analytic) fn spread<'a, S: Simd, const N: usize>(
         low = low.min(pick(keep[pixel], place, F::splat(simd, f32::INFINITY)));
         high = high.max(pick(keep[pixel], place, F::splat(simd, f32::NEG_INFINITY)));
     }
+    (low, high)
+}
+
+/// Each pixel's weight, that of the level nearest its place `at`, of
+/// `index_bits`-bit indices, the levels spread between the least and
+/// greatest places `low` and `high` drawn in by the tuning's insets, for
+/// [`spread`]: written in `weight`.
+#[cfg_attr(debug_assertions, inline(never))]
+#[cfg_attr(not(debug_assertions), inline(always))]
+fn levels_along<S: Simd>(
+    simd: S,
+    (index_bits, tuning): (u8, &Tuning),
+    at: &[F<S>; 16],
+    (low, high): (F<S>, F<S>),
+    weight: &mut [F<S>; 16],
+) {
+    let zero = F::splat(simd, 0.0);
     // The levels spread over the span drawn in by the tuning's insets, and
     // each pixel's weight that of the level it is nearest: the count of
     // the midpoints under it, which rise with the levels, the span being
@@ -141,12 +208,6 @@ pub(in crate::bc7::encode::analytic) fn spread<'a, S: Simd, const N: usize>(
             *weight = level_weight(count, index_bits).to_float::<F<S>>();
         }
     }
-    Assigned {
-        n,
-        sum,
-        weight,
-        flat,
-    }
 }
 
 /// The format's weights of 2-, 3- and 4-bit indices, each row past its
@@ -183,9 +244,38 @@ pub(in crate::bc7::encode::analytic) fn axis<S: Simd, const N: usize>(
 ) -> ([F<S>; N], u16) {
     let simd = s[0][0].simd;
     let zero = F::splat(simd, 0.0);
-    // The trace, and the channel whose row, each entry by its channel's
-    // weight, is greatest in sum by its own: a mask a channel, the first
-    // where none is above nothing.
+    let (trace, first) = greatest_row(s, w);
+    let flat = !trace.simd_gt(zero).to_bitmask() as u16;
+    let (m, mut axis) = column_of(s, trace, &first);
+    for _ in 0..turns {
+        let mut scaled = [zero; N];
+        for k in 0..N {
+            scaled[k] = w[k] * axis[k];
+        }
+        for (i, axis) in axis.iter_mut().enumerate() {
+            let mut total = m[i][0] * scaled[0];
+            for k in 1..N {
+                total += m[i][k] * scaled[k];
+            }
+            *axis = total;
+        }
+    }
+    (axis, flat)
+}
+
+/// The trace of the scatter matrices `s` of `N` channels weighed by `w`, a
+/// lane a plane, and the channel whose row, each entry by its channel's
+/// weight, is greatest in sum by its own: a mask a channel, the first
+/// where none is above nothing. Where [`axis`] and the predictor's
+/// outline begin.
+#[cfg_attr(debug_assertions, inline(never))]
+#[cfg_attr(not(debug_assertions), inline(always))]
+pub(in crate::bc7::encode::analytic) fn greatest_row<S: Simd, const N: usize>(
+    s: &[[F<S>; N]; N],
+    w: &[F<S>; N],
+) -> (F<S>, [M<S>; N]) {
+    let simd = s[0][0].simd;
+    let zero = F::splat(simd, 0.0);
     let mut trace = zero;
     let mut first = [M::from_bitmask(simd, 0); N];
     first[0] = M::from_bitmask(simd, 0xFFFF);
@@ -207,7 +297,20 @@ pub(in crate::bc7::encode::analytic) fn axis<S: Simd, const N: usize>(
             };
         }
     }
-    let flat = !trace.simd_gt(zero).to_bitmask() as u16;
+    (trace, first)
+}
+
+/// The scatter matrices `s` over their trace `trace`, and the column of
+/// them the mask `first` picks: where [`axis`] and the predictor's
+/// outline turn from.
+#[cfg_attr(debug_assertions, inline(never))]
+#[cfg_attr(not(debug_assertions), inline(always))]
+pub(in crate::bc7::encode::analytic) fn column_of<S: Simd, const N: usize>(
+    s: &[[F<S>; N]; N],
+    trace: F<S>,
+    first: &[M<S>; N],
+) -> ([[F<S>; N]; N], [F<S>; N]) {
+    let simd = trace.simd;
     let scale = F::splat(simd, 1.0) / trace;
     let mut m = *s;
     for row in &mut m {
@@ -215,28 +318,15 @@ pub(in crate::bc7::encode::analytic) fn axis<S: Simd, const N: usize>(
             *entry *= scale;
         }
     }
-    let mut axis = [zero; N];
-    for (i, axis) in axis.iter_mut().enumerate() {
+    let mut column = [F::splat(simd, 0.0); N];
+    for (i, column) in column.iter_mut().enumerate() {
         let mut entry = m[i][0];
         for k in 1..N {
             entry = pick(first[k], m[i][k], entry);
         }
-        *axis = entry;
+        *column = entry;
     }
-    for _ in 0..turns {
-        let mut scaled = [zero; N];
-        for k in 0..N {
-            scaled[k] = w[k] * axis[k];
-        }
-        for (i, axis) in axis.iter_mut().enumerate() {
-            let mut total = m[i][0] * scaled[0];
-            for k in 1..N {
-                total += m[i][k] * scaled[k];
-            }
-            *axis = total;
-        }
-    }
-    (axis, flat)
+    (m, column)
 }
 
 /// How many of the `T` floats `sorted`, each at or above the one before

@@ -336,6 +336,10 @@ pub(in crate::bc7::encode::analytic) struct OneValue<'a, S: Simd, const N: usize
 /// that decodes nearest it, the first of those as near, alpha only where it
 /// decodes exactly where pinned; the first of the least error is kept. The
 /// indices are written in `indices`.
+///
+/// Each step is a function of its own in a debug build, whose frames hold
+/// every value a function names: one after another, their frames are never
+/// on the stack together.
 #[cfg_attr(debug_assertions, inline(never))]
 #[cfg_attr(not(debug_assertions), inline(always))]
 pub(in crate::bc7::encode::analytic) fn one_value<
@@ -350,19 +354,50 @@ pub(in crate::bc7::encode::analytic) fn one_value<
     (pins, shape): (Option<&Pins<S, N>>, Shape),
     indices: &'a mut [U<S>; 16],
 ) -> OneValue<'a, S, N> {
-    let settings = &SETTINGS[KIND][..SETTING_COUNTS[KIND]];
+    let values = values_of(simd, first, (pins, shape));
+    let kept = kept_of::<S, N, KIND>(simd, planes, &values, shape.index_bits);
+    // Every pixel at the index kept, each as far from the value as any.
+    for index in indices.iter_mut() {
+        *index = kept.level;
+    }
+    let count = first.n.to_int::<I<S>>();
+    OneValue {
+        unreached: kept.least.simd_eq(I::splat(simd, i32::MAX)).to_bitmask() as u16,
+        fitted: Fits {
+            stored: kept.stored,
+            p: kept.p,
+            indices,
+            errors: (count * kept.least).cast_unsigned(),
+        },
+    }
+}
+
+/// What [`one_value`] fits planes to, a lane a plane: each channel's one
+/// value, the codes beside it over each P-bit ([`beside`]), and the lanes
+/// where it must decode exactly.
+struct Values<S: Simd, const N: usize> {
+    value: [I<S>; N],
+    codes: [[[U<S>; 4]; N]; 2],
+    exact: [M<S>; N],
+}
+
+/// Each channel's one value, of the first assignment `first`: its mean as
+/// the quick fit rounds it, `(2 sum + n) / 2n` and its floor, a whole
+/// number exact in a float. That is the value itself where the channel has
+/// one, and the rounded mean of a channel of no weight, whose values may
+/// differ. Then the codes beside it over each P-bit in `shape`, and where
+/// `pins` says alpha must decode exactly.
+#[cfg_attr(debug_assertions, inline(never))]
+#[cfg_attr(not(debug_assertions), inline(always))]
+fn values_of<S: Simd, const N: usize>(
+    simd: S,
+    first: &First<S, N>,
+    (pins, shape): (Option<&Pins<S, N>>, Shape),
+) -> Values<S, N> {
     let paired = shape.p != PBits::None;
     let precision = shape.bits + u8::from(paired);
-    let levels = bptc::weights(shape.index_bits);
     let zero = I::splat(simd, 0);
-    let most = I::splat(simd, i32::MAX);
     let none = M::from_bitmask(simd, 0);
-    // Each channel's one value: its mean as the quick fit rounds it,
-    // `(2 sum + n) / 2n` and its floor, a whole number exact in a float.
-    // That is the value itself where the channel has one, and the rounded
-    // mean of a channel of no weight, whose values may differ. Then the
-    // codes beside it over each P-bit, and where alpha must decode
-    // exactly.
     let two = F::splat(simd, 2.0);
     let mut value = [zero; N];
     let mut codes = [[[U::splat(simd, 0); 4]; N]; 2];
@@ -382,6 +417,45 @@ pub(in crate::bc7::encode::analytic) fn one_value<
             exact[k] = pins.alpha[k];
         }
     }
+    Values {
+        value,
+        codes,
+        exact,
+    }
+}
+
+/// The ends [`one_value`] keeps, a lane a plane: their error by the
+/// channels' weights, `i32::MAX` where no setting reaches the values,
+/// their codes and P-bits, and the level they are read at.
+struct Kept<S: Simd, const N: usize> {
+    least: I<S>,
+    stored: [[U<S>; N]; 2],
+    p: [U<S>; 2],
+    level: U<S>,
+}
+
+/// The ends nearest the values `values` of the planes `planes`, of each
+/// setting of the P-bits of row `KIND` and each level of the lower half of
+/// `index_bits`-bit indices, by the channels' weights: the first of the
+/// least error.
+#[cfg_attr(debug_assertions, inline(never))]
+#[cfg_attr(not(debug_assertions), inline(always))]
+fn kept_of<S: Simd, const N: usize, const KIND: usize>(
+    simd: S,
+    planes: &Planes<'_, S, N>,
+    values: &Values<S, N>,
+    index_bits: u8,
+) -> Kept<S, N> {
+    let Values {
+        value,
+        codes,
+        exact,
+    } = values;
+    let settings = &SETTINGS[KIND][..SETTING_COUNTS[KIND]];
+    let levels = bptc::weights(index_bits);
+    let zero = I::splat(simd, 0);
+    let most = I::splat(simd, i32::MAX);
+    let none = M::from_bitmask(simd, 0);
     let mut least = most;
     let mut stored = [[U::splat(simd, 0); N]; 2];
     let mut p_bits = [U::splat(simd, 0); 2];
@@ -426,19 +500,11 @@ pub(in crate::bc7::encode::analytic) fn one_value<
             level_kept = take.select(U::splat(simd, level as u32), level_kept);
         }
     }
-    // Every pixel at the index kept, each as far from the value as any.
-    for index in indices.iter_mut() {
-        *index = level_kept;
-    }
-    let count = first.n.to_int::<I<S>>();
-    OneValue {
-        unreached: least.simd_eq(most).to_bitmask() as u16,
-        fitted: Fits {
-            stored,
-            p: p_bits,
-            indices,
-            errors: (count * least).cast_unsigned(),
-        },
+    Kept {
+        least,
+        stored,
+        p: p_bits,
+        level: level_kept,
     }
 }
 

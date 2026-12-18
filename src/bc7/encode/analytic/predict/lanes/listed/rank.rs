@@ -536,6 +536,10 @@ type Sums<'a, S, const C: usize> = (&'a [F<S>; C], &'a [[F<S>; C]; C]);
 /// and at most the most the trace and the sum of the squares of the
 /// matrix's entries allow, taken a little wide for its rounding.
 ///
+/// Each step is a function of its own in a debug build, whose frames hold
+/// every value a function names: one after another, their frames are never
+/// on the stack together.
+///
 /// [`Model::reach`]: super::super::super::Model::reach
 #[cfg_attr(not(debug_assertions), inline(always))]
 fn reach_least<S: Simd, const C: usize>(
@@ -546,7 +550,31 @@ fn reach_least<S: Simd, const C: usize>(
     under: &Under,
 ) -> F<S> {
     let simd = n.simd;
-    let w = &block.w;
+    let spread = spread_of::<S, C>(n, (sum, products), less, &block.w);
+    let (whole, top) = top_of::<S, C>(spread, (block.mean, count));
+    let (knot, along) = knot_of(top);
+    let entries = entries_at(simd, (&under.at, &under.step, &under.floor), knot);
+    read_at(
+        entries,
+        along,
+        (whole, top),
+        (under.line, count * block.mean),
+    )
+}
+
+/// The trace of a subset's scatter by the channels' weights `w`, and the
+/// sum of the squares of its entries by them, for [`reach_least`]: the
+/// subset of `n` pixels whose sums are `sum` and `products`, less those of
+/// `less` where given.
+#[cfg_attr(debug_assertions, inline(never))]
+#[cfg_attr(not(debug_assertions), inline(always))]
+fn spread_of<S: Simd, const C: usize>(
+    n: F<S>,
+    (sum, products): Sums<'_, S, C>,
+    less: Option<Sums<'_, S, C>>,
+    w: &[F<S>; C],
+) -> (F<S>, F<S>) {
+    let simd = n.simd;
     let (mut trace, mut squares) = (F::splat(simd, 0.0), F::splat(simd, 0.0));
     for c in 0..C {
         let (sum_c, product) = match less {
@@ -569,17 +597,38 @@ fn reach_least<S: Simd, const C: usize>(
             squares += F::splat(simd, 2.0) * w[c] * w[d] * (entry * entry);
         }
     }
+    (trace, squares)
+}
+
+/// The trace `trace` and a bound on the largest eigenvalue, from it and the
+/// sum of the squares `squares`, each over the square of the subset's
+/// `count` pixels and the block's `mean`: where [`reach_least`] reads the
+/// curve.
+#[cfg_attr(debug_assertions, inline(never))]
+#[cfg_attr(not(debug_assertions), inline(always))]
+fn top_of<S: Simd, const C: usize>(
+    (trace, squares): (F<S>, F<S>),
+    (mean, count): (f32, f32),
+) -> (F<S>, F<S>) {
+    let simd = trace.simd;
     let k = C as f32;
     let wide = F::splat(simd, k) * squares;
     let inner =
         F::splat(simd, k - 1.0) * ((wide - trace * trace) + wide * F::splat(simd, 1.0 / 65_536.0));
     let top = (trace + root_above(inner)) * F::splat(simd, (1.0 / k) * (1.0 + 1.0 / 65_536.0));
     let top = pick(top.simd_lt(trace), top, trace);
-    let over = F::splat(simd, (1.0 / block.mean) / (count * count));
-    let (whole, top) = (trace * over, top * over);
-    // Where the curves are read at the top: the exponent says between
-    // which two entries, under the second at 0 or less, and the fraction
-    // how far along.
+    let over = F::splat(simd, (1.0 / mean) / (count * count));
+    (trace * over, top * over)
+}
+
+/// Where the curves are read at the top `top`: the entry, under the second
+/// at 0 or less, and how far along it.
+#[cfg_attr(debug_assertions, inline(never))]
+#[cfg_attr(not(debug_assertions), inline(always))]
+fn knot_of<S: Simd>(top: F<S>) -> (U<S>, F<S>) {
+    let simd = top.simd;
+    // The exponent says between which two entries, and the fraction how
+    // far along.
     let bits: U<S> = top.bitcast();
     let at = (bits >> 23).cast_signed() - I::splat(simd, 127 - 3 - 1);
     let fraction: F<S> =
@@ -599,12 +648,27 @@ fn reach_least<S: Simd, const C: usize>(
         .max(I::splat(simd, 0))
         .min(I::splat(simd, last))
         .cast_unsigned();
-    let (at, step, floor) = entries_at(simd, (&under.at, &under.step, &under.floor), knot);
+    (knot, along)
+}
+
+/// The least the curve costs, read `along` from its entry's cost `at` by
+/// the step `step`, or along its line from the floor `floor` at the trace
+/// `whole` where that is less; at the top `top`, of the curve's `line`,
+/// times `scale`, the subset's count and the block's mean.
+#[cfg_attr(debug_assertions, inline(never))]
+#[cfg_attr(not(debug_assertions), inline(always))]
+fn read_at<S: Simd>(
+    (at, step, floor): (F<S>, F<S>, F<S>),
+    along: F<S>,
+    (whole, top): (F<S>, F<S>),
+    (line, scale): (f32, f32),
+) -> F<S> {
+    let simd = at.simd;
     let read = at + along * step;
-    let line = F::splat(simd, under.line);
+    let line = F::splat(simd, line);
     let at_top = line * (whole - top) + read;
     let below = line * whole + floor;
-    F::splat(simd, count * block.mean) * pick(below.simd_lt(at_top), below, at_top)
+    F::splat(simd, scale) * pick(below.simd_lt(at_top), below, at_top)
 }
 
 /// A number no less than the square root of each lane of `x`, which is 0

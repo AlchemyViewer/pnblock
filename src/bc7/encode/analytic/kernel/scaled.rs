@@ -43,7 +43,7 @@ use crate::bptc;
 
 use super::super::{Tuning, UNLIMITED, price_in};
 use super::assign::{axis, under};
-use super::index::under_whole;
+use super::index::levels_at;
 use super::layout::{SETTING_COUNTS, SETTINGS, Shape};
 use super::round::{Candidates, about, beside, ends_of, least_form, least_pair};
 use super::settle::{Pins, Priced, extremes_of, pins_of};
@@ -125,6 +125,10 @@ pub(in crate::bc7::encode::analytic) struct First<S: Simd, const N: usize> {
 /// The first assignment of the Scaled planes `planes`, of `index_bits`-bit
 /// indices, with the scales `scales` (as fitted): each pixel's weight,
 /// that of the level it is assigned, and the lanes with no axis.
+///
+/// Each step is a function of its own in a debug build, whose frames hold
+/// every value a function names: one after another, their frames are never
+/// on the stack together.
 #[cfg_attr(debug_assertions, inline(never))]
 #[cfg_attr(not(debug_assertions), inline(always))]
 fn spread<S: Simd, const N: usize>(
@@ -134,6 +138,23 @@ fn spread<S: Simd, const N: usize>(
     index_bits: u8,
     tuning: &Tuning,
 ) -> ([F<S>; 16], u16) {
+    let (omega, scatter) = scatter_of(simd, planes, scales);
+    let ones = [F::splat(simd, 1.0); N];
+    let (axis, flat) = axis::<S, N>(&scatter, &ones, tuning.fit_turns);
+    let weight = weights_along(simd, planes, (&omega, &axis), index_bits, tuning);
+    (weight, flat)
+}
+
+/// Each pixel's weight for the axis of the Scaled planes `planes`, the sum
+/// of its channels' scales `scales`, and the planes' scatter matrix by
+/// those weights times their sum, for [`spread`].
+#[cfg_attr(debug_assertions, inline(never))]
+#[cfg_attr(not(debug_assertions), inline(always))]
+fn scatter_of<S: Simd, const N: usize>(
+    simd: S,
+    planes: &Planes<'_, S, N>,
+    scales: &Scales<S, N>,
+) -> ([F<S>; 16], [[F<S>; N]; N]) {
     let zero = F::splat(simd, 0.0);
     let x = planes.x;
     // Each pixel's weight for the axis, the sum of its channels' scales,
@@ -200,8 +221,24 @@ fn spread<S: Simd, const N: usize>(
             s[c][d] = whole - means;
         }
     }
-    let ones = [F::splat(simd, 1.0); N];
-    let (axis, flat) = axis::<S, N>(&s, &ones, tuning.fit_turns);
+    (omega, s)
+}
+
+/// Each pixel's weight, that of the level it is assigned, along the axis
+/// `axis` of the planes `planes`, of `index_bits`-bit indices, between the
+/// least and greatest places of the pixels whose weight `omega` counts, as
+/// the tuning `tuning` insets them, for [`spread`].
+#[cfg_attr(debug_assertions, inline(never))]
+#[cfg_attr(not(debug_assertions), inline(always))]
+fn weights_along<S: Simd, const N: usize>(
+    simd: S,
+    planes: &Planes<'_, S, N>,
+    (omega, axis): (&[F<S>; 16], &[F<S>; N]),
+    index_bits: u8,
+    tuning: &Tuning,
+) -> [F<S>; 16] {
+    let zero = F::splat(simd, 0.0);
+    let x = planes.x;
     // Each pixel's place along the axis, and the least and greatest of
     // those of the pixels that count.
     let mut at = [zero; 16];
@@ -246,7 +283,7 @@ fn spread<S: Simd, const N: usize>(
             *weight = level_weight(count, index_bits).to_float::<F<S>>();
         }
     }
-    (weight, flat)
+    weight
 }
 
 /// The real endpoints of least squares that the first assignment's
@@ -416,6 +453,10 @@ fn each_setting<S: Simd, const N: usize, const KIND: usize>(
 /// projection and the comparison of its two levels by its own weights,
 /// which are 1 on a plane of one kind of channel, and on a plane of both
 /// its colour scale, but no less than 1, and its alpha scale.
+///
+/// Each step is a function of its own in a debug build, whose frames hold
+/// every value a function names: one after another, their frames are never
+/// on the stack together.
 #[cfg_attr(debug_assertions, inline(never))]
 #[cfg_attr(not(debug_assertions), inline(always))]
 fn corrected<S: Simd, const N: usize>(
@@ -424,11 +465,46 @@ fn corrected<S: Simd, const N: usize>(
     ends: &Ends<S, N>,
     index_bits: u8,
 ) -> ([U<S>; 16], U<S>) {
+    let line = line_of(simd, scales, ends, index_bits);
+    let mut indices = [U::splat(simd, 0); 16];
+    let mut total = I::splat(simd, 0);
+    for (pixel, index) in indices.iter_mut().enumerate() {
+        let weights = weights_at(simd, scales, line.mixed, pixel);
+        let place = turned_at(simd, planes, &line, &weights.0, pixel);
+        let levels = levels_at(simd, (place.turned, place.past), &place.points, index_bits);
+        let (nearer, error) = nearer_at(simd, planes, &line, levels, &weights, (pixel, index_bits));
+        *index = nearer;
+        total += error;
+    }
+    (indices, total.cast_unsigned())
+}
+
+/// The line between the ends of Scaled planes as they widen, a lane a
+/// plane, for [`corrected`]: each channel's first end and the step to the
+/// second; the factors of the line's length that are the points of the
+/// lower half's levels and the midpoints between them, `count` of them;
+/// and the lanes whose plane holds colour and alpha both.
+struct Line<S: Simd, const N: usize> {
+    from: [I<S>; N],
+    span: [I<S>; N],
+    factors: [i32; 15],
+    count: usize,
+    mixed: M<S>,
+}
+
+/// The line between the ends `ends` of the planes the scales `scales` are
+/// of, of `index_bits`-bit indices.
+#[cfg_attr(debug_assertions, inline(never))]
+#[cfg_attr(not(debug_assertions), inline(always))]
+fn line_of<S: Simd, const N: usize>(
+    simd: S,
+    scales: &Scales<S, N>,
+    ends: &Ends<S, N>,
+    index_bits: u8,
+) -> Line<S, N> {
     let levels = bptc::weights(index_bits);
-    let top = levels.len() as i32 - 1;
     let half = levels.len() / 2 - 1;
     let zero = I::splat(simd, 0);
-    let one = I::splat(simd, 1);
     let mixed = scales.mixed();
     let mut from = [zero; N];
     let mut span = [zero; N];
@@ -448,64 +524,117 @@ fn corrected<S: Simd, const N: usize>(
             count += 1;
         }
     }
-    let topv = I::splat(simd, top);
-    let mut indices = [U::splat(simd, 0); 16];
-    let mut total = zero;
-    for pixel in 0..16 {
-        // The pixel's weights for its level, and for its error.
-        let mut chooser = [zero; N];
-        let mut counted = [zero; N];
-        for k in 0..N {
-            let scale = scales.at(k, pixel);
-            let own = pick(scales.is_alpha[k], scale, scale.max(F::splat(simd, 1.0)));
-            chooser[k] = mixed.select(own.to_int::<I<S>>(), one);
-            counted[k] = scale.to_int::<I<S>>();
-        }
-        let mut length = zero;
-        let mut place = zero;
-        for k in 0..N {
-            let x = planes.x[k][pixel].to_int::<I<S>>();
-            length += chooser[k] * (span[k] * span[k]);
-            place += chooser[k] * (span[k] * (x - from[k]));
-        }
-        let mut points = [zero; 15];
-        for (point, &factor) in points.iter_mut().zip(&factors[..count]) {
-            *point = length * factor;
-        }
-        let (middle, wide) = (length << 6, (length << 7) + one);
-        let scaled = place << 7;
-        let past = scaled.simd_gt(middle);
-        let turned = past.select(wide - scaled, scaled);
-        let passed = match index_bits {
-            2 => under_whole::<S, 3>(simd, turned, &points),
-            3 => under_whole::<S, 7>(simd, turned, &points),
-            _ => under_whole::<S, 15>(simd, turned, &points),
-        };
-        let folded = passed >> 1;
-        let odd = (passed & one).simd_ne(zero);
-        let beyond = odd ^ past;
-        let level = past.select(topv - folded, folded);
-        let other = beyond.select((level + one).min(topv), (level - one).max(zero));
-        let near = level_weight(level, index_bits);
-        let far = level_weight(other, index_bits);
-        let (mut least, mut error) = (zero, zero);
-        let (mut least_counted, mut error_counted) = (zero, zero);
-        for k in 0..N {
-            let x = planes.x[k][pixel].to_int::<I<S>>();
-            let a = decode(from[k], span[k], near) - x;
-            let b = decode(from[k], span[k], far) - x;
-            let (a, b) = (a * a, b * b);
-            least += chooser[k] * a;
-            error += chooser[k] * b;
-            least_counted += counted[k] * a;
-            error_counted += counted[k] * b;
-        }
-        let take = error.simd_lt(least) | (error.simd_eq(least) & other.simd_lt(level));
-        let keep = planes.keep[pixel];
-        indices[pixel] = keep.select(take.select(other, level), zero).cast_unsigned();
-        total += keep.select(take.select(error_counted, least_counted), zero);
+    Line {
+        from,
+        span,
+        factors,
+        count,
+        mixed,
     }
-    (indices, total.cast_unsigned())
+}
+
+/// The weights of the pixel `pixel` for its level, by `chooser`, and for
+/// its error, by `counted`: each channel's scale, which for the level is 1
+/// unless its plane holds colour and alpha both (`mixed`), and there is
+/// no less than 1 for colour.
+#[cfg_attr(debug_assertions, inline(never))]
+#[cfg_attr(not(debug_assertions), inline(always))]
+fn weights_at<S: Simd, const N: usize>(
+    simd: S,
+    scales: &Scales<S, N>,
+    mixed: M<S>,
+    pixel: usize,
+) -> ([I<S>; N], [I<S>; N]) {
+    let zero = I::splat(simd, 0);
+    let one = I::splat(simd, 1);
+    let mut chooser = [zero; N];
+    let mut counted = [zero; N];
+    for k in 0..N {
+        let scale = scales.at(k, pixel);
+        let own = pick(scales.is_alpha[k], scale, scale.max(F::splat(simd, 1.0)));
+        chooser[k] = mixed.select(own.to_int::<I<S>>(), one);
+        counted[k] = scale.to_int::<I<S>>();
+    }
+    (chooser, counted)
+}
+
+/// A pixel's projection on the line, times 128, turned about the middle
+/// where it is past it, and where it was; and the points of the lower
+/// half's levels on the line as the pixel's weights measure it.
+struct Projection<S: Simd> {
+    turned: I<S>,
+    past: M<S>,
+    points: [I<S>; 15],
+}
+
+/// The projection of the pixel `pixel` from the line's first end, by the
+/// weights `chooser`, and the points of the levels, for [`corrected`].
+#[cfg_attr(debug_assertions, inline(never))]
+#[cfg_attr(not(debug_assertions), inline(always))]
+fn turned_at<S: Simd, const N: usize>(
+    simd: S,
+    planes: &Planes<'_, S, N>,
+    line: &Line<S, N>,
+    chooser: &[I<S>; N],
+    pixel: usize,
+) -> Projection<S> {
+    let zero = I::splat(simd, 0);
+    let one = I::splat(simd, 1);
+    let mut length = zero;
+    let mut place = zero;
+    for k in 0..N {
+        let x = planes.x[k][pixel].to_int::<I<S>>();
+        length += chooser[k] * (line.span[k] * line.span[k]);
+        place += chooser[k] * (line.span[k] * (x - line.from[k]));
+    }
+    let mut points = [zero; 15];
+    for (point, &factor) in points.iter_mut().zip(&line.factors[..line.count]) {
+        *point = length * factor;
+    }
+    let (middle, wide) = (length << 6, (length << 7) + one);
+    let scaled = place << 7;
+    let past = scaled.simd_gt(middle);
+    Projection {
+        turned: past.select(wide - scaled, scaled),
+        past,
+        points,
+    }
+}
+
+/// Of the levels `level` and `other` of the pixel `pixel`, the one that
+/// decodes nearer by the weights `chooser`, the lower of two as near: its
+/// index, and its error by the weights `counted`, where the pixel counts.
+#[cfg_attr(debug_assertions, inline(never))]
+#[cfg_attr(not(debug_assertions), inline(always))]
+fn nearer_at<S: Simd, const N: usize>(
+    simd: S,
+    planes: &Planes<'_, S, N>,
+    line: &Line<S, N>,
+    (level, other): (I<S>, I<S>),
+    (chooser, counted): &([I<S>; N], [I<S>; N]),
+    (pixel, index_bits): (usize, u8),
+) -> (U<S>, I<S>) {
+    let zero = I::splat(simd, 0);
+    let near = level_weight(level, index_bits);
+    let far = level_weight(other, index_bits);
+    let (mut least, mut error) = (zero, zero);
+    let (mut least_counted, mut error_counted) = (zero, zero);
+    for k in 0..N {
+        let x = planes.x[k][pixel].to_int::<I<S>>();
+        let a = decode(line.from[k], line.span[k], near) - x;
+        let b = decode(line.from[k], line.span[k], far) - x;
+        let (a, b) = (a * a, b * b);
+        least += chooser[k] * a;
+        error += chooser[k] * b;
+        least_counted += counted[k] * a;
+        error_counted += counted[k] * b;
+    }
+    let take = error.simd_lt(least) | (error.simd_eq(least) & other.simd_lt(level));
+    let keep = planes.keep[pixel];
+    (
+        keep.select(take.select(other, level), zero).cast_unsigned(),
+        keep.select(take.select(error_counted, least_counted), zero),
+    )
 }
 
 /// A pixel's squared error at the weight `w`, each channel's by its scale
@@ -624,6 +753,10 @@ fn priced<S: Simd, const N: usize>(
 /// the sum of its scales as counted, `scales`. The error kept is each
 /// pixel's against its own values as the plane decodes, so that a plane
 /// only nearly of one value is counted as it decodes.
+///
+/// Each step is a function of its own in a debug build, whose frames hold
+/// every value a function names: one after another, their frames are never
+/// on the stack together.
 #[cfg_attr(debug_assertions, inline(never))]
 #[cfg_attr(not(debug_assertions), inline(always))]
 fn one_value<'a, S: Simd, const N: usize, const KIND: usize>(
@@ -633,12 +766,45 @@ fn one_value<'a, S: Simd, const N: usize, const KIND: usize>(
     (pins, shape): (Option<&Pins<S, N>>, Shape),
     indices: &'a mut [U<S>; 16],
 ) -> (Fits<'a, S, N>, u16) {
-    let settings = &SETTINGS[KIND][..SETTING_COUNTS[KIND]];
+    let values = values_of(simd, (planes, scales), first, (pins, shape));
+    let kept = kept_of::<S, N, KIND>(simd, &values, shape.index_bits);
+    *indices = [kept.level; 16];
+    let errors = errors_of(simd, (planes, scales), &kept.decoded);
+    let unreached = kept.least.simd_eq(I::splat(simd, i32::MAX));
+    let best = Fits {
+        stored: kept.stored,
+        p: kept.p,
+        indices,
+        errors: unreached.select(kept.least, errors).cast_unsigned(),
+    };
+    (best, unreached.to_bitmask() as u16)
+}
+
+/// What [`one_value`] fits Scaled planes to, a lane a plane: each
+/// channel's value, its scales summed as counted, the codes beside the
+/// value over each P-bit ([`beside`]), and the lanes where it must decode
+/// exactly.
+struct Values<S: Simd, const N: usize> {
+    value: [I<S>; N],
+    counted: [I<S>; N],
+    codes: [[[U<S>; 4]; N]; 2],
+    exact: [M<S>; N],
+}
+
+/// The values the planes are fitted to, the means of the first
+/// assignment `first`, with the scales `scales` as counted, the codes
+/// beside them in `shape`, and where `pins` holds alpha's ends exact.
+#[cfg_attr(debug_assertions, inline(never))]
+#[cfg_attr(not(debug_assertions), inline(always))]
+fn values_of<S: Simd, const N: usize>(
+    simd: S,
+    (planes, scales): (&Planes<'_, S, N>, &Scales<S, N>),
+    first: &First<S, N>,
+    (pins, shape): (Option<&Pins<S, N>>, Shape),
+) -> Values<S, N> {
     let paired = shape.p != PBits::None;
     let precision = shape.bits + u8::from(paired);
-    let levels = bptc::weights(shape.index_bits);
     let zero = I::splat(simd, 0);
-    let most = I::splat(simd, i32::MAX);
     let none = M::from_bitmask(simd, 0);
     let mut value = [zero; N];
     let mut counted = [zero; N];
@@ -663,6 +829,46 @@ fn one_value<'a, S: Simd, const N: usize, const KIND: usize>(
             exact[k] = pins.alpha[k];
         }
     }
+    Values {
+        value,
+        counted,
+        codes,
+        exact,
+    }
+}
+
+/// The ends [`one_value`] keeps, a lane a plane: their error by the
+/// scales, `i32::MAX` where no setting reaches the values, their codes and
+/// P-bits, the level they are read at, and what each channel decodes to.
+struct Kept<S: Simd, const N: usize> {
+    least: I<S>,
+    stored: [[U<S>; N]; 2],
+    p: [U<S>; 2],
+    level: U<S>,
+    decoded: [I<S>; N],
+}
+
+/// The ends nearest the values `values`, of each setting of the P-bits of
+/// row `KIND` and each level of the lower half of `index_bits`-bit indices,
+/// by the scales as counted: the first of the least error.
+#[cfg_attr(debug_assertions, inline(never))]
+#[cfg_attr(not(debug_assertions), inline(always))]
+fn kept_of<S: Simd, const N: usize, const KIND: usize>(
+    simd: S,
+    values: &Values<S, N>,
+    index_bits: u8,
+) -> Kept<S, N> {
+    let Values {
+        value,
+        counted,
+        codes,
+        exact,
+    } = values;
+    let settings = &SETTINGS[KIND][..SETTING_COUNTS[KIND]];
+    let levels = bptc::weights(index_bits);
+    let zero = I::splat(simd, 0);
+    let most = I::splat(simd, i32::MAX);
+    let none = M::from_bitmask(simd, 0);
     let mut least = most;
     let mut stored = [[U::splat(simd, 0); N]; 2];
     let mut p_bits = [U::splat(simd, 0); 2];
@@ -714,26 +920,35 @@ fn one_value<'a, S: Simd, const N: usize, const KIND: usize>(
             level_kept = take.select(U::splat(simd, level as u32), level_kept);
         }
     }
-    *indices = [level_kept; 16];
-    // Each pixel's error against its own values, by its scales: whole
-    // numbers, sixteen pixels' under 2^28.
+    Kept {
+        least,
+        stored,
+        p: p_bits,
+        level: level_kept,
+        decoded: decoded_kept,
+    }
+}
+
+/// Each pixel's error against its own values, the planes decoding to
+/// `decoded`, by its scales: whole numbers, sixteen pixels' under 2^28.
+#[cfg_attr(debug_assertions, inline(never))]
+#[cfg_attr(not(debug_assertions), inline(always))]
+fn errors_of<S: Simd, const N: usize>(
+    simd: S,
+    (planes, scales): (&Planes<'_, S, N>, &Scales<S, N>),
+    decoded: &[I<S>; N],
+) -> I<S> {
+    let zero = I::splat(simd, 0);
     let mut errors = zero;
     for (pixel, &keep) in planes.keep.iter().enumerate() {
         let mut error = zero;
-        for (k, &decoded) in decoded_kept.iter().enumerate() {
+        for (k, &decoded) in decoded.iter().enumerate() {
             let off = decoded - planes.x[k][pixel].to_int::<I<S>>();
             error += scales.at(k, pixel).to_int::<I<S>>() * (off * off);
         }
         errors += keep.select(error, zero);
     }
-    let unreached = least.simd_eq(most);
-    let best = Fits {
-        stored,
-        p: p_bits,
-        indices,
-        errors: unreached.select(least, errors).cast_unsigned(),
-    };
-    (best, unreached.to_bitmask() as u16)
+    errors
 }
 
 /// The endpoints of the Scaled planes, whose first assignment is `first`,

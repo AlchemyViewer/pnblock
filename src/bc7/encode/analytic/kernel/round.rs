@@ -46,6 +46,10 @@ pub(in crate::bc7::encode::analytic) fn least_pair<S: Simd>(
 /// The codes beside `value` of `precision` bits over the P-bits `p` where
 /// `paired`, a lane a plane: `[under, under widened, over, over widened]`
 /// as the quick fit's table holds them, made by the same rule.
+///
+/// Each half is a function of its own in a debug build, whose frames hold
+/// every value a function names: one after the other, their frames are
+/// never on the stack together.
 #[cfg_attr(debug_assertions, inline(never))]
 #[cfg_attr(not(debug_assertions), inline(always))]
 pub(in crate::bc7::encode::analytic) fn beside<S: Simd>(
@@ -54,8 +58,18 @@ pub(in crate::bc7::encode::analytic) fn beside<S: Simd>(
     paired: bool,
     p: U<S>,
 ) -> [U<S>; 4] {
-    let simd = value.simd;
     let precision = u32::from(precision);
+    let code = code_under(value, precision, paired, p);
+    codes_around(code, precision, paired, p)
+}
+
+/// The code under `value`, of `precision` bits over the P-bits `p` where
+/// `paired`, for [`beside`]: the last that widens to `value` or less, its
+/// top bit set where there is none.
+#[cfg_attr(debug_assertions, inline(never))]
+#[cfg_attr(not(debug_assertions), inline(always))]
+fn code_under<S: Simd>(value: U<S>, precision: u32, paired: bool, p: U<S>) -> U<S> {
+    let simd = value.simd;
     let step = if paired { 2 } else { 1 };
     let mut code = value >> (8 - precision);
     if paired {
@@ -66,7 +80,19 @@ pub(in crate::bc7::encode::analytic) fn beside<S: Simd>(
     let sign = U::splat(simd, 1 << 31);
     let negative = (code & sign).simd_ne(U::splat(simd, 0));
     let past = widen(code, precision).simd_gt(value) & !negative;
-    code = past.select(code - U::splat(simd, step), code);
+    past.select(code - U::splat(simd, step), code)
+}
+
+/// The code `code` under a value and the next over it, of `precision`
+/// bits over the P-bits `p` where `paired`, each as it is stored and as it
+/// widens, for [`beside`]: the lowest code where `code` is none, and `code`
+/// again where it is the highest.
+#[cfg_attr(debug_assertions, inline(never))]
+#[cfg_attr(not(debug_assertions), inline(always))]
+fn codes_around<S: Simd>(code: U<S>, precision: u32, paired: bool, p: U<S>) -> [U<S>; 4] {
+    let simd = code.simd;
+    let step = if paired { 2 } else { 1 };
+    let sign = U::splat(simd, 1 << 31);
     let most = (1u32 << precision) - 1;
     let none = (code & sign).simd_ne(U::splat(simd, 0));
     let next = code + U::splat(simd, step);

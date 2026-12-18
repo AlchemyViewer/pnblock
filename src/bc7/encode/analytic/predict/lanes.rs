@@ -65,7 +65,9 @@ use crate::pixels::Pixels;
 
 use super::super::bins::{self, Bin, Bins, Estimates};
 use super::super::cut;
-use super::super::kernel::assign::{Outline, nearest, part, scatter, sums, times, weighed};
+use super::super::kernel::assign::{
+    Outline, column_of, greatest_row, nearest, part, scatter, sums, times, weighed,
+};
 use super::super::kernel::layout::LANE_WEIGHT;
 use super::super::kernel::load::{gather_in, vector};
 use super::super::kernel::{BATCH, F, LANES, M, Room, U, bit, channels, pick, repeated};
@@ -1155,6 +1157,10 @@ fn mean_of(wf: &[f32; 4], channels: &[usize]) -> f32 {
 /// or four, weighed by `w`, by `turns` multiplications before the one the
 /// eigenvalue is read from, a lane a plane: the outline, whose axis is the
 /// vector after those turns, and that vector one multiplication on.
+///
+/// Each step is a function of its own in a debug build, whose frames hold
+/// every value a function names: one after another, their frames are never
+/// on the stack together.
 #[cfg_attr(debug_assertions, inline(never))]
 #[cfg_attr(not(debug_assertions), inline(always))]
 fn turned<S: Simd, const N: usize>(
@@ -1162,51 +1168,28 @@ fn turned<S: Simd, const N: usize>(
     w: &[F<S>; N],
     turns: u8,
 ) -> (Outline<S>, [F<S>; N]) {
-    let simd = s[0][0].simd;
-    let zero = F::splat(simd, 0.0);
-    // The trace, and the channel whose row is greatest in sum: a mask a
-    // channel, the first where none is above nothing.
-    let mut trace = zero;
-    let mut first = [M::from_bitmask(simd, 0); N];
-    first[0] = M::from_bitmask(simd, 0xFFFF);
-    let mut most = zero;
-    for i in 0..N {
-        trace += w[i] * s[i][i];
-        let mut total = w[0] * s[i][0].abs();
-        for k in 1..N {
-            total += w[k] * s[i][k].abs();
-        }
-        let total = w[i] * total;
-        let more = total.simd_gt(most);
-        most = pick(more, total, most);
-        for (k, first) in first.iter_mut().enumerate() {
-            *first = if k == i {
-                *first | more
-            } else {
-                *first & !more
-            };
-        }
-    }
+    let (trace, first) = greatest_row(s, w);
     let some = something(trace);
-    let scale = F::splat(simd, 1.0) / trace;
-    let mut m = *s;
-    for row in &mut m {
-        for entry in row {
-            *entry *= scale;
-        }
-    }
-    let mut column = [zero; N];
-    for (i, column) in column.iter_mut().enumerate() {
-        let mut entry = m[i][0];
-        for k in 1..N {
-            entry = pick(first[k], m[i][k], entry);
-        }
-        *column = entry;
-    }
+    let (m, mut column) = column_of(s, trace, &first);
     for _ in 0..turns {
         column = times(&m, w, &column);
     }
     let next = times(&m, w, &column);
+    (outline_of(w, (trace, some), (&column, &next)), next)
+}
+
+/// The outline of planes whose matrices' trace is `trace`, from the vector
+/// `column` after the turns and `next` one multiplication on, by the
+/// channels' weights `w`, nothing in the lanes `some` leaves out, for
+/// [`turned`]: the eigenvalue read from the two, within the trace.
+#[cfg_attr(debug_assertions, inline(never))]
+#[cfg_attr(not(debug_assertions), inline(always))]
+fn outline_of<S: Simd, const N: usize>(
+    w: &[F<S>; N],
+    (trace, some): (F<S>, M<S>),
+    (column, next): (&[F<S>; N], &[F<S>; N]),
+) -> Outline<S> {
+    let zero = F::splat(trace.simd, 0.0);
     let mut over = w[0] * column[0] * next[0];
     let mut under = w[0] * column[0] * column[0];
     for k in 1..N {
@@ -1223,12 +1206,11 @@ fn turned<S: Simd, const N: usize>(
     for k in 0..N {
         axis[k] = pick(some, column[k], zero);
     }
-    let outline = Outline {
+    Outline {
         trace: pick(some, trace, zero),
         l1: pick(some, l1, zero),
         axis,
-    };
-    (outline, next)
+    }
 }
 
 /// The outline of a plane of one channel whose entry of the scatter
