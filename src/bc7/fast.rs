@@ -582,6 +582,22 @@ fn texels<S: Simd>(
     if narrow(simd) && parsed.shape == 0 {
         return texels_one(simd, bytes, parsed, order);
     }
+    texels_wide(simd, bytes, parsed, order)
+}
+
+/// [`texels`] for any block: its endpoints in a vector of 512 bits, a
+/// channel a block, and each pixel's pair gathered from them.
+///
+/// Inlined only when optimised, as [`texels_one`] is: unoptimised, the
+/// two ways each have a frame of their own, of which only one is on the
+/// stack at a time.
+#[cfg_attr(not(debug_assertions), inline(always))]
+fn texels_wide<S: Simd>(
+    simd: S,
+    bytes: &[u8; 16],
+    parsed: Parsed,
+    order: &[[u8; 16]; 4],
+) -> [u8x16<S>; 4] {
     let row = &MODE_ROWS[parsed.mode];
 
     // The endpoints, widened: a block a channel, a 16-bit lane an
@@ -686,7 +702,10 @@ fn texels_one<S: Simd>(
 
 /// Each index of a block to a pair of weights, (64 - w, w), a byte each:
 /// the colours' for pixels 0 to 15, then the alpha's.
-#[inline(always)]
+///
+/// Inlined only when optimised, as [`texels_one`] is, for a frame of its
+/// own unoptimised.
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn weights<S: Simd>(simd: S, parsed: Parsed) -> (u8x32<S>, u8x32<S>) {
     // A block for the colours' pixels 0 to 7, one for 8 to 15, then the
     // alpha's two.
@@ -708,7 +727,10 @@ fn weights<S: Simd>(simd: S, parsed: Parsed) -> (u8x32<S>, u8x32<S>) {
 /// The rows of a block from its red and green and its blue and alpha,
 /// sixteen 16-bit lanes a channel and a lane a pixel, four bytes a pixel
 /// in the order `order` gives.
-#[inline(always)]
+///
+/// Inlined only when optimised, as [`texels_one`] is, for a frame of its
+/// own unoptimised.
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn rows<S: Simd>(
     simd: S,
     red_green: u16x32<S>,
@@ -739,7 +761,10 @@ fn rows<S: Simd>(
 /// The specification's interpolation of pairs of endpoints by pairs of
 /// weights, `(64 - w, w)`: `((64 - w) * e0 + w * e1 + 32) >> 6`, a 16-bit
 /// lane a pair. The sum is at most 64 * 255.
-#[inline(always)]
+///
+/// Inlined only when optimised, as [`texels_one`] is, for a frame of its
+/// own unoptimised.
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn mix<S: Simd>(ends: u8x64<S>, weights: u8x64<S>) -> u16x32<S> {
     // x86 has the sum of a pair of products of bytes as one instruction
     // from SSSE3 on, and a multiplication that rounds as this shift does:
