@@ -105,6 +105,8 @@ jobs:
             echo "::error::pnblock built with unstable-measure and without --cfg pnblock_unstable"
             exit 1
           fi
+          # The backticks are the message's own, not a command to expand.
+          # shellcheck disable=SC2016
           if ! grep -qF 'also needs `--cfg pnblock_unstable`' unstable.log; then
             cat unstable.log
             echo "::error::the build failed, but not by the crate's refusal"
