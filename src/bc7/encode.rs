@@ -502,7 +502,7 @@ impl Settings {
     /// either way.
     ///
     /// Each effort pins alpha's endpoints to the 0 and 255 a subset holds, and
-    /// gives each such pixel only the levels that keep it. Every effort but
+    /// gives each such pixel only the indices that keep it. Every effort but
     /// [`Effort::Reference`], which tries every choice anyway, also tries such
     /// a block in modes 4 and 5, whose alpha has indices of its own, so that
     /// the colours lose little. On a set of textures with alpha:
@@ -516,7 +516,7 @@ impl Settings {
     ///
     /// - Where the metric gives alpha no weight ([`Metric::Weights`] with alpha
     ///   0), alpha isn't looked at, and the setting does nothing.
-    /// - An encode told its choices ([`Job::choices`]) follows them. A choice
+    /// - An encode given choices ([`Job::choices`]) follows them. A choice
     ///   of a mode that stores no alpha decodes every pixel's alpha to 255,
     ///   which an encode's own choices never do for a block with alpha.
     /// - An escalation ([`Settings::with_escalation`]) and RDO

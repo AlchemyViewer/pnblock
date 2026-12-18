@@ -80,8 +80,9 @@ pub enum Error {
     /// The row of blocks above a band is the wrong length.
     ///
     /// For [`Job::below`](crate::bc7::Job::below), the row above must be
-    /// empty, or one row of the band's blocks: a block's bytes for every
-    /// four pixels across, rounded up.
+    /// empty, or one row of the band's blocks, as long as
+    /// [`Format::blocks_len`] gives for the band's width and one row of
+    /// pixels.
     #[error("a row of blocks above a band {width} pixels wide takes {expected} bytes, not {found}")]
     #[non_exhaustive]
     Above {
