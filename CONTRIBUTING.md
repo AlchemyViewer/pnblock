@@ -135,6 +135,12 @@ cargo test --release --lib _at_length -- --ignored
 cargo test --release --test encode _at_length -- --ignored
 ```
 
+Building the unit tests in release needs plenty of memory on x86-64,
+where every instruction set's code is compiled: rustc peaks at about
+20 GB. That's more than CI's runner has, so the job adds swap first.
+The library on its own, as a program that depends on pnblock builds it,
+peaks at about 5 GB.
+
 The same job runs the golden digests in a release build, with `std` and
 without. The `ci` profile has debug assertions on, so the tests there
 never see the optimised code a program ships, where every kernel is

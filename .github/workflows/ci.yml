@@ -293,6 +293,26 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      # On x86-64, where every instruction set's code is compiled, building
+      # the unit tests in release takes rustc to about 20 GB, past the
+      # runner's 16, and the runner is shut down mid-build. Swap lets the
+      # build finish. Cargo's default release settings (16 codegen units, no
+      # LTO) still take 17 GB, and would test a build other than the release
+      # profile's. AArch64's build, of NEON's code alone, fits.
+      - name: Add swap for the release build
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          # The runner's temporary disk where it has room, else the root.
+          dir=/
+          if mountpoint -q /mnt; then
+            room=$(df --output=avail -B1G /mnt | tail -n 1 | tr -d ' ')
+            if [ "$room" -ge 30 ]; then dir=/mnt; fi
+          fi
+          sudo fallocate -l 24G "$dir/ci-swap"
+          sudo chmod 600 "$dir/ci-swap"
+          sudo mkswap "$dir/ci-swap"
+          sudo swapon "$dir/ci-swap"
+          free -h
       # The fast decoder against its reference on four million blocks at
       # every instruction set the runner has, the reference encoder over
       # made-up images of every kind, and the encoder with random settings
