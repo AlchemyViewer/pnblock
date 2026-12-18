@@ -8,7 +8,9 @@ license = "MIT OR Apache-2.0"
 repository = "https://github.com/AlchemyViewer/pnblock"
 readme = "README.md"
 keywords = ["bcn", "bc7", "bc6h", "dxt", "texture"]
-categories = ["graphics", "compression", "no-std"]
+# Without `std` the crate needs no `alloc`: only `Scratch::boxed`, with
+# `std`, allocates.
+categories = ["graphics", "game-development", "compression", "no-std", "no-std::no-alloc"]
 # What the package holds, and nothing else: whatever else the repository's
 # folder has (its CI, its tools, notes kept beside it untracked) stays
 # out. The fuzz targets and the GPU check are packages of their own.

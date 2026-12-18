@@ -321,7 +321,7 @@ decode to `R32f` or `Rg32f` to keep them exactly. Under `Profile::Amd`, a
 signed value between the endpoints whose exact value is 0 can come out as
 ±1/8128, as the hardware gives it.
 
-The repository's [`gpu-check`](gpu-check/README.md) tool runs the same
+The repository's [`gpu-check`][gpu-check] tool runs the same
 check on any GPU. If you have one that hasn't been measured yet, we'd
 love to hear what it reports.
 
@@ -408,12 +408,17 @@ Run one with, for example,
 
 ## Status
 
-pnblock 0.1.0 is the first release. Encoders for BC4 and BC5 are next.
+pnblock 0.1.0 is the first release. Coming next:
+
+- encoders for BC4 and BC5, then for BC1 to BC3 and BC6H;
+- two slower BC7 efforts, for higher quality;
+- encoding one image across threads that you supply.
+
 See the [changelog](CHANGELOG.md) for what each release brings.
 
 ## Contributing
 
-Issues and pull requests are welcome. [CONTRIBUTING.md](CONTRIBUTING.md)
+Issues and pull requests are welcome. [CONTRIBUTING.md][contributing]
 explains how to run the checks, the fuzz targets and the GPU check.
 
 The formats are implemented from the S3TC, RGTC and BPTC chapters of the
@@ -435,3 +440,5 @@ conditions.
 [`ARB_texture_compression_rgtc`]: https://registry.khronos.org/OpenGL/extensions/ARB/ARB_texture_compression_rgtc.txt
 [`ARB_texture_compression_bptc`]: https://registry.khronos.org/OpenGL/extensions/ARB/ARB_texture_compression_bptc.txt
 [Khronos Data Format Specification]: https://registry.khronos.org/DataFormat/
+[gpu-check]: https://github.com/AlchemyViewer/pnblock/blob/main/gpu-check/README.md
+[contributing]: https://github.com/AlchemyViewer/pnblock/blob/main/CONTRIBUTING.md

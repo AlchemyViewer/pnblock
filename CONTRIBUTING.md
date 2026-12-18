@@ -83,9 +83,10 @@ cargo check --lib --target s390x-unknown-linux-gnu
 
 ### The side packages
 
-The fuzz targets, the GPU check and the regret tool are workspaces of
-their own, so the commands above don't reach them. They build on stable
-and are formatted and linted separately:
+The fuzz targets, the GPU check and the
+[regret tool](tools/regret/README.md) are workspaces of their own, so the
+commands above don't reach them. They build on stable and are formatted
+and linted separately:
 
 ```
 cargo fmt --check --manifest-path fuzz/Cargo.toml
@@ -223,6 +224,38 @@ cargo test --release --no-default-features --test encode every_machine
 
 Record the run in the release's annotated tag: the commit, the machine's
 processor, the levels printed, and that every test passed.
+
+Then publish, in this order:
+
+1. Date the release in `CHANGELOG.md`. For 0.1.0, put the day in place of
+   `DD` in its heading. For a later release, move what `[Unreleased]`
+   holds under a new heading, such as `## [0.2.0] - 2027-03-01`, and
+   leave `[Unreleased]` empty above it. At the foot, compare
+   `[Unreleased]` from the new tag, and link the new version to its tag,
+   as the links for 0.1.0 do. Commit the change on `main`.
+2. Check the package without uploading it. The first command lists the
+   files it holds; the second builds it as crates.io would:
+
+   ```
+   cargo package --list
+   cargo publish --dry-run
+   ```
+
+3. Tag the commit with an annotated tag named for the version, holding
+   the record above, and push both:
+
+   ```
+   git tag -a v0.1.0
+   git push origin main v0.1.0
+   ```
+
+4. Make the repository public before the first `cargo publish`, so that
+   the links from crates.io and the README work from the start. Then
+   publish:
+
+   ```
+   cargo publish
+   ```
 
 ## Fuzzing
 

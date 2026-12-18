@@ -6,7 +6,9 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
-The first release, 0.1.0.
+## [0.1.0] - 2026-12-DD
+
+The first release.
 
 ### Added
 
@@ -58,12 +60,12 @@ The first release, 0.1.0.
 
 - The `bc7` module holds what belongs to BC7 alone: the encoder,
   `bc7::Encoder`, with `bc7::Settings`, `bc7::Report`, `bc7::Rdo`,
-  `bc7::Job` and `bc7::Scratch`, and the block types. `bc7::Block` holds a block's
-  fields, with `Block::parse` and `Block::pack` to convert to and from
-  its 16 bytes. `bc7::Choice` says how a block is coded: its mode, and
-  the mode's partition, or its rotation and index selection. Types that
-  any format's encoder may use stay at the crate root: `Effort`,
-  `Metric`, `Pixels`, `Level` and `Error`.
+  `bc7::Job` and `bc7::Scratch`, and the block types. `bc7::Block` holds
+  a block's fields, with `Block::parse` and `Block::pack` to convert to
+  and from its 16 bytes. `bc7::Choice` says how a block is coded: its
+  mode, and the mode's partition, or its rotation and index selection.
+  Types that any format's encoder may use are at the crate root:
+  `Effort`, `Metric`, `Pixels`, `Level` and `Error`.
 - `bc7::Encoder` encodes RGBA8, BGRA8 or RGB8 pixels (`Pixels`) at any
   width and height, at five efforts (`Effort`). `Fastest` and `Faster`
   estimate how to code each block from a few statistics of its pixels;
@@ -142,6 +144,8 @@ The first release, 0.1.0.
 
 #### General
 
+- Needs Rust 1.89 or later and a little-endian target. Licensed under
+  MIT or Apache-2.0.
 - `Error` says why a decode or an encode was refused. It and each of its
   variants are `#[non_exhaustive]`, so a later release can add variants
   and fields: match a variant's fields with `..`. `Error::Stride` gives
@@ -164,4 +168,5 @@ The first release, 0.1.0.
   feature and its hooks aren't covered by semantic versioning, and may
   change, or go, in any release.
 
-[Unreleased]: https://github.com/AlchemyViewer/pnblock/commits/main
+[Unreleased]: https://github.com/AlchemyViewer/pnblock/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/AlchemyViewer/pnblock/releases/tag/v0.1.0
