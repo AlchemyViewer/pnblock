@@ -43,10 +43,10 @@
 //! lower for thirteen sums. Lifted by a constant, each lies in a bucket of
 //! 256 of its own, and a lane compares its sum with its bucket's.
 //!
-//! The levels that run the reference instead are those without the shuffle
-//! of bytes every fast decoder is built on
-//! ([`shuffles`](crate::level::shuffles)): the scalar fallback and x86
-//! below SSE4.2.
+//! Only the scalar fallback runs the reference instead
+//! ([`vectors`](crate::level::vectors)). At x86's SSE2, below SSE4.2, each
+//! shuffle of bytes takes a byte at a time, and this decoder still takes a
+//! seventeenth of the reference's time.
 
 #[cfg(test)]
 mod tests;

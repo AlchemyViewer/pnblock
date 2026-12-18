@@ -12,4 +12,5 @@ use crate::decode::Profiled;
 pub(crate) const DECODERS: Profiled = Profiled {
     fast: fast::image,
     reference: reference::image,
+    runs: crate::level::shuffles,
 };

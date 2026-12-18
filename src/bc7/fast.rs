@@ -57,10 +57,13 @@
 //! for the branch. Of the 128-bit levels, only SSE4.2's gain has been
 //! timed.
 //!
-//! Two levels run the reference decoder instead, being slower at this
-//! than it is: the scalar fallback, which a target without SIMD has, and
-//! x86 below SSE4.2. The shuffle of bytes the code is built on came with
-//! SSSE3, and the levels have none between SSE2 and SSE4.2.
+//! Two levels run the reference decoder instead
+//! ([`shuffles`](crate::level::shuffles)): the scalar fallback, which a
+//! target without SIMD has, and x86 below SSE4.2. The shuffle of bytes the
+//! code is built on came with SSSE3, and the levels have none between SSE2
+//! and SSE4.2, so at SSE2 each takes a byte at a time. Optimised, the code
+//! still takes about four fifths of the reference's time there, but
+//! unoptimised its frame overflows half a main thread's stack.
 
 #[cfg(test)]
 mod tests;

@@ -10,8 +10,10 @@
 /// particular level, and [`Encoder::at`](crate::bc7::Encoder::at) does
 /// the same for an encoder. A lower level is useful for measuring, and
 /// for tests, since every level gives the same output. On a CPU with none
-/// of these levels, decoding runs the reference decoder's code, at its
-/// speed.
+/// of these levels, BC1 to BC3 and BC7 decode with the reference
+/// decoder's code, at its speed. BC4 to BC6H do too on a CPU without SIMD,
+/// but on x86 they run their SIMD code with SSE2, which every x86-64 CPU
+/// has.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum Level {
@@ -74,16 +76,28 @@ pub(crate) fn every_level() -> impl Iterator<Item = fearless_simd::Level> {
     )
 }
 
-/// Whether `level` has the shuffle of bytes the fast decoders are built
-/// on, as an instruction: every level but the scalar fallback and x86's
-/// below SSE4.2, which run the reference decoders instead. The vector code
-/// gives the same pixels there, a lane at a time, at less than the
-/// references' speed.
+/// Whether `level` has the shuffle of bytes as an instruction: every level
+/// but the scalar fallback and x86's below SSE4.2. BC1 to BC3's and BC7's
+/// fast decoders run the reference decoders instead below that, where
+/// their vector code gives the same pixels, a byte of each shuffle at a
+/// time. BC1 to BC3's, mostly such shuffles, take 1.1 to 1.6 times the
+/// reference's time there. BC7's takes about four fifths of it optimised,
+/// but unoptimised its frame overflows half a main thread's stack.
 pub(crate) fn shuffles(level: fearless_simd::Level) -> bool {
     #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
     return level.as_sse4_2().is_some();
     #[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
     return !level.is_fallback();
+}
+
+/// Whether `level` has vectors at all: every level but the scalar
+/// fallback, which runs the reference decoders instead. BC4 to BC6H's fast
+/// decoders run at x86's SSE2, below SSE4.2, too, where each shuffle of
+/// bytes takes a byte at a time: they still beat the references there, BC4
+/// and BC5's in a seventeenth of the time and BC6H's in about nine
+/// tenths.
+pub(crate) fn vectors(level: fearless_simd::Level) -> bool {
+    !level.is_fallback()
 }
 
 impl Level {

@@ -63,8 +63,11 @@
 //! [the walk](crate::decode::walk) does it a block ahead of the vector
 //! part.
 //!
-//! As for BC7, two levels run the reference decoder instead: the scalar
-//! fallback and x86 below SSE4.2.
+//! Only the scalar fallback runs the reference decoder instead
+//! ([`vectors`](crate::level::vectors)). At x86's SSE2, below SSE4.2, each
+//! shuffle of bytes takes a byte at a time, and the code still takes about
+//! nine tenths of the reference's time. Unlike BC7's, its frame fits half
+//! a main thread's stack there unoptimised.
 //!
 //! The steps' functions are inlined only when optimised: unoptimised, every
 //! value of every kernel's every copy would have its own place in one
@@ -84,7 +87,7 @@ use super::tables::{FIELDS, MODES, PB};
 use crate::bptc;
 use crate::bptc::HIGH;
 use crate::decode::walk::{self, Kernel};
-use crate::level::shuffles;
+use crate::level::vectors;
 use crate::pixels::PixelFormat;
 
 /// The runs of bits each lane gathers.
@@ -988,7 +991,7 @@ pub(crate) fn image(
     signed: bool,
     pixels: PixelFormat,
 ) {
-    if !shuffles(level) {
+    if !vectors(level) {
         return reference::image(blocks, width, height, out, stride, signed, pixels);
     }
     dispatch!(level, simd => decode(simd, blocks, width, height, out, stride, signed, pixels));

@@ -187,11 +187,16 @@ impl Decoder {
 /// reference.
 #[derive(Clone, Copy)]
 pub(crate) struct Profiled {
-    /// The fast decoder, at a level that has the shuffle of bytes it is
-    /// built on.
+    /// The fast decoder, at a level where `runs` says it beats the
+    /// reference.
     pub(crate) fast: FastImage,
     /// The reference decoder.
     pub(crate) reference: ReferenceImage,
+    /// Whether the fast decoder runs at a level: S3TC's, built on the
+    /// shuffle of bytes, where the level has it as an instruction
+    /// ([`shuffles`](crate::level::shuffles)); RGTC's wherever there are
+    /// vectors ([`vectors`](crate::level::vectors)).
+    pub(crate) runs: fn(fearless_simd::Level) -> bool,
 }
 
 /// A family's fast decoder of an image: at a level, by a profile, the
@@ -208,10 +213,9 @@ impl Profiled {
     /// Decodes `blocks` of `format`, rows of them from the top, into the
     /// `width` by `height` pixels of `out`, whose rows are `stride` bytes
     /// apart, as `pixels`, by `profile`'s arithmetic: with the fast decoder
-    /// at `level` where it has the shuffle of bytes the fast decoders are
-    /// built on ([`shuffles`](crate::level::shuffles)), or with the
-    /// reference. The caller has checked the sizes, and that `format`
-    /// decodes to `pixels`.
+    /// at `level` where the family's `runs` says so, or with the reference.
+    /// The caller has checked the sizes, and that `format` decodes to
+    /// `pixels`.
     #[expect(clippy::too_many_arguments, reason = "an image, and how to read it")]
     pub(crate) fn image(
         self,
@@ -226,7 +230,7 @@ impl Profiled {
         stride: usize,
     ) {
         match level {
-            Some(level) if crate::level::shuffles(level) => {
+            Some(level) if (self.runs)(level) => {
                 (self.fast)(
                     level, profile, format, pixels, blocks, width, height, out, stride,
                 );

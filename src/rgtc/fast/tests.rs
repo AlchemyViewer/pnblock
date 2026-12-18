@@ -63,8 +63,8 @@ fn shape(
     (width, height, width * pixels.bytes_per_pixel())
 }
 
-/// Decodes `blocks` with the vector code at `level`, which the decoder
-/// runs only where the level has the shuffle of bytes: a target with
+/// Decodes `blocks` with the vector code at `level`, even at the scalar
+/// fallback, where the decoder runs the reference instead: a target with
 /// vectors this host cannot run compiles the same code.
 fn fast(
     level: Level,

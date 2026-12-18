@@ -12,7 +12,7 @@ use crate::bc6h::fields::Fields;
 use crate::bc6h::reference::{self, single};
 use crate::bc6h::tables::MODES;
 use crate::bc7::block::tests::Random;
-use crate::level::shuffles;
+use crate::level::vectors;
 use crate::pixels::PixelFormat;
 
 /// Half the stack of a Windows program's main thread, the least a main
@@ -53,7 +53,7 @@ fn fast(
     let row = pixels.bytes_per_pixel() * width;
     let mut out = vec![0x5A; row * height];
     image(level, blocks, width, height, &mut out, row, signed, pixels);
-    if !shuffles(level) {
+    if !vectors(level) {
         let mut lanes = vec![0x5A; out.len()];
         dispatch!(level, simd => decode(simd, blocks, width, height, &mut lanes, row, signed, pixels));
         assert_eq!(lanes, out, "the vector code at {level:?}");
