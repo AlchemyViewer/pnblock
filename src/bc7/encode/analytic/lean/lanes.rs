@@ -191,10 +191,32 @@ impl Work {
     }
 }
 
-/// Encodes the image `pixels` into `blocks`, `across` a row, as the
-/// per-block path does, with blocks in the lanes of `simd`'s vectors.
-#[cfg_attr(not(debug_assertions), inline(always))]
-pub(super) fn encode_in<S: Simd>(
+/// [`encode_in`] made for `simd`'s instruction set as a function of its
+/// own, which an encode in a scratch's room and one with its room on the
+/// stack ([`stacked`]) share: inlined into each, every level's batches
+/// would be built twice.
+#[inline(never)]
+pub(super) fn encode_at<S: Simd>(
+    simd: S,
+    room: (&mut Work, &mut Room<S>),
+    pixels: &Pixels<'_>,
+    blocks: &mut [[u8; 16]],
+    across: usize,
+    weigh: &Weigh,
+    lean: &Lean,
+) -> Report {
+    simd.vectorize(
+        #[inline(always)]
+        || encode_in(simd, room, pixels, blocks, across, weigh, lean),
+    )
+}
+
+/// [`encode_at`] with the room on the stack: for an encode without a
+/// scratch, and one in a scratch that keeps no room at `simd`'s
+/// instruction set. Out of line, so that a room made here is no part of
+/// the frame of an encode that keeps its room elsewhere.
+#[inline(never)]
+pub(super) fn stacked<S: Simd>(
     simd: S,
     work: &mut Work,
     pixels: &Pixels<'_>,
@@ -203,15 +225,30 @@ pub(super) fn encode_in<S: Simd>(
     weigh: &Weigh,
     lean: &Lean,
 ) -> Report {
-    let mut report = Report::default();
-    // The groups' arrays of lanes, set up once.
     let mut room = Room::new(simd);
+    encode_at(simd, (work, &mut room), pixels, blocks, across, weigh, lean)
+}
+
+/// Encodes the image `pixels` into `blocks`, `across` a row, as the
+/// per-block path does, with blocks in the lanes of `simd`'s vectors, the
+/// groups' arrays of lanes in `room`.
+#[cfg_attr(not(debug_assertions), inline(always))]
+fn encode_in<S: Simd>(
+    simd: S,
+    (work, room): (&mut Work, &mut Room<S>),
+    pixels: &Pixels<'_>,
+    blocks: &mut [[u8; 16]],
+    across: usize,
+    weigh: &Weigh,
+    lean: &Lean,
+) -> Report {
+    let mut report = Report::default();
     let mut start = 0;
     for chunk in blocks.chunks_mut(BATCH) {
         let place = Place { start, across };
         batch(
             simd,
-            (work, &mut room),
+            (work, room),
             pixels,
             chunk,
             place,

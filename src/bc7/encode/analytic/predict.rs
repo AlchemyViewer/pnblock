@@ -106,6 +106,7 @@ use bounds::MARGIN;
 pub(crate) use bounds::count4;
 pub(crate) use curves::PLANNED;
 use curves::{Model, SPANS, counted, same};
+pub(crate) use lanes::KeptRooms;
 pub(crate) use lanes::tells_in_lanes;
 #[cfg(test)]
 pub(crate) use oracle::{
@@ -129,14 +130,16 @@ pub(crate) fn encode_image(
     exact: bool,
 ) -> Report {
     let mut work = Work::new();
-    encode_image_in(level, &mut work, pixels, blocks, across, weigh, exact)
+    work.exact = exact;
+    fearless_simd::dispatch!(level, simd => lanes::stacked(simd, &mut work, pixels, blocks, across, weigh))
 }
 
-/// [`encode_image`] in `work`, which an earlier encode may have left as it
-/// will: each batch of blocks writes what it reads of it.
+/// [`encode_image`] in `work` and `rooms`, a scratch's, which an earlier
+/// encode may have left as it will: each batch of blocks writes what it
+/// reads of them.
 pub(crate) fn encode_image_in(
     level: fearless_simd::Level,
-    work: &mut Work,
+    (work, rooms): (&mut Work, &mut KeptRooms),
     pixels: &Pixels<'_>,
     blocks: &mut [[u8; 16]],
     across: usize,
@@ -144,7 +147,10 @@ pub(crate) fn encode_image_in(
     exact: bool,
 ) -> Report {
     work.exact = exact;
-    fearless_simd::dispatch!(level, simd => lanes::encode_in(simd, work, pixels, blocks, across, weigh))
+    fearless_simd::dispatch!(level, simd => match rooms.at(simd) {
+        Some(rooms) => lanes::encode_at(simd, (work, rooms), pixels, blocks, across, weigh),
+        None => lanes::stacked(simd, work, pixels, blocks, across, weigh),
+    })
 }
 
 /// Encodes the image `pixels` into `blocks`, `across` a row, each block as
@@ -198,23 +204,10 @@ pub(crate) fn encode_listed(
     exact: bool,
 ) -> Report {
     let mut work = Work::new();
-    encode_listed_in(level, &mut work, pixels, blocks, across, weigh, exact)
-}
-
-/// [`encode_listed`] in `work`, as [`encode_image_in`].
-pub(crate) fn encode_listed_in(
-    level: fearless_simd::Level,
-    work: &mut Work,
-    pixels: &Pixels<'_>,
-    blocks: &mut [[u8; 16]],
-    across: usize,
-    weigh: &Weigh,
-    exact: bool,
-) -> Report {
     work.exact = exact;
-    fearless_simd::dispatch!(level, simd => lanes::listed::encode_in(
+    fearless_simd::dispatch!(level, simd => lanes::listed::stacked(
         simd,
-        work,
+        &mut work,
         pixels,
         blocks,
         across,
@@ -222,6 +215,42 @@ pub(crate) fn encode_listed_in(
         #[cfg(any(feature = "unstable-measure", test))]
         None,
     ))
+}
+
+/// [`encode_listed`] in a scratch's `work` and `rooms`, as
+/// [`encode_image_in`].
+pub(crate) fn encode_listed_in(
+    level: fearless_simd::Level,
+    (work, rooms): (&mut Work, &mut KeptRooms),
+    pixels: &Pixels<'_>,
+    blocks: &mut [[u8; 16]],
+    across: usize,
+    weigh: &Weigh,
+    exact: bool,
+) -> Report {
+    work.exact = exact;
+    fearless_simd::dispatch!(level, simd => match rooms.at(simd) {
+        Some(rooms) => lanes::listed::encode_at(
+            simd,
+            (work, rooms),
+            pixels,
+            blocks,
+            across,
+            weigh,
+            #[cfg(any(feature = "unstable-measure", test))]
+            None,
+        ),
+        None => lanes::listed::stacked(
+            simd,
+            work,
+            pixels,
+            blocks,
+            across,
+            weigh,
+            #[cfg(any(feature = "unstable-measure", test))]
+            None,
+        ),
+    })
 }
 
 /// [`encode_listed`] with colour counted by how much of it can show, as
@@ -244,7 +273,7 @@ pub(crate) fn encode_listed_visible(
     // holds.
     let mut shown = SHOWN;
     let shown = Some(&mut shown);
-    fearless_simd::dispatch!(level, simd => lanes::listed::encode_in(simd, &mut work, pixels, blocks, across, weigh, shown))
+    fearless_simd::dispatch!(level, simd => lanes::listed::stacked(simd, &mut work, pixels, blocks, across, weigh, shown))
 }
 
 /// The most choices a block is given a prediction for: mode 6, mode 5's

@@ -226,6 +226,13 @@ static UNDER_SEVEN: Under = under(&[M7]);
 /// order: in modes 1 and 3 for opaque blocks (`HELD`), and in mode 7 for
 /// others. Where alpha has no weight, every block's subsets are in its
 /// colours alone, as the predictor reads them.
+///
+/// The group's pixels and each pixel's products of two channels are arrays
+/// of this frame's own, which the encode's room (a scratch's, [`Rooms`])
+/// cannot be: reading the pixels through a reference, the compiler could
+/// not tell them from the sums [`least_of`] adds them into, and wrote each
+/// sum back to memory at every pixel, which made Default's encode up to
+/// 4% slower.
 #[cfg_attr(debug_assertions, inline(never))]
 #[cfg_attr(not(debug_assertions), inline(always))]
 pub(super) fn partitions<S: Simd, const HELD: bool>(
@@ -234,24 +241,23 @@ pub(super) fn partitions<S: Simd, const HELD: bool>(
     group: &[u8],
     wf: &[f32; 4],
 ) {
-    let Rooms {
-        lanes,
-        pairs,
-        leasts,
-    } = rooms;
+    let zero = F::splat(simd, 0.0);
+    let mut x = [[zero; 16]; 4];
+    let mut pairs = [[zero; 16]; 10];
+    let leasts = &mut rooms.leasts;
     if !HELD && wf[3].to_bits() == 0 {
         colors_partitions(
             simd,
             work,
-            channels(&mut lanes.x),
-            (pairs, leasts),
+            channels(&mut x),
+            (&mut pairs, leasts),
             group,
             wf,
         );
     } else if HELD {
-        let x = channels::<_, 3>(&mut lanes.x);
+        let x = channels::<_, 3>(&mut x);
         let (_, n) = gather_in::<S, 3>(simd, (&work.x, &work.mask), group, x);
-        partitions_of::<S, 3, false>(simd, work, group, wf, x, (pairs, leasts), n);
+        partitions_of::<S, 3, false>(simd, work, group, wf, x, (&mut pairs, leasts), n);
         let mut list = Ranked::<S, KEPT>::load(simd, work, group);
         // A block's partitions are offered only where nothing listed is
         // predicted under the setting.
@@ -260,10 +266,27 @@ pub(super) fn partitions<S: Simd, const HELD: bool>(
         threes::by_splitting(simd, work, group, (wf, &*x), asked, &mut list);
         list.store(work, group);
     } else {
-        let x = channels::<_, 4>(&mut lanes.x);
+        let x = channels::<_, 4>(&mut x);
         let (_, n) = gather_in::<S, 4>(simd, (&work.x, &work.mask), group, x);
-        partitions_of::<S, 4, true>(simd, work, group, wf, x, (pairs, leasts), n);
+        partitions_of::<S, 4, true>(simd, work, group, wf, x, (&mut pairs, leasts), n);
     }
+}
+
+/// [`partitions`] as a function of its own, made for `simd`'s instruction
+/// set, so that its arrays are in a frame of their own: inlined, they sat
+/// in the batch's frame beside the frames of the planes' fits, which come
+/// after.
+#[inline(never)]
+pub(super) fn partitions_apart<S: Simd, const HELD: bool>(
+    simd: S,
+    room: (&mut Work, &mut Rooms<S>),
+    group: &[u8],
+    wf: &[f32; 4],
+) {
+    simd.vectorize(
+        #[inline(always)]
+        || partitions::<S, HELD>(simd, room, group, wf),
+    );
 }
 
 /// [`partitions`] of blocks with alpha where alpha has no weight, their

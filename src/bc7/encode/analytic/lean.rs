@@ -73,6 +73,7 @@ use super::model::Families;
 use super::model::{FITTED, Laid, M0, M2, Place, Scatter, pick, scatter, something};
 #[cfg(test)]
 use super::opaque;
+use super::predict::KeptRooms;
 #[cfg(test)]
 use super::stats::SECOND;
 #[cfg(test)]
@@ -470,7 +471,7 @@ pub(crate) fn encode_image(
     lean: &Lean,
 ) -> Report {
     let mut work = Work::new();
-    encode_image_in(level, &mut work, pixels, blocks, across, weigh, lean)
+    dispatch!(level, simd => lanes::stacked(simd, &mut work, pixels, blocks, across, weigh, lean))
 }
 
 /// Encodes the image `pixels` into `blocks`, `across` a row, each block as
@@ -489,18 +490,22 @@ pub(crate) fn encode_told(
     dispatch!(level, simd => lanes::told_in(simd, &mut work, pixels, (told, blocks), across, weigh, lean))
 }
 
-/// [`encode_image`] in `work`, which an earlier encode may have left as it
-/// will: each batch of blocks writes what it reads of it.
+/// [`encode_image`] in `work` and the room `rooms` keeps, a scratch's,
+/// which an earlier encode may have left as it will: each batch of blocks
+/// writes what it reads of them.
 pub(crate) fn encode_image_in(
     level: Level,
-    work: &mut Work,
+    (work, rooms): (&mut Work, &mut KeptRooms),
     pixels: &Pixels<'_>,
     blocks: &mut [[u8; 16]],
     across: usize,
     weigh: &Weigh,
     lean: &Lean,
 ) -> Report {
-    dispatch!(level, simd => lanes::encode_in(simd, work, pixels, blocks, across, weigh, lean))
+    dispatch!(level, simd => match rooms.at(simd) {
+        Some(rooms) => lanes::encode_at(simd, (work, &mut rooms.lanes), pixels, blocks, across, weigh, lean),
+        None => lanes::stacked(simd, work, pixels, blocks, across, weigh, lean),
+    })
 }
 
 /// [`encode_image`] a block at a time, each by [`block_in`]: what the

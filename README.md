@@ -227,10 +227,10 @@ fn main() -> Result<(), pnblock::Error> {
 - `scratch` keeps the encoder's working memory in a `Scratch` between
   encodes (`Scratch::boxed` puts one on the heap). Otherwise each encode
   sets it up on the stack. In an optimised x86-64 build, an encode with a
-  scratch uses at most about 90 KB of stack, against up to 240 KB
-  without. A thread needs more than that for its own frames, and on
-  Windows for the guard page: in a release build on Windows, allow 128 KB
-  with a scratch and 320 KB without. The `Scratch` docs give each
+  scratch uses about 40 KB of stack, or 50 KB with an escalation, against
+  up to 230 KB without. A thread needs more than that for its own frames,
+  and on Windows for the guard page: in a release build on Windows, allow
+  128 KB with a scratch and 320 KB without. The `Scratch` docs give each
   effort's figures.
 - `below` encodes an image in horizontal bands, one below the other.
   Give each band the last row of blocks of the band above (the last
@@ -240,8 +240,8 @@ fn main() -> Result<(), pnblock::Error> {
   rows of pixels. Without RDO, bands are independent, and can be encoded
   in any order, on separate threads.
 - `choices` encodes each block the way a `bc7::Choice` you supply says.
-  Its working memory is always on the stack: about 130 KB at `Fastest`
-  and `Faster`, and up to 205 KB at `Fast` and `Default`.
+  Its working memory is always on the stack: about 120 KB at `Fastest`
+  and `Faster`, and up to 190 KB at `Fast` and `Default`.
 
 ## Decoding in detail
 

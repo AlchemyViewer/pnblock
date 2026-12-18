@@ -108,23 +108,57 @@ pub(in crate::bc7::encode::analytic) struct Spare<S: Simd> {
 
 impl<S: Simd> Room<S> {
     /// Room for an encode's groups at `simd`'s instruction set.
-    #[cfg_attr(not(debug_assertions), inline(always))]
+    ///
+    /// Out of line, as [`Spare::new`] and [`repeated`] are, so that each part
+    /// is written where its caller keeps it: made inline, each array and the
+    /// spare was made on the stack and copied in, which took the room's size
+    /// in its frame twice over.
+    #[inline(never)]
     pub(in crate::bc7::encode::analytic) fn new(simd: S) -> Self {
-        let zero = F::splat(simd, 0.0);
-        let none = M::from_bitmask(simd, 0);
+        let (zero, none) = simd.vectorize(
+            #[inline(always)]
+            || (F::splat(simd, 0.0), M::from_bitmask(simd, 0)),
+        );
         Self {
-            x: [[zero; 16]; 4],
-            keep: [none; 16],
-            fit: Spare {
-                kept: [[zero; 16]; 4],
-                at: [zero; 16],
-                weight: [zero; 16],
-                indices: [[U::splat(simd, 0); 16]; 3],
-                value: [I::splat(simd, 0); 16],
-                extreme: [none; 16],
-            },
+            x: repeated(repeated(zero)),
+            keep: repeated(none),
+            fit: Spare::new(simd),
         }
     }
+}
+
+impl<S: Simd> Spare<S> {
+    /// A [`Room`]'s spare at `simd`'s instruction set, out of line
+    /// ([`Room::new`]).
+    #[inline(never)]
+    fn new(simd: S) -> Self {
+        let (zero, none, unsigned, signed) = simd.vectorize(
+            #[inline(always)]
+            || {
+                (
+                    F::splat(simd, 0.0),
+                    M::from_bitmask(simd, 0),
+                    U::splat(simd, 0),
+                    I::splat(simd, 0),
+                )
+            },
+        );
+        Self {
+            kept: repeated(repeated(zero)),
+            at: repeated(zero),
+            weight: repeated(zero),
+            indices: repeated(repeated(unsigned)),
+            value: repeated(signed),
+            extreme: repeated(none),
+        }
+    }
+}
+
+/// An array of `N` of `value`, made by a function of its own so that it is
+/// written where its caller keeps it ([`Room::new`]).
+#[inline(never)]
+pub(in crate::bc7::encode::analytic) fn repeated<T: Copy, const N: usize>(value: T) -> [T; N] {
+    [value; N]
 }
 
 /// The first `N` of four channels' arrays, in place.

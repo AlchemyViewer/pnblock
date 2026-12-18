@@ -73,10 +73,10 @@ impl<'a> Job<'a> {
     /// are the same with a scratch and without.
     ///
     /// It also suits a thread with a small stack. In an optimised x86-64
-    /// build, an encode with a scratch takes about 90 KB of stack at most,
-    /// against up to 240 KB without. [`Scratch`] gives each effort's figure,
-    /// and the thread sizes to allow. An encode given its choices
-    /// ([`Job::choices`]) doesn't use a scratch.
+    /// build, an encode with a scratch takes about 40 KB of stack, or 50 KB
+    /// with an escalation, against up to 230 KB without. [`Scratch`] gives
+    /// each effort's figure, and the thread sizes to allow. An encode given
+    /// its choices ([`Job::choices`]) doesn't use a scratch.
     #[inline]
     pub fn scratch(mut self, scratch: &'a mut Scratch) -> Self {
         self.scratch = Some(scratch);
@@ -194,9 +194,9 @@ impl<'a> Job<'a> {
     /// ```
     ///
     /// Its working memory is on the stack, with a scratch ([`Job::scratch`])
-    /// or without. In an optimised x86-64 build it takes about 130 KB of
+    /// or without. In an optimised x86-64 build it takes about 120 KB of
     /// stack at its peak at [`Effort::Fastest`] and [`Effort::Faster`], and
-    /// up to 205 KB at [`Effort::Fast`] and [`Effort::Default`]. [`Scratch`]
+    /// up to 190 KB at [`Effort::Fast`] and [`Effort::Default`]. [`Scratch`]
     /// gives the thread sizes to allow.
     ///
     /// [`Effort::Fastest`]: crate::Effort::Fastest

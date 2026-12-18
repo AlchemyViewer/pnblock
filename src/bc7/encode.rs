@@ -944,25 +944,32 @@ fn sum<T>(counts: [Option<T>; 2], empty: [bool; 2], add: impl FnOnce(T, T) -> T)
 ///
 /// | Effort | Without a scratch | With a scratch | Given choices ([`Job::choices`]) |
 /// |---|---|---|---|
-/// | [`Effort::Fastest`], [`Effort::Faster`] | 130 KB | 55 KB | 130 KB |
-/// | [`Effort::Fast`], [`Effort::Default`] | 240 KB | 90 KB | 205 KB |
-/// | Any, escalating to [`Effort::Default`] | 240 KB | 90 KB | As its effort |
-/// | [`Effort::Reference`] | 35 KB | 35 KB | 35 KB |
+/// | [`Effort::Fastest`], [`Effort::Faster`] | 120 KB | 35 KB | 120 KB |
+/// | [`Effort::Fast`], [`Effort::Default`] | 220 KB | 40 KB | 190 KB |
+/// | Any, escalating to [`Effort::Default`] | 230 KB | 50 KB | As its effort |
+/// | [`Effort::Reference`] | 25 KB | 25 KB | 25 KB |
+///
+/// With a scratch, the first encode at an instruction set also sets the
+/// scratch up for it, within these figures.
 ///
 /// A thread needs more than this: room for your own frames and, on Windows,
 /// about 33 KB for the guard page and Rust's handler for stack overflows.
 /// Windows also reserves a thread's stack in steps of 64 KB. So in a release
 /// build on Windows:
 ///
-/// - an encode with a scratch runs on a 128 KB thread, with little to spare
-///   for your own frames, so allow 192 KB if they are deep;
+/// - an encode with a scratch runs on a 128 KB thread, with about 45 KB to
+///   spare for your own frames;
 /// - one without needs 192 KB at [`Effort::Fastest`] and [`Effort::Faster`],
-///   and 320 KB at [`Effort::Fast`] and [`Effort::Default`] or with an
+///   256 KB at [`Effort::Fast`] and [`Effort::Default`], and 320 KB with an
 ///   escalation;
 /// - one given choices needs 192 KB at [`Effort::Fastest`] and
 ///   [`Effort::Faster`], and 256 KB at [`Effort::Fast`] and
 ///   [`Effort::Default`];
 /// - [`Effort::Reference`] needs 128 KB, unless it escalates.
+///
+/// On a job system's fiber or thread, which keeps no such room for Rust's
+/// handler, an encode with a scratch needs about 40 KB beside your own
+/// frames, or 50 KB with an escalation.
 ///
 /// A debug build needs much more, and more again at SSE4.2. In a debug build
 /// on Windows, allow these thread sizes, or build pnblock optimised in your
@@ -979,11 +986,11 @@ fn sum<T>(counts: [Option<T>; 2], empty: [bool; 2], add: impl FnOnce(T, T) -> T)
 /// nothing an encode reads before writing, so the blocks are the same with it
 /// and without.
 ///
-/// A scratch is about 230 KB, so keep it on the heap. [`Scratch::boxed`] makes
+/// A scratch is about 260 KB, so keep it on the heap. [`Scratch::boxed`] makes
 /// one there. Without `std`, box one from a constant (`const NEW: Scratch =
 /// Scratch::new();` then `Box::new(NEW)`), which writes it in place, as `boxed`
 /// does. `Box::new(Scratch::new())` makes it on the stack before moving it, and
-/// an optimised build may hold two copies there, over 300 KB.
+/// an optimised build may hold two copies there, over 500 KB.
 ///
 /// ```
 /// use pnblock::bc7::Scratch;
@@ -994,17 +1001,21 @@ fn sum<T>(counts: [Option<T>; 2], empty: [bool; 2], add: impl FnOnce(T, T) -> T)
 pub struct Scratch {
     lean: analytic::lean::Work,
     predict: analytic::predict::Work,
+    /// The groups' arrays of lanes, kept at the instruction set of the
+    /// encode that last set them up.
+    rooms: analytic::predict::KeptRooms,
 }
 
 impl Scratch {
     /// Creates a scratch for any encode.
     ///
-    /// It is about 230 KB, so keep it on the heap ([`Scratch`] says how).
+    /// It is about 260 KB, so keep it on the heap ([`Scratch`] says how).
     #[must_use]
     pub const fn new() -> Self {
         Self {
             lean: analytic::lean::Work::new(),
             predict: analytic::predict::Work::new(),
+            rooms: analytic::predict::KeptRooms::None,
         }
     }
 
@@ -1177,12 +1188,12 @@ impl Encoder {
     ///
     /// Every effort but [`Effort::Reference`] sets up its working memory on the
     /// stack. In an optimised x86-64 build, that takes an encode to about
-    /// 130 KB of stack at [`Effort::Fastest`] and [`Effort::Faster`], and
-    /// about 240 KB at [`Effort::Fast`] and [`Effort::Default`] or with an
+    /// 120 KB of stack at [`Effort::Fastest`] and [`Effort::Faster`], about
+    /// 220 KB at [`Effort::Fast`] and [`Effort::Default`], and 230 KB with an
     /// escalation; a debug build takes much more. On a thread with a small
     /// stack, give the encode a scratch on the heap instead ([`Job::scratch`]),
-    /// which brings it to about 90 KB at most. [`Scratch`] gives the figures,
-    /// and the thread sizes to allow.
+    /// which brings it to about 40 KB, or 50 KB with an escalation.
+    /// [`Scratch`] gives the figures, and the thread sizes to allow.
     ///
     /// # Errors
     ///
@@ -1443,7 +1454,7 @@ impl Encoder {
             (Path::Lean(lean), None) => match scratch {
                 Some(s) => analytic::lean::encode_image_in(
                     level,
-                    &mut s.lean,
+                    (&mut s.lean, &mut s.rooms),
                     pixels,
                     blocks,
                     across,
@@ -1460,7 +1471,7 @@ impl Encoder {
             (Path::Fast { exact }, None) => match scratch {
                 Some(s) => analytic::predict::encode_image_in(
                     level,
-                    &mut s.predict,
+                    (&mut s.predict, &mut s.rooms),
                     pixels,
                     blocks,
                     across,
@@ -1476,7 +1487,7 @@ impl Encoder {
             (Path::Default { exact }, None) => match scratch {
                 Some(s) => analytic::predict::encode_listed_in(
                     level,
-                    &mut s.predict,
+                    (&mut s.predict, &mut s.rooms),
                     pixels,
                     blocks,
                     across,

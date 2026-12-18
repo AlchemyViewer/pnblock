@@ -130,17 +130,17 @@ The first release.
   methods add them in any mix, and `Job::encode` runs it:
   - `Job::scratch` keeps the encoder's working memory in a `Scratch` from
     one encode to the next, instead of on the stack. In an optimised
-    x86-64 build, an encode then takes about 90 KB of stack at most,
-    against up to 240 KB without. `Scratch`'s docs give each effort's
-    figures, and the thread sizes to allow. `Scratch::boxed`, with `std`,
-    puts one on the heap.
+    x86-64 build, an encode then takes about 40 KB of stack, or 50 KB
+    with an escalation, against up to 230 KB without. `Scratch`'s docs
+    give each effort's figures, and the thread sizes to allow.
+    `Scratch::boxed`, with `std`, puts one on the heap.
   - `Job::below` encodes a band of rows below the row of blocks above it,
     so bands encoded one below another give the whole image's blocks and
     report. A row above of another width is rejected with `Error::Above`.
   - `Job::choices` codes each block as the `bc7::Choice` given for it
     says. Choices of the wrong count are rejected with `Error::Choices`.
-    Its working memory is always on the stack: about 130 KB at `Fastest`
-    and `Faster`, and up to 205 KB at `Fast` and `Default`.
+    Its working memory is always on the stack: about 120 KB at `Fastest`
+    and `Faster`, and up to 190 KB at `Fast` and `Default`.
 
 #### General
 

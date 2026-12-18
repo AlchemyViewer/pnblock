@@ -216,7 +216,7 @@ pub(super) fn every<S: Simd>(
     (wf, x): (&[f32; 4], &[[F<S>; 16]; 3]),
     (turns, wanted): (u8, M<S>),
     list: &mut impl Offered<S>,
-    costs: &mut Costs<S>,
+    costs: &mut Costs<'_, S>,
 ) {
     let (sum, products) = sums::<S, 3>(x);
     let w = weighed(simd, wf, [0, 1, 2]);
@@ -233,13 +233,13 @@ pub(super) fn every<S: Simd>(
     };
     // Each different subset's costs: in modes 0 and 2 for those of the
     // first sixteen partitions, and in mode 2 for the rest.
-    for (at, (zero_cost, two_cost)) in costs.zero.iter_mut().zip(&mut costs.two).enumerate() {
+    for (at, (zero_cost, two_cost)) in costs.zero.iter_mut().zip(costs.two.iter_mut()).enumerate() {
         [*zero_cost, *two_cost] = subset_costs::<S, true>(simd, &whole, at);
     }
     for (at, two_cost) in costs.two.iter_mut().enumerate().skip(EARLY) {
         *two_cost = subset_costs::<S, false>(simd, &whole, at)[1];
     }
-    let (zero_costs, two_costs) = (&costs.zero, &costs.two);
+    let (zero_costs, two_costs) = (&*costs.zero, &*costs.two);
     // Each partition's costs added in turn to nothing, as the predictor adds
     // them. A choice predicted at infinity is not taken.
     let zero = F::splat(simd, 0.0);
@@ -268,27 +268,29 @@ pub(super) fn every<S: Simd>(
 
 /// How many different subsets the partitions into three have, and how
 /// many of those the first sixteen partitions have, which mode 0 has too.
-const SUBSETS: usize = 140;
+pub(super) const SUBSETS: usize = 140;
 const EARLY: usize = 36;
 
 /// What [`every`] predicts of each different subset of the partitions into
 /// three for sixteen blocks, a lane a block: its cost in mode 0, of those
-/// of the first sixteen partitions, and in mode 2, of all. Set up once a
-/// batch and written over by each group's.
-pub(super) struct Costs<S: Simd> {
-    zero: [F<S>; EARLY],
-    two: [F<S>; SUBSETS],
+/// of the first sixteen partitions, and in mode 2, of all. Each group's
+/// written over the last's, in room an encode keeps
+/// ([`Rooms`](super::Rooms)): made in the batch's frame, its 11 KB were
+/// there beside the frames of the planes' fits.
+pub(super) struct Costs<'a, S: Simd> {
+    zero: &'a mut [F<S>; EARLY],
+    two: &'a mut [F<S>; SUBSETS],
 }
 
-impl<S: Simd> Costs<S> {
-    /// Nothing predicted yet.
+impl<'a, S: Simd> Costs<'a, S> {
+    /// The costs written in the room's `threes`, and in `leasts`, Default's
+    /// ranking's, which Fast has no other use for.
     #[cfg_attr(not(debug_assertions), inline(always))]
-    pub(super) fn new(simd: S) -> Self {
-        let zero = F::splat(simd, 0.0);
-        Self {
-            zero: [zero; EARLY],
-            two: [zero; SUBSETS],
-        }
+    pub(super) fn in_room(two: &'a mut [F<S>; SUBSETS], leasts: &'a mut [F<S>; 64]) -> Self {
+        let Some(zero) = leasts.first_chunk_mut::<EARLY>() else {
+            unreachable!("the least of each of 64 partitions, room for 36 costs")
+        };
+        Self { zero, two }
     }
 }
 

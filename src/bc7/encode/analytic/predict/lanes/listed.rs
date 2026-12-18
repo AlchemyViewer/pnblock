@@ -126,15 +126,72 @@ pub(super) fn listed_alone(
     }
 }
 
+/// [`encode_in`] made for `simd`'s instruction set as a function of its
+/// own, which an encode in a scratch's room and one with its room on the
+/// stack ([`stacked`]) share, as Fast's
+/// ([`encode_at`](super::encode_at)).
+#[inline(never)]
+pub(in super::super) fn encode_at<S: Simd>(
+    simd: S,
+    room: (&mut Work, &mut Rooms<S>),
+    pixels: &Pixels<'_>,
+    blocks: &mut [[u8; 16]],
+    across: usize,
+    weigh: &Weigh,
+    #[cfg(any(feature = "unstable-measure", test))] shown: Option<&mut Shown>,
+) -> Report {
+    simd.vectorize(
+        #[inline(always)]
+        || {
+            encode_in(
+                simd,
+                room,
+                pixels,
+                blocks,
+                across,
+                weigh,
+                #[cfg(any(feature = "unstable-measure", test))]
+                shown,
+            )
+        },
+    )
+}
+
+/// [`encode_at`] with the room on the stack, as Fast's
+/// ([`stacked`](super::stacked)).
+#[inline(never)]
+pub(in super::super) fn stacked<S: Simd>(
+    simd: S,
+    work: &mut Work,
+    pixels: &Pixels<'_>,
+    blocks: &mut [[u8; 16]],
+    across: usize,
+    weigh: &Weigh,
+    #[cfg(any(feature = "unstable-measure", test))] shown: Option<&mut Shown>,
+) -> Report {
+    let mut rooms = Rooms::new(simd);
+    encode_at(
+        simd,
+        (work, &mut rooms),
+        pixels,
+        blocks,
+        across,
+        weigh,
+        #[cfg(any(feature = "unstable-measure", test))]
+        shown,
+    )
+}
+
 /// Encodes the image `pixels` into `blocks`, `across` a row, as
 /// [`Effort::Default`](crate::Effort::Default) does a block at a time,
 /// with its predictor's blocks and the planes of its choices in the lanes
-/// of `simd`'s vectors; where colour counts by what shows, which only the
-/// measuring hooks ask, each batch's scales made in `shown`.
+/// of `simd`'s vectors, the groups' arrays of lanes in `rooms`; where
+/// colour counts by what shows, which only the measuring hooks ask, each
+/// batch's scales made in `shown`.
 #[cfg_attr(not(debug_assertions), inline(always))]
-pub(in super::super) fn encode_in<S: Simd>(
+fn encode_in<S: Simd>(
     simd: S,
-    work: &mut Work,
+    (work, rooms): (&mut Work, &mut Rooms<S>),
     pixels: &Pixels<'_>,
     blocks: &mut [[u8; 16]],
     across: usize,
@@ -153,8 +210,6 @@ pub(in super::super) fn encode_in<S: Simd>(
     }
     // The fit's lanes hold its numbers where the weights sum to little.
     let in_lanes = weigh.sum() <= LANE_WEIGHT;
-    // The groups' arrays of lanes, set up once.
-    let mut rooms = Rooms::new(simd);
     let mut start = 0;
     for chunk in blocks.chunks_mut(BATCH) {
         let place = super::Place {
@@ -164,7 +219,7 @@ pub(in super::super) fn encode_in<S: Simd>(
         };
         super::batch::<S, true>(
             simd,
-            (work, &mut rooms),
+            (work, rooms),
             &mut stats,
             pixels,
             chunk,
@@ -209,7 +264,7 @@ impl Estimates for Listed {
         group: &[u8],
         wf: &[f32; 4],
     ) {
-        rank::partitions::<S, HELD>(simd, (work, rooms), group, wf);
+        rank::partitions_apart::<S, HELD>(simd, (work, rooms), group, wf);
     }
 }
 
