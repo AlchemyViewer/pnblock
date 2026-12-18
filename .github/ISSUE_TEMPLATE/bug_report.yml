@@ -1,0 +1,70 @@
+name: Bug report
+description: A wrong decode or encode, output that differs between machines, or a build that fails.
+labels: ["bug", "triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for taking the time to report this.
+
+        **A panic, a crash or a hang on any input is a security bug.** Please report it privately, as [SECURITY.md](https://github.com/AlchemyViewer/pnblock/security/policy) explains, not in a public issue.
+
+  - type: input
+    id: version
+    attributes:
+      label: pnblock version
+      description: The crate's version, or the commit if you built from the repository.
+      placeholder: "0.1.0"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: What were you doing?
+      multiple: true
+      options:
+        - Decoding
+        - Encoding BC7
+        - Reading a format from a file (vkFormat, DXGI_FORMAT, FourCC)
+        - Building the crate
+    validations:
+      required: true
+
+  - type: dropdown
+    id: formats
+    attributes:
+      label: Which block formats?
+      multiple: true
+      options:
+        - BC1
+        - BC2
+        - BC3
+        - BC4
+        - BC5
+        - BC6H
+        - BC7
+
+  - type: input
+    id: platform
+    attributes:
+      label: Platform
+      description: Operating system, CPU and Rust version, and the features or target if you changed them.
+      placeholder: "Windows 11 on x86-64, rustc 1.100.0, default features"
+
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened?
+      description: What you did, what you expected, and what happened instead. Include error messages and warnings in full.
+    validations:
+      required: true
+
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: How can we reproduce it?
+      description: |
+        The code that shows the problem, with the `Format`, `PixelFormat`, size and stride, or the encoder's `Settings`. Attach the blocks or the image if you can: put them in a .zip if GitHub won't take the file.
+
+        If the output differs between machines, say which instruction sets give which bytes. `cargo run --example levels` lists the ones a machine has, and `Decoder::at` and `Encoder::at` pin one.

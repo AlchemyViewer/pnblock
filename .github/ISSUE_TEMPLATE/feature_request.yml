@@ -1,0 +1,35 @@
+name: Feature request
+description: Something pnblock doesn't do yet, or could do better.
+labels: ["enhancement", "triage"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What are you trying to do?
+      description: The task or the program you're working on, and where pnblock falls short of it.
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: What would help?
+      description: The feature, option or API you have in mind. A sketch of how you would call it is welcome.
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: What have you tried instead?
+      description: Workarounds, or other libraries that do this.
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: Which part of pnblock would it be for?
+      multiple: true
+      options:
+        - Decoding
+        - Encoding BC7
+        - Encoding another format
+        - Reading formats from files
+        - Something else

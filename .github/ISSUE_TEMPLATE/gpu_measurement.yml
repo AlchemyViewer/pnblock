@@ -1,0 +1,35 @@
+name: GPU measurement
+description: gpu-check's report from a GPU that isn't in its table yet.
+labels: ["triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for measuring a GPU. [gpu-check's README](https://github.com/AlchemyViewer/pnblock/blob/main/gpu-check/README.md#sending-a-measurement) explains how to run it. The report holds only the GPU's name, IDs and driver version, and values decoded from blocks the tool makes itself.
+
+  - type: input
+    id: gpu
+    attributes:
+      label: GPU
+      placeholder: "AMD Radeon RX 7800 XT"
+    validations:
+      required: true
+
+  - type: input
+    id: os
+    attributes:
+      label: Operating system and driver version
+      placeholder: "Windows 11, Adrenalin 25.12.1"
+    validations:
+      required: true
+
+  - type: textarea
+    id: report
+    attributes:
+      label: gpu-check's output
+      description: |
+        Attach the output of `cargo run --release --manifest-path gpu-check/Cargo.toml > gpu-check.txt`, or paste it between lines of three backticks. Its first line records the commit the tool was built from.
+
+        If no profile matched, please also attach the adapter's dump (`--dump`) as a .zip.
+    validations:
+      required: true

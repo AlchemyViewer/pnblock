@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Report a security bug
+    url: https://github.com/AlchemyViewer/pnblock/security/policy
+    about: Panics, crashes and hangs on any input. Please report these privately.
+  - name: API reference
+    url: https://docs.rs/pnblock
+    about: Every type and function of the pnblock crate, with examples and a guide for viewers and games.
