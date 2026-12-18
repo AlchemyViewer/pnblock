@@ -65,6 +65,10 @@ impl Encoder {
     /// where it is given, and makes `report` say of the blocks kept what it
     /// said of those encoded: their error, the worst, their modes, and
     /// those over the threshold.
+    ///
+    /// Out of line: inlined into [`Encoder::run`], its buffers took over
+    /// 8 KB of every encode's stack, an escalation or not.
+    #[inline(never)]
     pub(super) fn escalate(
         &self,
         pixels: &Pixels<'_>,
