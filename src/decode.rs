@@ -107,11 +107,15 @@ impl Decoder {
         self.profile
     }
 
-    /// Returns the instruction set the decoder's SIMD code runs on.
+    /// Returns the instruction set the decoder's SIMD code runs on, or `None`
+    /// where that is none of [`Level`]'s.
     ///
-    /// The reference decoder has none. Neither does the fast decoder on a
-    /// CPU with none of [`Level`]'s instruction sets, where it runs the
-    /// reference decoder's code.
+    /// The reference decoder has no SIMD code, so it is `None`. So is the fast
+    /// decoder where it can use none of [`Level`]'s instruction sets: there it
+    /// runs the reference decoder's code, at the reference decoder's speed.
+    /// That is so on an x86 or x86-64 processor without SSE4.2, and in a
+    /// build without `std` whose target has none of them, such as an x86-64
+    /// build for the default target. The pixels are the same either way.
     #[must_use]
     pub fn level(&self) -> Option<Level> {
         let Path::Fast(token) = self.path else {

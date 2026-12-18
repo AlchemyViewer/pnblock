@@ -989,13 +989,22 @@ impl Encoder {
         Some(encoder)
     }
 
-    /// Returns the instruction set the encoder's SIMD code runs on: the one it
-    /// is pinned to, or the machine's best.
+    /// Returns the instruction set the encoder's SIMD code runs on, or `None`
+    /// where that is none of [`Level`]'s. It is the level the encoder is
+    /// pinned to ([`Encoder::at`]), or the machine's best.
     ///
-    /// It is `None` on a machine with none of [`Level`]'s, where the encoder
-    /// runs scalar code. Every effort but [`Effort::Reference`] runs as SIMD
-    /// code; the reference effort is scalar code, as the build's target
-    /// compiles it.
+    /// Every effort but [`Effort::Reference`] runs SIMD code at this level.
+    /// The reference effort fits its blocks in scalar code, but its count of
+    /// the blocks over the threshold ([`Settings::with_threshold`]), its alpha
+    /// counts ([`Settings::with_alpha_counts`]) and an escalation
+    /// ([`Settings::with_escalation`]) run SIMD code at this level too.
+    ///
+    /// Where it is `None`, the encoder runs what the build's target has: SSE2
+    /// vector code on an x86 or x86-64 processor without SSE4.2, and scalar
+    /// code on a target with no SIMD, such as WebAssembly without `simd128`.
+    /// A build without `std` can't ask the processor, so it runs the target's
+    /// instruction sets wherever it runs: an x86-64 build for the default
+    /// target runs SSE2 code. The blocks are the same either way.
     #[must_use]
     pub fn level(&self) -> Option<Level> {
         crate::decode::named(self.level.unwrap_or_else(crate::decode::best))
