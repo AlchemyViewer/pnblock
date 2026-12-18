@@ -965,7 +965,7 @@ fn sum<T>(counts: [Option<T>; 2], empty: [bool; 2], add: impl FnOnce(T, T) -> T)
 /// - one given choices needs 192 KB at [`Effort::Fastest`] and
 ///   [`Effort::Faster`], and 256 KB at [`Effort::Fast`] and
 ///   [`Effort::Default`];
-/// - [`Effort::Reference`] needs 128 KB, unless it escalates.
+/// - [`Effort::Reference`] needs 64 KB, unless it escalates.
 ///
 /// On a job system's fiber or thread, which keeps no such room for Rust's
 /// handler, an encode with a scratch needs about 40 KB beside your own
