@@ -29,6 +29,8 @@ use crate::pixels::PixelFormat;
 ///     other => panic!("{other:?}"),
 /// }
 /// ```
+// `Copy` is a promise once published: every variant, now and later, has
+// `Copy` fields only, which suits a crate that never allocates.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum Error {

@@ -149,6 +149,9 @@ pub enum Effort {
 }
 
 /// What an encode counts as error.
+// `Eq` and `Hash` are promises once published: every variant, now and
+// later, carries integer or fixed-point values, never floats, as
+// `Weights([u16; 4])` does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum Metric {
@@ -210,6 +213,8 @@ pub enum Metric {
 
 /// How RDO trades error for a smaller size once the blocks are compressed
 /// ([`Settings::with_rdo`]).
+// `Eq` and `Hash` are promises once published: every variant, now and
+// later, carries integer or fixed-point values, never floats.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum Rdo {
@@ -247,6 +252,10 @@ pub enum Rdo {
 /// ```
 ///
 /// The default settings are those of [`Effort::Default`].
+// `Eq` and `Hash` are promises once published: every option, now and
+// later, holds integer or fixed-point values, never floats. So are `Copy`
+// and `Settings::new` being a `const fn`: settings hold nothing that is not
+// `Copy`, and every effort and metric must set up in `const`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub struct Settings {
@@ -944,6 +953,11 @@ impl core::fmt::Debug for Scratch {
 /// assert_eq!(report.blocks(), 4);
 /// # Ok::<(), pnblock::Error>(())
 /// ```
+// `Copy` and `Encoder::new` being a `const fn` are promises once published:
+// an encoder holds nothing that is not `Copy`, such as a level cached in an
+// atomic, and every effort and metric must set up in `const`. So an
+// executor that spreads an encode over threads goes on `Job`, not here or
+// on `Settings`.
 #[derive(Clone, Copy)]
 pub struct Encoder {
     settings: Settings,
