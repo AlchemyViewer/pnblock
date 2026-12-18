@@ -233,7 +233,7 @@ pub enum Rdo {
 /// How an [`Encoder`] encodes.
 ///
 /// Start from [`Settings::new`] with an [`Effort`], and add what you need with
-/// the `with_*` methods:
+/// the `with_*` methods. The `without_*` methods clear an option again:
 ///
 /// ```
 /// use pnblock::bc7::{Encoder, Settings};
@@ -326,6 +326,17 @@ impl Settings {
         self
     }
 
+    /// Returns these settings without a threshold, as
+    /// [`Settings::with_threshold`] sets it: no block is counted over.
+    ///
+    /// An escalation ([`Settings::with_escalation`]) then changes nothing, and
+    /// RDO ([`Settings::with_rdo`]) is held to no threshold.
+    #[must_use]
+    pub const fn without_threshold(mut self) -> Self {
+        self.threshold = None;
+        self
+    }
+
     /// Returns these settings with the blocks over the threshold encoded again
     /// at `effort`.
     ///
@@ -358,6 +369,15 @@ impl Settings {
     #[must_use]
     pub const fn with_escalation(mut self, effort: Effort) -> Self {
         self.escalation = Some(effort);
+        self
+    }
+
+    /// Returns these settings without an escalation, as
+    /// [`Settings::with_escalation`] sets it: the blocks over the threshold
+    /// are counted, and not encoded again.
+    #[must_use]
+    pub const fn without_escalation(mut self) -> Self {
+        self.escalation = None;
         self
     }
 
@@ -506,6 +526,14 @@ impl Settings {
     #[must_use]
     pub const fn with_rdo(mut self, rdo: Rdo) -> Self {
         self.rdo = Some(rdo);
+        self
+    }
+
+    /// Returns these settings without RDO, as [`Settings::with_rdo`] sets it:
+    /// the blocks are written as the effort makes them.
+    #[must_use]
+    pub const fn without_rdo(mut self) -> Self {
+        self.rdo = None;
         self
     }
 

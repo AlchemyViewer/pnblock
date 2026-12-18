@@ -3172,6 +3172,50 @@ fn settings_read_back_as_they_were_set() {
     }
 }
 
+/// Each option clears as it is set, and leaves the others as they are; an
+/// encode with an option cleared counts and changes what it would without
+/// it ever set.
+#[test]
+fn each_option_clears_as_it_is_set() {
+    let plain = Settings::new(Effort::Fast).with_metric(Metric::Perceptual);
+    let all = plain
+        .with_threshold(16)
+        .with_escalation(Effort::Default)
+        .with_rdo(Rdo::Standard);
+
+    let cleared = all.without_threshold();
+    assert_eq!(cleared.threshold(), None);
+    assert_eq!(
+        cleared,
+        plain
+            .with_escalation(Effort::Default)
+            .with_rdo(Rdo::Standard)
+    );
+    let cleared = all.without_escalation();
+    assert_eq!(cleared.escalation(), None);
+    assert_eq!(cleared, plain.with_threshold(16).with_rdo(Rdo::Standard));
+    let cleared = all.without_rdo();
+    assert_eq!(cleared.rdo(), None);
+    assert_eq!(
+        cleared,
+        plain.with_threshold(16).with_escalation(Effort::Default)
+    );
+    // Clearing what is not set changes nothing.
+    assert_eq!(
+        plain.without_threshold().without_escalation().without_rdo(),
+        plain
+    );
+
+    let none = all.without_threshold().without_escalation().without_rdo();
+    assert_eq!(none, plain);
+    let image = Image::made(20, 12, 2, 5, 16);
+    let (blocks, report) = encoded(&image, none);
+    assert_eq!((report.over(), report.rewritten()), (None, None));
+    let (again, unset) = encoded(&image, plain);
+    assert_eq!(report, unset);
+    assert!(blocks == again, "the same blocks as with none set");
+}
+
 /// Each effort's value as an integer is the one its docs give, which never
 /// changes.
 #[test]

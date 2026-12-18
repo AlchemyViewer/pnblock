@@ -80,11 +80,12 @@ The first release, 0.1.0.
 - `bc7::Settings` is a `Copy` value, built with its `with_*` methods and
   read with a getter for each. Its default is
   `Settings::new(Effort::Default)`, and `Settings::with_effort` changes
-  the effort alone. `Effort` defaults to `Effort::Default`, and efforts
-  compare in the order of the work they do, from `Fastest` to
-  `Reference`. Each effort's value as an integer never changes:
-  `Fastest` is 0, `Faster` 1, `Fast` 2, `Default` 3 and `Reference` 8,
-  which leaves room for efforts added later.
+  the effort alone. `Settings::without_threshold`, `without_escalation`
+  and `without_rdo` clear what their `with_*` methods set. `Effort`
+  defaults to `Effort::Default`, and efforts compare in the order of the
+  work they do, from `Fastest` to `Reference`. Each effort's value as an
+  integer never changes: `Fastest` is 0, `Faster` 1, `Fast` 2, `Default`
+  3 and `Reference` 8, which leaves room for efforts added later.
 - `Pixels::new` takes the pixels' `PixelFormat`, and `Pixels::rgba8`,
   `Pixels::bgra8` and `Pixels::rgb8` are shorthands for the three the
   encoder reads. Pixels of another format are rejected with
