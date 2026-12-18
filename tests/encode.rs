@@ -1460,6 +1460,70 @@ fn digest(bytes: &[u8]) -> u64 {
     })
 }
 
+/// An encoder runs at the level it is pinned to, and unpinned at the
+/// machine's best, as a decoder does: none of `Level`'s where the machine
+/// has none, as for an x86-64 build without `std`, which runs its target's
+/// SSE2.
+#[test]
+fn an_encoder_runs_at_its_level_or_the_machines_best() {
+    let available: Vec<Level> = Level::available().collect();
+    // Each better than those after it on its architecture.
+    let all = [
+        Level::Avx512,
+        Level::Avx2,
+        Level::Sse4_2,
+        Level::Neon,
+        Level::WasmSimd128,
+    ];
+    let rank = |level| all.iter().position(|&l| l == level);
+    // Whether the build's target enables one of x86's levels, which has no
+    // code below it.
+    let x86_target_level = cfg!(all(
+        any(target_arch = "x86", target_arch = "x86_64"),
+        target_feature = "sse4.2"
+    ));
+    for effort in EFFORTS {
+        let settings = Settings::new(effort);
+        let unpinned = Encoder::new(settings).level();
+        assert_eq!(unpinned, Decoder::new().level(), "{effort:?}");
+        assert_eq!(unpinned, available.first().copied(), "{effort:?}");
+        // Without `std` the crate can't ask the processor, and the default
+        // target has none of x86's levels.
+        if cfg!(all(
+            not(feature = "std"),
+            any(target_arch = "x86", target_arch = "x86_64"),
+            not(target_feature = "sse4.2")
+        )) {
+            assert_eq!(unpinned, None, "{effort:?}");
+        }
+        for level in all {
+            let encoder = Encoder::at(settings, level);
+            assert_eq!(
+                encoder.is_some(),
+                available.contains(&level),
+                "{effort:?} at {level:?}"
+            );
+            let Some(encoder) = encoder else { continue };
+            let runs = encoder.level();
+            assert_eq!(
+                runs,
+                Decoder::at(level).and_then(|decoder| decoder.level()),
+                "{effort:?} at {level:?}"
+            );
+            let runs = runs.expect("an encoder pinned to a level has one");
+            if x86_target_level {
+                // Pinned below the target's level, it runs the target's.
+                assert!(
+                    available.contains(&runs) && rank(runs) <= rank(level),
+                    "{effort:?} at {level:?} runs {runs:?}"
+                );
+            } else {
+                assert_eq!(runs, level, "{effort:?}");
+            }
+        }
+    }
+}
+
 /// Each quick effort makes the same blocks and report at every level the
 /// machine has, held to it, as at its best.
 #[test]
@@ -1525,6 +1589,38 @@ fn a_scratch_changes_no_block() {
                         );
                     }
                 }
+            }
+        }
+    }
+}
+
+/// An encode with a scratch from `Scratch::boxed` makes the blocks and
+/// report an encode without one makes: each quick effort, plain and with
+/// an escalation and RDO, the scratch kept from encode to encode.
+#[cfg(feature = "std")]
+#[test]
+fn a_boxed_scratch_changes_no_block() {
+    let mut scratch = Scratch::boxed();
+    for image in mixed_images() {
+        for effort in QUICK {
+            let plain = Settings::new(effort);
+            let more = plain
+                .with_threshold(6)
+                .with_escalation(Effort::Default)
+                .with_rdo(Rdo::Standard);
+            for settings in [plain, more] {
+                let encoder = Encoder::new(settings);
+                let mut alone = vec![0u8; 16 * image.blocks()];
+                let mut kept = vec![1u8; alone.len()];
+                let report = encoder
+                    .encode(image.pixels(), &mut alone)
+                    .expect("sizes that agree");
+                let with = encoder
+                    .job(image.pixels(), &mut kept)
+                    .scratch(&mut scratch)
+                    .encode()
+                    .expect("sizes that agree");
+                assert!(kept == alone && with == report, "{settings:?}");
             }
         }
     }
