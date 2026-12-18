@@ -81,15 +81,21 @@ fn lean_encodes_fit_a_main_threads_stack() {
         .collect();
     for level in crate::decode::every_level() {
         let fallback = matches!(level, fearless_simd::Level::Fallback(_));
+        let stack = if fallback {
+            2 * HALF_MAIN_STACK
+        } else {
+            HALF_MAIN_STACK
+        };
         let rgba = &rgba;
         std::thread::scope(|scope| {
             std::thread::Builder::new()
-                .stack_size(if fallback {
-                    2 * HALF_MAIN_STACK
-                } else {
-                    HALF_MAIN_STACK
-                })
+                .stack_size(stack)
                 .spawn_scoped(scope, move || {
+                    // Each encode says what it runs before it starts, on
+                    // stderr, which nothing holds back: a test that
+                    // overflows its stack aborts, and its last line names
+                    // the encode that did.
+                    std::eprintln!("{level:?} on a thread of {} KB", stack / 1024);
                     let pixels = Pixels::rgba8(rgba, width as u32, height as u32, 4 * width);
                     let mut blocks = vec![0u8; 16 * width.div_ceil(4) * height.div_ceil(4)];
                     let again = Settings::new(Effort::Fastest)
@@ -106,12 +112,14 @@ fn lean_encodes_fit_a_main_threads_stack() {
                             level: Some(level),
                             ..Encoder::new(settings)
                         };
+                        std::eprintln!("  {settings:?}");
                         encoder
                             .encode(pixels, &mut blocks)
                             .expect("sizes that agree");
                     }
                     // Default with colour counted by what shows, whose
                     // Scaled planes have frames of their own.
+                    std::eprintln!("  Default, colour counted by what shows");
                     let (chunks, _) = blocks.as_chunks_mut::<16>();
                     crate::bc7::encode::analytic::predict::encode_listed_visible(
                         level,
