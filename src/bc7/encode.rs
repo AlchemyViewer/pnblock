@@ -38,6 +38,8 @@ mod rdo;
 mod scalar;
 mod solid;
 #[cfg(test)]
+mod stack_probe;
+#[cfg(test)]
 mod tests;
 mod texels;
 mod told;
