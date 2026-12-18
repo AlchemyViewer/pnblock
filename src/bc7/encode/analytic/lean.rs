@@ -85,7 +85,7 @@ pub(super) mod lanes;
 mod one;
 
 pub(crate) use lanes::Work;
-#[cfg(any(test, debug_assertions))]
+#[cfg(debug_assertions)]
 pub(crate) use one::fit_chosen;
 #[cfg(test)]
 use one::{Known, clear, fit_in};

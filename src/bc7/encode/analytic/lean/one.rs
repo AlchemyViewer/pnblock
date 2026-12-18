@@ -6,7 +6,9 @@
 use core::hint::select_unpredictable;
 
 use fearless_simd::prelude::*;
-use fearless_simd::{Level, dispatch, f32x16, mask32x16};
+#[cfg(debug_assertions)]
+use fearless_simd::{Level, dispatch};
+use fearless_simd::{f32x16, mask32x16};
 
 use crate::bc7::block::{Block, PBits};
 use crate::bc7::choice::Choice;
@@ -16,6 +18,7 @@ use crate::bc7::encode::weigh::Weigh;
 use crate::bptc;
 
 use super::super::kernel::layout::{ROUND, Shape};
+#[cfg(debug_assertions)]
 use super::super::kernel::load::floats;
 use super::super::quick::{BESIDE, row};
 use super::super::stats::{Moments, SECOND, Stats, THIRD};
@@ -57,8 +60,10 @@ pub(super) const fn clear(stats: &Stats) -> bool {
 /// codes it: what an encode under `lean` makes of the block where it picks
 /// that choice. `level` is the instruction set its vector code runs on.
 ///
-/// The encodes fit with blocks in vector lanes; this fit of one block is
-/// what the tests and builds with debug assertions hold them to.
+/// The encodes fit with blocks in vector lanes; builds with debug
+/// assertions check each block told its choice against this fit of one
+/// block. A release build of the tests has no use for it, and leaves it out.
+#[cfg(debug_assertions)]
 pub(crate) fn fit_chosen(
     stats: &Stats,
     choice: Choice,
