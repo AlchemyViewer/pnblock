@@ -461,7 +461,9 @@ const fn choice(mode: u8, partition: u8, rotation: u8, selector: bool) -> Choice
 /// row, in vector code of `level`'s instruction set: what
 /// [`Encoder::encode`](crate::bc7::Encoder::encode) does with a lean effort.
 /// The blocks are those `encode_by_block` makes, made with blocks in
-/// vector lanes ([`lanes`]).
+/// vector lanes ([`lanes`]). Never inlined, for the reason
+/// [`predict::encode_image`](super::predict::encode_image) gives.
+#[inline(never)]
 pub(crate) fn encode_image(
     level: Level,
     pixels: &Pixels<'_>,
@@ -477,7 +479,9 @@ pub(crate) fn encode_image(
 /// Encodes the image `pixels` into `blocks`, `across` a row, each block as
 /// its choice in `told` says, as an encode told its choices does a block at
 /// a time (`fit_chosen`), under `lean`, with planes in vector lanes at
-/// `level`.
+/// `level`. Never inlined, for the reason
+/// [`predict::encode_image`](super::predict::encode_image) gives.
+#[inline(never)]
 pub(crate) fn encode_told(
     level: Level,
     pixels: &Pixels<'_>,

@@ -121,6 +121,12 @@ use whole::{whole_general, whole_lean};
 /// the predictor's blocks and the fit's planes in the lanes of `level`'s
 /// vectors: see [`lanes`]. With `exact`, under its tuning with exact
 /// extremes ([`FAST_EXACT`](super::FAST_EXACT)).
+///
+/// Never inlined, nor is any function here or in [`lean`](super::lean) that
+/// sets up working memory on the stack: inlined where the encoder chooses
+/// its path, one path's working memory, about 150 KB, took a place in that
+/// frame on every path, under the working memory of the path taken.
+#[inline(never)]
 pub(crate) fn encode_image(
     level: fearless_simd::Level,
     pixels: &Pixels<'_>,
@@ -157,6 +163,8 @@ pub(crate) fn encode_image_in(
 /// its choice in `told` says, as an encode told its choices does a block
 /// at a time, under `tuning`, the quick fit's, with planes in vector lanes
 /// at `level`. Under weights the lanes hold only ([`tells_in_lanes`]).
+/// Never inlined, for the reason [`encode_image`] gives.
+#[inline(never)]
 pub(crate) fn encode_told(
     level: fearless_simd::Level,
     pixels: &Pixels<'_>,
@@ -195,6 +203,8 @@ fn told_at<S: fearless_simd::Simd>(
 /// the lanes of `level`'s vectors: see [`lanes::listed`]. With `exact`,
 /// under its tuning with exact extremes
 /// ([`DEFAULT_EXACT`](super::DEFAULT_EXACT)).
+/// Never inlined, for the reason [`encode_image`] gives.
+#[inline(never)]
 pub(crate) fn encode_listed(
     level: fearless_simd::Level,
     pixels: &Pixels<'_>,
@@ -255,8 +265,10 @@ pub(crate) fn encode_listed_in(
 
 /// [`encode_listed`] with colour counted by how much of it can show, as
 /// `visible` scales it, and with `exact`, every pixel at 0 or 255 kept
-/// where alpha counts: for the measuring hooks.
+/// where alpha counts: for the measuring hooks. Never inlined, for the
+/// reason [`encode_image`] gives.
 #[cfg(any(feature = "unstable-measure", test))]
+#[inline(never)]
 pub(crate) fn encode_listed_visible(
     level: fearless_simd::Level,
     pixels: &Pixels<'_>,
