@@ -1,6 +1,7 @@
 //! The fast decoder against the reference, at every instruction set the
 //! host has, for every format, pixel format and profile.
 
+use crate::testing::fresh;
 use std::vec;
 use std::vec::Vec;
 
@@ -279,7 +280,7 @@ fn random_blocks_decode_as_the_reference() {
     } else {
         65_536
     };
-    let mut random = Random(31);
+    let mut random = Random(fresh(31));
     for format in FORMATS {
         alike(format, &random_blocks(&mut random, format, count), 64);
     }
@@ -287,7 +288,7 @@ fn random_blocks_decode_as_the_reference() {
 
 #[test]
 fn blocks_at_the_edges_are_cut_to_the_image() {
-    let mut random = Random(33);
+    let mut random = Random(fresh(33));
     for format in FORMATS {
         for pixels in PIXELS {
             for height in 1..=9usize {

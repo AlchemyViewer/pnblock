@@ -2,6 +2,7 @@
 //! every assignment of indices, every assignment the order allows, and
 //! every pair of endpoints of a plane of one channel.
 
+use crate::testing::fresh;
 use std::format;
 use std::vec::Vec;
 
@@ -339,7 +340,7 @@ fn along_one_channel_the_order_reaches_the_best_of_every_assignment() {
     // fall along the values (or never rise, which is the same with the
     // ends changed over), so the least-squares line of the best cut is the
     // best of every assignment.
-    let mut random = Random(11);
+    let mut random = Random(fresh(11));
     for n in 1..=7 {
         for round in 0..24 {
             let x = pixels(&mut random, round, n);
@@ -381,6 +382,8 @@ fn against_every_assignment(
     most: usize,
     how: &How,
 ) -> [(u64, u64, u64, usize, usize); 8] {
+    // The same planes every run: what is held of them is how they were
+    // measured.
     let mut random = Random(5);
     core::array::from_fn(|shape| {
         let mut figures = (0, 0, 0, 0, 0);
@@ -491,7 +494,7 @@ fn a_plane_that_keeps_extremes_is_refused() {
 /// Planes of every shape, of 1 to 16 pixels, of every kind of pixels, under
 /// several weights, none at all among them, which scores every cut alike.
 fn every_kind_of_plane() -> Vec<Plane> {
-    let mut random = Random(23);
+    let mut random = Random(fresh(23));
     let mut planes = Vec::new();
     for shape in 0..SHAPES.len() {
         for n in 1..=16 {

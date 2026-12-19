@@ -1,6 +1,7 @@
 //! The fast decoder against the reference, at every instruction set the
 //! host has.
 
+use crate::testing::fresh;
 use std::vec;
 use std::vec::Vec;
 
@@ -118,7 +119,7 @@ fn with_partition(bytes: [u8; 16], partition: u8) -> [u8; 16] {
 
 #[test]
 fn every_mode_and_partition_decodes_as_the_reference() {
-    let mut random = Random(11);
+    let mut random = Random(fresh(11));
     let mut blocks = Vec::new();
     for (row, m) in MODES.iter().enumerate() {
         let partitions = if m.subsets() == 2 { 32 } else { 1 };
@@ -143,7 +144,7 @@ fn every_mode_and_partition_decodes_as_the_reference() {
 /// tests hold to the specification's tables 136 and 137, bit by bit.
 #[test]
 fn every_bit_of_every_mode_lands_where_the_reference_puts_it() {
-    let mut random = Random(12);
+    let mut random = Random(fresh(12));
     let count = if cfg!(debug_assertions) { 2 } else { 16 };
     for row in 0..MODES.len() {
         let mut blocks = Vec::new();
@@ -183,12 +184,12 @@ fn random_blocks_decode_as_the_reference() {
     } else {
         262_144
     };
-    alike(&random_blocks(&mut Random(13), count), 64);
+    alike(&random_blocks(&mut Random(fresh(13)), count), 64);
 }
 
 #[test]
 fn a_reserved_mode_decodes_to_zeros_and_an_alpha_of_one() {
-    let mut random = Random(15);
+    let mut random = Random(fresh(15));
     let blocks: Vec<[u8; 16]> = (0..64)
         .map(|n| {
             let mut bytes = random_bytes(&mut random);
@@ -226,7 +227,7 @@ fn a_reserved_mode_decodes_to_zeros_and_an_alpha_of_one() {
 
 #[test]
 fn blocks_at_the_edges_are_cut_to_the_image() {
-    let mut random = Random(16);
+    let mut random = Random(fresh(16));
     for pixels in PIXELS {
         let size = pixels.bytes_per_pixel();
         for height in 1..=9usize {

@@ -42,6 +42,24 @@ RUSTFLAGS='--cfg pnblock_unstable' cargo nextest run --cargo-profile ci --featur
 cargo test --doc --profile ci
 ```
 
+The tests that claim something of any input draw new inputs every run, so
+a failure can come from code your change never touched. Both kinds say how
+to repeat one:
+
+- The integration tests' properties use [proptest], which prints the
+  smallest case it found to fail and adds its seed to a
+  `proptest-regressions` file. Commit that file with the fix.
+- The unit tests make their inputs from a seed of the run's own, which a
+  test that fails shows as `PNBLOCK_SEED=<number>`. Set it to run the same
+  inputs again:
+
+  ```
+  PNBLOCK_SEED=<number> cargo nextest run --cargo-profile ci --lib <test>
+  ```
+
+  A new test takes its seed from `fresh` (`src/testing.rs`), unless what
+  it checks holds only of chosen inputs.
+
 The crate shares a workspace with its C API, `pnblock-capi` in `capi/`,
 and with `xtask`, which holds the repository's development tasks (`cargo
 xtask help` lists them). A command run at the root is about the crate
@@ -288,6 +306,7 @@ zizmor .
 ```
 
 [cargo-deny]: https://github.com/EmbarkStudios/cargo-deny
+[proptest]: https://github.com/proptest-rs/proptest
 [actionlint]: https://github.com/rhysd/actionlint
 [shellcheck]: https://www.shellcheck.net
 [zizmor]: https://docs.zizmor.sh
@@ -483,7 +502,8 @@ length. Each decode, by the reference and by the fast decoder at every
 instruction set, must refuse exactly where the documented sizes don't
 hold (`Error::Format`, `Blocks`, `Stride`, `Pixels` or `TooLarge`),
 writing nothing, and otherwise write inside the image alone. All of them
-must give the same result and the same bytes.
+must give the same result and the same bytes. The checks live in
+`tests/decode/sizes.rs`, and the decoder's tests run them too.
 
 #### `encode`
 

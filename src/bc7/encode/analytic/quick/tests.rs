@@ -3,8 +3,9 @@
 use super::*;
 use crate::bc7::block::{Block, Mode};
 use crate::bc7::encode::texels::Texels;
+use crate::testing::fresh;
 
-/// Numbers that look random, the same on every run.
+/// Numbers that look random.
 struct Random(u64);
 
 impl Random {
@@ -103,7 +104,7 @@ fn the_values_beside_a_value_are_the_decoders_and_enclose_it() {
 
 #[test]
 fn the_form_is_the_squared_error_short_of_the_last_rounding() {
-    let mut random = Random(3);
+    let mut random = Random(fresh(3));
     for round in 0..200 {
         let texels = noise(&mut random);
         let stats = Stats::of(&texels);
@@ -148,7 +149,7 @@ fn the_form_is_the_squared_error_short_of_the_last_rounding() {
 
 #[test]
 fn every_setting_at_once_is_each_setting_alone() {
-    let mut random = Random(17);
+    let mut random = Random(fresh(17));
     let mut pinned = 0;
     for round in 0..4000 {
         let mut texels = noise(&mut random);
@@ -206,7 +207,7 @@ fn every_setting_at_once_is_each_setting_alone() {
 
 #[test]
 fn the_real_endpoints_are_where_the_form_is_least() {
-    let mut random = Random(5);
+    let mut random = Random(fresh(5));
     let mut inside = 0;
     for _ in 0..200 {
         let texels = noise(&mut random);
@@ -248,7 +249,7 @@ fn the_real_endpoints_are_where_the_form_is_least() {
 
 #[test]
 fn the_index_along_the_line_is_the_nearest_point_on_it() {
-    let mut random = Random(7);
+    let mut random = Random(fresh(7));
     for round in 0..300 {
         let texels = noise(&mut random);
         let stats = Stats::of(&texels);
@@ -292,7 +293,7 @@ fn the_index_along_the_line_is_the_nearest_point_on_it() {
 
 #[test]
 fn the_extent_by_halves_is_the_least_and_greatest() {
-    let mut random = Random(19);
+    let mut random = Random(fresh(19));
     for round in 0..2000 {
         let values: [u8; 16] = core::array::from_fn(|_| match round % 3 {
             0 => random.next() as u8,
@@ -324,7 +325,7 @@ fn the_weight_by_the_magic_factor_is_the_formats() {
 
 #[test]
 fn the_folded_count_of_midpoints_is_the_count_of_every_one() {
-    let mut random = Random(11);
+    let mut random = Random(fresh(11));
     for bits in [2u8, 3, 4] {
         let weights = bptc::weights(bits);
         let top = weights.len() - 1;
@@ -364,7 +365,7 @@ fn the_folded_count_of_midpoints_is_the_count_of_every_one() {
 
 #[test]
 fn the_corrected_index_is_the_nearer_of_the_two_beside_the_projection() {
-    let mut random = Random(13);
+    let mut random = Random(fresh(13));
     for round in 0..3000 {
         let texels = noise(&mut random);
         let stats = Stats::of(&texels);
@@ -477,7 +478,7 @@ fn ends_for(random: &mut Random, round: usize, count: usize) -> Ends {
 
 #[test]
 fn the_pair_either_side_of_the_projection_gives_the_corrected_index() {
-    let mut random = Random(29);
+    let mut random = Random(fresh(29));
     let mut tried = [0usize; 4];
     for round in 0..12_000 {
         let mut texels = noise(&mut random);
@@ -539,7 +540,7 @@ fn the_pair_either_side_of_the_projection_gives_the_corrected_index() {
 fn one_channel_by_its_pair_is_corrected_for_every_two_endpoints() {
     // Every pair of endpoints, each pixel at one of them, a step beside
     // one or between them.
-    let mut random = Random(31);
+    let mut random = Random(fresh(31));
     for first in 0..=255u8 {
         for second in (0..=255u8).step_by(3) {
             let mut rgba = [[0u8; 4]; 16];
@@ -583,7 +584,7 @@ fn one_channel_by_its_pair_is_corrected_for_every_two_endpoints() {
 
 #[test]
 fn the_fit_in_fixed_counts_is_the_general_fit() {
-    let mut random = Random(37);
+    let mut random = Random(fresh(37));
     let mut small = 0;
     for round in 0..6000 {
         let mut texels = noise(&mut random);
@@ -700,7 +701,7 @@ fn the_fit_in_fixed_counts_is_the_general_fit() {
 /// in any order.
 #[test]
 fn the_sums_by_moments_are_the_sums_by_the_pixel() {
-    let mut random = Random(67);
+    let mut random = Random(fresh(67));
     for round in 0..20_000 {
         let stats = Stats::of(&noise(&mut random));
         let count = 1 + round % 4;
@@ -743,7 +744,7 @@ fn the_sums_by_moments_are_the_sums_by_the_pixel() {
 #[test]
 fn the_axes_the_predictor_keeps_are_the_fits_own() {
     use super::super::predict;
-    let mut random = Random(59);
+    let mut random = Random(fresh(59));
     let tunings = [
         Tuning::FAST,
         Tuning::DEFAULT,
@@ -880,7 +881,7 @@ fn a_subset_of_one_value_is_fitted_within_a_code_value() {
 
 #[test]
 fn the_nearest_index_by_fewer_levels_is_the_nearest_by_every_level() {
-    let mut random = Random(41);
+    let mut random = Random(fresh(41));
     let mut tried = 0;
     for round in 0..6000 {
         // Pixels of every spread: noise, near a line, near one value.

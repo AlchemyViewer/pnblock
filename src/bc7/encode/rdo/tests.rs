@@ -1,10 +1,19 @@
 use super::*;
 use crate::bc7::encode::{Effort, Encoder, Settings};
+use crate::testing::fresh;
 
 /// An image of soft gradients and noise, with an alpha of 0 and 255
 /// in parts.
 fn image(width: usize, height: usize) -> std::vec::Vec<u8> {
-    let mut seed = 0x2545_F491_u32;
+    image_of(fresh(PICTURE), width, height)
+}
+
+/// The seed whose image the tests take to see a pass for size change blocks.
+const PICTURE: u64 = 0x2545_F491;
+
+/// [`image`], of one seed.
+fn image_of(seed: u64, width: usize, height: usize) -> std::vec::Vec<u8> {
+    let mut seed = seed as u32 | 1;
     let mut noise = || {
         seed ^= seed << 13;
         seed ^= seed >> 17;
@@ -93,40 +102,45 @@ fn the_tally_is_the_blocks_error() {
 #[test]
 fn no_channel_passes_its_slack() {
     let (width, height) = (41, 26);
-    let data = image(width, height);
-    let pixels = Pixels::rgba8(&data, width as u32, height as u32, 4 * width);
-    let across = width.div_ceil(4);
-    for (weights, slack) in [([1; 4], 0.0), ([3, 5, 1, 0], 0.0), ([1; 4], 0.5)] {
-        let mut blocks = encoded(&pixels, Effort::Fastest);
-        let given = blocks.clone();
-        let rdo = Rdo {
-            slack: Some(slack),
-            ..Rdo::new(1e6)
-        };
-        let tally = rewrite(
-            crate::decode::best(),
-            &pixels,
-            &mut blocks,
-            &Weigh::weights(weights),
-            &rdo,
-        );
-        assert!(tally.kinds[KEPT] < tally.blocks, "some blocks change");
-        for (n, (old, new)) in given.iter().zip(&blocks).enumerate() {
-            let texels = Texels::cut(&pixels, 4 * (n % across), 4 * (n / across));
-            let (old, new) = (
-                crate::bc7::reference::texels(old),
-                crate::bc7::reference::texels(new),
+    for seed in [PICTURE, fresh(PICTURE)] {
+        let data = image_of(seed, width, height);
+        let pixels = Pixels::rgba8(&data, width as u32, height as u32, 4 * width);
+        let across = width.div_ceil(4);
+        for (weights, slack) in [([1; 4], 0.0), ([3, 5, 1, 0], 0.0), ([1; 4], 0.5)] {
+            let mut blocks = encoded(&pixels, Effort::Fastest);
+            let given = blocks.clone();
+            let rdo = Rdo {
+                slack: Some(slack),
+                ..Rdo::new(1e6)
+            };
+            let tally = rewrite(
+                crate::decode::best(),
+                &pixels,
+                &mut blocks,
+                &Weigh::weights(weights),
+                &rdo,
             );
-            for c in 0..4 {
-                let error = |d: &[[u8; 4]; 16]| {
-                    let sum: u64 = (0..16)
-                        .filter(|&p| texels.has(p))
-                        .map(|p| u64::from(texels.rgba[p][c].abs_diff(d[p][c])).pow(2))
-                        .sum();
-                    u64::from(weights[c]) * sum
-                };
-                let most = error(&old) + (error(&old) as f64 * slack) as u64;
-                assert!(error(&new) <= most, "block {n} channel {c}");
+            assert!(
+                seed != PICTURE || tally.kinds[KEPT] < tally.blocks,
+                "some blocks change"
+            );
+            for (n, (old, new)) in given.iter().zip(&blocks).enumerate() {
+                let texels = Texels::cut(&pixels, 4 * (n % across), 4 * (n / across));
+                let (old, new) = (
+                    crate::bc7::reference::texels(old),
+                    crate::bc7::reference::texels(new),
+                );
+                for c in 0..4 {
+                    let error = |d: &[[u8; 4]; 16]| {
+                        let sum: u64 = (0..16)
+                            .filter(|&p| texels.has(p))
+                            .map(|p| u64::from(texels.rgba[p][c].abs_diff(d[p][c])).pow(2))
+                            .sum();
+                        u64::from(weights[c]) * sum
+                    };
+                    let most = error(&old) + (error(&old) as f64 * slack) as u64;
+                    assert!(error(&new) <= most, "block {n} channel {c}");
+                }
             }
         }
     }
@@ -135,66 +149,73 @@ fn no_channel_passes_its_slack() {
 #[test]
 fn no_block_passes_its_guard() {
     let (width, height) = (38, 29);
-    let data = image(width, height);
-    let pixels = Pixels::rgba8(&data, width as u32, height as u32, 4 * width);
-    let across = width.div_ceil(4);
-    let weights = [2, 1, 1, 3];
-    let guards = [
-        Guard {
-            growth: 0.5,
-            floor: 40,
-            mean: 0.0,
-        },
-        Guard {
-            growth: 1.0,
-            floor: 0,
-            mean: 0.25,
-        },
-    ];
-    for (guard, mean_of) in [
-        (guards[0], MeanOf::Image),
-        (guards[1], MeanOf::Image),
-        (guards[1], MeanOf::Row),
-        (guards[1], MeanOf::Rows),
-    ] {
-        let mut blocks = encoded(&pixels, Effort::Fast);
-        let given = blocks.clone();
-        let rdo = Rdo {
-            guard: Some(guard),
-            mean_of,
-            ..Rdo::new(1e6)
-        };
-        let tally = rewrite(
-            crate::decode::best(),
-            &pixels,
-            &mut blocks,
-            &Weigh::weights(weights),
-            &rdo,
-        );
-        assert!(tally.kinds[KEPT] < tally.blocks, "some blocks change");
-        let error = |n: usize, block: &[u8; 16]| {
-            let texels = Texels::cut(&pixels, 4 * (n % across), 4 * (n / across));
-            texels.error(&crate::bc7::reference::texels(block), &weights)
-        };
-        // The mean each row reads, of the blocks given.
-        let rows = given.len() / across;
-        let row = |y: usize| -> u64 {
-            (across * y..across * (y + 1))
-                .map(|n| error(n, &given[n]))
-                .sum()
-        };
-        let means: std::vec::Vec<f64> = (0..rows)
-            .map(|y| match mean_of {
-                MeanOf::Image => tally.error_before as f64 / given.len() as f64,
-                MeanOf::Row => row(y) as f64 / across as f64,
-                MeanOf::Rows => (0..=y).map(row).sum::<u64>() as f64 / (across * (y + 1)) as f64,
-            })
-            .collect();
-        for (n, (old, new)) in given.iter().zip(&blocks).enumerate() {
-            let floor = guard.floor.max((means[n / across] * guard.mean) as u64);
-            let before = error(n, old);
-            let most = (before + (before as f64 * guard.growth) as u64).max(floor);
-            assert!(error(n, new) <= most, "{mean_of:?} block {n}");
+    for seed in [PICTURE, fresh(PICTURE)] {
+        let data = image_of(seed, width, height);
+        let pixels = Pixels::rgba8(&data, width as u32, height as u32, 4 * width);
+        let across = width.div_ceil(4);
+        let weights = [2, 1, 1, 3];
+        let guards = [
+            Guard {
+                growth: 0.5,
+                floor: 40,
+                mean: 0.0,
+            },
+            Guard {
+                growth: 1.0,
+                floor: 0,
+                mean: 0.25,
+            },
+        ];
+        for (guard, mean_of) in [
+            (guards[0], MeanOf::Image),
+            (guards[1], MeanOf::Image),
+            (guards[1], MeanOf::Row),
+            (guards[1], MeanOf::Rows),
+        ] {
+            let mut blocks = encoded(&pixels, Effort::Fast);
+            let given = blocks.clone();
+            let rdo = Rdo {
+                guard: Some(guard),
+                mean_of,
+                ..Rdo::new(1e6)
+            };
+            let tally = rewrite(
+                crate::decode::best(),
+                &pixels,
+                &mut blocks,
+                &Weigh::weights(weights),
+                &rdo,
+            );
+            assert!(
+                seed != PICTURE || tally.kinds[KEPT] < tally.blocks,
+                "some blocks change"
+            );
+            let error = |n: usize, block: &[u8; 16]| {
+                let texels = Texels::cut(&pixels, 4 * (n % across), 4 * (n / across));
+                texels.error(&crate::bc7::reference::texels(block), &weights)
+            };
+            // The mean each row reads, of the blocks given.
+            let rows = given.len() / across;
+            let row = |y: usize| -> u64 {
+                (across * y..across * (y + 1))
+                    .map(|n| error(n, &given[n]))
+                    .sum()
+            };
+            let means: std::vec::Vec<f64> = (0..rows)
+                .map(|y| match mean_of {
+                    MeanOf::Image => tally.error_before as f64 / given.len() as f64,
+                    MeanOf::Row => row(y) as f64 / across as f64,
+                    MeanOf::Rows => {
+                        (0..=y).map(row).sum::<u64>() as f64 / (across * (y + 1)) as f64
+                    }
+                })
+                .collect();
+            for (n, (old, new)) in given.iter().zip(&blocks).enumerate() {
+                let floor = guard.floor.max((means[n / across] * guard.mean) as u64);
+                let before = error(n, old);
+                let most = (before + (before as f64 * guard.growth) as u64).max(floor);
+                assert!(error(n, new) <= most, "{mean_of:?} block {n}");
+            }
         }
     }
 }
@@ -205,45 +226,54 @@ fn the_cap_holds_only_what_a_threshold_counts() {
     // neither is held, and every other byte keeps a block within the
     // cap or no further past it.
     let (width, height) = (37, 26);
-    let data = image(width, height);
-    let pixels = Pixels::rgba8(&data, width as u32, height as u32, 4 * width);
-    let across = width.div_ceil(4);
-    let weights = [2, 0, 1, 1];
-    for clear_color_ignored in [false, true] {
-        let mut blocks = encoded(&pixels, Effort::Fast);
-        let given = blocks.clone();
-        let rdo = Rdo {
-            cap: Some(10),
-            clear_color_ignored,
-            ..Rdo::new(1e6)
-        };
-        let level = crate::decode::best();
-        let tally = rewrite(level, &pixels, &mut blocks, &Weigh::weights(weights), &rdo);
-        assert!(tally.kinds[KEPT] < tally.blocks, "some blocks change");
-        let mut past = 0;
-        for (n, (old, new)) in given.iter().zip(&blocks).enumerate() {
-            let texels = Texels::cut(&pixels, 4 * (n % across), 4 * (n / across));
-            let held = counted(&texels, &weights, clear_color_ignored);
-            let (old, new) = (
-                crate::bc7::reference::texels(old),
-                crate::bc7::reference::texels(new),
-            );
-            let furthest = |d: &[[u8; 4]; 16], mask: u64| {
-                (0..16)
-                    .filter(|&p| texels.has(p))
-                    .flat_map(|p| (0..4).map(move |c| (p, c)))
-                    .filter(|&(p, c)| mask >> (4 * p + c) & 1 != 0)
-                    .map(|(p, c)| texels.rgba[p][c].abs_diff(d[p][c]))
-                    .max()
-                    .unwrap_or(0)
+    for seed in [PICTURE, fresh(PICTURE)] {
+        let data = image_of(seed, width, height);
+        let pixels = Pixels::rgba8(&data, width as u32, height as u32, 4 * width);
+        let across = width.div_ceil(4);
+        let weights = [2, 0, 1, 1];
+        for clear_color_ignored in [false, true] {
+            let mut blocks = encoded(&pixels, Effort::Fast);
+            let given = blocks.clone();
+            let rdo = Rdo {
+                cap: Some(10),
+                clear_color_ignored,
+                ..Rdo::new(1e6)
             };
+            let level = crate::decode::best();
+            let tally = rewrite(level, &pixels, &mut blocks, &Weigh::weights(weights), &rdo);
             assert!(
-                furthest(&new, held) <= furthest(&old, held).max(10),
-                "block {n}"
+                seed != PICTURE || tally.kinds[KEPT] < tally.blocks,
+                "some blocks change"
             );
-            past += u32::from(furthest(&new, ALL & !held) > furthest(&old, ALL & !held).max(10));
+            let mut past = 0;
+            for (n, (old, new)) in given.iter().zip(&blocks).enumerate() {
+                let texels = Texels::cut(&pixels, 4 * (n % across), 4 * (n / across));
+                let held = counted(&texels, &weights, clear_color_ignored);
+                let (old, new) = (
+                    crate::bc7::reference::texels(old),
+                    crate::bc7::reference::texels(new),
+                );
+                let furthest = |d: &[[u8; 4]; 16], mask: u64| {
+                    (0..16)
+                        .filter(|&p| texels.has(p))
+                        .flat_map(|p| (0..4).map(move |c| (p, c)))
+                        .filter(|&(p, c)| mask >> (4 * p + c) & 1 != 0)
+                        .map(|(p, c)| texels.rgba[p][c].abs_diff(d[p][c]))
+                        .max()
+                        .unwrap_or(0)
+                };
+                assert!(
+                    furthest(&new, held) <= furthest(&old, held).max(10),
+                    "block {n}"
+                );
+                past +=
+                    u32::from(furthest(&new, ALL & !held) > furthest(&old, ALL & !held).max(10));
+            }
+            assert!(
+                seed != PICTURE || past > 0,
+                "bytes the cap leaves out go past it"
+            );
         }
-        assert!(past > 0, "bytes the cap leaves out go past it");
     }
 }
 
@@ -377,7 +407,7 @@ fn every_level_writes_the_same_blocks() {
 fn a_rewrite_fits_half_a_main_threads_stack() {
     const HALF_MAIN_STACK: usize = 512 * 1024;
     let (width, height) = (21, 13);
-    let data = image(width, height);
+    let data = image_of(PICTURE, width, height);
     for level in crate::decode::every_level() {
         let fallback = matches!(level, fearless_simd::Level::Fallback(_));
         let data = &data;
@@ -582,7 +612,7 @@ fn a_tables_error_is_the_decoders() {
     let (width, height) = (24, 16);
     let data = image(width, height);
     let pixels = Pixels::rgba8(&data, width as u32, height as u32, 4 * width);
-    let mut seed = 0x9E37_79B9_7F4A_7C15_u64;
+    let mut seed = fresh(0x9E37_79B9_7F4A_7C15) | 1;
     let mut noise = || {
         seed ^= seed << 13;
         seed ^= seed >> 7;
@@ -620,7 +650,7 @@ fn a_table_filled_again_reads_as_a_new_one() {
     let (width, height) = (24, 16);
     let data = image(width, height);
     let pixels = Pixels::rgba8(&data, width as u32, height as u32, 4 * width);
-    let mut seed = 0x0123_4567_89AB_CDEF_u64;
+    let mut seed = fresh(0x0123_4567_89AB_CDEF) | 1;
     let mut noise = || {
         seed ^= seed << 13;
         seed ^= seed >> 7;
@@ -661,7 +691,7 @@ fn layouts_read_indices_as_the_parser_does() {
     let (width, height) = (24, 16);
     let data = image(width, height);
     let pixels = Pixels::rgba8(&data, width as u32, height as u32, 4 * width);
-    let mut seed = 0x5851_F42D_4C95_7F2D_u64;
+    let mut seed = fresh(0x5851_F42D_4C95_7F2D) | 1;
     let mut noise = || {
         seed ^= seed << 13;
         seed ^= seed >> 7;
@@ -691,7 +721,7 @@ fn held_is_the_decoders() {
     let data = image(width, height);
     let pixels = Pixels::rgba8(&data, width as u32, height as u32, 4 * width);
     let across = width.div_ceil(4);
-    let mut seed = 0x2545_F491_4F6C_DD1D_u64;
+    let mut seed = fresh(0x2545_F491_4F6C_DD1D) | 1;
     let mut noise = || {
         seed ^= seed << 13;
         seed ^= seed >> 7;
@@ -740,7 +770,7 @@ fn held_is_the_decoders() {
 /// lane's width could let the lanes and the scalar code part.
 #[test]
 fn sizes_in_lanes_are_size() {
-    let mut seed = 0x0123_4567_89AB_CDEF_u64;
+    let mut seed = fresh(0x0123_4567_89AB_CDEF) | 1;
     let mut noise = || {
         seed ^= seed << 13;
         seed ^= seed >> 7;

@@ -1,0 +1,32 @@
+//! What the unit tests share.
+
+use std::hash::{BuildHasher, RandomState};
+use std::sync::OnceLock;
+
+/// A seed for a test's random numbers, another every run, so that the runs
+/// together try ever more of what a test claims of any input: `own`, which
+/// tells a run's tests apart, and the run's.
+///
+/// Each test says the run's, which shows where it fails: the same in
+/// `PNBLOCK_SEED` repeats it, and 0 gives each test `own` itself.
+pub(crate) fn fresh(own: u64) -> u64 {
+    static RUN: OnceLock<u64> = OnceLock::new();
+    let run = *RUN.get_or_init(|| match std::env::var("PNBLOCK_SEED") {
+        Ok(seed) => seed.parse().expect("PNBLOCK_SEED is a number"),
+        Err(_) => RandomState::new().hash_one(own),
+    });
+    std::println!("PNBLOCK_SEED={run} repeats these random numbers");
+    if run == 0 {
+        return own;
+    }
+    mixed(own ^ mixed(run))
+}
+
+/// Every bit of `x` spread over all of them, as MurmurHash3 ends: a
+/// generator that steps by a constant then makes unlike numbers from runs
+/// that are near each other, and not the same ones a few steps on.
+fn mixed(mut x: u64) -> u64 {
+    x = (x ^ (x >> 33)).wrapping_mul(0xFF51_AFD7_ED55_8CCD);
+    x = (x ^ (x >> 33)).wrapping_mul(0xC4CE_B9FE_1A85_EC53);
+    x ^ (x >> 33)
+}

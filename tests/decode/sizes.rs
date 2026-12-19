@@ -6,7 +6,7 @@ use pnblock::{Decoder, Format, PixelFormat, PixelsMut};
 
 /// A decode's sizes as the input gives them.
 #[derive(Debug)]
-pub struct Sizes {
+pub(crate) struct Sizes {
     width: u32,
     height: u32,
     /// The bytes from a row's start to the next's.
@@ -21,7 +21,7 @@ impl Sizes {
     /// buffer's length, two, all little-endian, and a byte whose bit 0
     /// cuts the blocks to as many as the image takes, where there are
     /// that many. None where `input` is too short.
-    pub fn read(input: &[u8], format: Format) -> Option<(Self, &[u8])> {
+    pub(crate) fn read(input: &[u8], format: Format) -> Option<(Self, &[u8])> {
         let (head, blocks) = input.split_first_chunk::<19>()?;
         let word =
             |at: usize| u32::from_le_bytes([head[at], head[at + 1], head[at + 2], head[at + 3]]);
@@ -61,7 +61,7 @@ impl Sizes {
     /// `reference` and by each of `fast`, and holds them to one result and
     /// the same bytes: refused exactly where the sizes do not agree, with
     /// none written, and otherwise written inside the image alone.
-    pub fn check(
+    pub(crate) fn check(
         &self,
         reference: Decoder,
         fast: &[Decoder],
