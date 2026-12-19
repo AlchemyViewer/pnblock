@@ -331,9 +331,10 @@ pub unsafe extern "C" fn pnblock_bc7_scratch_free(scratch: *mut pnblock_bc7_scra
 /// `settings` is NULL, or points to a `pnblock_bc7_settings` whose
 /// `struct_size` is set, as `pixels`, `params` and `report` each are to
 /// theirs. `pixels->data` is NULL or `size` readable bytes, `blocks` NULL or
-/// `blocks_size` writable bytes that nothing else uses during the call, and
-/// `params->above` NULL or `above_size` readable bytes. `params->scratch` is
-/// NULL, or from `pnblock_bc7_scratch_new` and used by no other call.
+/// `blocks_size` writable and initialised bytes that nothing else uses during
+/// the call, and `params->above` NULL or `above_size` readable bytes.
+/// `params->scratch` is NULL, or from `pnblock_bc7_scratch_new` and used by
+/// no other call.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn pnblock_bc7_encode(
     settings: *const pnblock_bc7_settings,
@@ -544,11 +545,9 @@ pub unsafe extern "C" fn pnblock_bc7_report_merge(
 /// [`Report::merge`] gives it.
 fn merged(a: &pnblock_bc7_report, b: &pnblock_bc7_report) -> pnblock_bc7_report {
     let empty = |report: &pnblock_bc7_report| report.modes.iter().all(|&blocks| blocks == 0);
-    let counted = match (empty(a), empty(b)) {
-        (true, _) => b.counted,
-        (_, true) => a.counted,
-        _ => a.counted & b.counted,
-    };
+    // What both counted, and what one did where the other has no blocks.
+    let beside = |counted: u32, other: &pnblock_bc7_report| if empty(other) { counted } else { 0 };
+    let counted = a.counted & b.counted | beside(a.counted, b) | beside(b.counted, a);
     let count = |flag: u32, a: u64, b: u64| {
         if counted & flag == 0 {
             0

@@ -34,14 +34,17 @@ pub(crate) fn run(root: &Path, decoders: bool) -> Result<(), String> {
     command
         .current_dir(root)
         .args(["rustc", "--release", "--package", "pnblock-capi", "--lib"])
-        .args(["--crate-type", "staticlib"]);
+        .args(["--crate-type", "staticlib"])
+        // Named, so that the library is this host's and lies in the host's
+        // own folder whatever target the environment or a config file sets.
+        .args(["--target", &host]);
     if decoders {
         command.arg("--no-default-features");
     }
     let native = build_listing_libs(&mut command)?;
 
     let target = target_dir(root);
-    let library = target.join("release").join(if msvc {
+    let library = target.join(&host).join("release").join(if msvc {
         "pnblock_capi.lib"
     } else {
         "libpnblock_capi.a"

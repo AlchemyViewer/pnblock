@@ -13,10 +13,13 @@
  *   it: zero the struct, then set struct_size, and every field has its
  *   default. A struct_size from another header is taken where it is a
  *   multiple of 8, as every sizeof is, from the struct's size in the
- *   first ABI that had it up to 4096. Fields named reserved must be zero,
- *   and the library writes them zero. Fields that hold an enumeration's
- *   value are uint32_t, and so is pnblock_status, so that a program never
- *   holds a value outside an enumeration's range.
+ *   first ABI that had it up to 4096. The memory there must be as long as
+ *   struct_size says. What lies past the fields this library knows must
+ *   be zero in a struct it reads, and is written zero in one it fills.
+ *   Fields named reserved must be zero, and the library writes them zero.
+ *   Fields that hold an enumeration's value are uint32_t, and so is
+ *   pnblock_status, so that a program never holds a value outside an
+ *   enumeration's range.
  *
  * Failures
  *   A call that can fail returns a pnblock_status, PNBLOCK_OK being 0,
@@ -26,7 +29,9 @@
  *   and stride against the image it describes, before anything is written;
  *   a pointer that is not NULL must be valid. No panic crosses the
  *   boundary: a bug inside the library returns PNBLOCK_INTERNAL. The
- *   library aborts only where the system fails to give it working memory.
+ *   library aborts where the system fails to give it working memory, and
+ *   on a bug too where an application builds it into a library of its own
+ *   with panic = "abort", which leaves nothing to catch.
  *
  * Memory and threads
  *   The library keeps no pointer it is handed past the call, and starts no
@@ -34,7 +39,10 @@
  *   pnblock_bc7_scratch_free on any thread: one call uses it at a time, so
  *   a program makes one for each thread that encodes. Every other call may
  *   run on any number of threads at once. Memory a call is handed to read
- *   must not be written until it returns.
+ *   must not be written until it returns. Memory it is handed to write must
+ *   be initialised, as calloc gives it or memset leaves it, and as malloc
+ *   does not: the library is written in Rust, whose rules ask that, though
+ *   it reads none of what the memory held.
  *
  * The encoder
  *   A library built without its `encode` feature has the decoders alone,
@@ -796,8 +804,8 @@ const char *pnblock_instruction_set(void);
  *
  * `blocks` is NULL or `blocks_size` readable bytes. `out` is NULL, or
  * points to a `pnblock_pixels_mut` whose `struct_size` is set and whose
- * `data` is NULL or `size` writable bytes that nothing else uses during the
- * call. `params` is NULL, or points to a `pnblock_decode_params` whose
+ * `data` is NULL or `size` writable and initialised bytes that nothing else
+ * uses during the call. `params` is NULL, or points to a `pnblock_decode_params` whose
  * `struct_size` is set.
  */
 pnblock_status pnblock_decode(uint32_t format,
@@ -847,9 +855,10 @@ void pnblock_bc7_scratch_free(struct pnblock_bc7_scratch *scratch);
  * `settings` is NULL, or points to a `pnblock_bc7_settings` whose
  * `struct_size` is set, as `pixels`, `params` and `report` each are to
  * theirs. `pixels->data` is NULL or `size` readable bytes, `blocks` NULL or
- * `blocks_size` writable bytes that nothing else uses during the call, and
- * `params->above` NULL or `above_size` readable bytes. `params->scratch` is
- * NULL, or from `pnblock_bc7_scratch_new` and used by no other call.
+ * `blocks_size` writable and initialised bytes that nothing else uses during
+ * the call, and `params->above` NULL or `above_size` readable bytes.
+ * `params->scratch` is NULL, or from `pnblock_bc7_scratch_new` and used by
+ * no other call.
  */
 pnblock_status pnblock_bc7_encode(const struct pnblock_bc7_settings *settings,
                                   const struct pnblock_pixels *pixels,

@@ -257,7 +257,8 @@ pub(crate) unsafe fn bytes<'a>(data: *const u8, len: usize) -> Result<&'a [u8]> 
 /// # Safety
 ///
 /// `data` is NULL, or `len` writable bytes that nothing else uses while the
-/// slice lives.
+/// slice lives. They are initialised, as every byte of a slice must be,
+/// though the library reads none of what they held.
 pub(crate) unsafe fn bytes_mut<'a>(data: *mut u8, len: usize) -> Result<&'a mut [u8]> {
     check(data, len)?;
     if len == 0 {

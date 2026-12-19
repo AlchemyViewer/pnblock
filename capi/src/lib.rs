@@ -7,7 +7,9 @@
 //!   callers. Zeros in every other field are every struct's defaults.
 //! - Functions that can fail return a `pnblock_status`, which names the
 //!   argument that was wrong. There is no message to fetch.
-//! - Entry points catch panics, and return `PNBLOCK_INTERNAL`.
+//! - Entry points catch panics, and return `PNBLOCK_INTERNAL`, where panics
+//!   unwind. An application that builds this crate into a library of its own
+//!   with `panic = "abort"` is ended by one instead.
 //! - Pointers are checked for NULL. Sizes and strides use checked
 //!   arithmetic, and are checked against the image they describe before
 //!   anything is written.

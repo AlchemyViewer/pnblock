@@ -124,7 +124,6 @@ static void flip(uint8_t *to, const uint8_t *from) {
 
 static void test_library(void) {
     uint32_t i, j;
-    CHECK(pnblock_abi_version() == PNBLOCK_ABI_VERSION);
     CHECK(strlen(pnblock_version()) >= 5);
     CHECK(strlen(pnblock_instruction_set()) > 0);
     for (i = PNBLOCK_OK; i <= PNBLOCK_INTERNAL; i++) {
@@ -488,6 +487,12 @@ static void test_encode(void) {
 #endif
 
 int main(void) {
+    /* Before any other call, as the header asks. */
+    if (pnblock_abi_version() != PNBLOCK_ABI_VERSION) {
+        fprintf(stderr, "the library's ABI is %u, and the header's %u\n",
+                (unsigned)pnblock_abi_version(), (unsigned)PNBLOCK_ABI_VERSION);
+        return 1;
+    }
     test_library();
     test_layouts();
     test_formats();

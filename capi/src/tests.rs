@@ -696,7 +696,17 @@ mod encode {
         blocks: &mut [u8],
         params: &pnblock_bc7_encode_params,
     ) -> (pnblock_status, pnblock_bc7_report) {
-        let mut report = REPORT;
+        run_over(REPORT, settings, pixels, blocks, params)
+    }
+
+    /// `pnblock_bc7_encode`, its report written over `report`.
+    fn run_over(
+        mut report: pnblock_bc7_report,
+        settings: &pnblock_bc7_settings,
+        pixels: &pnblock_pixels,
+        blocks: &mut [u8],
+        params: &pnblock_bc7_encode_params,
+    ) -> (pnblock_status, pnblock_bc7_report) {
         // SAFETY: every struct describes live buffers, or is refused before
         // the call uses them; a scratch is used by one test alone.
         let status = unsafe {
@@ -1059,6 +1069,12 @@ mod encode {
                 let want = Encoder::new(r).encode(rust, &mut blocks).unwrap();
                 (report, want)
             })
+            // Of no blocks, with each setting's counts made and without.
+            .chain(every_setting().into_iter().map(|(c, r)| {
+                let (_, report) = run(&c, &source(&[], (0, 0), RGBA8), &mut [], &PARAMS);
+                let none = Pixels::rgba8(&[], 0, 0, 0);
+                (report, Encoder::new(r).encode(none, &mut []).unwrap())
+            }))
             .chain([(REPORT, Report::default())])
             .collect();
         for (a, rust_a) in &made {
@@ -1116,10 +1132,23 @@ mod encode {
             let params = pnblock_bc7_encode_params { flags, ..PARAMS };
             let refused = |want, settings, pixels, len: usize, params| {
                 let mut blocks = vec![7; len];
-                let (status, report) = run(&settings, &pixels, &mut blocks, &params);
+                let before = pnblock_bc7_report {
+                    error: 1,
+                    worst: 2,
+                    pixels: 3,
+                    modes: [4; 8],
+                    over: 5,
+                    alpha_clear: 6,
+                    alpha_opaque: 7,
+                    alpha_partial: 8,
+                    rewritten: 9,
+                    counted: 7,
+                    ..REPORT
+                };
+                let (status, after) = run_over(before, &settings, &pixels, &mut blocks, &params);
                 assert_eq!(status, want, "{settings:?} {pixels:?} {params:?}");
                 assert!(blocks.iter().all(|&b| b == 7), "no block written");
-                assert_eq!(report, REPORT, "no report written");
+                assert_eq!(after, before, "no report written");
             };
             let len = 4 * 6 * 16;
             for settings in [
