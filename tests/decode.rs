@@ -799,3 +799,215 @@ fn bc4_and_bc5_give_exact_sevenths_and_fifths_and_fill_the_channels_they_lack() 
     let found = one_block(Format::Bc5Unorm, &two, PixelFormat::Rg16);
     assert_eq!(found[..4], [200, 200, 100, 100]);
 }
+
+// The long sweeps: the fast decoders against the reference on millions of
+// random blocks of every format. They are ignored by default, and meant for
+// a release build (CONTRIBUTING.md).
+//
+// They reach the levels that `Level` names. The vector code runs at two
+// more, which it does not: the scalar fallback, and x86's SSE2. The unit
+// tests beside each fast decoder (`src/*/fast/tests.rs`) hold it to the
+// reference at those as well: on fewer random blocks, on every mode and
+// partition of BC6H and BC7, and on the palettes of BC1 to BC5.
+
+/// SplitMix64: the same numbers on any machine.
+struct Random(u64);
+
+impl Random {
+    fn next(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^ (z >> 31)
+    }
+
+    fn below(&mut self, limit: u64) -> u64 {
+        self.next() % limit
+    }
+
+    /// Sixteen random bytes.
+    fn bytes(&mut self) -> [u8; 16] {
+        (u128::from(self.next()) << 64 | u128::from(self.next())).to_le_bytes()
+    }
+}
+
+/// Decodes `blocks` of `format` as an image `across` blocks wide, over
+/// bytes that are all `fill`.
+fn image(
+    decoder: Decoder,
+    format: Format,
+    pixels: PixelFormat,
+    blocks: &[u8],
+    across: usize,
+    fill: u8,
+) -> Vec<u8> {
+    let count = blocks.len() / format.block_bytes();
+    let (width, height) = (4 * across, 4 * count / across);
+    let stride = width * pixels.bytes_per_pixel();
+    let mut out = vec![fill; stride * height];
+    let to = PixelsMut::new(&mut out, width as u32, height as u32, stride, pixels);
+    decoder
+        .decode(format, blocks, to)
+        .expect("sizes that agree");
+    out
+}
+
+/// Holds the decode of `blocks` of `format` at every level the machine has,
+/// to each pixel format and by each of `profiles`, to the reference's, and
+/// names the first block that differs. The two decode over different bytes,
+/// so that one neither writes shows too.
+fn alike(format: Format, profiles: &[Profile], blocks: &[u8], across: usize) {
+    let levels: Vec<Level> = Level::available().collect();
+    assert!(
+        !levels.is_empty(),
+        "a machine with none of `Level`'s levels"
+    );
+    for &profile in profiles {
+        for &pixels in format.pixel_formats() {
+            let slow = |blocks: &[u8], across: usize| {
+                let decoder = Decoder::reference().with_profile(profile);
+                image(decoder, format, pixels, blocks, across, 0xA5)
+            };
+            let expected = slow(blocks, across);
+            for &level in &levels {
+                let fast = |blocks: &[u8], across: usize| {
+                    let decoder = Decoder::at(level).expect("a level the machine has");
+                    let decoder = decoder.with_profile(profile);
+                    image(decoder, format, pixels, blocks, across, 0x5A)
+                };
+                if fast(blocks, across) == expected {
+                    continue;
+                }
+                for (n, one) in blocks.chunks_exact(format.block_bytes()).enumerate() {
+                    assert_eq!(
+                        fast(one, 1),
+                        slow(one, 1),
+                        "{format:?} block {n} to {pixels:?} by {profile:?} at {level:?}: {one:02x?}"
+                    );
+                }
+                panic!("an image differs at {level:?} where none of its blocks does");
+            }
+        }
+    }
+}
+
+/// `count` blocks of BC1 to BC3 of random bytes, and some whose colour or
+/// alpha endpoints are equal.
+fn s3tc_blocks(random: &mut Random, format: Format, count: usize) -> Vec<u8> {
+    let mut blocks = vec![0; format.block_bytes() * count];
+    for block in blocks.as_chunks_mut::<8>().0 {
+        *block = random.next().to_le_bytes();
+        if random.below(8) == 0 {
+            block[2] = block[0];
+            block[3] = block[1];
+        }
+    }
+    blocks
+}
+
+#[test]
+#[ignore = "a million blocks of each format at every level: for an optimised build"]
+fn random_bc1_to_bc3_blocks_decode_as_the_reference_at_length() {
+    let mut random = Random(32);
+    for _ in 0..16 {
+        for format in [Format::Bc1Rgb, Format::Bc1Rgba, Format::Bc2, Format::Bc3] {
+            let blocks = s3tc_blocks(&mut random, format, 1 << 16);
+            alike(format, &PROFILES, &blocks, 256);
+        }
+    }
+}
+
+/// `count` blocks of BC4 or BC5 of random bytes, and some with equal
+/// endpoints, or with the signed endpoints -127 and -128 in either order.
+fn rgtc_blocks(random: &mut Random, format: Format, count: usize) -> Vec<u8> {
+    let mut blocks = vec![0; format.block_bytes() * count];
+    for block in blocks.as_chunks_mut::<8>().0 {
+        *block = random.next().to_le_bytes();
+        match random.below(8) {
+            0 => block[1] = block[0],
+            1 => (block[0], block[1]) = (0x81, 0x80),
+            2 => (block[0], block[1]) = (0x80, 0x81),
+            _ => {}
+        }
+    }
+    blocks
+}
+
+#[test]
+#[ignore = "a million blocks of each format at every level: for an optimised build"]
+fn random_bc4_and_bc5_blocks_decode_as_the_reference_at_length() {
+    let mut random = Random(22);
+    for _ in 0..16 {
+        for format in [
+            Format::Bc4Unorm,
+            Format::Bc4Snorm,
+            Format::Bc5Unorm,
+            Format::Bc5Snorm,
+        ] {
+            let blocks = rgtc_blocks(&mut random, format, 1 << 16);
+            alike(format, &PROFILES, &blocks, 256);
+        }
+    }
+}
+
+/// The numbers of BC6H's modes: a block's low two bits where they are 0 or
+/// 1, and its low five bits otherwise.
+const BC6H_MODES: [u8; 14] = [0, 1, 2, 6, 10, 14, 18, 22, 26, 30, 3, 7, 11, 15];
+
+/// `count` blocks of BC6H: one in four of random bytes, and the rest random
+/// but for a mode drawn evenly from the fourteen.
+fn bc6h_blocks(random: &mut Random, count: usize) -> Vec<u8> {
+    let mut blocks = Vec::with_capacity(16 * count);
+    for n in 0..count {
+        let mut bytes = random.bytes();
+        if n % 4 != 0 {
+            let number = BC6H_MODES[random.below(14) as usize];
+            let bits = if number < 2 { 3 } else { 31 };
+            bytes[0] = (bytes[0] & !bits) | number;
+        }
+        blocks.extend_from_slice(&bytes);
+    }
+    blocks
+}
+
+#[test]
+#[ignore = "four million blocks at every level: for an optimised build"]
+fn random_bc6h_blocks_decode_as_the_reference_at_length() {
+    let mut random = Random(14);
+    for _ in 0..16 {
+        let blocks = bc6h_blocks(&mut random, 1 << 18);
+        // The profiles say how BC1 to BC5 round.
+        for format in [Format::Bc6hUfloat, Format::Bc6hSfloat] {
+            alike(format, &[Profile::Exact], &blocks, 256);
+        }
+    }
+}
+
+/// `count` blocks of BC7: one in four of random bytes, whose modes thin out
+/// by halves from mode 0, and the rest of a mode drawn evenly.
+fn bc7_blocks(random: &mut Random, count: usize) -> Vec<u8> {
+    let mut blocks = Vec::with_capacity(16 * count);
+    for n in 0..count {
+        let bytes = if n % 4 == 0 {
+            random.bytes()
+        } else {
+            // The mode is drawn before the bytes.
+            let mode = 1u128 << random.below(8);
+            let bits = u128::from_le_bytes(random.bytes());
+            ((bits & !(mode - 1)) | mode).to_le_bytes()
+        };
+        blocks.extend_from_slice(&bytes);
+    }
+    blocks
+}
+
+#[test]
+#[ignore = "four million blocks at every level: for an optimised build"]
+fn random_bc7_blocks_decode_as_the_reference_at_length() {
+    let mut random = Random(7);
+    for _ in 0..16 {
+        let blocks = bc7_blocks(&mut random, 1 << 18);
+        alike(Format::Bc7, &[Profile::Exact], &blocks, 256);
+    }
+}

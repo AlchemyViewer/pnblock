@@ -420,26 +420,6 @@ fn small_subsets_are_fitted_nearly_as_well_as_every_assignment_fits_them() {
     }
 }
 
-#[test]
-#[ignore = "minutes unoptimised: run it in release"]
-fn small_subsets_against_every_assignment_at_length() {
-    for (kept, ranked) in [(1, 0), (4, 0), (16, 0), (1, 16), (2, 16)] {
-        let how = How {
-            kept,
-            ranked: [ranked; 4],
-            ..ALL
-        };
-        for (shape, figures) in against_every_assignment(400, 6, &how)
-            .into_iter()
-            .enumerate()
-        {
-            std::println!(
-                "kept {kept}, ranked {ranked}, shape {shape}: cluster, reference, least, cluster at least, reference at least: {figures:?}"
-            );
-        }
-    }
-}
-
 /// The least error any endpoints give a plane of one channel, by trying
 /// every pair of stored values.
 fn least_of_all(plane: &Plane) -> u64 {
@@ -485,29 +465,6 @@ fn a_plane_of_one_channel_is_fitted_nearly_as_well_as_any_endpoints_can_fit_it()
     let found = format!("{fitted} against {least}, the least in {same}");
     assert!(1000 * fitted <= 1015 * least, "{found}");
     assert!(same >= 36, "{found}");
-}
-
-#[test]
-#[ignore = "a minute unoptimised: run it in release"]
-fn a_plane_of_one_channel_against_any_endpoints_at_length() {
-    // Mode 4's lone channel and mode 5's, which has 32,896 pairs of
-    // endpoints a plane.
-    for (kept, ranked) in [(1, 0), (4, 0), (16, 0), (1, 16), (2, 16)] {
-        for refine in [false, true] {
-            let how = How {
-                kept,
-                refine,
-                ranked: [ranked; 4],
-                ..ALL
-            };
-            for shape in [LONE_4, LONE_5] {
-                let figures = fitted_against_the_least(shape, 400, &how);
-                std::println!(
-                    "kept {kept}, ranked {ranked}, refine {refine}, shape {shape}: fitted, least, at least: {figures:?}"
-                );
-            }
-        }
-    }
 }
 
 #[test]

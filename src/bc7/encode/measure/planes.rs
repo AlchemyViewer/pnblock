@@ -1,10 +1,11 @@
-//! Planes, one at a time, as a choice lays them out for a block: for
-//! measuring the ordered cluster fit of planes with two-bit indices, and
-//! searches of the stored values after a fit, against the reference fit and
-//! the quick fit, plane by plane.
+//! Planes, one at a time, as a choice lays them out for a block or of
+//! pixels given outright: for measuring the ordered cluster fit of planes
+//! with two-bit indices, and searches of the stored values after a fit,
+//! against the reference fit and the quick fit, plane by plane, and all of
+//! them against brute force.
 
 use crate::Level;
-use crate::bc7::block::PBits;
+use crate::bc7::block::{Mode, PBits};
 use crate::bc7::choice::Choice;
 use crate::bc7::encode::Metric;
 use crate::bc7::encode::analytic::Tuning;
@@ -100,6 +101,23 @@ impl Cluster {
     };
 }
 
+/// How a mode stores a plane, for [`SubsetPlane::of`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Shape {
+    /// The mode.
+    pub mode: Mode,
+    /// Whether the plane is the lone channel's of mode 4 or 5, and not
+    /// the colours'.
+    pub lone: bool,
+    /// Whether alpha is held at 255, as an opaque block's is, where the
+    /// mode interpolates it with the colours, in modes 6 and 7: the plane
+    /// is then of the colours alone, over P-bits held at 1.
+    pub opaque: bool,
+    /// The bits of each index: the mode's own, of which mode 4 has two or
+    /// three.
+    pub index_bits: u8,
+}
+
 /// One plane of a block coded as some choice: a subset's pixels in the
 /// channels one set of indices interpolates, laid out once for each of the
 /// three fits.
@@ -126,6 +144,67 @@ pub struct SubsetPlane {
 }
 
 impl SubsetPlane {
+    /// The plane of `pixels` alone, 1 to 16 of them, stored as `shape`
+    /// says, every channel's error counted alike.
+    ///
+    /// Each pixel's values are the plane's channels in their order, the
+    /// lone channel's first; those past the plane's channels are not read.
+    ///
+    /// # Panics
+    ///
+    /// Where there are no pixels or more than sixteen, or the mode has no
+    /// lone channel or no indices of so many bits for it.
+    #[must_use]
+    pub fn of(shape: Shape, pixels: &[[u8; 4]]) -> Self {
+        assert!(
+            (1..=16).contains(&pixels.len()),
+            "a plane of 1 to 16 pixels"
+        );
+        let m = shape.mode.info();
+        let two = m.index_bits2 != 0;
+        assert!(two || !shape.lone, "a mode with a lone channel");
+        assert!(
+            shape.index_bits == m.index_bits || two && shape.index_bits == m.index_bits2,
+            "indices of the mode's bits"
+        );
+        // Whether alpha is one of the mode's channels here, held or not.
+        let alpha = m.alpha_bits != 0 && !two;
+        let p_one = alpha && shape.opaque;
+        let (channels, bits) = if shape.lone {
+            (1, m.alpha_bits)
+        } else {
+            (if alpha && !p_one { 4 } else { 3 }, m.color_bits)
+        };
+        let p = shape.mode.p_bits();
+        let mut texels = Texels {
+            rgba: [[0; 4]; 16],
+            mask: u16::MAX >> (16 - pixels.len()),
+        };
+        for (texel, pixel) in texels.rgba.iter_mut().zip(pixels) {
+            texel[..channels].copy_from_slice(&pixel[..channels]);
+        }
+        Self {
+            plane: Plane {
+                n: pixels.len(),
+                x: texels.rgba,
+                channels,
+                weight: [1; 4],
+                bits,
+                p,
+                p_one,
+                index_bits: shape.index_bits,
+                keep: Keep::NONE,
+            },
+            stats: Stats::of(&texels),
+            mask: texels.mask,
+            channels: [0, 1, 2, 3],
+            weights: [1; 4],
+            p_one: p_one && p != PBits::None,
+            mode: shape.mode.number(),
+            lone: shape.lone,
+        }
+    }
+
     /// The pixels the plane fits.
     #[must_use]
     pub fn pixels(&self) -> usize {
@@ -143,6 +222,48 @@ impl SubsetPlane {
     #[must_use]
     pub fn reference(&self) -> u64 {
         self.plane.fit().error
+    }
+
+    /// The squared error with the least-squares endpoints of `indices`,
+    /// one a pixel, each channel's by its weight.
+    ///
+    /// They are quantised as the reference fit quantises them, under each
+    /// setting of the P-bits, and each pixel is then at its nearest index:
+    /// the least error of those settings.
+    ///
+    /// # Panics
+    ///
+    /// Where a pixel's index is past those of the plane's bits.
+    #[must_use]
+    pub fn with_indices(&self, indices: &[u8; 16]) -> u64 {
+        assert!(
+            indices[..self.plane.n]
+                .iter()
+                .all(|index| index >> self.plane.index_bits == 0),
+            "indices of the plane's bits"
+        );
+        self.plane.solve(indices).error
+    }
+
+    /// The squared error with the endpoints whose stored values are
+    /// `stored` and whose P-bits are `p`, 0 in a mode without them, each
+    /// pixel at its nearest index and each channel's error by its weight.
+    ///
+    /// # Panics
+    ///
+    /// Where a value is more than the mode stores, or the P-bits are not a
+    /// setting the plane can take.
+    #[must_use]
+    pub fn with_ends(&self, stored: [[u8; 4]; 2], p: [u8; 2]) -> u64 {
+        let held = stored.iter().all(|end| {
+            let mut values = end[..self.plane.channels].iter();
+            values.all(|&value| u16::from(value) >> self.plane.bits == 0)
+        });
+        assert!(
+            held && self.plane.settings().contains(&p),
+            "endpoints the plane can store"
+        );
+        self.plane.assign(&Ends { stored, p }).error
     }
 
     /// Whether `other` has the same pixels, channels and weights, which
