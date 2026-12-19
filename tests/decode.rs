@@ -720,8 +720,11 @@ proptest! {
             let row = w * pixels.bytes_per_pixel() as u128;
             prop_assert_eq!(pixels.row_bytes(width), held(row), "{:?}", pixels);
             let bytes = if row == 0 || h == 0 { 0 } else { stride as u128 * (h - 1) + row };
+            // A row that a `usize` does not hold has no length, even in an
+            // image of no rows.
+            let expected = held(row).and(held(bytes));
             let found = pixels.len(width, height, stride);
-            prop_assert_eq!(found, held(bytes), "{:?}", pixels);
+            prop_assert_eq!(found, expected, "{:?}", pixels);
         }
     }
 }
