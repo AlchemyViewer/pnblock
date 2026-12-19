@@ -39,10 +39,8 @@
  *   pnblock_bc7_scratch_free on any thread: one call uses it at a time, so
  *   a program makes one for each thread that encodes. Every other call may
  *   run on any number of threads at once. Memory a call is handed to read
- *   must not be written until it returns. Memory it is handed to write must
- *   be initialised, as calloc gives it or memset leaves it, and as malloc
- *   does not: the library is written in Rust, whose rules ask that, though
- *   it reads none of what the memory held.
+ *   must not be written until it returns. Memory it is handed to write can
+ *   be as malloc gives it: the library reads none of what it held.
  *
  * The encoder
  *   A library built without its `encode` feature has the decoders alone,
@@ -804,9 +802,9 @@ const char *pnblock_instruction_set(void);
  *
  * `blocks` is NULL or `blocks_size` readable bytes. `out` is NULL, or
  * points to a `pnblock_pixels_mut` whose `struct_size` is set and whose
- * `data` is NULL or `size` writable and initialised bytes that nothing else
- * uses during the call. `params` is NULL, or points to a `pnblock_decode_params` whose
- * `struct_size` is set.
+ * `data` is NULL or `size` writable bytes that nothing else uses during the
+ * call, which need not be initialised. `params` is NULL, or points to a
+ * `pnblock_decode_params` whose `struct_size` is set.
  */
 pnblock_status pnblock_decode(uint32_t format,
                               const uint8_t *blocks,
@@ -855,10 +853,10 @@ void pnblock_bc7_scratch_free(struct pnblock_bc7_scratch *scratch);
  * `settings` is NULL, or points to a `pnblock_bc7_settings` whose
  * `struct_size` is set, as `pixels`, `params` and `report` each are to
  * theirs. `pixels->data` is NULL or `size` readable bytes, `blocks` NULL or
- * `blocks_size` writable and initialised bytes that nothing else uses during
- * the call, and `params->above` NULL or `above_size` readable bytes.
- * `params->scratch` is NULL, or from `pnblock_bc7_scratch_new` and used by
- * no other call.
+ * `blocks_size` writable bytes that nothing else uses during the call, which
+ * need not be initialised, and `params->above` NULL or `above_size` readable
+ * bytes. `params->scratch` is NULL, or from `pnblock_bc7_scratch_new` and
+ * used by no other call.
  */
 pnblock_status pnblock_bc7_encode(const struct pnblock_bc7_settings *settings,
                                   const struct pnblock_pixels *pixels,

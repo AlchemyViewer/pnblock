@@ -257,8 +257,12 @@ pub(crate) unsafe fn bytes<'a>(data: *const u8, len: usize) -> Result<&'a [u8]> 
 /// # Safety
 ///
 /// `data` is NULL, or `len` writable bytes that nothing else uses while the
-/// slice lives. They are initialised, as every byte of a slice must be,
-/// though the library reads none of what they held.
+/// slice lives.
+///
+/// The bytes may be uninitialised, as a C program's fresh buffer is, though
+/// the standard library asks that a slice's are not. So nothing may read one
+/// before it is written, which `fresh_memory_is_written_and_never_read` holds
+/// the decoders and the encoder to under Miri.
 pub(crate) unsafe fn bytes_mut<'a>(data: *mut u8, len: usize) -> Result<&'a mut [u8]> {
     check(data, len)?;
     if len == 0 {

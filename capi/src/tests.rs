@@ -433,6 +433,69 @@ fn the_c_programs_pixels_are_the_rust_apis() {
     );
 }
 
+/// Memory straight from the allocator, as a C program hands it over.
+struct Fresh(std::ptr::NonNull<u8>, std::alloc::Layout);
+
+impl Fresh {
+    fn new(len: usize) -> Self {
+        assert_ne!(len, 0, "memory of no bytes");
+        let layout = std::alloc::Layout::array::<u8>(len).unwrap();
+        // SAFETY: `layout` is of some bytes.
+        let data = unsafe { std::alloc::alloc(layout) };
+        Self(std::ptr::NonNull::new(data).unwrap(), layout)
+    }
+
+    /// The `len` bytes from `at`, which Miri stops at if one was never
+    /// written.
+    fn read(&self, at: usize, len: usize) -> Vec<u8> {
+        assert!(at + len <= self.1.size());
+        // SAFETY: inside the allocation.
+        let byte = |i| unsafe { self.0.as_ptr().add(i).read() };
+        (at..at + len).map(byte).collect()
+    }
+}
+
+impl Drop for Fresh {
+    fn drop(&mut self) {
+        // SAFETY: allocated by `new` with this layout, and freed once.
+        unsafe { std::alloc::dealloc(self.0.as_ptr(), self.1) };
+    }
+}
+
+/// A decode writes every pixel of an image in memory nobody has written, and
+/// reads none of it first: which Miri checks, and any build that the pixels
+/// are those of a cleared buffer.
+#[test]
+fn fresh_memory_is_written_and_never_read() {
+    // Two blocks, cropped on both sides: more takes Miri many minutes.
+    let (w, h) = (5, 3);
+    for (value, format) in (1..).zip(FORMATS) {
+        let blocks = noise(format.blocks_len(w, h).unwrap(), u64::from(value));
+        for (to, pixels) in (1..).zip(PIXELS) {
+            if !format.decodes_to(pixels) {
+                continue;
+            }
+            let row = pixels.row_bytes(w).unwrap();
+            for (pad, flags) in [(0, 0), (5, PNBLOCK_FLIP_ROWS)] {
+                let (stride, params) = (row + pad, decode_params(0, flags));
+                let len = stride * (h as usize - 1) + row;
+                let (fresh, mut cleared) = (Fresh::new(len), vec![0; len]);
+                let clear = target(&mut cleared, (w, h), stride, to);
+                let out = pnblock_pixels_mut {
+                    data: fresh.0.as_ptr(),
+                    ..clear
+                };
+                assert_eq!(decode(value, &blocks, &out, Some(&params)), PNBLOCK_OK);
+                assert_eq!(decode(value, &blocks, &clear, Some(&params)), PNBLOCK_OK);
+                for y in 0..h as usize {
+                    let want = &cleared[y * stride..][..row];
+                    assert_eq!(fresh.read(y * stride, row), want, "{format:?}");
+                }
+            }
+        }
+    }
+}
+
 /// An image with no pixels decodes to none, whatever its stride and flags.
 #[test]
 fn an_empty_image_decodes() {
@@ -942,6 +1005,44 @@ mod encode {
             0xa031_e303_e772_c71d,
         ];
         assert_eq!(digests, expected, "{digests:#018x?}");
+    }
+
+    /// An encode writes every block into memory nobody has written, and reads
+    /// none of it first, as a decode does.
+    #[test]
+    fn fresh_memory_is_written_and_never_read() {
+        let size = (9, 6);
+        let data = picture(size, PixelFormat::Rgba8);
+        let image = source(&data, size, RGBA8);
+        let len = Format::Bc7.blocks_len(size.0, size.1).unwrap();
+        let every = pnblock_bc7_settings {
+            effort: 3,
+            rdo: 1,
+            escalation: 4,
+            threshold: 4,
+            flags: 15,
+            ..SETTINGS
+        };
+        for (settings, flags) in [(SETTINGS, 0), (every, 0), (every, PNBLOCK_FLIP_ROWS)] {
+            let params = pnblock_bc7_encode_params { flags, ..PARAMS };
+            let (fresh, mut cleared) = (Fresh::new(len), vec![0; len]);
+            // SAFETY: the pixels are live, and the blocks `len` writable
+            // bytes.
+            let status = unsafe {
+                pnblock_bc7_encode(
+                    &raw const settings,
+                    &raw const image,
+                    fresh.0.as_ptr(),
+                    len,
+                    &raw const params,
+                    null_mut(),
+                )
+            };
+            assert_eq!(status, PNBLOCK_OK);
+            let (status, _) = run(&settings, &image, &mut cleared, &params);
+            assert_eq!(status, PNBLOCK_OK);
+            assert_eq!(fresh.read(0, len), cleared);
+        }
     }
 
     /// A flipped encode gives the blocks and the report of the flipped image,

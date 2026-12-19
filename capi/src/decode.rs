@@ -70,9 +70,9 @@ fn read_profile(value: u32) -> Result<Profile> {
 ///
 /// `blocks` is NULL or `blocks_size` readable bytes. `out` is NULL, or
 /// points to a `pnblock_pixels_mut` whose `struct_size` is set and whose
-/// `data` is NULL or `size` writable and initialised bytes that nothing else
-/// uses during the call. `params` is NULL, or points to a `pnblock_decode_params` whose
-/// `struct_size` is set.
+/// `data` is NULL or `size` writable bytes that nothing else uses during the
+/// call, which need not be initialised. `params` is NULL, or points to a
+/// `pnblock_decode_params` whose `struct_size` is set.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn pnblock_decode(
     format: u32,

@@ -41,10 +41,8 @@ header = '''
  *   pnblock_bc7_scratch_free on any thread: one call uses it at a time, so
  *   a program makes one for each thread that encodes. Every other call may
  *   run on any number of threads at once. Memory a call is handed to read
- *   must not be written until it returns. Memory it is handed to write must
- *   be initialised, as calloc gives it or memset leaves it, and as malloc
- *   does not: the library is written in Rust, whose rules ask that, though
- *   it reads none of what the memory held.
+ *   must not be written until it returns. Memory it is handed to write can
+ *   be as malloc gives it: the library reads none of what it held.
  *
  * The encoder
  *   A library built without its `encode` feature has the decoders alone,
