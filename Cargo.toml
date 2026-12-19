@@ -18,6 +18,8 @@ license = "MIT OR Apache-2.0"
 repository = "https://github.com/AlchemyViewer/pnblock"
 
 [workspace.dependencies]
+cbindgen = { version = "0.29.4", default-features = false }
+cc = "1.14.0"
 pnblock = { path = ".", version = "0.1.0" }
 
 [package]

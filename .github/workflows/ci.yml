@@ -68,6 +68,9 @@ jobs:
       # The workspace's commands are about the crate alone unless they name
       # another member.
       - run: cargo clippy --package xtask --all-targets --locked -- -D warnings
+      - run: cargo test --package xtask --locked
+      # The C API's committed header against the one its source generates.
+      - run: cargo --locked xtask header --check
       # The fuzz targets build on stable too: linted here, a change to the
       # crate's API that breaks them fails in the job where it is made, not
       # only in the nightly fuzz job. The GPU check needs a GPU to run, so
@@ -247,6 +250,11 @@ jobs:
       # The C API, held to the Rust one, with the encoder and without.
       - run: cargo nextest run --package pnblock-capi --locked --no-fail-fast --cargo-profile ci
       - run: cargo nextest run --package pnblock-capi --locked --no-fail-fast --cargo-profile ci --no-default-features
+      # A C program that calls every function of its header, compiled as C
+      # and as C++ and linked to the static library as a release builds it,
+      # then to one of the decoders alone.
+      - run: cargo --locked xtask c-test
+      - run: cargo --locked xtask c-test --decoders
       - run: cargo test --doc --locked --profile ci
       # The tests that hold an unoptimised build's stack frames to a main
       # thread's stack, or half of it, mean nothing optimised, which gives

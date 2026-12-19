@@ -9,6 +9,9 @@ repository.workspace = true
 readme = "README.md"
 keywords = ["bcn", "bc7", "dxt", "texture", "ffi"]
 categories = ["graphics", "game-development", "compression", "api-bindings"]
+# The C test program is built and run from the repository, by
+# `cargo xtask c-test`.
+exclude = ["/ctest"]
 
 # `lib` too: an application that links the C APIs of several Rust libraries
 # builds them into one, from a crate of its own that depends on each.
@@ -20,9 +23,29 @@ default = ["encode"]
 # The BC7 encoder: the `pnblock_bc7_` functions. A shared library of the
 # decoders alone is about a seventh of the size.
 encode = []
+# Turned on by cargo-c's builds; the API is the same without it.
+capi = []
 
 [dependencies]
 pnblock.workspace = true
+
+# cargo-c (`cargo cbuild`, `cargo cinstall`) builds and installs the library
+# as `pnblock`, with a pkg-config file and the checked-in header rather than
+# one it generates.
+[package.metadata.capi.library]
+name = "pnblock"
+
+[package.metadata.capi.header]
+name = "pnblock"
+subdirectory = false
+generation = false
+
+[package.metadata.capi.install.include]
+asset = [{ from = "include/pnblock.h" }]
+
+[package.metadata.capi.pkg_config]
+name = "pnblock"
+filename = "pnblock"
 
 [lints]
 workspace = true

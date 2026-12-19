@@ -1,0 +1,70 @@
+language = "C"
+header = '''
+/* SPDX-License-Identifier: MIT OR Apache-2.0 */
+
+/*
+ * pnblock: decoders for BC1 to BC7, and an encoder for BC7.
+ *
+ * ABI
+ *   Check pnblock_abi_version() == PNBLOCK_ABI_VERSION once, before any
+ *   other call. The structs' layouts are those of 64-bit targets.
+ *
+ * Structs
+ *   Every struct opens with struct_size, which the caller sets to sizeof
+ *   the struct before passing it, whether the library reads it or fills
+ *   it: zero the struct, then set struct_size, and every field has its
+ *   default. A struct_size from another header is taken where it is a
+ *   multiple of 8, as every sizeof is, from the struct's size in the
+ *   first ABI that had it up to 4096. Fields named reserved must be zero,
+ *   and the library writes them zero. Fields that hold an enumeration's
+ *   value are uint32_t, and so is pnblock_status, so that a program never
+ *   holds a value outside an enumeration's range.
+ *
+ * Failures
+ *   A call that can fail returns a pnblock_status, PNBLOCK_OK being 0,
+ *   which names the argument that was wrong: there is no message to fetch
+ *   but pnblock_status_message's description of it. Every pointer is
+ *   checked for NULL, every struct_size and reserved field, and every size
+ *   and stride against the image it describes, before anything is written;
+ *   a pointer that is not NULL must be valid. No panic crosses the
+ *   boundary: a bug inside the library returns PNBLOCK_INTERNAL. The
+ *   library aborts only where the system fails to give it working memory.
+ *
+ * Memory and threads
+ *   The library keeps no pointer it is handed past the call, and starts no
+ *   threads. Its one object is pnblock_bc7_scratch, freed with
+ *   pnblock_bc7_scratch_free on any thread: one call uses it at a time, so
+ *   a program makes one for each thread that encodes. Every other call may
+ *   run on any number of threads at once. Memory a call is handed to read
+ *   must not be written until it returns.
+ *
+ * The encoder
+ *   A library built without its `encode` feature has the decoders alone,
+ *   and none of the functions named pnblock_bc7_.
+ */'''
+autogen_warning = "/* Generated from capi/ by `cargo xtask header`; do not edit. */"
+include_guard = "PNBLOCK_H"
+cpp_compat = true
+usize_is_size_t = true
+# The headers its declarations use, and no others.
+no_includes = true
+sys_includes = ["stdbool.h", "stddef.h", "stdint.h"]
+
+[export]
+# Enumerations whose values the structs' uint32_t fields hold.
+include = [
+    "pnblock_format",
+    "pnblock_pixel_format",
+    "pnblock_transfer",
+    "pnblock_profile",
+    "pnblock_effort",
+    "pnblock_metric",
+    "pnblock_rdo",
+]
+
+[enum]
+# The variants carry their prefix in the source.
+prefix_with_name = false
+
+[parse]
+parse_deps = false

@@ -389,6 +389,50 @@ fn decodes_are_the_rust_apis() {
     }
 }
 
+/// FNV-1a, as the C program takes it.
+fn digest(data: &[u8]) -> u64 {
+    data.iter().fold(0xcbf2_9ce4_8422_2325, |hash, &byte| {
+        (hash ^ u64::from(byte)).wrapping_mul(0x100_0000_01b3)
+    })
+}
+
+/// The C program's image, `ctest/pnblock_test.c`'s: 70 by 45 pixels.
+const C_SIZE: (u32, u32) = (70, 45);
+
+/// The digests the C program holds its decodes to, of the Rust API's.
+#[test]
+fn the_c_programs_pixels_are_the_rust_apis() {
+    let (w, h) = C_SIZE;
+    let mut state = 1u32;
+    let mut next = || {
+        state = state.wrapping_mul(1_103_515_245).wrapping_add(12_345) & 0x7fff_ffff;
+        (state >> 16) as u8
+    };
+    let len = Format::Bc7.blocks_len(w, h).unwrap();
+    let blocks: Vec<u8> = (0..len).map(|_| next()).collect();
+    let pixels = |format: Format, profile: Profile| {
+        let mut pixels = vec![0; (w * h * 4) as usize];
+        let image = PixelsMut::new(&mut pixels, w, h, w as usize * 4, PixelFormat::Rgba8);
+        let decoder = Decoder::new().with_profile(profile);
+        decoder.decode(format, &blocks, image).unwrap();
+        pixels
+    };
+    let upright = digest(&pixels(Format::Bc7, Profile::Exact));
+    let bc3 = pixels(Format::Bc3, Profile::Nvidia);
+    let flipped: Vec<u8> = bc3
+        .rchunks_exact(w as usize * 4)
+        .flatten()
+        .copied()
+        .collect();
+    let flipped = digest(&flipped);
+    let expected = (0xc61a_76f4_aa52_2670, 0xe422_3ae0_444f_a3a9);
+    assert_eq!(
+        (upright, flipped),
+        expected,
+        "{upright:#018x} {flipped:#018x}"
+    );
+}
+
 /// An image with no pixels decodes to none, whatever its stride and flags.
 #[test]
 fn an_empty_image_decodes() {
@@ -850,6 +894,44 @@ mod encode {
         };
         assert_eq!(status, PNBLOCK_OK);
         assert!(got == want, "the defaults' blocks");
+    }
+
+    /// The digests the C program holds its encodes to, of the Rust API's.
+    #[test]
+    fn the_c_programs_blocks_are_the_rust_apis() {
+        let (w, h) = C_SIZE;
+        let mut picture = Vec::new();
+        for y in 0..h {
+            for x in 0..w {
+                let alpha = match x {
+                    0..20 => 0,
+                    51.. => 255,
+                    _ => x * 5,
+                };
+                let pixel = [x * 3 + y, y * 5 + x * y / 9, (x ^ y) * 4, alpha];
+                picture.extend(pixel.map(|value| value as u8));
+            }
+        }
+        let image = Pixels::rgba8(&picture, w, h, w as usize * 4);
+        let digests = [
+            Effort::Fastest,
+            Effort::Faster,
+            Effort::Fast,
+            Effort::Default,
+        ]
+        .map(|effort| {
+            let mut blocks = vec![0; Format::Bc7.blocks_len(w, h).unwrap()];
+            let encoder = Encoder::new(Settings::new(effort));
+            encoder.encode(image, &mut blocks).unwrap();
+            digest(&blocks)
+        });
+        let expected = [
+            0xa0e1_3cc9_cce3_a94f,
+            0x828a_210e_4c75_8856,
+            0x9b61_7f21_d27a_f567,
+            0xa031_e303_e772_c71d,
+        ];
+        assert_eq!(digests, expected, "{digests:#018x?}");
     }
 
     /// A flipped encode gives the blocks and the report of the flipped image,
