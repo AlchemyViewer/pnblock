@@ -1,0 +1,19 @@
+{
+  "compilerOptions": {
+    "strict": true,
+    "exactOptionalPropertyTypes": true,
+    "noUncheckedIndexedAccess": true,
+    "noUnusedLocals": true,
+    "noEmit": true,
+    "target": "esnext",
+    "module": "esnext",
+    "moduleResolution": "bundler",
+    "lib": ["esnext", "dom", "dom.iterable"],
+    "types": [],
+    "paths": {
+      "pnblock": ["../../../target/wasm/pkg/pnblock.d.ts"],
+      "pnblock/decode": ["../../../target/wasm/pkg/decode.d.ts"]
+    }
+  },
+  "files": ["types.ts"]
+}

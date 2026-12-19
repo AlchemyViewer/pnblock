@@ -78,6 +78,35 @@ cargo xtask c-test --decoders
 The program holds blocks and pixels to digests that the C API's Rust tests
 also hold, so a change to what the encoder writes moves both.
 
+The JavaScript package, `pnblock-wasm` in `wasm/`, is built by `cargo xtask
+wasm`. It builds the crate for `wasm32-unknown-unknown` in the `wasm`
+profile, with 128-bit SIMD turned on, since WebAssembly can't choose at run
+time. It does so twice, with the encoder and without, then writes the
+package to `target/wasm/pkg` with wasm-bindgen. `--test` runs its Node
+tests. You need:
+
+- the target: `rustup target add wasm32-unknown-unknown`;
+- `wasm-bindgen-cli` at the version of `wasm-bindgen` that `Cargo.lock`
+  holds, which the command checks:
+  `cargo install wasm-bindgen-cli --version <that version> --locked`;
+- Node, for the tests and for `npx`, which fetches TypeScript's compiler to
+  check the package's types.
+
+```
+cargo clippy --package pnblock-wasm --all-targets --target wasm32-unknown-unknown -- -D warnings
+cargo clippy --package pnblock-wasm --all-targets --target wasm32-unknown-unknown --no-default-features -- -D warnings
+cargo test --package pnblock-wasm --profile ci
+cargo xtask wasm --test
+npx --package typescript@7.1.2 tsc --project wasm/tests/types/tsconfig.json
+```
+
+The Node tests hold the package to the digests in `wasm/tests/digests.txt`,
+and the crate's Rust test holds those to the Rust API. After a change to
+what the encoder writes, `PNBLOCK_BLESS=1 cargo test --package
+pnblock-wasm` writes them again. Keep the names the package exports, types
+included, apart from those of pnj2k's package: wasm-bindgen refuses to
+build one module of two crates that share one.
+
 The measuring hooks' feature without the cfg should fail, with
 "pnblock's `unstable-measure` feature also needs `--cfg pnblock_unstable`":
 
@@ -155,6 +184,7 @@ without:
 ```
 cargo +1.89 check --all-targets
 cargo +1.89 check --all-targets --no-default-features
+cargo +1.89 check --package pnblock-wasm --all-targets
 ```
 
 ### The long sweeps

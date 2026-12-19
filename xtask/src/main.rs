@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 mod ctest;
+mod wasm;
 
 const USAGE: &str = "\
 usage: cargo xtask <task>
@@ -21,6 +22,9 @@ tasks:
   c-test            build the C API's static library, and run the C program
                     that calls every function in its header, as C and as C++
   c-test --decoders the same, the library built without its encoder
+  wasm              build the JavaScript package, in target/wasm/pkg or the
+                    directory `--out` names; with `--test`, run its Node
+                    tests
   help              show this message
 ";
 
@@ -32,6 +36,7 @@ fn main() -> ExitCode {
         ["header", "--check"] => header(true),
         ["c-test"] => ctest::run(&workspace_root(), false),
         ["c-test", "--decoders"] => ctest::run(&workspace_root(), true),
+        ["wasm", rest @ ..] => wasm::run(rest, &workspace_root()),
         [] | ["help" | "--help" | "-h"] => {
             print!("{USAGE}");
             Ok(())

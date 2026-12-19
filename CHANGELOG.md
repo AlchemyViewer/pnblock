@@ -14,6 +14,11 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   in a decode and in an encode. Its header is `include/pnblock.h`. Its
   `encode` feature, on by default, can be turned off for a library of the
   decoders alone.
+- `pnblock-wasm`, a JavaScript package built for WebAssembly with
+  `cargo xtask wasm`, with TypeScript types. It decodes every format,
+  named as WebGPU names it, by every profile, and encodes BC7 with every
+  setting but `Effort::Reference`, to the native library's bytes. It holds
+  two modules: the whole, and the decoders alone, a tenth of its size.
 
 ## [0.1.0] - 2026-12-18
 

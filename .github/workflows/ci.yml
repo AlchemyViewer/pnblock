@@ -59,8 +59,8 @@ jobs:
             tools/regret
           save-if: ${{ github.ref == 'refs/heads/main' }}
       # A workspace of its own is formatted on its own: the first line
-      # reaches the crate, its C API and xtask, and not the fuzz targets,
-      # the GPU check or the regret tool.
+      # reaches the crate, its C API, its JavaScript package and xtask, and
+      # not the fuzz targets, the GPU check or the regret tool.
       - run: cargo fmt --all --check
       - run: cargo fmt --check --manifest-path fuzz/Cargo.toml
       - run: cargo fmt --check --manifest-path gpu-check/Cargo.toml
@@ -262,6 +262,52 @@ jobs:
       # program that encodes on its main thread is.
       - run: cargo nextest run --lib --locked --no-fail-fast -E 'test(/main_threads_stack$/)'
 
+  wasm:
+    name: WebAssembly package
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-rust
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+          components: clippy
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      # wasm-bindgen's command must be the version of the crate that
+      # Cargo.lock holds: a prebuilt one, rather than one built from source.
+      - name: Read wasm-bindgen's version from Cargo.lock
+        id: wasm-bindgen
+        run: |
+          version=$(sed -n '/^name = "wasm-bindgen"$/{n;s/^version = "\(.*\)"$/\1/p;}' Cargo.lock)
+          if [ -z "$version" ]; then
+            echo "::error file=Cargo.lock::no wasm-bindgen found"
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # v2.91.2
+        with:
+          tool: wasm-bindgen@${{ steps.wasm-bindgen.outputs.version }}
+      # With the encoder and without, as the package's two modules are.
+      - run: cargo clippy --package pnblock-wasm --all-targets --target wasm32-unknown-unknown --locked -- -D warnings
+      - run: cargo clippy --package pnblock-wasm --all-targets --target wasm32-unknown-unknown --no-default-features --locked -- -D warnings
+      # The digests the Node tests hold the package to, against the Rust
+      # API's on this machine.
+      - run: cargo test --package pnblock-wasm --locked --profile ci
+      # Builds both modules, and prints their sizes, as they are and over
+      # brotli.
+      - run: node --version
+      - run: cargo --locked xtask wasm --test
+      # The TypeScript types, by a fixed version of the compiler, which
+      # depends on nothing but its own builds for each platform.
+      - run: npx --yes --package typescript@7.1.2 tsc --project wasm/tests/types/tsconfig.json
+
   msrv:
     name: MSRV
     runs-on: ubuntu-latest
@@ -291,6 +337,7 @@ jobs:
       - run: cargo check --all-targets --locked
       - run: cargo check --all-targets --locked --no-default-features
       - run: cargo check --package pnblock-capi --all-targets --locked
+      - run: cargo check --package pnblock-wasm --all-targets --locked
 
   long:
     name: Long tests (${{ matrix.os }})
