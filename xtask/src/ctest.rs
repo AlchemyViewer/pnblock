@@ -65,11 +65,11 @@ pub(crate) fn run(options: &[&str], root: &Path) -> Result<(), String> {
         // rustc links no crate built with a sanitizer to one built without,
         // so the standard library is built with it too. Line tables let a
         // report name the library's lines.
-        let mut flags = env::var("RUSTFLAGS").unwrap_or_default();
-        flags.push_str(" -Zsanitizer=address -Cdebuginfo=line-tables-only");
-        command
-            .arg("-Zbuild-std")
-            .env("RUSTFLAGS", flags.trim_start());
+        let flags = ["-Zsanitizer=address", "-Cdebuginfo=line-tables-only"];
+        command.arg("-Zbuild-std");
+        if !crate::add_rustflags(&mut command, &flags)? {
+            command.env("RUSTFLAGS", flags.join(" "));
+        }
     }
     let native = build_listing_libs(&mut command)?;
 

@@ -54,13 +54,15 @@ for package in fuzz fuzz/capi; do
   done
 done
 
-# Sets `build` to the options every build and run of a package takes.
+# Sets `named` to the options that name a package, as anybody who runs a
+# target of it gives them, and `build` to those and the script's own.
 build_options() {
-  build=(--fuzz-dir "$1" --target "$host" --target-dir fuzz/target)
+  named=(--fuzz-dir "$1")
   # fuzz/capi/build.rs says why.
   if [[ $1 == fuzz/capi && $host == *-msvc ]]; then
-    build+=(--no-include-main-msvc)
+    named+=(--no-include-main-msvc)
   fi
+  build=("${named[@]}" --target "$host" --target-dir fuzz/target)
 }
 
 echo "Fuzzing ${targets[*]} for $seconds s each, $parallel at once, on ${toolchain#+}, with -seed=$seed"
@@ -141,7 +143,8 @@ fi
 if ((${#failed[@]} > 0)); then
   for target in "${failed[@]}"; do
     package=${package_of[$target]}
-    message="The input it failed on is kept in $package/artifacts/$target (in CI, an artifact of the run); cargo +nightly fuzz run --fuzz-dir $package $target <input> replays it."
+    build_options "$package"
+    message="The input it failed on is kept in $package/artifacts/$target (in CI, an artifact of the run); cargo +nightly fuzz run ${named[*]} $target <input> replays it."
     if [[ $on_github == true ]]; then
       echo "::error title=Fuzz target $target failed::$message"
     else

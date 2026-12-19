@@ -447,6 +447,13 @@ input it failed on is uploaded as an artifact of the run
 cargo +nightly fuzz run <target> <input>
 ```
 
+An input of the C API's target names its package, and on Windows adds
+`--no-include-main-msvc` as above:
+
+```
+cargo +nightly fuzz run --fuzz-dir fuzz/capi capi <input>
+```
+
 ### Keeping failures fixed
 
 Once a failure is fixed, copy its input into `fuzz/regressions/<target>/`
@@ -592,12 +599,15 @@ without a fuzz build.
 
 Makes up to four calls of the C API, whose structs and buffers are each an
 allocation of exactly the bytes the call is told of. AddressSanitizer then
-stops at the first byte read or written past one. Now and then:
+stops at the first byte read or written past one. It can't do so between
+two buffers put side by side in one allocation, where only a write shows,
+by what it changed. Now and then:
 
 - a struct is NULL, misaligned, of a `struct_size` that no header has, or
   longer than this library's, with zeros past the fields it knows or not;
 - a buffer is NULL, claims more bytes than any buffer holds, is longer or
-  shorter than the image needs, or shares bytes with another;
+  shorter than the image needs, shares bytes with another, or starts where
+  another ends;
 - a size, a stride, a flag, an enumeration or a reserved field is any
   number at all.
 

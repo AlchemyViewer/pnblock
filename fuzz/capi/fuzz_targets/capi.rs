@@ -3,11 +3,13 @@
 //! says it does, and gives what the Rust API gives; each other returns a
 //! status that names something wrong with it, and writes nothing.
 //!
-//! Every struct and buffer is memory of exactly the bytes its call is told
-//! of, so that AddressSanitizer stops at the first byte read or written past
-//! either end. What a call has no business writing is compared with what it
-//! held before: the rows' padding, what it only reads, and all of it where
-//! the call fails.
+//! Every struct and buffer is an allocation of exactly the bytes its call is
+//! told of, so that AddressSanitizer stops at the first byte read or written
+//! past either end; but for a struct or a buffer said to be longer than
+//! memory is, which the call must refuse unread, and for two buffers side by
+//! side in one allocation, between which it sees no edge. What a call has no
+//! business writing is compared with what it held before: the rows' padding,
+//! what it only reads, and all of it where the call fails.
 //!
 //! A struct is now and then NULL, misaligned, of a `struct_size` no header
 //! has, or longer than this library's, with zeros past the fields it knows
@@ -222,7 +224,7 @@ fn stale(len: usize) -> Vec<u8> {
 struct Faults {
     /// Each is enough for the call to fail.
     certain: Vec<pnblock_status>,
-    /// What else a call that fails may say: true, though no fault by itself.
+    /// What else a call that fails may say, though no fault by itself.
     besides: Vec<pnblock_status>,
 }
 
@@ -248,16 +250,13 @@ impl Faults {
             expected.is_some_and(|len| len != blocks),
             PNBLOCK_BAD_BLOCKS_SIZE,
         );
-        let mut found = Self::default();
-        let len = pixels.len(width, height, stride);
-        found.when(stride < row_bytes(pixels, width), PNBLOCK_BAD_STRIDE);
-        found.when(len.is_none(), PNBLOCK_TOO_LARGE);
-        found.when(len.is_some_and(|len| len > size), PNBLOCK_BAD_PIXELS_SIZE);
         if width == 0 || height == 0 {
-            self.besides.append(&mut found.certain);
-        } else {
-            self.certain.append(&mut found.certain);
+            return;
         }
+        let len = pixels.len(width, height, stride);
+        self.when(stride < row_bytes(pixels, width), PNBLOCK_BAD_STRIDE);
+        self.when(len.is_none(), PNBLOCK_TOO_LARGE);
+        self.when(len.is_some_and(|len| len > size), PNBLOCK_BAD_PIXELS_SIZE);
     }
 
     /// Whether a call succeeded, where `status` is one these faults allow.
@@ -750,14 +749,20 @@ fn same(got: &pnblock_bc7_report, want: &Report) {
         let mode = Mode::new(m).expect("one of eight modes");
         assert_eq!(blocks, want.blocks_of(mode), "mode {m}");
     }
-    let made = |flag: u32, value: u64| (got.counted & flag != 0).then_some(value);
-    assert_eq!(made(PNBLOCK_COUNTED_OVER, got.over), want.over());
-    let rewritten = made(PNBLOCK_COUNTED_REWRITTEN, got.rewritten);
-    assert_eq!(rewritten, want.rewritten());
-    let alpha = want.alpha().map(|a| (a.clear(), a.opaque(), a.partial()));
+    // A count that was not made is 0.
+    let (over, alpha, rewritten) = (want.over(), want.alpha(), want.rewritten());
+    let mask = [
+        (over.is_some(), PNBLOCK_COUNTED_OVER),
+        (alpha.is_some(), PNBLOCK_COUNTED_ALPHA),
+        (rewritten.is_some(), PNBLOCK_COUNTED_REWRITTEN),
+    ];
+    let mask = mask.iter().map(|&(made, flag)| if made { flag } else { 0 });
+    assert_eq!(got.counted, mask.sum::<u32>(), "which counts were made");
+    assert_eq!(got.over, over.unwrap_or(0));
+    assert_eq!(got.rewritten, rewritten.unwrap_or(0));
     let counts = (got.alpha_clear, got.alpha_opaque, got.alpha_partial);
-    let counted = got.counted & PNBLOCK_COUNTED_ALPHA != 0;
-    assert_eq!(counted.then_some(counts), alpha);
+    let alpha = alpha.map_or((0, 0, 0), |a| (a.clear(), a.opaque(), a.partial()));
+    assert_eq!(counts, alpha);
 }
 
 fn encode(choices: &mut Choices<'_>, content: &[u8], scratch: &mut Scratch) {
@@ -891,6 +896,12 @@ fn encode(choices: &mut Choices<'_>, content: &[u8], scratch: &mut Scratch) {
         );
     }
 
+    // A flipped encode given blocks for an image with no pixels looks at the
+    // stride before the blocks it refuses.
+    if flags == PNBLOCK_FLIP_ROWS && height == 0 && stride < row {
+        faults.besides.push(PNBLOCK_BAD_STRIDE);
+    }
+
     // SAFETY: as in `decode`; the scratch is NULL, this run's, or misaligned
     // and refused.
     let status = unsafe {
@@ -961,6 +972,7 @@ fn merge(choices: &mut Choices<'_>) {
     let status = unsafe { pnblock_bc7_report_merge(into.ptr(), from) };
     if faults.settle(status, "merge") {
         let sum: pnblock_bc7_report = into.written();
+        assert_eq!(sum.reserved, 0);
         assert_eq!(sum.error, a.error.saturating_add(b.error));
         assert_eq!(sum.worst, a.worst.max(b.worst));
         assert_eq!(sum.pixels, a.pixels.saturating_add(b.pixels));
@@ -969,6 +981,18 @@ fn merge(choices: &mut Choices<'_>) {
         }
         let counts = [
             (PNBLOCK_COUNTED_OVER, sum.over, a.over, b.over),
+            (
+                PNBLOCK_COUNTED_ALPHA,
+                sum.alpha_clear,
+                a.alpha_clear,
+                b.alpha_clear,
+            ),
+            (
+                PNBLOCK_COUNTED_ALPHA,
+                sum.alpha_opaque,
+                a.alpha_opaque,
+                b.alpha_opaque,
+            ),
             (
                 PNBLOCK_COUNTED_ALPHA,
                 sum.alpha_partial,
@@ -1059,6 +1083,11 @@ fn ask(choices: &mut Choices<'_>) {
     if faults.settle(status, "describe") {
         let (format, info): (_, pnblock_format_info) = (format.expect("a format"), info.written());
         assert_eq!(info.block_bytes as usize, format.block_bytes());
+        assert_eq!((info.block_width, info.block_height), format.block_size());
+        assert_eq!(info.channels, u32::from(format.channels()));
+        let flags = (info.has_alpha, info.is_signed, info.is_float);
+        let want = (format.has_alpha(), format.is_signed(), format.is_float());
+        assert_eq!(flags, want);
         let full = named(&PIXELS, info.full_pixel_format);
         assert_eq!(full, Some(format.full_pixel_format()));
         assert_eq!(info.reserved, 0);
@@ -1091,29 +1120,32 @@ fn ask(choices: &mut Choices<'_>) {
     size.check(status, want, faults);
 
     let code = choices.value(0, 200);
-    for (from, to, rust) in [
+    for (from, to, rust, back) in [
         (
             pnblock_format_from_vk as unsafe extern "C" fn(u32, *mut u32) -> u32,
             pnblock_format_to_vk as extern "C" fn(u32, u32) -> u32,
             Format::from_vk_format(code),
+            Format::to_vk_format as fn(Format, Transfer) -> Option<u32>,
         ),
         (
             pnblock_format_from_dxgi,
             pnblock_format_to_dxgi,
             Format::from_dxgi_format(code),
+            Format::to_dxgi_format,
         ),
     ] {
         let transfer = Memory::holding(stale(4));
         // SAFETY: a `u32`'s bytes.
         let got = unsafe { from(code, transfer.at(0).cast()) };
-        assert_eq!(named(&FORMATS, got), rust.map(|(format, _)| format));
         // SAFETY: NULL is a caller that does not want the transfer.
         assert_eq!(unsafe { from(code, null_mut()) }, got);
         match rust {
-            Some((_, of)) => {
+            Some((format, of)) => {
+                assert_eq!(named(&FORMATS, got), Some(format));
                 let want = u32::from(of == Transfer::Srgb);
                 assert_eq!(transfer.bytes(), want.to_ne_bytes());
-                assert_ne!(to(got, want), 0, "a code for what a code named");
+                // Not always `code`: two may name one format.
+                assert_eq!(to(got, want), back(format, of).unwrap_or(0));
             }
             None => assert!(got == 0 && transfer.untouched()),
         }
@@ -1123,5 +1155,9 @@ fn ask(choices: &mut Choices<'_>) {
         _ => choices.any() as u32,
     };
     let rust = Format::from_dds_four_cc(four_cc.to_le_bytes());
-    assert_eq!(named(&FORMATS, pnblock_format_from_four_cc(four_cc)), rust);
+    let got = pnblock_format_from_four_cc(four_cc);
+    match rust {
+        Some(format) => assert_eq!(named(&FORMATS, got), Some(format)),
+        None => assert_eq!(got, 0, "a FourCC that names no format"),
+    }
 }

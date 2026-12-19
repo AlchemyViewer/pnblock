@@ -8,7 +8,7 @@
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::ExitCode;
+use std::process::{Command, ExitCode};
 
 mod ctest;
 mod wasm;
@@ -50,6 +50,31 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+/// Adds `extra` to the flags rustc gets in `command`, a cargo's, and gives
+/// whether the environment sets any to add them to.
+///
+/// Cargo reads `CARGO_ENCODED_RUSTFLAGS` before `RUSTFLAGS`, and that before
+/// a config file's, and takes the first that is set alone.
+fn add_rustflags(command: &mut Command, extra: &[&str]) -> Result<bool, String> {
+    if let Some(flags) = env::var_os("CARGO_ENCODED_RUSTFLAGS") {
+        let mut flags = flags
+            .into_string()
+            .map_err(|_| "CARGO_ENCODED_RUSTFLAGS is not UTF-8")?;
+        for flag in extra {
+            if !flags.is_empty() {
+                flags.push('\x1f');
+            }
+            flags.push_str(flag);
+        }
+        command.env("CARGO_ENCODED_RUSTFLAGS", flags);
+    } else if let Ok(flags) = env::var("RUSTFLAGS") {
+        command.env("RUSTFLAGS", format!("{flags} {}", extra.join(" ")));
+    } else {
+        return Ok(false);
+    }
+    Ok(true)
 }
 
 fn workspace_root() -> PathBuf {

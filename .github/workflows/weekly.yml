@@ -132,7 +132,14 @@ jobs:
           host=$(rustc -vV | sed -n 's/^host: //p')
           du -sh fuzz/corpus
           for package in fuzz fuzz/capi; do
-            mapfile -t targets < <(cargo fuzz list --fuzz-dir "$package")
+            # A listing that fails stops the job here, which one read through
+            # a process substitution would not.
+            listed=$(cargo fuzz list --fuzz-dir "$package")
+            if [ -z "$listed" ]; then
+              echo "::error::cargo fuzz list found no targets in $package"
+              exit 1
+            fi
+            mapfile -t targets <<< "$listed"
             for target in "${targets[@]}"; do
               cargo fuzz cmin --fuzz-dir "$package" --target "$host" --target-dir fuzz/target \
                 "$target" "fuzz/corpus/$target" -- -timeout=60 -rss_limit_mb=4096
