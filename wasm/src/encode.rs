@@ -223,9 +223,9 @@ fn report(report: &Report) -> Object {
 /// A BC7 encoder, which keeps its options and its working memory, about 260
 /// KB, from one encode to the next.
 ///
-/// It suits many images encoded one after another, and an image encoded a
-/// band of rows at a time. `encodeBc7` sets the memory up for each call.
-/// The blocks are the same either way.
+/// It suits many small images encoded one after another, and an image
+/// encoded a band of rows at a time. `encodeBc7` sets the memory up for each
+/// call, which takes a few microseconds. The blocks are the same either way.
 #[wasm_bindgen]
 #[derive(Debug)]
 pub struct Bc7Encoder {

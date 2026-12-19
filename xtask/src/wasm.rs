@@ -4,8 +4,8 @@
 //! wasm32-unknown-unknown with simd128. WebAssembly has no way to choose at
 //! run time, so the build turns it on, and every current browser and Node
 //! runs it. wasm-bindgen then writes the JavaScript and TypeScript around
-//! the module for `--target web`, which browsers, workers, bundlers, Deno
-//! and Node all load, leaving out the name and producers sections.
+//! the module for `--target web`, which browsers, workers, bundlers and Node
+//! all load, leaving out the name and producers sections.
 //!
 //! It is built twice: whole, as the package's `pnblock.js`, and without its
 //! `encode` feature, as `decode.js`, which leaves the encoder out of what a
