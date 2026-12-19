@@ -13,7 +13,7 @@ use super::{Extremes, Tuning, encode, fit, plain, plain_every};
 use crate::bc7::block::{Block, Mode};
 use crate::bc7::choice::Choice;
 use crate::bc7::encode::fit::pack;
-use crate::bc7::encode::grey::Grey;
+use crate::bc7::encode::grey::{self, Grey};
 use crate::bc7::encode::texels::Texels;
 use crate::bc7::encode::weigh::Weigh;
 use crate::bptc;
@@ -111,11 +111,18 @@ fn made(kind: u32, random: &mut Random) -> Texels {
     Texels { rgba, mask }
 }
 
-/// Whether an encode under `tuning` may code `texels` by a rule, in a mode
-/// of the rule's own: a block of one channel, or one with alpha of two
-/// colours.
-fn ruled(texels: &Texels, tuning: &Tuning) -> bool {
-    Grey::of(texels).is_some() || tuning.two_colors && texels.two_colors()
+/// Whether an encode of `texels` under `tuning` may be in `mode`: one of the
+/// modes asked for, mode 5 for one colour, mode 6, or the mode of a rule
+/// that codes the block. Those are mode 3 for a grey block of two values and
+/// mode 4 for a block with alpha of two colours.
+fn allowed(texels: &Texels, tuning: &Tuning, mode: u8) -> bool {
+    tuning.modes >> mode & 1 != 0
+        || match mode {
+            3 => Grey::of(texels).as_ref().and_then(grey::two).is_some(),
+            4 => tuning.two_colors && !texels.opaque() && texels.two_colors(),
+            5 | 6 => true,
+            _ => false,
+        }
 }
 
 /// Every mode's choices, or a few of each in a build with debug
@@ -715,14 +722,11 @@ fn an_encode_keeps_its_promises() {
                 };
                 check(&texels, choice, &fitted.block, &weights, fitted.error);
                 // Modes 0 to 3 only for opaque blocks, and only the modes
-                // asked for, or mode 5 for one colour or mode 6.
+                // asked for or a rule's own.
                 let mode = choice.mode().number();
                 assert!(texels.opaque() || mode >= 4, "kind {kind}: mode {mode}");
                 assert!(
-                    ruled(&texels, tuning)
-                        || tuning.modes >> mode & 1 != 0
-                        || mode == 5
-                        || mode == 6,
+                    allowed(&texels, tuning, mode),
                     "kind {kind}, tuning {at}: mode {mode}"
                 );
                 // No worse than the floor where it holds, and the fit of
@@ -944,10 +948,7 @@ fn every_lead_keeps_the_encoders_promises() {
                 let mode = choice.mode().number();
                 assert!(texels.opaque() || mode >= 4, "kind {kind}: mode {mode}");
                 assert!(
-                    ruled(&texels, tuning)
-                        || tuning.modes >> mode & 1 != 0
-                        || mode == 5
-                        || mode == 6,
+                    allowed(&texels, tuning, mode),
                     "lead {at}: mode {mode} of {texels:?}"
                 );
                 if tuning.floor {
