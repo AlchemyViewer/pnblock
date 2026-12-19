@@ -316,6 +316,8 @@ mod pixels;
 mod profile;
 mod rgtc;
 mod s3tc;
+#[cfg(test)]
+mod testing;
 
 #[cfg(feature = "unstable-measure")]
 #[cfg_attr(docsrs, doc(cfg(feature = "unstable-measure")))]

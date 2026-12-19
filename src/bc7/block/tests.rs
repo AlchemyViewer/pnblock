@@ -1,12 +1,13 @@
 //! A block's fields against the Data Format Specification's tables, bytes
 //! made by hand, and each other.
 
+use crate::testing::fresh;
 use std::vec::Vec;
 
 use super::{Block, Mode, PBits, PackError};
 use crate::bc7::tables::{LAYOUTS, MODES};
 
-/// SplitMix64: the tests' random numbers, the same every run.
+/// SplitMix64: the tests' random numbers.
 pub(crate) struct Random(pub(crate) u64);
 
 impl Random {
@@ -88,7 +89,7 @@ fn a_reserved_first_byte_has_no_fields() {
 
 #[test]
 fn bytes_parse_and_pack_to_themselves() {
-    let mut random = Random(1);
+    let mut random = Random(fresh(1));
     for mode in Mode::ALL {
         for _ in 0..20_000 {
             let bytes = random.block(mode);
@@ -101,7 +102,7 @@ fn bytes_parse_and_pack_to_themselves() {
 
 #[test]
 fn fields_pack_and_parse_to_themselves() {
-    let mut random = Random(2);
+    let mut random = Random(fresh(2));
     for mode in Mode::ALL {
         for _ in 0..20_000 {
             let mut block = random_fields(&mut random, mode);
@@ -326,7 +327,7 @@ fn a_field_of_a_subset_the_mode_lacks_is_refused() {
 
 #[test]
 fn the_endpoints_bits_are_where_the_data_format_specification_has_them() {
-    let mut random = Random(3);
+    let mut random = Random(fresh(3));
     for mode in Mode::ALL {
         let sources = &SOURCES[usize::from(mode.number())];
         for _ in 0..2_000 {
@@ -350,7 +351,7 @@ fn the_endpoints_bits_are_where_the_data_format_specification_has_them() {
 
 #[test]
 fn ordering_anchors_changes_no_pixel() {
-    let mut random = Random(4);
+    let mut random = Random(fresh(4));
     for mode in Mode::ALL {
         let mut turned = 0;
         for _ in 0..5_000 {

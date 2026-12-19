@@ -1,6 +1,7 @@
 //! The fast decoder against the reference, at every instruction set the
 //! host has.
 
+use crate::testing::fresh;
 use std::vec;
 use std::vec::Vec;
 
@@ -84,7 +85,7 @@ fn alike(blocks: &[[u8; 16]], across: usize) {
 
 #[test]
 fn every_mode_partition_rotation_and_selector_decodes_as_the_reference() {
-    let mut random = Random(5);
+    let mut random = Random(fresh(5));
     let mut blocks = Vec::new();
     for mode in Mode::ALL {
         for partition in 0..mode.partitions() {
@@ -153,12 +154,12 @@ fn random_blocks_decode_as_the_reference() {
     } else {
         262_144
     };
-    alike(&random_blocks(&mut Random(6), count), 64);
+    alike(&random_blocks(&mut Random(fresh(6)), count), 64);
 }
 
 #[test]
 fn a_reserved_block_decodes_to_zeros() {
-    let mut random = Random(8);
+    let mut random = Random(fresh(8));
     let blocks: Vec<[u8; 16]> = (0..64)
         .map(|_| {
             let mut bytes = random.block(Mode::ALL[0]);
@@ -180,7 +181,7 @@ fn a_reserved_block_decodes_to_zeros() {
 
 #[test]
 fn blocks_at_the_edges_are_cut_to_the_image() {
-    let mut random = Random(9);
+    let mut random = Random(fresh(9));
     for height in 1..=9usize {
         for width in 1..=13usize {
             let (across, down) = (width.div_ceil(4), height.div_ceil(4));

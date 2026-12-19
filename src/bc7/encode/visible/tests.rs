@@ -1,4 +1,5 @@
 use super::*;
+use crate::testing::fresh;
 use std::vec::Vec;
 
 /// The tables' values at their ends and on either side of a rounding.
@@ -27,7 +28,7 @@ fn the_scales_round_to_the_nearest_32nd() {
 #[test]
 fn a_blocks_scales_read_each_pixels_square() {
     let (width, height) = (11usize, 9usize);
-    let mut seed = 0x9E37_79B9u32;
+    let mut seed = fresh(0x9E37_79B9) as u32 | 1;
     let rgba: Vec<u8> = (0..4 * width * height)
         .map(|_| {
             seed ^= seed << 13;
