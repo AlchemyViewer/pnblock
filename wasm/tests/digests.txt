@@ -1,0 +1,173 @@
+decode bc1-rgb-unorm to rgba8, exact: d6241be9fb734048
+decode bc1-rgb-unorm to rgba8, amd: a955dd01b3fbca2b
+decode bc1-rgb-unorm to rgba8, intel: 1afebf3505cd78a2
+decode bc1-rgb-unorm to rgba8, nvidia: 53cc32f79467d936
+decode bc1-rgb-unorm to bgra8, exact: 7ceab21af42ed4a4
+decode bc1-rgb-unorm to bgra8, amd: dc821d36bd8248b7
+decode bc1-rgb-unorm to bgra8, intel: f6432545133097b2
+decode bc1-rgb-unorm to bgra8, nvidia: a2b5bbb586d4f39e
+decode bc1-rgba-unorm to rgba8, exact: 3e755bfd689178f0
+decode bc1-rgba-unorm to rgba8, amd: 736fa591e1665feb
+decode bc1-rgba-unorm to rgba8, intel: 77a2041e856d005e
+decode bc1-rgba-unorm to rgba8, nvidia: 1fbf9eb9401c26aa
+decode bc1-rgba-unorm to bgra8, exact: ef440e9bdffa8a34
+decode bc1-rgba-unorm to bgra8, amd: f175b17dd133a897
+decode bc1-rgba-unorm to bgra8, intel: 4bc76ab27faaf2f6
+decode bc1-rgba-unorm to bgra8, nvidia: e37673a4144e7fd2
+decode bc2-rgba-unorm to rgba8, exact: 56a836c4b8d4fedc
+decode bc2-rgba-unorm to rgba8, amd: 5169cf0e9fa91e3e
+decode bc2-rgba-unorm to rgba8, intel: 74e35de3740bfdfd
+decode bc2-rgba-unorm to rgba8, nvidia: 61db62090a1befc4
+decode bc2-rgba-unorm to bgra8, exact: f96a9c3edc491890
+decode bc2-rgba-unorm to bgra8, amd: 09e7b6006f4f5af6
+decode bc2-rgba-unorm to bgra8, intel: 2ef79f0d01b9e06d
+decode bc2-rgba-unorm to bgra8, nvidia: 3b1f6f9cd61faae4
+decode bc3-rgba-unorm to rgba8, exact: 030b23daff16da81
+decode bc3-rgba-unorm to rgba8, amd: 5a684e0d644641eb
+decode bc3-rgba-unorm to rgba8, intel: 1036be14ae7bf2c5
+decode bc3-rgba-unorm to rgba8, nvidia: 932b9810253a411b
+decode bc3-rgba-unorm to bgra8, exact: 7cc1ac5a21e5eaed
+decode bc3-rgba-unorm to bgra8, amd: 9df4160b5e34090b
+decode bc3-rgba-unorm to bgra8, intel: 4c9660672af35c3d
+decode bc3-rgba-unorm to bgra8, nvidia: f2fcf34ce3cadcbb
+decode bc4-r-unorm to r8, exact: a7d2efd29d87d9c5
+decode bc4-r-unorm to r8, amd: 9c8218cdf9780d54
+decode bc4-r-unorm to r8, intel: a7d2efd29d87d9c5
+decode bc4-r-unorm to r8, nvidia: 8dd8b7f22188f91c
+decode bc4-r-unorm to rgba8, exact: 35cd9f6459fd4822
+decode bc4-r-unorm to rgba8, amd: 4031582e18969b57
+decode bc4-r-unorm to rgba8, intel: 35cd9f6459fd4822
+decode bc4-r-unorm to rgba8, nvidia: 18ab770875c98d77
+decode bc4-r-unorm to bgra8, exact: a0674ef790577902
+decode bc4-r-unorm to bgra8, amd: 4f2bc55f6b15f85f
+decode bc4-r-unorm to bgra8, intel: a0674ef790577902
+decode bc4-r-unorm to bgra8, nvidia: 7b6f6195046af6ef
+decode bc4-r-unorm to r16, exact: d550a316ccd85e80
+decode bc4-r-unorm to r16, amd: d7d14d57cd1d25e9
+decode bc4-r-unorm to r16, intel: a76e23823f33345a
+decode bc4-r-unorm to r16, nvidia: 0e0461a69f1aa32a
+decode bc4-r-unorm to r32f, exact: aa8f75c6a54d4a50
+decode bc4-r-unorm to r32f, amd: 91b0ef8b0e36a6c6
+decode bc4-r-unorm to r32f, intel: bf5ea65236e9737e
+decode bc4-r-unorm to r32f, nvidia: 07b5c29c1bcdb74c
+decode bc4-r-snorm to r8, exact: 5326c6d3fb72097e
+decode bc4-r-snorm to r8, amd: 82723baab0d84c28
+decode bc4-r-snorm to r8, intel: 5326c6d3fb72097e
+decode bc4-r-snorm to r8, nvidia: 9f6bc9c6dd6d5421
+decode bc4-r-snorm to r16, exact: 94c0eaca3499b882
+decode bc4-r-snorm to r16, amd: 68b28a7562e8e80d
+decode bc4-r-snorm to r16, intel: 1f8eca51b9f3e46a
+decode bc4-r-snorm to r16, nvidia: 08753f7a383eede0
+decode bc4-r-snorm to r32f, exact: 51b989cc99ba13c6
+decode bc4-r-snorm to r32f, amd: a3ccdf276125be84
+decode bc4-r-snorm to r32f, intel: a0cac47ae7d3a2b9
+decode bc4-r-snorm to r32f, nvidia: e8362583958ef017
+decode bc5-rg-unorm to rg8, exact: 06a2ac694378562a
+decode bc5-rg-unorm to rg8, amd: 9465a86ed9373279
+decode bc5-rg-unorm to rg8, intel: 06a2ac694378562a
+decode bc5-rg-unorm to rg8, nvidia: e30c84a024e2f44b
+decode bc5-rg-unorm to rgba8, exact: ceb9afb1dd7f0c7f
+decode bc5-rg-unorm to rgba8, amd: cf18902d90593be0
+decode bc5-rg-unorm to rgba8, intel: ceb9afb1dd7f0c7f
+decode bc5-rg-unorm to rgba8, nvidia: 3a3e6369d05028a2
+decode bc5-rg-unorm to bgra8, exact: 67a37b83be28e0af
+decode bc5-rg-unorm to bgra8, amd: fdd53df10ee9b69c
+decode bc5-rg-unorm to bgra8, intel: 67a37b83be28e0af
+decode bc5-rg-unorm to bgra8, nvidia: ed7f9287ef32ddca
+decode bc5-rg-unorm to rg16, exact: ef86e66611e5ca07
+decode bc5-rg-unorm to rg16, amd: ad008b6a51fc77a7
+decode bc5-rg-unorm to rg16, intel: 1b04c7f276b09ba9
+decode bc5-rg-unorm to rg16, nvidia: 433e09cb71cb66ac
+decode bc5-rg-unorm to rg32f, exact: 376a4109accfb483
+decode bc5-rg-unorm to rg32f, amd: 0f978f72d497e517
+decode bc5-rg-unorm to rg32f, intel: a65c4eab0507f934
+decode bc5-rg-unorm to rg32f, nvidia: 8bdfca2d984c5a83
+decode bc5-rg-snorm to rg8, exact: 64ff35fdfb7db1ad
+decode bc5-rg-snorm to rg8, amd: c71c3505a11da941
+decode bc5-rg-snorm to rg8, intel: 64ff35fdfb7db1ad
+decode bc5-rg-snorm to rg8, nvidia: f253c1e47d980099
+decode bc5-rg-snorm to rg16, exact: 74ed2727fdea088f
+decode bc5-rg-snorm to rg16, amd: 272ae1df077f66fa
+decode bc5-rg-snorm to rg16, intel: 7df851bc5e4e6c39
+decode bc5-rg-snorm to rg16, nvidia: 580b226a8fd9d4bb
+decode bc5-rg-snorm to rg32f, exact: 36f7ac6c02b788ef
+decode bc5-rg-snorm to rg32f, amd: 2341a9193a509b26
+decode bc5-rg-snorm to rg32f, intel: 0de9a0d48497cd55
+decode bc5-rg-snorm to rg32f, nvidia: 2b299b2208ed7956
+decode bc6h-rgb-ufloat to rgba16f, exact: a628b6d698d3d024
+decode bc6h-rgb-ufloat to rgba16f, amd: a628b6d698d3d024
+decode bc6h-rgb-ufloat to rgba16f, intel: a628b6d698d3d024
+decode bc6h-rgb-ufloat to rgba16f, nvidia: a628b6d698d3d024
+decode bc6h-rgb-ufloat to rgba32f, exact: 8f9df23c7979793b
+decode bc6h-rgb-ufloat to rgba32f, amd: 8f9df23c7979793b
+decode bc6h-rgb-ufloat to rgba32f, intel: 8f9df23c7979793b
+decode bc6h-rgb-ufloat to rgba32f, nvidia: 8f9df23c7979793b
+decode bc6h-rgb-float to rgba16f, exact: 1effb547dceba4e9
+decode bc6h-rgb-float to rgba16f, amd: 1effb547dceba4e9
+decode bc6h-rgb-float to rgba16f, intel: 1effb547dceba4e9
+decode bc6h-rgb-float to rgba16f, nvidia: 1effb547dceba4e9
+decode bc6h-rgb-float to rgba32f, exact: 851a8d2be62ab385
+decode bc6h-rgb-float to rgba32f, amd: 851a8d2be62ab385
+decode bc6h-rgb-float to rgba32f, intel: 851a8d2be62ab385
+decode bc6h-rgb-float to rgba32f, nvidia: 851a8d2be62ab385
+decode bc7-rgba-unorm to rgba8, exact: 6b676b1bd4ba1584
+decode bc7-rgba-unorm to rgba8, amd: 6b676b1bd4ba1584
+decode bc7-rgba-unorm to rgba8, intel: 6b676b1bd4ba1584
+decode bc7-rgba-unorm to rgba8, nvidia: 6b676b1bd4ba1584
+decode bc7-rgba-unorm to bgra8, exact: b12b96f2f01ce300
+decode bc7-rgba-unorm to bgra8, amd: b12b96f2f01ce300
+decode bc7-rgba-unorm to bgra8, intel: b12b96f2f01ce300
+decode bc7-rgba-unorm to bgra8, nvidia: b12b96f2f01ce300
+the image: 73f5676dc2dda696
+encode fastest, plain: 242c66b54fb4b2b2
+encode fastest, perceptual: 0a0ab2e35ae98388
+encode fastest, light weights: 9bee71b746004a91
+encode fastest, heavy weights: 9a2041fe356215dd
+encode fastest, no alpha: c5c817dd7e930037
+encode fastest, rdo: 84dbc17498d4c5be
+encode fastest, rdo of a normal map: 84dbc17498d4c5be
+encode fastest, threshold: 844c191225917cb1
+encode fastest, escalation: d1dd690b0d70f0f9
+encode fastest, clear colour ignored: 83a666d89ff75691
+encode fastest, alpha counts: 643720b4e572f58b
+encode fastest, exact extremes: e5ec4f2371220778
+encode fastest, every option: 9ac269bac82bb166
+encode faster, plain: 57604841e36fae75
+encode faster, perceptual: 4e256d5b1dd0b117
+encode faster, light weights: 6705f671c28ae5a9
+encode faster, heavy weights: bde9a07d4799c364
+encode faster, no alpha: 229ddc360415e22a
+encode faster, rdo: f73da86ecc400b15
+encode faster, rdo of a normal map: 4d18493dcc675cd4
+encode faster, threshold: 3f26b20c10b2ce81
+encode faster, escalation: 31627400b02ec7b4
+encode faster, clear colour ignored: 4117c8b8a18140e1
+encode faster, alpha counts: 4771f735a15bb014
+encode faster, exact extremes: e9208c484c66cec0
+encode faster, every option: a3fc400efa38c37b
+encode fast, plain: 0fbb1f5dfb23485f
+encode fast, perceptual: 73e5f3587ee48b52
+encode fast, light weights: b19db4a8f3374768
+encode fast, heavy weights: a828425ce60cfd86
+encode fast, no alpha: f42a68a8ec712c62
+encode fast, rdo: 2fe89f8fc6b884d0
+encode fast, rdo of a normal map: 47771048dd709eee
+encode fast, threshold: 57963f6f5919ad2f
+encode fast, escalation: a0c16769d778b6bf
+encode fast, clear colour ignored: 5987561be9e81f8f
+encode fast, alpha counts: b8c0a432b5075bc6
+encode fast, exact extremes: 894f568702092841
+encode fast, every option: 396ce23d20ac8d56
+encode default, plain: 486fe56fd878614d
+encode default, perceptual: c390e4af07a2d133
+encode default, light weights: b403283177931d7c
+encode default, heavy weights: 3b6032a666cb4a74
+encode default, no alpha: e22618186850ae57
+encode default, rdo: 10b385378459bfd7
+encode default, rdo of a normal map: 0cdf0c9843efebef
+encode default, threshold: 3563e106328cb259
+encode default, escalation: 3563e106328cb259
+encode default, clear colour ignored: 3372ca59a1be3ff9
+encode default, alpha counts: 4615adbc1ac0a35c
+encode default, exact extremes: c4502527eba706f3
+encode default, every option: ce6ebe6d24c76f34

@@ -1,0 +1,31 @@
+[package]
+name = "pnblock-wasm"
+description = "JavaScript bindings of pnblock, built for WebAssembly: decoders for BC1 to BC7, and a BC7 encoder"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme = "README.md"
+# Built into a JavaScript package by `cargo xtask wasm`, not published as a
+# crate.
+publish = false
+
+# `lib` too: an application that wants one module of several crates'
+# bindings builds it from a crate of its own that depends on each.
+[lib]
+crate-type = ["cdylib", "lib"]
+
+[features]
+default = ["encode"]
+# encodeBc7 and Bc7Encoder. The decoders alone are about a tenth of the
+# size.
+encode = []
+
+[dependencies]
+js-sys.workspace = true
+pnblock.workspace = true
+wasm-bindgen.workspace = true
+
+[lints]
+workspace = true

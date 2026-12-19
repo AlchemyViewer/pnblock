@@ -1,0 +1,262 @@
+//! The digests that the Node tests hold the package to, `digests.txt`,
+//! taken here from the Rust API on the machine the test runs on: what the
+//! package decodes and encodes is what the native library does.
+//!
+//! Each line is a case's name and the FNV-1a digest of what it gives. The
+//! blocks, the pixels and the names are made here as `common.mjs` makes
+//! them. A change to what the encoder writes moves the encodes' lines:
+//! `PNBLOCK_BLESS=1 cargo test --package pnblock-wasm` writes the file
+//! again.
+
+use std::env;
+use std::fmt::Write as _;
+use std::fs;
+
+use pnblock::bc7::{Encoder, Mode, Rdo, Report, Settings};
+use pnblock::{Decoder, Effort, Format, Metric, PixelFormat, Pixels, PixelsMut, Profile};
+
+/// The images' size, whose last blocks reach past both edges.
+const WIDTH: u32 = 125;
+const HEIGHT: u32 = 67;
+
+const FORMATS: [(&str, Format); 11] = [
+    ("bc1-rgb-unorm", Format::Bc1Rgb),
+    ("bc1-rgba-unorm", Format::Bc1Rgba),
+    ("bc2-rgba-unorm", Format::Bc2),
+    ("bc3-rgba-unorm", Format::Bc3),
+    ("bc4-r-unorm", Format::Bc4Unorm),
+    ("bc4-r-snorm", Format::Bc4Snorm),
+    ("bc5-rg-unorm", Format::Bc5Unorm),
+    ("bc5-rg-snorm", Format::Bc5Snorm),
+    ("bc6h-rgb-ufloat", Format::Bc6hUfloat),
+    ("bc6h-rgb-float", Format::Bc6hSfloat),
+    ("bc7-rgba-unorm", Format::Bc7),
+];
+
+const PIXEL_FORMATS: [(&str, PixelFormat); 10] = [
+    ("r8", PixelFormat::R8),
+    ("rg8", PixelFormat::Rg8),
+    ("rgba8", PixelFormat::Rgba8),
+    ("bgra8", PixelFormat::Bgra8),
+    ("r16", PixelFormat::R16),
+    ("rg16", PixelFormat::Rg16),
+    ("rgba16f", PixelFormat::Rgba16f),
+    ("rgba32f", PixelFormat::Rgba32f),
+    ("r32f", PixelFormat::R32f),
+    ("rg32f", PixelFormat::Rg32f),
+];
+
+const PROFILES: [(&str, Profile); 4] = [
+    ("exact", Profile::Exact),
+    ("amd", Profile::Amd),
+    ("intel", Profile::Intel),
+    ("nvidia", Profile::Nvidia),
+];
+
+const EFFORTS: [(&str, Effort); 4] = [
+    ("fastest", Effort::Fastest),
+    ("faster", Effort::Faster),
+    ("fast", Effort::Fast),
+    ("default", Effort::Default),
+];
+
+/// Marsaglia's xorshift of 32 bits, which JavaScript's bitwise operators
+/// also give.
+struct Random(u32);
+
+impl Random {
+    fn next(&mut self) -> [u8; 4] {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 17;
+        self.0 ^= self.0 << 5;
+        self.0.to_le_bytes()
+    }
+}
+
+/// FNV-1a of `data`.
+fn digest(data: &[u8]) -> u64 {
+    data.iter().fold(0xcbf2_9ce4_8422_2325, |hash, &byte| {
+        (hash ^ u64::from(byte)).wrapping_mul(0x100_0000_01b3)
+    })
+}
+
+/// Random blocks for an image of `format`, in every mode where it has
+/// them: BC6H's are its lowest 5 bits, and BC7's the lowest bit set of its
+/// first byte, or none.
+fn blocks(format: Format) -> Vec<u8> {
+    let mut random = Random(0x2545_f491);
+    let size = format.block_bytes();
+    let len = format.blocks_len(WIDTH, HEIGHT).expect("a small image");
+    let mut blocks: Vec<u8> = (0..len).map(|_| random.next()[3]).collect();
+    for (n, block) in blocks.chunks_exact_mut(size).enumerate() {
+        if format.is_float() {
+            block[0] = (block[0] & 0xe0) | (n % 32) as u8;
+        } else if format == Format::Bc7 {
+            let mode = n % 9;
+            let first = (u32::from(block[0]) << (mode + 1)) | (1 << mode);
+            block[0] = (first & 0xff) as u8;
+        }
+    }
+    blocks
+}
+
+/// An RGBA image with blocks of every kind an encode treats apart: smooth
+/// and noisy, opaque, cut out and blended, of one colour, grey, and of two
+/// colours.
+fn image() -> Vec<u8> {
+    let mut random = Random(0x9e37_79b9);
+    let mut pixels = Vec::new();
+    for y in 0..HEIGHT {
+        for x in 0..WIDTH {
+            let noise = random.next();
+            let (column, row) = (x / 4, y / 4);
+            let smooth = [
+                (x * 2 + u32::from(noise[0] & 3)) as u8,
+                (y * 3 + u32::from(noise[1] & 3)) as u8,
+                (x + y + u32::from(noise[2] & 3)) as u8,
+                255,
+            ];
+            let [r, g, b, _] = smooth;
+            pixels.extend(match (column + 3 * row) % 8 {
+                1 => [r, g, b, if (x + 2 * y) % 3 == 0 { 0 } else { 255 }],
+                2 => [r, g, b, (x * 16 + y * 8) as u8],
+                3 => {
+                    let flat = [(column * 7) as u8, (row * 11) as u8, 90];
+                    let alpha = [255, 0, 96][(column % 3) as usize];
+                    [flat[0], flat[1], flat[2], alpha]
+                }
+                4 => [noise[0], noise[1], noise[2], 255],
+                5 => [g, g, g, 255],
+                6 if (x ^ y) & 1 == 0 => [200, 30, 60, 255],
+                6 => [20, 130, 240, 255],
+                // Clear throughout, whatever its colours: over a threshold
+                // only where they count.
+                7 if column % 2 == 0 => [noise[0], noise[1], noise[2], 0],
+                7 => noise,
+                _ => smooth,
+            });
+        }
+    }
+    pixels
+}
+
+/// Every option an encode takes, by the name `common.mjs` gives the case.
+fn settings(effort: Effort) -> [(&'static str, Settings); 13] {
+    let plain = Settings::new(effort);
+    let counted = plain.with_threshold(16);
+    [
+        ("plain", plain),
+        ("perceptual", plain.with_metric(Metric::Perceptual)),
+        (
+            "light weights",
+            plain.with_metric(Metric::Weights([30, 59, 11, 100])),
+        ),
+        (
+            "heavy weights",
+            plain.with_metric(Metric::Weights([299, 587, 114, 1000])),
+        ),
+        ("no alpha", plain.with_metric(Metric::Weights([1, 1, 1, 0]))),
+        ("rdo", plain.with_rdo(Rdo::Standard)),
+        ("rdo of a normal map", plain.with_rdo(Rdo::NormalMap)),
+        ("threshold", counted),
+        ("escalation", counted.with_escalation(Effort::Default)),
+        (
+            "clear colour ignored",
+            counted.with_clear_color_ignored(true),
+        ),
+        ("alpha counts", plain.with_alpha_counts(true)),
+        ("exact extremes", plain.with_exact_extremes(true)),
+        (
+            "every option",
+            counted
+                .with_metric(Metric::Perceptual)
+                .with_rdo(Rdo::Standard)
+                .with_escalation(Effort::Fast)
+                .with_clear_color_ignored(true)
+                .with_alpha_counts(true)
+                .with_exact_extremes(true),
+        ),
+    ]
+}
+
+/// `report` in bytes: its sums and modes, then each count after a byte that
+/// says whether it was made.
+fn report_bytes(report: &Report) -> Vec<u8> {
+    let modes = (0..8).filter_map(Mode::new).map(|m| report.blocks_of(m));
+    let mut bytes: Vec<u8> = [report.error(), report.worst(), report.pixels()]
+        .into_iter()
+        .chain(modes)
+        .flat_map(u64::to_le_bytes)
+        .collect();
+    let alpha = report.alpha();
+    for count in [
+        report.over(),
+        alpha.map(|alpha| alpha.clear()),
+        alpha.map(|alpha| alpha.opaque()),
+        alpha.map(|alpha| alpha.partial()),
+        report.rewritten(),
+    ] {
+        bytes.push(u8::from(count.is_some()));
+        bytes.extend(count.unwrap_or(0).to_le_bytes());
+    }
+    bytes
+}
+
+/// Every case, a line each.
+fn lines() -> String {
+    let mut lines = String::new();
+    let mut add = |name: &str, data: &[u8]| {
+        writeln!(lines, "{name}: {:016x}", digest(data)).expect("a String takes any line");
+    };
+    for (from, format) in FORMATS {
+        let blocks = blocks(format);
+        for (to, pixels) in PIXEL_FORMATS {
+            if !format.decodes_to(pixels) {
+                continue;
+            }
+            let row = pixels.row_bytes(WIDTH).expect("a small image");
+            let mut out = vec![0; pixels.len(WIDTH, HEIGHT, row).expect("a small image")];
+            for (by, profile) in PROFILES {
+                Decoder::new()
+                    .with_profile(profile)
+                    .decode(
+                        format,
+                        &blocks,
+                        PixelsMut::new(&mut out, WIDTH, HEIGHT, row, pixels),
+                    )
+                    .expect("sizes that agree");
+                add(&format!("decode {from} to {to}, {by}"), &out);
+            }
+        }
+    }
+    let image = image();
+    add("the image", &image);
+    for (name, effort) in EFFORTS {
+        for (option, settings) in settings(effort) {
+            let pixels = Pixels::rgba8(&image, WIDTH, HEIGHT, 4 * WIDTH as usize);
+            let len = Format::Bc7.blocks_len(WIDTH, HEIGHT);
+            let mut written = vec![0; len.expect("a small image")];
+            let report = Encoder::new(settings)
+                .encode(pixels, &mut written)
+                .expect("sizes that agree");
+            written.extend(report_bytes(&report));
+            add(&format!("encode {name}, {option}"), &written);
+        }
+    }
+    lines
+}
+
+#[test]
+fn the_packages_digests_are_the_rust_apis() {
+    let lines = lines();
+    if env::var_os("PNBLOCK_BLESS").is_some() {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/digests.txt");
+        fs::write(path, &lines).expect("the file can be written");
+        return;
+    }
+    let held = include_str!("digests.txt");
+    for (now, held) in lines.lines().zip(held.lines()) {
+        assert_eq!(now, held, "PNBLOCK_BLESS=1 writes digests.txt again");
+    }
+    assert_eq!(lines.lines().count(), held.lines().count());
+}

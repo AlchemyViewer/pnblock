@@ -1,0 +1,202 @@
+// What the tests share: the package, loaded from PNBLOCK_WASM_PKG or
+// target/wasm/pkg, and the cases that digests.txt holds.
+
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+
+export const pkg =
+  process.env.PNBLOCK_WASM_PKG ??
+  fileURLToPath(new URL("../../target/wasm/pkg", import.meta.url));
+
+/** Loads the package's module `name`: "pnblock" or "decode". */
+export async function load(name) {
+  const module = await import(pathToFileURL(join(pkg, `${name}.js`)).href);
+  module.initSync({ module: readFileSync(join(pkg, `${name}_bg.wasm`)) });
+  return module;
+}
+
+/**
+ * The digests of what the Rust API gives for the cases below, by the name
+ * of each. digests.rs, which holds them too, writes them.
+ */
+export const digests = new Map(
+  readFileSync(new URL("digests.txt", import.meta.url), "utf8")
+    .trimEnd()
+    .split("\n")
+    .map((line) => line.split(": ")),
+);
+
+/** The test images' size, whose last blocks reach past both edges. */
+export const WIDTH = 125;
+export const HEIGHT = 67;
+
+/** Every block format but the sRGB ones, with what it decodes to. */
+const COLOR = ["rgba8", "bgra8"];
+export const FORMATS = {
+  "bc1-rgb-unorm": COLOR,
+  "bc1-rgba-unorm": COLOR,
+  "bc2-rgba-unorm": COLOR,
+  "bc3-rgba-unorm": COLOR,
+  "bc4-r-unorm": ["r8", ...COLOR, "r16", "r32f"],
+  "bc4-r-snorm": ["r8", "r16", "r32f"],
+  "bc5-rg-unorm": ["rg8", ...COLOR, "rg16", "rg32f"],
+  "bc5-rg-snorm": ["rg8", "rg16", "rg32f"],
+  "bc6h-rgb-ufloat": ["rgba16f", "rgba32f"],
+  "bc6h-rgb-float": ["rgba16f", "rgba32f"],
+  "bc7-rgba-unorm": COLOR,
+};
+
+export const PROFILES = ["exact", "amd", "intel", "nvidia"];
+export const EFFORTS = ["fastest", "faster", "fast", "default"];
+
+/** Every option an encode takes, by the name digests.rs gives the case. */
+export const OPTIONS = {
+  plain: {},
+  perceptual: { metric: "perceptual" },
+  "light weights": { metric: [30, 59, 11, 100] },
+  "heavy weights": { metric: [299, 587, 114, 1000] },
+  "no alpha": { metric: [1, 1, 1, 0] },
+  rdo: { rdo: "standard" },
+  "rdo of a normal map": { rdo: "normalMap" },
+  threshold: { threshold: 16 },
+  escalation: { threshold: 16, escalation: "default" },
+  "clear colour ignored": { threshold: 16, ignoreClearColor: true },
+  "alpha counts": { alphaCounts: true },
+  "exact extremes": { exactExtremes: true },
+  "every option": {
+    metric: "perceptual",
+    rdo: "standard",
+    threshold: 16,
+    escalation: "fast",
+    ignoreClearColor: true,
+    alphaCounts: true,
+    exactExtremes: true,
+  },
+};
+
+/** Marsaglia's xorshift of 32 bits, as an unsigned integer each time. */
+function random(seed) {
+  let s = seed;
+  return () => {
+    s ^= s << 13;
+    s ^= s >>> 17;
+    s ^= s << 5;
+    return s >>> 0;
+  };
+}
+
+/** FNV-1a of `bytes`, 64 bits in hexadecimal. */
+export function digest(bytes) {
+  // In two halves, as a product of either and the prime, 2^40 + 0x1b3, is
+  // exact in a number where the whole one is not.
+  let high = 0xcbf29ce4;
+  let low = 0x84222325;
+  for (const byte of bytes) {
+    low = (low ^ byte) >>> 0;
+    const product = low * 0x1b3;
+    high = (high * 0x1b3 + Math.floor(product / 2 ** 32) + low * 0x100) % 2 ** 32;
+    low = product % 2 ** 32;
+  }
+  return [high, low].map((half) => half.toString(16).padStart(8, "0")).join("");
+}
+
+/** The bytes of a typed array, whatever it holds. */
+export function bytesOf(array) {
+  return new Uint8Array(array.buffer, array.byteOffset, array.byteLength);
+}
+
+/** Random blocks for an image of `format`, as digests.rs makes them. */
+export function blocks(format) {
+  const next = random(0x2545f491);
+  const size = /^bc[14]-/.test(format) ? 8 : 16;
+  const count = Math.ceil(WIDTH / 4) * Math.ceil(HEIGHT / 4);
+  const made = Uint8Array.from({ length: count * size }, () => next() >>> 24);
+  for (let n = 0; n < count; n++) {
+    const at = n * size;
+    if (format.startsWith("bc6h")) {
+      made[at] = (made[at] & 0xe0) | n % 32;
+    } else if (format.startsWith("bc7")) {
+      made[at] = (made[at] << (n % 9 + 1)) | (1 << n % 9);
+    }
+  }
+  return made;
+}
+
+/** The image digests.rs encodes: blocks of every kind, in RGBA. */
+export function image() {
+  const next = random(0x9e3779b9);
+  const pixels = new Uint8Array(WIDTH * HEIGHT * 4);
+  for (let y = 0, at = 0; y < HEIGHT; y++) {
+    for (let x = 0; x < WIDTH; x++, at += 4) {
+      const n = next();
+      const noise = [n & 255, (n >>> 8) & 255, (n >>> 16) & 255, n >>> 24];
+      const [column, row] = [x >> 2, y >> 2];
+      const r = x * 2 + (noise[0] & 3);
+      const g = y * 3 + (noise[1] & 3);
+      const b = x + y + (noise[2] & 3);
+      let pixel = [r, g, b, 255];
+      switch ((column + 3 * row) % 8) {
+        case 1:
+          pixel[3] = (x + 2 * y) % 3 === 0 ? 0 : 255;
+          break;
+        case 2:
+          pixel[3] = x * 16 + y * 8;
+          break;
+        case 3:
+          pixel = [column * 7, row * 11, 90, [255, 0, 96][column % 3]];
+          break;
+        case 4:
+          pixel = [noise[0], noise[1], noise[2], 255];
+          break;
+        case 5:
+          pixel = [g, g, g, 255];
+          break;
+        case 6:
+          pixel = (x ^ y) & 1 ? [20, 130, 240, 255] : [200, 30, 60, 255];
+          break;
+        case 7:
+          pixel = column % 2 ? noise : [noise[0], noise[1], noise[2], 0];
+          break;
+      }
+      pixels.set(pixel, at);
+    }
+  }
+  return pixels;
+}
+
+/** Blocks and the report of their encode, as digests.rs lays them out. */
+export function encodedBytes({ blocks, report }) {
+  const sums = [report.error, report.worst, report.pixels, ...report.modes];
+  const counts = [
+    report.over,
+    report.alpha?.clear,
+    report.alpha?.opaque,
+    report.alpha?.partial,
+    report.rewritten,
+  ];
+  const bytes = new Uint8Array(blocks.length + 8 * sums.length + 9 * counts.length);
+  const view = new DataView(bytes.buffer);
+  bytes.set(blocks);
+  let at = blocks.length;
+  for (const sum of sums) {
+    view.setBigUint64(at, BigInt(sum), true);
+    at += 8;
+  }
+  for (const count of counts) {
+    view.setUint8(at, count === undefined ? 0 : 1);
+    view.setBigUint64(at + 1, BigInt(count ?? 0), true);
+    at += 9;
+  }
+  return bytes;
+}
+
+/** `rows` of `stride` bytes, the last first. */
+export function flipped(bytes, rows) {
+  const stride = bytes.length / rows;
+  const turned = new bytes.constructor(bytes.length);
+  for (let y = 0; y < rows; y++) {
+    turned.set(bytes.subarray(y * stride, (y + 1) * stride), (rows - 1 - y) * stride);
+  }
+  return turned;
+}
