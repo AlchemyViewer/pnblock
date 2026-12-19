@@ -2,7 +2,7 @@
 # members of one workspace with it; the fuzz targets, the GPU check and the
 # regret tool are workspaces of their own.
 [workspace]
-members = ["xtask"]
+members = ["capi", "xtask"]
 # A command at the root is about the crate alone, unless it names another.
 default-members = ["."]
 # Checkouts of other branches kept under the repository's folder, whose own
@@ -16,6 +16,9 @@ edition = "2024"
 rust-version = "1.89"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/AlchemyViewer/pnblock"
+
+[workspace.dependencies]
+pnblock = { path = ".", version = "0.1.0" }
 
 [package]
 name = "pnblock"

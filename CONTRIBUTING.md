@@ -42,13 +42,23 @@ RUSTFLAGS='--cfg pnblock_unstable' cargo nextest run --cargo-profile ci --featur
 cargo test --doc --profile ci
 ```
 
-The crate shares a workspace with `xtask`, which holds the repository's
-development tasks (`cargo xtask help` lists them). A command run at the
-root is about the crate alone, unless it names another package:
+The crate shares a workspace with its C API, `pnblock-capi` in `capi/`,
+and with `xtask`, which holds the repository's development tasks (`cargo
+xtask help` lists them). A command run at the root is about the crate
+alone, unless it names another package. The C API builds with the encoder
+and without it:
 
 ```
+cargo clippy --package pnblock-capi --all-targets -- -D warnings
+cargo clippy --package pnblock-capi --all-targets --no-default-features -- -D warnings
+cargo nextest run --package pnblock-capi --cargo-profile ci
+cargo nextest run --package pnblock-capi --cargo-profile ci --no-default-features
 cargo clippy --package xtask --all-targets -- -D warnings
 ```
+
+pnblock itself has no `unsafe` code, and its C API has only what a C
+interface needs. Each `unsafe` block there carries a `// SAFETY:` comment
+that says why it holds.
 
 The measuring hooks' feature without the cfg should fail, with
 "pnblock's `unstable-measure` feature also needs `--cfg pnblock_unstable`":

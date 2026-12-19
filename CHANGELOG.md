@@ -6,6 +6,14 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- `pnblock-capi`, a C API: decodes of every format by every profile, BC7
+  encodes with every setting but `Effort::Reference`, the sizes of
+  buffers, and the codes containers name formats by. Rows can be flipped
+  in a decode and in an encode. Its `encode` feature, on by default, can
+  be turned off for a library of the decoders alone.
+
 ## [0.1.0] - 2026-12-18
 
 The first release.

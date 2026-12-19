@@ -1,0 +1,28 @@
+[package]
+name = "pnblock-capi"
+description = "C API of pnblock: decoders for BC1 to BC7, and a BC7 encoder"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme = "README.md"
+keywords = ["bcn", "bc7", "dxt", "texture", "ffi"]
+categories = ["graphics", "game-development", "compression", "api-bindings"]
+
+# `lib` too: an application that links the C APIs of several Rust libraries
+# builds them into one, from a crate of its own that depends on each.
+[lib]
+crate-type = ["lib", "staticlib", "cdylib"]
+
+[features]
+default = ["encode"]
+# The BC7 encoder: the `pnblock_bc7_` functions. A shared library of the
+# decoders alone is about a seventh of the size.
+encode = []
+
+[dependencies]
+pnblock.workspace = true
+
+[lints]
+workspace = true
