@@ -1,11 +1,30 @@
-[package]
-name = "pnblock"
-description = "Fast, exact decoders for every BC texture format (BC1 to BC7), and a BC7 encoder, in safe Rust with SIMD"
+# The crate is the repository's root package. The others beside it are
+# members of one workspace with it; the fuzz targets, the GPU check and the
+# regret tool are workspaces of their own.
+[workspace]
+members = ["xtask"]
+# A command at the root is about the crate alone, unless it names another.
+default-members = ["."]
+# Checkouts of other branches kept under the repository's folder, whose own
+# manifests may not name a workspace: cargo would otherwise take them for
+# lost members of this one.
+exclude = [".claude"]
+
+[workspace.package]
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.89"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/AlchemyViewer/pnblock"
+
+[package]
+name = "pnblock"
+description = "Fast, exact decoders for every BC texture format (BC1 to BC7), and a BC7 encoder, in safe Rust with SIMD"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
 readme = "README.md"
 keywords = ["bcn", "bc7", "bc6h", "dxt", "texture"]
 # Without `std` the crate needs no `alloc`: only `Scratch::boxed`, with
@@ -74,7 +93,10 @@ opt-level = 1
 debug-assertions = true
 overflow-checks = true
 
-[lints.rust]
+[lints]
+workspace = true
+
+[workspace.lints.rust]
 ambiguous_negative_literals = "warn"
 missing_debug_implementations = "warn"
 missing_docs = "warn"
@@ -88,7 +110,7 @@ unused_lifetimes = "warn"
 # `unstable-measure` feature.
 unexpected_cfgs = { level = "warn", check-cfg = ["cfg(docsrs)", "cfg(pnblock_unstable)"] }
 
-[lints.clippy]
+[workspace.lints.clippy]
 cargo = { level = "warn", priority = -1 }
 complexity = { level = "warn", priority = -1 }
 correctness = { level = "warn", priority = -1 }
@@ -149,5 +171,5 @@ too_many_lines = "allow"
 # rows beside them are.
 trivially_copy_pass_by_ref = "allow"
 
-[lints.rustdoc]
+[workspace.lints.rustdoc]
 broken_intra_doc_links = "deny"

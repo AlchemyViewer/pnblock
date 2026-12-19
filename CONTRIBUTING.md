@@ -31,7 +31,7 @@ tests' digests check that it still gives the same bytes. The encoder's
 tests run once more with the measuring hooks, which one of them checks.
 
 ```
-cargo fmt --check
+cargo fmt --all --check
 cargo clippy --all-targets -- -D warnings
 RUSTFLAGS='--cfg pnblock_unstable' cargo clippy --all-targets --features unstable-measure -- -D warnings
 cargo clippy --lib --no-default-features -- -D warnings
@@ -40,6 +40,14 @@ cargo nextest run --cargo-profile ci
 cargo nextest run --no-default-features --cargo-profile ci
 RUSTFLAGS='--cfg pnblock_unstable' cargo nextest run --cargo-profile ci --features unstable-measure --test encode
 cargo test --doc --profile ci
+```
+
+The crate shares a workspace with `xtask`, which holds the repository's
+development tasks (`cargo xtask help` lists them). A command run at the
+root is about the crate alone, unless it names another package:
+
+```
+cargo clippy --package xtask --all-targets -- -D warnings
 ```
 
 The measuring hooks' feature without the cfg should fail, with

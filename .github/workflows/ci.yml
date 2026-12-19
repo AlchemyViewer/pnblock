@@ -59,11 +59,15 @@ jobs:
             tools/regret
           save-if: ${{ github.ref == 'refs/heads/main' }}
       # A workspace of its own is formatted on its own: the first line
-      # does not reach the fuzz targets, the GPU check or the regret tool.
-      - run: cargo fmt --check
+      # reaches the crate and xtask, and not the fuzz targets, the GPU
+      # check or the regret tool.
+      - run: cargo fmt --all --check
       - run: cargo fmt --check --manifest-path fuzz/Cargo.toml
       - run: cargo fmt --check --manifest-path gpu-check/Cargo.toml
       - run: cargo fmt --check --manifest-path tools/regret/Cargo.toml
+      # The workspace's commands are about the crate alone unless they name
+      # another member.
+      - run: cargo clippy --package xtask --all-targets --locked -- -D warnings
       # The fuzz targets build on stable too: linted here, a change to the
       # crate's API that breaks them fails in the job where it is made, not
       # only in the nightly fuzz job. The GPU check needs a GPU to run, so
