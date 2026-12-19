@@ -1746,7 +1746,7 @@ fn tally(
     threads: usize,
 ) -> Tally {
     let by = left_by_texture(cases, model, rules, base.len(), threads);
-    let cost: f64 = by.iter().map(|left| left.cost).sum::<f64>() / cases.len() as f64;
+    let cost: f64 = by.iter().map(|left| left.cost).sum::<f64>() / cases.len().max(1) as f64;
     let (mut over, mut summed, mut worst, mut past) = (0.0, [0.0; 3], [0f64; 3], 0);
     for (t, (now, then)) in by.iter().zip(base).enumerate() {
         let mut losses = vec![(usize::from(!opaque[t]), loss(now.color, then.color))];
