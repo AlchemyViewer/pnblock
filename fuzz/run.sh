@@ -15,7 +15,11 @@
 # nightly unless set, as fuzzing needs a nightly compiler. A
 # target's output goes to fuzz/logs/<target>.log and is printed once every
 # target is done; an input that fails a target is kept in
-# fuzz/artifacts/<target>.
+# artifacts/<target> of the target's package.
+#
+# There are two packages: fuzz, and fuzz/capi, the C API's target
+# (fuzz/capi/Cargo.toml says why). They share fuzz/target, where the second
+# finds the library as the first built it.
 #
 # The targets are built for the host rustc reports. cargo fuzz would
 # otherwise build for the target cargo-fuzz itself was built for, which
@@ -36,14 +40,34 @@ toolchain=+${FUZZ_TOOLCHAIN:-nightly}
 host=$(rustc "$toolchain" -vV | sed -n 's/^host: //p')
 on_github=${GITHUB_ACTIONS:-false}
 
-mapfile -t targets < <(cargo "$toolchain" fuzz list | tr -d '\r')
-if ((${#targets[@]} == 0)); then
-  echo "cargo fuzz list found no targets" >&2
-  exit 1
-fi
+targets=()
+declare -A package_of
+for package in fuzz fuzz/capi; do
+  mapfile -t found < <(cargo "$toolchain" fuzz list --fuzz-dir "$package" | tr -d '\r')
+  if ((${#found[@]} == 0)); then
+    echo "cargo fuzz list found no targets in $package" >&2
+    exit 1
+  fi
+  for target in "${found[@]}"; do
+    targets+=("$target")
+    package_of[$target]=$package
+  done
+done
+
+# Sets `build` to the options every build and run of a package takes.
+build_options() {
+  build=(--fuzz-dir "$1" --target "$host" --target-dir fuzz/target)
+  # fuzz/capi/build.rs says why.
+  if [[ $1 == fuzz/capi && $host == *-msvc ]]; then
+    build+=(--no-include-main-msvc)
+  fi
+}
 
 echo "Fuzzing ${targets[*]} for $seconds s each, $parallel at once, on ${toolchain#+}, with -seed=$seed"
-cargo "$toolchain" fuzz build --target "$host"
+for package in fuzz fuzz/capi; do
+  build_options "$package"
+  cargo "$toolchain" fuzz build "${build[@]}"
+done
 
 logs=fuzz/logs
 rm -rf "$logs"
@@ -57,7 +81,8 @@ fuzz() {
   if [[ -d fuzz/regressions/$target ]]; then
     corpora+=("fuzz/regressions/$target")
   fi
-  cargo "$toolchain" fuzz run --target "$host" "$target" "${corpora[@]}" -- \
+  build_options "${package_of[$target]}"
+  cargo "$toolchain" fuzz run "${build[@]}" "$target" "${corpora[@]}" -- \
     -max_total_time="$seconds" -seed="$seed" -timeout=60 -rss_limit_mb=4096 \
     -print_final_stats=1 "${options[@]}" > "$logs/$target.log" 2>&1 || status=$?
   echo "$status" > "$logs/$target.status"
@@ -115,7 +140,8 @@ fi
 
 if ((${#failed[@]} > 0)); then
   for target in "${failed[@]}"; do
-    message="The input it failed on is kept in fuzz/artifacts/$target (in CI, an artifact of the run); cargo +nightly fuzz run $target <input> replays it."
+    package=${package_of[$target]}
+    message="The input it failed on is kept in $package/artifacts/$target (in CI, an artifact of the run); cargo +nightly fuzz run --fuzz-dir $package $target <input> replays it."
     if [[ $on_github == true ]]; then
       echo "::error title=Fuzz target $target failed::$message"
     else

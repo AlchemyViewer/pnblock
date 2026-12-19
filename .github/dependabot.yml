@@ -1,8 +1,8 @@
-# Dependabot keeps the actions and the four lockfiles current: the crate's,
-# and those of the fuzz targets, the GPU check and the regret tool, each a
-# workspace of its own. Once a week, a week after a release at the soonest,
-# so that a bad release is usually yanked before it gets here; security
-# updates come at once.
+# Dependabot keeps the actions and the five lockfiles current: the crate's,
+# and those of the fuzz targets, the C API's fuzz target, the GPU check and
+# the regret tool, each a workspace of its own. Once a week, a week after a
+# release at the soonest, so that a bad release is usually yanked before it
+# gets here; security updates come at once.
 version: 2
 updates:
   - package-ecosystem: github-actions
@@ -22,6 +22,7 @@ updates:
     directories:
       - /
       - /fuzz
+      - /fuzz/capi
       - /gpu-check
       - /tools/regret
     schedule:
@@ -33,7 +34,7 @@ updates:
     # outside it: a release Cargo.toml already allows moves the lockfile
     # alone, and a library's users keep the oldest versions it works with.
     versioning-strategy: increase-if-necessary
-    # Compatible updates in one pull request across the four lockfiles; a
+    # Compatible updates in one pull request across the five lockfiles; a
     # major release, which may need code changed, in one of its own.
     groups:
       compatible:

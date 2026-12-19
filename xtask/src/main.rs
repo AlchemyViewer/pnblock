@@ -21,7 +21,8 @@ tasks:
   header --check    fail if the committed header differs from the C API
   c-test            build the C API's static library, and run the C program
                     that calls every function in its header, as C and as C++
-  c-test --decoders the same, the library built without its encoder
+                    `--decoders` builds the library without its encoder,
+                    and `--asan`, on nightly, with AddressSanitizer
   wasm              build the JavaScript package, in target/wasm/pkg or the
                     directory `--out` names; with `--test`, run its Node
                     tests
@@ -34,8 +35,7 @@ fn main() -> ExitCode {
     let result = match args.as_slice() {
         ["header"] => header(false),
         ["header", "--check"] => header(true),
-        ["c-test"] => ctest::run(&workspace_root(), false),
-        ["c-test", "--decoders"] => ctest::run(&workspace_root(), true),
+        ["c-test", options @ ..] => ctest::run(options, &workspace_root()),
         ["wasm", rest @ ..] => wasm::run(rest, &workspace_root()),
         [] | ["help" | "--help" | "-h"] => {
             print!("{USAGE}");

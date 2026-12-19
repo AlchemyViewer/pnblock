@@ -1,0 +1,35 @@
+[package]
+name = "pnblock-fuzz-capi"
+description = "A cargo-fuzz target for pnblock's C API"
+version = "0.0.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4.13"
+# What the C API's results are held to.
+pnblock = { path = "../.." }
+pnblock-capi = { path = "../../capi" }
+
+# Apart from the other targets: the C API's crate builds a DLL beside its
+# library, which on MSVC links only without cargo fuzz's `/include:main`
+# (build.rs), and the others keep building as they did.
+[workspace]
+members = ["."]
+
+[[bin]]
+name = "capi"
+path = "fuzz_targets/capi.rs"
+test = false
+doc = false
+bench = false
+
+# As the other targets': overflow checks and debug assertions when
+# optimised too.
+[profile.release]
+debug-assertions = true
+overflow-checks = true

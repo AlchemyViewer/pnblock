@@ -43,7 +43,7 @@ jobs:
           tool: cargo-deny
       - run: |
           cargo deny --locked check advisories
-          for package in fuzz gpu-check tools/regret; do
+          for package in fuzz fuzz/capi gpu-check tools/regret; do
             cargo deny --manifest-path "$package/Cargo.toml" --locked check advisories
           done
 
@@ -110,6 +110,8 @@ jobs:
         run: cargo install cargo-fuzz@0.13.2 --locked
       - run: cargo fetch --locked
         working-directory: fuzz
+      - run: cargo fetch --locked
+        working-directory: fuzz/capi
       # The corpus CI's fuzz job keeps, its own architecture's or else the
       # other's (ci.yml).
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -128,10 +130,18 @@ jobs:
       - name: Minimise the corpus
         run: |
           host=$(rustc -vV | sed -n 's/^host: //p')
-          mapfile -t targets < <(cargo fuzz list)
           du -sh fuzz/corpus
-          for target in "${targets[@]}"; do
-            cargo fuzz cmin --target "$host" "$target" -- -timeout=60 -rss_limit_mb=4096
+          for package in fuzz fuzz/capi; do
+            mapfile -t targets < <(cargo fuzz list --fuzz-dir "$package")
+            for target in "${targets[@]}"; do
+              cargo fuzz cmin --fuzz-dir "$package" --target "$host" --target-dir fuzz/target \
+                "$target" "fuzz/corpus/$target" -- -timeout=60 -rss_limit_mb=4096
+              # A merge that cannot start its runs keeps nothing, and passes.
+              if [ -z "$(ls -A "fuzz/corpus/$target")" ]; then
+                echo "::error::minimising left $target no corpus"
+                exit 1
+              fi
+            done
           done
           du -sh fuzz/corpus
       - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -142,5 +152,7 @@ jobs:
         if: failure()
         with:
           name: fuzz-artifacts-${{ runner.arch }}-${{ github.run_attempt }}
-          path: fuzz/artifacts
+          path: |
+            fuzz/artifacts
+            fuzz/capi/artifacts
           if-no-files-found: ignore
