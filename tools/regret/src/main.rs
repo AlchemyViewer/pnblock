@@ -1719,9 +1719,9 @@ struct Weighing {
     quality: f64,
 }
 
-/// The lists' account under `model` and `rules`, against what `base`
+/// The lists' tally under `model` and `rules`, against what `base`
 /// leaves: the score a search minimises, and a line of figures.
-struct Account {
+struct Tally {
     score: f64,
     line: String,
 }
@@ -1736,7 +1736,7 @@ fn loss(now: f64, then: f64) -> f64 {
     }
 }
 
-fn account(
+fn tally(
     cases: &[Lists],
     base: &[Left],
     opaque: &[bool],
@@ -1744,7 +1744,7 @@ fn account(
     rules: &Rules,
     weighing: &Weighing,
     threads: usize,
-) -> Account {
+) -> Tally {
     let by = left_by_texture(cases, model, rules, base.len(), threads);
     let cost: f64 = by.iter().map(|left| left.cost).sum::<f64>() / cases.len() as f64;
     let (mut over, mut summed, mut worst, mut past) = (0.0, [0.0; 3], [0f64; 3], 0);
@@ -1765,7 +1765,7 @@ fn account(
     let total = |field: fn(&Left) -> f64, of: &[Left]| of.iter().map(field).sum::<f64>();
     let regret = total(|left| left.regret, &by);
     let score = cost + weighing.penalty * over + weighing.quality * summed.iter().sum::<f64>();
-    Account {
+    Tally {
         score,
         line: format!(
             "| {:.3} | {:+.3} / {:+.3} / {:+.3} | {:.3} / {:.3} / {:.3} | {past} | {:.0} |",
@@ -1806,7 +1806,7 @@ fn search_lists(
         }
     }
     let score = |model: &[Curve; KINDS], rules: &Rules| {
-        account(cases, base, opaque, model, rules, weighing, threads).score
+        tally(cases, base, opaque, model, rules, weighing, threads).score
     };
     let (mut model, mut rules) = (*start, *rules);
     let mut least = score(&model, &rules);
@@ -1934,8 +1934,8 @@ fn lists(args: &Args) {
     );
     println!("|---|---|---|---|---|---|");
     let show = |label: &str, model: &[Curve; KINDS], rules: &Rules| {
-        let account = account(&cases, &base, &opaque, model, rules, &weighing, threads);
-        println!("| {label} {}", account.line);
+        let tally = tally(&cases, &base, &opaque, model, rules, &weighing, threads);
+        println!("| {label} {}", tally.line);
     };
     let start = args.tuning.model;
     show(
@@ -2018,8 +2018,8 @@ fn lists(args: &Args) {
     );
     if !held.is_empty() {
         for (label, model, rules) in [("Given", &start, &rules), ("Searched", &model, &found)] {
-            let account = account(&held, &held_base, &opaque, model, rules, &weighing, threads);
-            println!("| {label}, held out {}", account.line);
+            let tally = tally(&held, &held_base, &opaque, model, rules, &weighing, threads);
+            println!("| {label}, held out {}", tally.line);
         }
     }
     if let Some(out) = &args.out {
