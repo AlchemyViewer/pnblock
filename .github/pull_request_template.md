@@ -10,7 +10,7 @@ https://github.com/AlchemyViewer/pnblock/blob/main/CONTRIBUTING.md
 
 ## Checklist
 
-- [ ] `cargo fmt --check` and the four clippy runs in CONTRIBUTING.md's
+- [ ] `cargo fmt --all --check` and the four clippy runs in CONTRIBUTING.md's
       [Checks](https://github.com/AlchemyViewer/pnblock/blob/main/CONTRIBUTING.md#checks)
       are clean.
 - [ ] The tests pass with and without default features

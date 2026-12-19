@@ -31,7 +31,7 @@ tests' digests check that it still gives the same bytes. The encoder's
 tests run once more with the measuring hooks, which one of them checks.
 
 ```
-cargo fmt --check
+cargo fmt --all --check
 cargo clippy --all-targets -- -D warnings
 RUSTFLAGS='--cfg pnblock_unstable' cargo clippy --all-targets --features unstable-measure -- -D warnings
 cargo clippy --lib --no-default-features -- -D warnings
@@ -41,6 +41,42 @@ cargo nextest run --no-default-features --cargo-profile ci
 RUSTFLAGS='--cfg pnblock_unstable' cargo nextest run --cargo-profile ci --features unstable-measure --test encode
 cargo test --doc --profile ci
 ```
+
+The crate shares a workspace with its C API, `pnblock-capi` in `capi/`,
+and with `xtask`, which holds the repository's development tasks (`cargo
+xtask help` lists them). A command run at the root is about the crate
+alone, unless it names another package. The C API builds with the encoder
+and without it:
+
+```
+cargo clippy --package pnblock-capi --all-targets -- -D warnings
+cargo clippy --package pnblock-capi --all-targets --no-default-features -- -D warnings
+cargo nextest run --package pnblock-capi --cargo-profile ci
+cargo nextest run --package pnblock-capi --cargo-profile ci --no-default-features
+cargo clippy --package xtask --all-targets -- -D warnings
+cargo test --package xtask
+```
+
+pnblock itself has no `unsafe` code, and its C API has only what a C
+interface needs. Each `unsafe` block there carries a `// SAFETY:` comment
+that says why it holds.
+
+The C API's header, `capi/include/pnblock.h`, is generated from its
+source and committed: after a change to the C API, run `cargo xtask
+header`. A C program, `capi/ctest/pnblock_test.c`, calls every function in
+it and checks every struct's layout. `cargo xtask c-test` compiles it as C
+and as C++ with the platform's compiler, links it to a release build of
+the static library and runs it, and fails if the header declares a
+function it doesn't call:
+
+```
+cargo xtask header --check
+cargo xtask c-test
+cargo xtask c-test --decoders
+```
+
+The program holds blocks and pixels to digests that the C API's Rust tests
+also hold, so a change to what the encoder writes moves both.
 
 The measuring hooks' feature without the cfg should fail, with
 "pnblock's `unstable-measure` feature also needs `--cfg pnblock_unstable`":

@@ -7,6 +7,8 @@ targets = [
     "aarch64-apple-darwin",
 ]
 exclude-dev = true
+# Never shipped.
+exclude = ["xtask"]
 
 [advisories]
 ignore = []
