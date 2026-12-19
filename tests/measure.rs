@@ -7,7 +7,9 @@
 #![cfg(feature = "unstable-measure")]
 
 use pnblock::bc7::{Choice, Encoder, Mode, Settings};
-use pnblock::measure::{self, Guard, MOST_BITS, Polish, Rdo, Shortlist, Tuning};
+use pnblock::measure::{
+    self, Cluster, Guard, MOST_BITS, Polish, Rdo, Shape, Shortlist, SubsetPlane, Tuning,
+};
 use pnblock::metrics::{self, ALPHA, Color, LUMA, MOST_ROW, Measure};
 use pnblock::{Effort, Format, Level, Metric, PixelFormat, Pixels, PixelsMut};
 
@@ -101,6 +103,44 @@ fn the_quick_polish_refuses_a_plane_of_four_bit_indices() {
     // The quick fit alone takes it.
     let _ = plane.quick(&Tuning::DEFAULT);
     let _ = plane.quick_polished(&Tuning::DEFAULT, Polish::Rounding(2));
+}
+
+#[test]
+fn a_plane_given_outright_is_fitted_as_a_blocks_own() {
+    let (opaque, clear) = (photo(4, 4), harsh(4, 4));
+    let mut seen = 0;
+    // The modes whose planes have every pixel of the block, with no
+    // rotation: an opaque block's alpha is held, and mode 4 or 5 then has
+    // no plane of it.
+    for (rgba, opaque) in [(&opaque, true), (&clear, false)] {
+        let block = block_at(rgba, 4, 0, 0);
+        for choice in Choice::all()
+            .filter(|choice| matches!(choice.mode().number(), 4..=6) && choice.rotation() == 0)
+        {
+            for index_bits in 2..=4 {
+                let planes = measure::subset_planes(&block, Metric::Uniform, choice, index_bits);
+                for own in planes.iter().flatten() {
+                    let shape = Shape {
+                        mode: choice.mode(),
+                        lone: own.lone,
+                        opaque,
+                        index_bits,
+                    };
+                    let pixels =
+                        block.map(|pixel| if own.lone { [pixel[3], 0, 0, 0] } else { pixel });
+                    let given = SubsetPlane::of(shape, &pixels);
+                    assert!(given.sorts_as(own), "{shape:?}");
+                    assert_eq!(given.reference(), own.reference(), "{shape:?}");
+                    let tuning = Tuning::DEFAULT;
+                    assert_eq!(given.quick(&tuning), own.quick(&tuning), "{shape:?}");
+                    seen += 1;
+                }
+            }
+        }
+    }
+    // Opaque, the colours of mode 4 under each index selection, of mode 5
+    // and of mode 6; then those and three lone channels.
+    assert_eq!(seen, 4 + 7);
 }
 
 #[test]
@@ -364,4 +404,295 @@ fn bits_past_their_bound_are_refused() {
         ..Rdo::new(1.0)
     };
     let _ = measure::rdo(pixels, &mut blocks, Metric::Uniform, &rdo);
+}
+
+// The long sweeps: the fits of a plane against brute force, on made-up
+// planes. They are ignored by default, and take seconds in the ci profile,
+// where CI runs them: with the hooks, a release build of the library takes
+// more memory than its runner has (CONTRIBUTING.md). The plane fit's unit
+// tests hold the same on fewer planes.
+
+/// SplitMix64: the same numbers on any machine.
+struct Random(u64);
+
+impl Random {
+    fn next(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^ (z >> 31)
+    }
+
+    fn below(&mut self, limit: u64) -> u64 {
+        self.next() % limit
+    }
+}
+
+/// The shape of mode `mode`'s colours, with alpha where the mode has it
+/// beside them.
+const fn colors(mode: usize, index_bits: u8) -> Shape {
+    Shape {
+        mode: Mode::ALL[mode],
+        lone: false,
+        opaque: false,
+        index_bits,
+    }
+}
+
+/// The shape of mode `mode`'s lone channel.
+const fn lone(mode: usize, index_bits: u8) -> Shape {
+    Shape {
+        lone: true,
+        ..colors(mode, index_bits)
+    }
+}
+
+/// Every shape of plane with two-bit indices the modes have: mode 2's and
+/// mode 3's, modes 4's and 5's colours and lone channels, and mode 7's,
+/// alone and under an opaque block's alpha.
+const TWO_BIT: [Shape; 8] = [
+    colors(2, 2),
+    colors(3, 2),
+    colors(4, 2),
+    lone(4, 2),
+    colors(5, 2),
+    lone(5, 2),
+    colors(7, 2),
+    Shape {
+        opaque: true,
+        ..colors(7, 2)
+    },
+];
+
+/// `count` pixels of one of three kinds, by `kind`: noise over a span, a
+/// ramp between two colours with a little noise, or two colours with a
+/// little noise, which is where a cut does what spreading the indices
+/// over a span cannot.
+fn pixels(random: &mut Random, kind: u64, count: usize) -> Vec<[u8; 4]> {
+    let ends: [[i32; 4]; 2] =
+        core::array::from_fn(|_| core::array::from_fn(|_| random.below(256) as i32));
+    let span = 1 + random.below(64) as i32;
+    (0..count)
+        .map(|at| {
+            let r = random.next();
+            core::array::from_fn(|c| {
+                let noise = ((r >> (8 * c)) & 7) as i32 - 3;
+                let value = match kind % 3 {
+                    0 => ends[0][c] + ((r >> (8 * c)) % span as u64) as i32,
+                    1 => {
+                        let w = 64 * at as i32 / count as i32;
+                        ((64 - w) * ends[0][c] + w * ends[1][c]) / 64 + noise
+                    }
+                    _ => ends[usize::from(r >> 40 & 1 != 0)][c] + noise,
+                };
+                value.clamp(0, 255) as u8
+            })
+        })
+        .collect()
+}
+
+/// The cluster fit that fits `kept` cuts, the best of `ranked` ranked
+/// again where that is not 0.
+fn keeping(kept: usize, ranked: u8) -> Cluster {
+    Cluster {
+        kept,
+        ranked: [ranked; 4],
+        ..Cluster::DEFAULT
+    }
+}
+
+/// How a fit does on some planes against the least error brute force finds
+/// for each.
+#[derive(Clone, Copy, Debug, Default)]
+struct Against {
+    /// The fit's error, summed over the planes.
+    fitted: u64,
+    /// The least error, summed.
+    least: u64,
+    /// The planes the fit brings to the least or under it.
+    at_least: usize,
+    /// Those it brings under it.
+    under: usize,
+}
+
+impl Against {
+    /// Sums what `fit` makes of each of `planes`, given with its least
+    /// error.
+    fn of(planes: &[(SubsetPlane, u64)], fit: impl Fn(&SubsetPlane) -> u64) -> Self {
+        let mut sums = Self::default();
+        for (plane, least) in planes {
+            let fitted = fit(plane);
+            sums.fitted += fitted;
+            sums.least += least;
+            sums.at_least += usize::from(fitted <= *least);
+            sums.under += usize::from(fitted < *least);
+        }
+        sums
+    }
+
+    /// Whether the fit's error is at most `most` thousandths of the least,
+    /// and at it or under in `fewest` planes or more.
+    fn within(&self, most: u64, fewest: usize) -> bool {
+        1000 * self.fitted <= most * self.least && self.at_least >= fewest
+    }
+}
+
+/// The least error of every assignment of two-bit indices to `plane`'s
+/// pixels, each with its least-squares endpoints, quantised.
+fn least_of_every_assignment(plane: &SubsetPlane) -> u64 {
+    let mut indices = [0u8; 16];
+    let mut least = u64::MAX;
+    loop {
+        least = least.min(plane.with_indices(&indices));
+        let Some(at) = (0..plane.pixels()).find(|&at| indices[at] < 3) else {
+            return least;
+        };
+        indices[..at].fill(0);
+        indices[at] += 1;
+    }
+}
+
+#[test]
+#[ignore = "minutes unoptimised: run it in the ci profile"]
+fn small_subsets_against_every_assignment_at_length() {
+    let mut random = Random(5);
+    for shape in TWO_BIT {
+        // Planes of 2 to 6 pixels: up to 4,096 assignments each.
+        let planes: Vec<(SubsetPlane, u64)> = (0..400)
+            .map(|round| {
+                let count = 2 + round as usize % 5;
+                let plane = SubsetPlane::of(shape, &pixels(&mut random, round, count));
+                let least = least_of_every_assignment(&plane);
+                (plane, least)
+            })
+            .collect();
+        // The reference fit searches the stored values, which can beat any
+        // assignment's own endpoints: measured when this was written, at
+        // the least or under it in sum for every shape, and in 393 planes
+        // or more of each 400.
+        let reference = Against::of(&planes, SubsetPlane::reference);
+        let found = format!("{shape:?}: the reference fit, {reference:?}");
+        println!("{found}");
+        assert!(reference.within(1000, 390), "{found}");
+        // The cluster fit, by how many cuts it fits and how many it ranks
+        // again first, and a little past the worst shape measured when
+        // this was written: 7.29 times the least and 158 planes at it,
+        // 1.117 and 313, 1.008 and 374, 1.037 and 241, 1.018 and 308.
+        for (kept, ranked, most, fewest) in [
+            (1, 0, 7500, 150),
+            (4, 0, 1130, 305),
+            (16, 0, 1012, 365),
+            (1, 16, 1045, 230),
+            (2, 16, 1025, 300),
+        ] {
+            let cluster = Against::of(&planes, |plane| plane.cluster(&keeping(kept, ranked)));
+            let found = format!("{shape:?}: {kept} kept of {ranked} ranked, {cluster:?}");
+            println!("{found}");
+            assert!(cluster.within(most, fewest), "{found}");
+        }
+    }
+}
+
+/// The least error any endpoints give `plane`, of one channel and of
+/// `shape`, by trying every pair of stored values.
+fn least_of_any_endpoints(shape: Shape, plane: &SubsetPlane) -> u64 {
+    assert!(shape.lone);
+    let most = u8::MAX >> (8 - shape.mode.alpha_bits());
+    let mut least = u64::MAX;
+    for low in 0..=most {
+        for high in low..=most {
+            let ends = [[low, 0, 0, 0], [high, 0, 0, 0]];
+            least = least.min(plane.with_ends(ends, [0; 2]));
+        }
+    }
+    least
+}
+
+#[test]
+#[ignore = "a minute unoptimised: run it in the ci profile"]
+fn a_plane_of_one_channel_against_any_endpoints_at_length() {
+    // Mode 4's lone channel and mode 5's, which has 32,896 pairs of
+    // endpoints a plane.
+    for (shape, seed) in [(lone(4, 2), 10), (lone(5, 2), 12)] {
+        let mut random = Random(seed);
+        let planes: Vec<(SubsetPlane, u64)> = (0..400)
+            .map(|round| {
+                let count = 1 + random.below(16) as usize;
+                let plane = SubsetPlane::of(shape, &pixels(&mut random, round, count));
+                let least = least_of_any_endpoints(shape, &plane);
+                (plane, least)
+            })
+            .collect();
+        // A little past the worse shape measured when this was written:
+        // 3.083 times the least and 239 planes at it, and 1.884 and 270
+        // refined; then, refined or not, 1.005 and 333, 1.004 and 338,
+        // 1.006 and 312, 1.005 and 325.
+        for (kept, ranked, refine, most, fewest) in [
+            (1, 0, false, 3200, 230),
+            (1, 0, true, 1950, 260),
+            (4, 0, false, 1008, 325),
+            (4, 0, true, 1008, 325),
+            (16, 0, false, 1007, 330),
+            (16, 0, true, 1007, 330),
+            (1, 16, false, 1009, 305),
+            (1, 16, true, 1009, 305),
+            (2, 16, false, 1008, 315),
+            (2, 16, true, 1008, 315),
+        ] {
+            let how = Cluster {
+                refine,
+                ..keeping(kept, ranked)
+            };
+            let cluster = Against::of(&planes, |plane| plane.cluster(&how));
+            let found =
+                format!("{shape:?}: {kept} kept of {ranked} ranked, refined {refine}, {cluster:?}");
+            println!("{found}");
+            assert_eq!(cluster.under, 0, "better than any endpoints: {found}");
+            assert!(cluster.within(most, fewest), "{found}");
+        }
+    }
+}
+
+/// The pixels of plane `n` of one channel: noise over a span, a ramp, or
+/// two values with noise.
+fn one_channel(random: &mut Random, n: u64) -> Vec<[u8; 4]> {
+    let count = 1 + random.below(16) as usize;
+    let (base, span) = (random.below(200) as i32, 1 + random.below(56) as i32);
+    (0..count)
+        .map(|at| {
+            let r = random.next();
+            let value = match n % 3 {
+                0 => base + (r % span as u64) as i32,
+                1 => base + span * at as i32 / count as i32 + (r % 3) as i32,
+                _ => base + span * (r & 1) as i32 + (r >> 1 & 3) as i32,
+            };
+            [value.clamp(0, 255) as u8, 0, 0, 0]
+        })
+        .collect()
+}
+
+#[test]
+#[ignore = "a minute unoptimised: run it in the ci profile"]
+fn a_plane_of_one_channel_is_fitted_nearly_as_well_as_any_endpoints_at_length() {
+    // Mode 4's lone channel with three-bit indices and with two, and mode
+    // 5's, which has 32,896 pairs of endpoints a plane. Measured when the
+    // fit's constants were set: 3062 against 3060, 11936 against 11934
+    // and 9008 against 9007, the least itself in 398 or 399 planes of
+    // each 400.
+    for (shape, seed) in [(lone(4, 3), 13), (lone(4, 2), 14), (lone(5, 2), 16)] {
+        let mut random = Random(seed);
+        let planes: Vec<(SubsetPlane, u64)> = (0..400)
+            .map(|n| {
+                let plane = SubsetPlane::of(shape, &one_channel(&mut random, n));
+                let least = least_of_any_endpoints(shape, &plane);
+                (plane, least)
+            })
+            .collect();
+        let reference = Against::of(&planes, SubsetPlane::reference);
+        let found = format!("{shape:?}: the reference fit, {reference:?}");
+        println!("{found}");
+        assert_eq!(reference.under, 0, "better than any endpoints: {found}");
+        assert!(reference.within(1002, 395), "{found}");
+    }
 }

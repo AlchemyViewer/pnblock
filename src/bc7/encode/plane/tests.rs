@@ -409,19 +409,3 @@ fn a_plane_of_one_channel_is_fitted_nearly_as_well_as_any_endpoints_can_fit_it()
         assert!(same >= 36, "{found}");
     }
 }
-
-#[test]
-#[ignore = "a minute unoptimised: run it in release"]
-fn a_plane_of_one_channel_is_fitted_nearly_as_well_as_any_endpoints_at_length() {
-    // Mode 4's lone channel with three-bit indices and with two, and mode
-    // 5's, which has 32,896 pairs of endpoints a plane. Measured when the
-    // fit's constants were set: 3062 against 3060, 11936 against 11934
-    // and 9008 against 9007, the least itself in 398 or 399 planes of
-    // each 400.
-    for shape in [6, 7, 9] {
-        let (fitted, least, same) = fitted_against_the_least(shape, 400);
-        let found = format!("shape {shape}: {fitted} against {least}, the least in {same}");
-        assert!(500 * fitted <= 501 * least, "{found}");
-        assert!(same >= 395, "{found}");
-    }
-}

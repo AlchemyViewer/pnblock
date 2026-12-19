@@ -189,23 +189,43 @@ cargo +1.89 check --package pnblock-wasm --all-targets
 
 ### The long sweeps
 
-The long sweeps check the fast decoder against its reference on four
-million blocks, at every instruction set the machine has; the reference
-encoder over made-up images of every kind; and the encoder with random
-settings and images. They also run the encoder's property tests at their
-full release case counts. They take about a minute in release and far too
-long unoptimised. CI runs them on x86-64 and on AArch64:
+The long sweeps check the fast decoders against the reference on
+millions of blocks, of every format and at every `Level` the machine has;
+the reference encoder over made-up images of every kind; and the encoder
+with random settings and images. They also run the encoder's property
+tests at their full release case counts, and check how near the fits of a
+plane come to brute force. They take about a minute, and far too long
+unoptimised. CI runs them on x86-64 and on AArch64:
 
 ```
-cargo test --release --lib _at_length -- --ignored
+cargo test --release --test decode _at_length -- --ignored
 cargo test --release --test encode _at_length -- --ignored
+RUSTFLAGS='--cfg pnblock_unstable' cargo test --profile ci --features unstable-measure --test measure _at_length -- --ignored
 ```
 
-Building the unit tests in release needs plenty of memory on x86-64,
-where every instruction set's code is compiled: rustc peaks at about
-20 GB. That's more than CI's runner has, so the job adds swap first.
-The library on its own, as a program that depends on pnblock builds it,
-peaks at about 5 GB.
+The decoders' vector code also runs at two levels that `Level` doesn't
+name, so the sweeps can't ask for them: the scalar fallback, and SSE2 on
+x86. The unit tests check both against the reference on every run of
+`cargo nextest run`: on fewer random blocks, on every mode and partition
+of BC6H and BC7, and on the palettes of BC1 to BC5.
+
+A long test belongs in `tests/`, not beside the code it tests, because of
+the memory a release build takes on x86-64, where every instruction set's
+code is compiled. CI's runner has 16 GB. At its peak, rustc takes about:
+
+| Build | Memory |
+|---|---|
+| The library's unit tests, in release | 20 GB |
+| The library with the measuring hooks, in release | 18 GB |
+| The library for the tests in `tests/`, in release | 12 GB |
+| The library as a program that depends on pnblock builds it, in release | 6 GB |
+| The library with the measuring hooks, in the `ci` profile | 6 GB |
+
+So the plane fits' sweeps, which need the hooks, run in the `ci` profile,
+where they take seconds too. The tests' library is larger than a
+program's because the tests ask for the scalar fallback as well, which an
+x86-64 build otherwise leaves out. At 12 GB it fits the runner, but
+without much to spare, so the job still adds swap first.
 
 The same job runs the golden digests in a release build, with `std` and
 without. The `ci` profile has debug assertions on, so the tests there
@@ -288,8 +308,9 @@ levels:
 ```
 cargo run --example levels
 cargo nextest run --cargo-profile ci
-cargo test --release --lib _at_length -- --ignored
+cargo test --release --test decode _at_length -- --ignored
 cargo test --release --test encode _at_length -- --ignored
+RUSTFLAGS='--cfg pnblock_unstable' cargo test --profile ci --features unstable-measure --test measure _at_length -- --ignored
 cargo test --release --test encode every_machine
 cargo test --release --no-default-features --test encode every_machine
 ```

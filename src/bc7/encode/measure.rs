@@ -23,7 +23,7 @@ use crate::error::Error;
 use crate::pixels::Pixels;
 
 mod planes;
-pub use planes::{Cluster, MOST_KEPT, Polish, SubsetPlane, subset_planes};
+pub use planes::{Cluster, MOST_KEPT, Polish, Shape, SubsetPlane, subset_planes};
 
 pub use crate::bc7::encode::analytic::model::{Curve, KNOTS};
 pub use crate::bc7::encode::analytic::predict::{Form, Shortlist};

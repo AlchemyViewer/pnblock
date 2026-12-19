@@ -524,7 +524,7 @@ impl Plane {
     }
 
     /// The settings the two ends' P-bits can take.
-    fn settings(&self) -> &'static [[u8; 2]] {
+    pub(crate) fn settings(&self) -> &'static [[u8; 2]] {
         match self.p {
             PBits::None => &[[0, 0]],
             _ if self.p_one => &[[1, 1]],
@@ -576,7 +576,7 @@ impl Plane {
 
     /// The fit with the endpoints `ends`: each pixel at the index that
     /// decodes nearest it, the lowest of those as near.
-    fn assign(&self, ends: &Ends) -> Fit {
+    pub(crate) fn assign(&self, ends: &Ends) -> Fit {
         // What each index decodes to, a row an index and a column a
         // channel.
         let mut palette = [[0; 4]; 16];
@@ -1142,7 +1142,7 @@ impl Plane {
 
     /// The best fit whose endpoints are the least-squares ones of
     /// `indices`, quantised under each setting of the P-bits.
-    fn solve(&self, indices: &[u8; 16]) -> Fit {
+    pub(crate) fn solve(&self, indices: &[u8; 16]) -> Fit {
         let sums = self.sums(indices);
         let targets = self.targets(&sums);
         let mut best: Option<Fit> = None;

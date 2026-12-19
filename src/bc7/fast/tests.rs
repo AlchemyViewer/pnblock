@@ -157,15 +157,6 @@ fn random_blocks_decode_as_the_reference() {
 }
 
 #[test]
-#[ignore = "four million blocks at every level: for an optimised build"]
-fn random_blocks_decode_as_the_reference_at_length() {
-    let mut random = Random(7);
-    for _ in 0..16 {
-        alike(&random_blocks(&mut random, 1 << 18), 256);
-    }
-}
-
-#[test]
 fn a_reserved_block_decodes_to_zeros() {
     let mut random = Random(8);
     let blocks: Vec<[u8; 16]> = (0..64)

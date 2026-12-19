@@ -332,22 +332,6 @@ fn random_blocks_decode_as_the_reference() {
 }
 
 #[test]
-#[ignore = "four million blocks of each format at every level: for an optimised build"]
-fn random_blocks_decode_as_the_reference_at_length() {
-    let mut random = Random(22);
-    for _ in 0..16 {
-        for format in FORMATS {
-            alike(
-                format,
-                &random_blocks(&mut random, format, 1 << 16),
-                256,
-                &host_levels(),
-            );
-        }
-    }
-}
-
-#[test]
 fn blocks_at_the_edges_are_cut_to_the_image() {
     let mut random = Random(23);
     for format in FORMATS {
