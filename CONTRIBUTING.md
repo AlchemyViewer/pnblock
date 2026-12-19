@@ -483,7 +483,8 @@ length. Each decode, by the reference and by the fast decoder at every
 instruction set, must refuse exactly where the documented sizes don't
 hold (`Error::Format`, `Blocks`, `Stride`, `Pixels` or `TooLarge`),
 writing nothing, and otherwise write inside the image alone. All of them
-must give the same result and the same bytes.
+must give the same result and the same bytes. The checks live in
+`tests/decode/sizes.rs`, and the decoder's tests run them too.
 
 #### `encode`
 

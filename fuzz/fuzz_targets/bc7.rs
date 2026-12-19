@@ -12,11 +12,12 @@
 //! and sizes of the input's own in bit 6. The rest is the blocks, sixteen
 //! bytes each, as many whole rows of them as there are. With sizes of its
 //! own, the first byte is not read, and the sizes follow the second
-//! (`sizes.rs`).
+//! (`tests/decode/sizes.rs`).
 
 #![no_main]
 
 mod held;
+#[path = "../../tests/decode/sizes.rs"]
 mod sizes;
 
 use libfuzzer_sys::fuzz_target;

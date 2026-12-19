@@ -15,11 +15,12 @@
 //! pixels in bit 5, and sizes of the input's own in bit 6. The rest is the
 //! blocks, as many whole rows of them as there are. With sizes of its own,
 //! the second byte's bits 0-3 choose among every pixel format, the third
-//! byte is not read, and the sizes follow the fourth (`sizes.rs`).
+//! byte is not read, and the sizes follow the fourth (`tests/decode/sizes.rs`).
 
 #![no_main]
 
 mod held;
+#[path = "../../tests/decode/sizes.rs"]
 mod sizes;
 
 use libfuzzer_sys::fuzz_target;

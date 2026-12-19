@@ -173,6 +173,22 @@ fn images(side: u32) -> impl Strategy<Value = Image> {
     )
 }
 
+/// Made-up images of sixteen blocks and up, as many as the vector code
+/// takes at once: wide ones, whose every row of blocks is more than that,
+/// and ones of several rows.
+fn large_images() -> impl Strategy<Value = Image> {
+    let size = prop_oneof![(61..=90u32, 1..=9u32), (13..=29u32, 13..=29u32)];
+    let alpha = prop_oneof![4 => Just(4u8), 1 => Just(5u8), 2 => 0..4u8];
+    (size, 0..4u8, alpha, any::<u64>()).prop_map(|((width, height), color, alpha, seed)| {
+        Image::made(width, height, color, alpha, seed)
+    })
+}
+
+/// [`images`], one in three of them large.
+fn images_of_any_size(side: u32) -> impl Strategy<Value = Image> {
+    prop_oneof![2 => images(side), 1 => large_images()]
+}
+
 /// `blocks` as both decoders give them, which agree: RGBA with no gap
 /// between the rows.
 fn decode(blocks: &[u8], width: u32, height: u32) -> Vec<u8> {
@@ -363,7 +379,7 @@ proptest! {
 
     #[test]
     fn the_quick_efforts_keep_their_promises(
-        image in images(17),
+        image in images_of_any_size(17),
         effort in 0..QUICK.len(),
     ) {
         an_effort_keeps_its_promises(&image, QUICK[effort]);
@@ -376,7 +392,7 @@ proptest! {
     #[test]
     #[ignore = "the release count of the property above: run it in release"]
     fn the_quick_efforts_keep_their_promises_at_length(
-        image in images(17),
+        image in images_of_any_size(17),
         effort in 0..QUICK.len(),
     ) {
         an_effort_keeps_its_promises(&image, QUICK[effort]);
@@ -511,12 +527,13 @@ impl Header {
     }
 }
 
-/// Headers of images up to 31 pixels a side, most up to 9, in every pixel
-/// order, with every setting and at every level, of sizes that agree but
-/// for one in eight.
+/// Headers of images up to 31 pixels a side, most up to 9 and one in four
+/// of sixteen blocks or more, in every pixel order, with every setting and
+/// at every level, of sizes that agree but for one in eight.
 fn headers() -> impl Strategy<Value = Header> {
     let side = || prop_oneof![3 => 1..=9u8, 1 => 0..32u8];
-    let image = (side(), side(), 0..8u8, 0..3u8, 0..2u8);
+    let sides = prop_oneof![3 => (side(), side()), 1 => (13..32u8, 13..32u8)];
+    let image = (sides, 0..8u8, 0..3u8, 0..2u8);
     let settings = (
         0..5u8,
         0..3u8,
@@ -538,7 +555,7 @@ fn headers() -> impl Strategy<Value = Header> {
     );
     (image, settings, rest).prop_map(
         |(
-            (width, height, past, order, band),
+            ((width, height), past, order, band),
             (effort, metric, rdo, exact_extremes, threshold, escalation, alpha_counts, clear, told),
             (level, fault, extra, step, flat, weights),
         )| Header {
@@ -822,7 +839,7 @@ proptest! {
     /// the block holds, at every quick effort.
     #[test]
     fn colors_equal_on_every_pixel_decode_equal(
-        image in images(13),
+        image in images_of_any_size(13),
         tie in 0..4u8,
         effort in 0..QUICK.len(),
     ) {

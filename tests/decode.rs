@@ -5,6 +5,10 @@ use pnblock::bc7::Block;
 use pnblock::{Decoder, Error, Format, Level, PixelFormat, PixelsMut, Profile};
 use proptest::prelude::*;
 
+/// Decodes of sizes that need not agree, as the fuzz targets hold them.
+#[path = "decode/sizes.rs"]
+mod sizes;
+
 /// The fast decoder as it makes itself, and held to each instruction set
 /// level the host has, with the names to report them by.
 fn fast_decoders() -> Vec<(String, Decoder)> {
@@ -592,6 +596,132 @@ proptest! {
                     prop_assert!(refused);
                 }
             }
+        }
+    }
+}
+
+/// What one decode has wrong with its sizes, if anything.
+#[derive(Clone, Copy, Debug)]
+enum Off {
+    Nothing,
+    Width(u32),
+    Height(u32),
+    Stride(u64),
+    /// The stride so many bytes short of a row.
+    StrideShort(usize),
+    /// The buffer so many bytes short of the image.
+    BufferShort(usize),
+    /// So many bytes of blocks too many, or where negative too few.
+    Blocks(isize),
+}
+
+/// How many bytes a size is out by: one or two, as likely as not.
+fn near() -> impl Strategy<Value = usize> {
+    prop_oneof![1..=2usize, 1..=40usize]
+}
+
+/// What is wrong with a decode: nothing in three of nine.
+fn off() -> impl Strategy<Value = Off> {
+    prop_oneof![
+        3 => Just(Off::Nothing),
+        1 => any::<u32>().prop_map(Off::Width),
+        1 => any::<u32>().prop_map(Off::Height),
+        1 => any::<u64>().prop_map(Off::Stride),
+        1 => near().prop_map(Off::StrideShort),
+        1 => near().prop_map(Off::BufferShort),
+        1 => (near(), any::<bool>()).prop_map(|(by, over)| {
+            Off::Blocks(if over { by as isize } else { -(by as isize) })
+        }),
+    ]
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(4096))]
+
+    /// Every decoder refuses sizes exactly where they do not agree, writing
+    /// nothing, and otherwise writes inside the image alone, the same as
+    /// every other: [`sizes::Sizes::check`], whose input a failing case's
+    /// bytes are.
+    #[test]
+    fn a_decode_is_refused_exactly_where_its_sizes_do_not_agree(
+        (format, other, profile) in (0..FORMATS.len(), 0..4 * PIXELS.len(), 0..PROFILES.len()),
+        (width, height) in (0..=21u32, 0..=21u32),
+        (over, tail) in (0..=9usize, 0..=9usize),
+        off in off(),
+        bytes in prop::collection::vec(any::<u8>(), 36 * 16 + 40),
+    ) {
+        let (format, profile) = (FORMATS[format], PROFILES[profile]);
+        // A pixel format the blocks decode to, or one time in four any.
+        let own = format.pixel_formats();
+        let pixels = PIXELS.get(other).copied().unwrap_or(own[other % own.len()]);
+        let row = pixels.row_bytes(width).expect("a small image");
+        let mut stride = row + over;
+        let mut len = pixels.len(width, height, stride).expect("a small image") + tail;
+        let mut count = format.blocks_len(width, height).expect("a small image");
+        let (mut given_width, mut given_height) = (width, height);
+        match off {
+            Off::Nothing => {}
+            Off::Width(any) => given_width = any,
+            Off::Height(any) => given_height = any,
+            Off::Stride(any) => stride = usize::try_from(any).unwrap_or(usize::MAX),
+            Off::StrideShort(by) => stride = row.saturating_sub(by),
+            Off::BufferShort(by) => len = len.saturating_sub(tail + by),
+            Off::Blocks(by) => count = count.saturating_add_signed(by),
+        }
+        let mut input = Vec::new();
+        input.extend(given_width.to_le_bytes());
+        input.extend(given_height.to_le_bytes());
+        input.extend((stride as u64).to_le_bytes());
+        input.extend(u16::try_from(len).expect("a small image").to_le_bytes());
+        input.push(0);
+        input.extend(&bytes[..count]);
+        let (sizes, blocks) = sizes::Sizes::read(&input, format).expect("long enough");
+        let fast: Vec<Decoder> = fast_decoders()
+            .into_iter()
+            .map(|(_, decoder)| decoder.with_profile(profile))
+            .collect();
+        let reference = Decoder::reference().with_profile(profile);
+        sizes.check(reference, &fast, format, pixels, blocks);
+    }
+}
+
+/// Any width or height, as likely small, or near a power of two.
+fn sides() -> impl Strategy<Value = u32> {
+    prop_oneof![
+        any::<u32>(),
+        0..=70u32,
+        (0..32u32, 0..=4u32).prop_map(|(bit, by)| (1u32 << bit).wrapping_add(by).wrapping_sub(2)),
+    ]
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(4096))]
+
+    /// The bytes an image takes, in blocks, in a row and in all, are the
+    /// sums made in numbers too wide to overflow, and none where a `usize`
+    /// does not hold them.
+    #[test]
+    fn the_sizes_asked_are_the_sums_in_wider_numbers(
+        (width, height) in (sides(), sides()),
+        stride in prop_oneof![any::<u64>(), 0..=1u64 << 20, sides().prop_map(u64::from)],
+    ) {
+        let held = |bytes: u128| usize::try_from(bytes).ok();
+        let (w, h) = (u128::from(width), u128::from(height));
+        for format in FORMATS {
+            let (across, down) = format.block_size();
+            let count = w.div_ceil(u128::from(across)) * h.div_ceil(u128::from(down));
+            let bytes = count * format.block_bytes() as u128;
+            prop_assert_eq!(format.blocks_len(width, height), held(bytes), "{:?}", format);
+        }
+        let Ok(stride) = usize::try_from(stride) else {
+            return Ok(());
+        };
+        for pixels in PIXELS {
+            let row = w * pixels.bytes_per_pixel() as u128;
+            prop_assert_eq!(pixels.row_bytes(width), held(row), "{:?}", pixels);
+            let bytes = if row == 0 || h == 0 { 0 } else { stride as u128 * (h - 1) + row };
+            let found = pixels.len(width, height, stride);
+            prop_assert_eq!(found, held(bytes), "{:?}", pixels);
         }
     }
 }
