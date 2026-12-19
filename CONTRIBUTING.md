@@ -15,7 +15,8 @@ CI runs the checks below on every change, and you can run the same
 commands locally. They use a pinned stable compiler, Rust 1.100.0
 (`RUST_TOOLCHAIN` in `.github/workflows/ci.yml`), so a new lint fails only
 the change that moves to it. The MSRV job uses the `rust-version` in
-`Cargo.toml`, and the fuzz and docs.rs jobs use nightly.
+`Cargo.toml`, and the Miri, AddressSanitizer, fuzz and docs.rs jobs use
+nightly.
 
 ### Lints and tests
 
@@ -76,7 +77,8 @@ cargo xtask c-test --decoders
 ```
 
 The program holds blocks and pixels to digests that the C API's Rust tests
-also hold, so a change to what the encoder writes moves both.
+also hold, so a change to what the encoder writes moves both. The C API's
+`unsafe` code has [checks of its own](#the-c-apis-unsafe-code).
 
 The JavaScript package, `pnblock-wasm` in `wasm/`, is built by `cargo xtask
 wasm`. It builds the crate for `wasm32-unknown-unknown` in the `wasm`
@@ -146,6 +148,39 @@ cargo clippy --lib --no-default-features --target i686-unknown-linux-gnu -- -D w
 cargo check --lib --target s390x-unknown-linux-gnu
 ```
 
+### The C API's unsafe code
+
+The C API is the one part of pnblock that ships `unsafe` code, so it has
+three checks of its own, all of which CI runs. They need a nightly
+toolchain with the `miri` and `rust-src` components:
+
+- **Miri** runs the C API's unit tests and stops at undefined behaviour: a
+  pointer used past the bytes it may reach, a write through a borrow that
+  has ended, or a read of memory nobody has written. That last one holds a
+  promise the header makes, that the memory a call writes can be as
+  `malloc` gives it, and the two tests named
+  `fresh_memory_is_written_and_never_read` are there for it. Miri takes the
+  baseline's code unless the build turns on more, so they run again on
+  AVX2's. A test that takes minutes under Miri is marked
+  `#[cfg_attr(miri, ignore = "minutes under Miri")]`.
+- **AddressSanitizer** runs the same tests and the C program, and stops at
+  a read or write past what a caller gave the library, or past what the
+  library allocated. On Linux it fails a leak too. The library and the
+  standard library are both built with it.
+- The **`capi` fuzz target** makes calls that may be wrong in any argument
+  ([Fuzzing](#fuzzing)).
+
+```
+cargo +nightly miri nextest run --package pnblock-capi
+RUSTFLAGS='-C target-cpu=x86-64-v3' cargo +nightly miri nextest run --package pnblock-capi fresh_memory
+RUSTFLAGS='-Z sanitizer=address' cargo +nightly test -Z build-std --target x86_64-unknown-linux-gnu --profile ci --package pnblock-capi --lib
+cargo +nightly xtask c-test --asan
+```
+
+On Windows, name `x86_64-pc-windows-msvc` as the target, and put
+AddressSanitizer's runtime on `PATH` for the unit tests, as
+[for fuzzing](#running-the-fuzzers). `c-test --asan` finds it for itself.
+
 ### The side packages
 
 The fuzz targets, the GPU check and the
@@ -155,9 +190,11 @@ and linted separately:
 
 ```
 cargo fmt --check --manifest-path fuzz/Cargo.toml
+cargo fmt --check --manifest-path fuzz/capi/Cargo.toml
 cargo fmt --check --manifest-path gpu-check/Cargo.toml
 cargo fmt --check --manifest-path tools/regret/Cargo.toml
 cargo clippy --manifest-path fuzz/Cargo.toml --all-targets -- -D warnings
+cargo clippy --manifest-path fuzz/capi/Cargo.toml --all-targets -- -D warnings
 cargo clippy --manifest-path gpu-check/Cargo.toml --all-targets -- -D warnings
 RUSTFLAGS='--cfg pnblock_unstable' cargo clippy --manifest-path tools/regret/Cargo.toml --all-targets -- -D warnings
 ```
@@ -171,6 +208,7 @@ from. The side packages ship nothing, so their licences are not checked:
 ```
 cargo deny check
 cargo deny --manifest-path fuzz/Cargo.toml check advisories bans sources
+cargo deny --manifest-path fuzz/capi/Cargo.toml check advisories bans sources
 cargo deny --manifest-path gpu-check/Cargo.toml check advisories bans sources
 cargo deny --manifest-path tools/regret/Cargo.toml check advisories bans sources
 ```
@@ -243,15 +281,16 @@ Three workflows live in `.github/workflows`:
 
 | Workflow | When it runs | What it does |
 |---|---|---|
-| `ci.yml` | Every push to `main`, every pull request, and by hand | The checks above, with tests on Linux, Windows, macOS and AArch64 Linux; cargo deny; the MSRV; the long sweeps; the docs as docs.rs builds them; a short fuzz run on x86-64 and AArch64; and a lint of the workflows themselves |
+| `ci.yml` | Every push to `main`, every pull request, and by hand | The checks above, with tests on Linux, Windows, macOS and AArch64 Linux; cargo deny; the MSRV; the long sweeps; the docs as docs.rs builds them; the C API under Miri and AddressSanitizer; a short fuzz run on x86-64 and AArch64; and a lint of the workflows themselves |
 | `weekly.yml` | Mondays at 04:17 UTC, and by hand | Security advisories, the newest stable and beta compilers, and a longer fuzz run that also trims the fuzz corpus |
 | `codeql.yml` | Every push to `main`, every pull request, and weekly | GitHub's CodeQL scanning of the Rust code and of the workflows |
 
 [Dependabot](.github/dependabot.yml) opens pull requests each Monday to
-update the actions and the four lockfiles: the crate's, and those of
-`fuzz`, `gpu-check` and `tools/regret`. It waits a week after a release
-before offering it. Compatible updates come together in one pull request,
-and a major update comes on its own, since it may need code changes.
+update the actions and the five lockfiles: the crate's, and those of
+`fuzz`, `fuzz/capi`, `gpu-check` and `tools/regret`. It waits a week after
+a release before offering it. Compatible updates come together in one pull
+request, and a major update comes on its own, since it may need code
+changes.
 
 A few things worth knowing:
 
@@ -365,6 +404,12 @@ Each one runs the fast code at every instruction set the machine has and
 checks it against the reference, so the same target covers different code
 on x86-64 and on AArch64.
 
+A fourth target is in `fuzz/capi/`, a workspace of its own:
+
+- **`capi`** calls the C API with structs, sizes, strides, flags and
+  pointers that may be wrong, and checks each call's status, its result
+  against the Rust API's, and that it writes nothing else.
+
 ### Running the fuzzers
 
 Fuzzing needs a nightly toolchain and cargo-fuzz
@@ -387,6 +432,15 @@ To run a single target:
 
 ```
 cargo +nightly fuzz run blocks -- -timeout=60 -rss_limit_mb=4096
+```
+
+The C API's target is named with its folder. On Windows, add
+`--no-include-main-msvc`: the C API's crate builds a DLL beside its
+library, and it doesn't link with the `/include:main` that cargo fuzz
+otherwise hands to every link (`fuzz/capi/build.rs`):
+
+```
+cargo +nightly fuzz run --fuzz-dir fuzz/capi capi -- -timeout=60 -rss_limit_mb=4096
 ```
 
 On Windows, the targets need AddressSanitizer's runtime,
@@ -412,6 +466,13 @@ input it failed on is uploaded as an artifact of the run
 
 ```
 cargo +nightly fuzz run <target> <input>
+```
+
+An input of the C API's target names its package, and on Windows adds
+`--no-include-main-msvc` as above:
+
+```
+cargo +nightly fuzz run --fuzz-dir fuzz/capi capi <input>
 ```
 
 ### Keeping failures fixed
@@ -554,6 +615,35 @@ on its own.
 The checks live in `tests/encode/input.rs`. The encoder's tests run them
 too, on inputs that proptest generates, so `cargo nextest run` covers them
 without a fuzz build.
+
+#### `capi`
+
+Makes up to four calls of the C API, whose structs and buffers are each an
+allocation of exactly the bytes the call is told of. AddressSanitizer then
+stops at the first byte read or written past one. It can't do so between
+two buffers put side by side in one allocation, where only a write shows,
+by what it changed. Now and then:
+
+- a struct is NULL, misaligned, of a `struct_size` that no header has, or
+  longer than this library's, with zeros past the fields it knows or not;
+- a buffer is NULL, claims more bytes than any buffer holds, is longer or
+  shorter than the image needs, shares bytes with another, or starts where
+  another ends;
+- a size, a stride, a flag, an enumeration or a reserved field is any
+  number at all.
+
+A call must succeed where nothing is wrong with it, and give what the Rust
+API gives. Otherwise it must return a status that names something that is
+wrong, never `PNBLOCK_INTERNAL`, and write nothing. Either way, rows'
+padding and everything the call only reads must be as they were.
+
+About half the calls have nothing wrong with them.
+
+Twice the first byte is how many of the bytes after it choose the calls.
+They are read through `arbitrary`'s `Unstructured`, so there is no table of
+them here. Where they run out, a generator seeded with the whole input goes
+on choosing, so even a short input makes whole calls. The rest are the
+blocks or the pixels, repeated to fill them.
 
 [cargo-fuzz]: https://github.com/rust-fuzz/cargo-fuzz
 

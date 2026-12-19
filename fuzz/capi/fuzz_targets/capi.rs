@@ -1,0 +1,1163 @@
+//! Calls of the C API with structs, sizes, strides, flags and pointers of
+//! the input's own, right and wrong: each succeeds exactly where the header
+//! says it does, and gives what the Rust API gives; each other returns a
+//! status that names something wrong with it, and writes nothing.
+//!
+//! Every struct and buffer is an allocation of exactly the bytes its call is
+//! told of, so that AddressSanitizer stops at the first byte read or written
+//! past either end; but for a struct or a buffer said to be longer than
+//! memory is, which the call must refuse unread, and for two buffers side by
+//! side in one allocation, between which it sees no edge. What a call has no
+//! business writing is compared with what it held before: the rows' padding,
+//! what it only reads, and all of it where the call fails.
+//!
+//! A struct is now and then NULL, misaligned, of a `struct_size` no header
+//! has, or longer than this library's, with zeros past the fields it knows
+//! or without. A buffer is now and then NULL, of more bytes than any holds,
+//! or shares bytes with another. A run makes up to four calls, which may
+//! share a scratch.
+//!
+//! Twice the input's first byte is how many of the bytes after it choose the
+//! calls (`arbitrary`'s `Unstructured` reads them); where they run out, a
+//! generator seeded with the whole input goes on choosing, so that a short
+//! input makes whole calls. Every other call, more or less, has nothing
+//! wrong with it. The rest of the input is the blocks or the pixels,
+//! repeated to fill them, each copy a little changed.
+
+#![no_main]
+
+#[path = "../../fuzz_targets/held.rs"]
+mod held;
+
+use std::alloc::{Layout, alloc, dealloc};
+use std::ptr::{self, NonNull, null_mut};
+use std::slice;
+
+use libfuzzer_sys::arbitrary::Unstructured;
+use libfuzzer_sys::fuzz_target;
+use pnblock::bc7::{Encoder, Mode, Rdo, Report, Settings};
+use pnblock::{Decoder, Effort, Format, Metric, PixelFormat, Pixels, PixelsMut, Profile, Transfer};
+use pnblock_capi::*;
+
+/// Every block format by its value in C, less one.
+const FORMATS: [Format; 11] = [
+    Format::Bc1Rgb,
+    Format::Bc1Rgba,
+    Format::Bc2,
+    Format::Bc3,
+    Format::Bc4Unorm,
+    Format::Bc4Snorm,
+    Format::Bc5Unorm,
+    Format::Bc5Snorm,
+    Format::Bc6hUfloat,
+    Format::Bc6hSfloat,
+    Format::Bc7,
+];
+
+/// Every pixel format by its value in C, less one.
+const PIXELS: [PixelFormat; 11] = [
+    PixelFormat::R8,
+    PixelFormat::Rg8,
+    PixelFormat::Rgb8,
+    PixelFormat::Rgba8,
+    PixelFormat::Bgra8,
+    PixelFormat::R16,
+    PixelFormat::Rg16,
+    PixelFormat::Rgba16f,
+    PixelFormat::Rgba32f,
+    PixelFormat::R32f,
+    PixelFormat::Rg32f,
+];
+
+const PROFILES: [Profile; 4] = [
+    Profile::Exact,
+    Profile::Intel,
+    Profile::Amd,
+    Profile::Nvidia,
+];
+
+/// The most bytes of blocks or of pixels a call is given: an image that
+/// takes more is given too few, and refused.
+const MOST: usize = 1 << 18;
+
+fuzz_target!(|data: &[u8]| {
+    held::hold(data);
+    let Some((&count, rest)) = data.split_first() else {
+        return;
+    };
+    let (choices, content) = rest.split_at(rest.len().min(2 * usize::from(count)));
+    let mut choices = Choices::new(choices, data);
+    let mut scratch = Scratch(null_mut());
+    for _ in 0..=choices.up_to(3) {
+        choices.sound = choices.seldom(2);
+        match choices.up_to(7) {
+            0..=2 => decode(&mut choices, content),
+            3..=5 => encode(&mut choices, content, &mut scratch),
+            6 => merge(&mut choices),
+            _ => ask(&mut choices),
+        }
+    }
+});
+
+/// What the input chooses.
+struct Choices<'a> {
+    input: Unstructured<'a>,
+    /// What goes on choosing once the input runs out.
+    beyond: u64,
+    /// Nothing may be wrong with the call being made.
+    sound: bool,
+}
+
+impl<'a> Choices<'a> {
+    fn new(input: &'a [u8], seed: &[u8]) -> Self {
+        let seed = seed.iter().fold(0xCBF2_9CE4_8422_2325, |hash: u64, &byte| {
+            (hash ^ u64::from(byte)).wrapping_mul(0x100_0000_01B3)
+        });
+        Self {
+            input: Unstructured::new(input),
+            beyond: seed | 1,
+            sound: false,
+        }
+    }
+
+    /// Any number at all.
+    fn any(&mut self) -> u64 {
+        if self.input.len() >= 8 {
+            return self.input.arbitrary().expect("eight bytes");
+        }
+        self.beyond ^= self.beyond << 13;
+        self.beyond ^= self.beyond >> 7;
+        self.beyond ^= self.beyond << 17;
+        self.beyond.wrapping_mul(0x2545_F491_4F6C_DD1D)
+    }
+
+    /// A number from 0 to `most`.
+    fn up_to(&mut self, most: usize) -> usize {
+        if self.input.is_empty() {
+            return ((self.any() >> 32) as usize) % (most + 1);
+        }
+        self.input.int_in_range(0..=most).expect("a byte at least")
+    }
+
+    /// Yes, one time in `n`.
+    fn seldom(&mut self, n: usize) -> bool {
+        self.up_to(n - 1) == n - 1
+    }
+
+    /// Yes, one time in `n`, where something may be wrong with the call.
+    fn fault(&mut self, n: usize) -> bool {
+        !self.sound && self.seldom(n)
+    }
+
+    /// One of the numbers from `first` to `last`, or any as a fault.
+    fn value(&mut self, first: u32, last: u32) -> u32 {
+        if self.fault(16) {
+            self.any() as u32
+        } else {
+            first + self.up_to((last - first) as usize) as u32
+        }
+    }
+
+    /// A reserved field: 0, or any number as a fault.
+    fn reserved(&mut self) -> u32 {
+        if self.fault(24) { self.any() as u32 } else { 0 }
+    }
+
+    /// An image's width or height: 1 to `most`, now and then 0, or any as a
+    /// fault.
+    fn side(&mut self, most: usize) -> u32 {
+        if self.fault(16) {
+            self.any() as u32
+        } else if self.seldom(24) {
+            0
+        } else {
+            1 + self.up_to(most - 1) as u32
+        }
+    }
+
+    /// A struct's stride, for rows of `row` bytes: 0, for rows packed
+    /// together, or a row or more; less or any as a fault.
+    fn stride(&mut self, row: usize) -> usize {
+        if self.fault(8) {
+            return match self.up_to(1) {
+                0 => row.saturating_sub(1 + self.up_to(8)),
+                _ => self.any() as usize,
+            };
+        }
+        match self.up_to(1) {
+            0 => 0,
+            _ => row.saturating_add(self.up_to(9)),
+        }
+    }
+
+    /// How long to make a buffer that takes `needed` bytes: as long, or
+    /// longer or shorter as a fault.
+    fn len(&mut self, needed: Option<usize>) -> usize {
+        let needed = needed.filter(|&n| n <= MOST).unwrap_or(64);
+        if !self.fault(8) {
+            return needed;
+        }
+        match self.up_to(1) {
+            0 => needed + 1 + self.up_to(16),
+            _ => needed.saturating_sub(1 + self.up_to(16)),
+        }
+    }
+}
+
+/// `len` bytes of `content`, repeated, each copy with a little added.
+fn fill(content: &[u8], len: usize) -> Vec<u8> {
+    let step = content.len().max(1);
+    let byte = |i: usize| content.get(i % step).copied().unwrap_or(i as u8);
+    (0..len)
+        .map(|i| byte(i).wrapping_add((7 * (i / step)) as u8))
+        .collect()
+}
+
+/// What `len` bytes the library may write hold before it does: no two
+/// neighbours the same, so that bytes moved are told from bytes left.
+fn stale(len: usize) -> Vec<u8> {
+    (0..len).map(|i| (i * 167 + i / 256 + 13) as u8).collect()
+}
+
+/// What is wrong with a call, as the statuses that say so.
+#[derive(Debug, Default)]
+struct Faults {
+    /// Each is enough for the call to fail.
+    certain: Vec<pnblock_status>,
+    /// What else a call that fails may say, though no fault by itself.
+    besides: Vec<pnblock_status>,
+}
+
+impl Faults {
+    fn when(&mut self, fault: bool, status: pnblock_status) {
+        if fault {
+            self.certain.push(status);
+        }
+    }
+
+    /// Adds what is wrong with an image's sizes: its blocks' bytes, its
+    /// stride, and its pixels' bytes. An image with no pixels needs the
+    /// first alone to be right.
+    fn sizes(
+        &mut self,
+        (width, height): (u32, u32),
+        (format, blocks): (Format, usize),
+        (pixels, stride, size): (PixelFormat, usize, usize),
+    ) {
+        let expected = format.blocks_len(width, height);
+        self.when(expected.is_none(), PNBLOCK_TOO_LARGE);
+        self.when(
+            expected.is_some_and(|len| len != blocks),
+            PNBLOCK_BAD_BLOCKS_SIZE,
+        );
+        if width == 0 || height == 0 {
+            return;
+        }
+        let len = pixels.len(width, height, stride);
+        self.when(stride < row_bytes(pixels, width), PNBLOCK_BAD_STRIDE);
+        self.when(len.is_none(), PNBLOCK_TOO_LARGE);
+        self.when(len.is_some_and(|len| len > size), PNBLOCK_BAD_PIXELS_SIZE);
+    }
+
+    /// Whether a call succeeded, where `status` is one these faults allow.
+    fn settle(&self, status: pnblock_status, call: &str) -> bool {
+        // SAFETY: a static string ending in NUL.
+        let message = unsafe { std::ffi::CStr::from_ptr(pnblock_status_message(status)) };
+        if self.certain.is_empty() {
+            assert_eq!(status, PNBLOCK_OK, "{call}, nothing wrong: {message:?}");
+            return true;
+        }
+        assert!(
+            self.certain.contains(&status) || self.besides.contains(&status),
+            "{call}: {status}, {message:?}, of {self:?}"
+        );
+        false
+    }
+}
+
+/// The bytes of a row: every width has some on a 64-bit target.
+fn row_bytes(pixels: PixelFormat, width: u32) -> usize {
+    pixels.row_bytes(width).expect("a row's bytes")
+}
+
+/// Memory of the caller's, freed with this.
+struct Memory {
+    start: NonNull<u8>,
+    layout: Layout,
+    /// What it held at first.
+    before: Vec<u8>,
+}
+
+impl Memory {
+    /// Memory of as many bytes as `bytes`, which it holds, aligned for every
+    /// struct of the API.
+    fn holding(bytes: Vec<u8>) -> Self {
+        let layout = Layout::from_size_align(bytes.len(), 8).expect("a layout");
+        let start = if bytes.is_empty() {
+            // Not NULL, and not to be read or written.
+            NonNull::dangling()
+        } else {
+            // SAFETY: `layout` is of some bytes.
+            let start = NonNull::new(unsafe { alloc(layout) }).expect("memory");
+            // SAFETY: as many bytes were allocated, apart from these.
+            unsafe { ptr::copy_nonoverlapping(bytes.as_ptr(), start.as_ptr(), bytes.len()) };
+            start
+        };
+        Self {
+            start,
+            layout,
+            before: bytes,
+        }
+    }
+
+    /// What it holds now.
+    fn bytes(&self) -> &[u8] {
+        // SAFETY: allocated with this size and filled, and no call writes it
+        // while the slice lives; or no bytes.
+        unsafe { slice::from_raw_parts(self.start.as_ptr(), self.layout.size()) }
+    }
+
+    /// The pointer `offset` bytes in.
+    fn at(&self, offset: usize) -> *mut u8 {
+        assert!(offset <= self.layout.size());
+        // SAFETY: inside the allocation, or at its end.
+        unsafe { self.start.as_ptr().add(offset) }
+    }
+
+    fn untouched(&self) -> bool {
+        self.bytes() == self.before
+    }
+}
+
+impl Drop for Memory {
+    fn drop(&mut self) {
+        if self.layout.size() != 0 {
+            // SAFETY: allocated by `holding` with this layout.
+            unsafe { dealloc(self.start.as_ptr(), self.layout) };
+        }
+    }
+}
+
+/// A struct as a call is handed it.
+struct Given {
+    memory: Memory,
+    /// Where in the memory it starts.
+    offset: usize,
+    null: bool,
+    /// It is misaligned, or its `struct_size` is none the library takes.
+    wrong: bool,
+    /// It has a byte past the fields this library knows that is not zero.
+    extra: bool,
+}
+
+impl Given {
+    /// `value`, whose `struct_size` is its size, or now and then a struct a
+    /// call may have to refuse.
+    fn new<T: Copy>(value: &T, choices: &mut Choices<'_>) -> Self {
+        let known = size_of::<T>();
+        // SAFETY: the API's structs have no padding, as its tests check.
+        let bytes = unsafe { slice::from_raw_parts(ptr::from_ref(value).cast::<u8>(), known) };
+        let mut given = Self {
+            memory: Memory::holding(Vec::new()),
+            offset: 0,
+            null: false,
+            wrong: false,
+            extra: false,
+        };
+        let mut bytes = bytes.to_vec();
+        let fault = choices.fault(8);
+        match choices.up_to(2) {
+            0 if fault => given.null = true,
+            // Of no header: nothing past its `struct_size` may be read.
+            1 if fault => {
+                let sizes = [0, 8, known - 8, known + 4, 4104, 1 << 63, usize::MAX];
+                let size = sizes[choices.up_to(sizes.len() - 1)];
+                bytes.truncate(8);
+                bytes.copy_from_slice(&size.to_ne_bytes());
+                given.wrong = true;
+            }
+            _ if fault => {
+                given.offset = 1 + choices.up_to(6);
+                bytes.splice(..0, stale(given.offset));
+                given.wrong = true;
+            }
+            // Of a later header.
+            0 if choices.seldom(4) => {
+                let words = [1, 2, 9, (4096 - known) / 8][choices.up_to(3)];
+                let size = known + 8 * words;
+                bytes.resize(size, 0);
+                bytes[..8].copy_from_slice(&size.to_ne_bytes());
+                given.extra = choices.fault(2);
+                if given.extra {
+                    bytes[known + choices.up_to(8 * words - 1)] = 1 + choices.up_to(254) as u8;
+                }
+            }
+            _ => {}
+        }
+        given.memory = Memory::holding(bytes);
+        given
+    }
+
+    /// The same for a struct that a call takes NULL in place of, for the
+    /// defaults or for none.
+    fn optional<T: Copy>(value: &T, choices: &mut Choices<'_>) -> Self {
+        let mut given = Self::new(value, choices);
+        given.null |= choices.seldom(4);
+        given
+    }
+
+    fn ptr<T>(&self) -> *mut T {
+        if self.null {
+            null_mut()
+        } else {
+            self.memory.at(self.offset).cast()
+        }
+    }
+
+    /// Whether a call that only writes it must refuse it.
+    fn unwritable(&self) -> bool {
+        self.null || self.wrong
+    }
+
+    /// Whether a call that reads it must refuse it.
+    fn unreadable(&self) -> bool {
+        self.null || self.unreadable_unless_null()
+    }
+
+    /// Whether a call that takes NULL for the defaults must refuse it.
+    fn unreadable_unless_null(&self) -> bool {
+        !self.null && (self.wrong || self.extra)
+    }
+
+    /// What a call wrote to it: its `struct_size` stays, and what is past
+    /// the fields the library knows is zero.
+    fn written<T: Copy>(&self) -> T {
+        assert!(!self.unwritable());
+        let bytes = self.memory.bytes();
+        assert_eq!(bytes[..8], self.memory.before[..8], "the struct_size");
+        let past = &bytes[size_of::<T>()..];
+        assert!(past.iter().all(|&b| b == 0), "past the known fields");
+        // SAFETY: a `T`'s bytes, aligned as `Memory` is, which the library
+        // wrote from a `T` of its own.
+        unsafe { bytes.as_ptr().cast::<T>().read() }
+    }
+}
+
+/// A buffer as a call is told of it.
+#[derive(Clone, Copy)]
+struct Told {
+    ptr: *mut u8,
+    size: usize,
+}
+
+impl Told {
+    /// `size` bytes at `ptr`; or at NULL, or more than any buffer holds, as a
+    /// fault.
+    fn new(ptr: *mut u8, size: usize, choices: &mut Choices<'_>) -> Self {
+        if !choices.fault(16) {
+            return Self { ptr, size };
+        }
+        match choices.up_to(1) {
+            0 => Self {
+                ptr: null_mut(),
+                size,
+            },
+            _ => Self {
+                ptr,
+                size: usize::MAX - (choices.any() >> 1) as usize,
+            },
+        }
+    }
+
+    fn wrong(&self) -> bool {
+        self.size != 0 && (self.ptr.is_null() || self.size > isize::MAX as usize)
+    }
+}
+
+/// A buffer a call reads and one it writes: each in memory of its own, or
+/// now and then the second starting in the first, or straight after it.
+struct Buffers {
+    memory: [Memory; 2],
+    read: Told,
+    write: Told,
+    /// Which memory the second is in, and where.
+    place: (usize, usize),
+    /// Whether the two share a byte.
+    shared: bool,
+}
+
+impl Buffers {
+    fn new(read: Vec<u8>, write: usize, choices: &mut Choices<'_>) -> Self {
+        let len = read.len();
+        let (memory, place, shared) = if choices.seldom(16) {
+            let most = if choices.sound { 0 } else { 16 };
+            let both = choices.up_to(len.min(write).min(most));
+            let mut bytes = read;
+            bytes.extend(stale(write - both));
+            let memory = [Memory::holding(bytes), Memory::holding(Vec::new())];
+            (memory, (0, len - both), both != 0)
+        } else {
+            let memory = [Memory::holding(read), Memory::holding(stale(write))];
+            (memory, (1, 0), false)
+        };
+        let (from, to) = (memory[0].at(0), memory[place.0].at(place.1));
+        Self {
+            read: Told::new(from, len, choices),
+            write: Told::new(to, write, choices),
+            memory,
+            place,
+            shared,
+        }
+    }
+
+    fn faults(&self, faults: &mut Faults) {
+        let wrong = self.read.wrong() || self.write.wrong() || self.shared;
+        faults.when(wrong, PNBLOCK_INVALID_ARGUMENT);
+    }
+
+    /// What the second held at first, of `len` bytes.
+    fn stale(&self, len: usize) -> Vec<u8> {
+        self.memory[self.place.0].before[self.place.1..][..len].to_vec()
+    }
+
+    /// Holds the second to `want`, where the call succeeded, and all else to
+    /// what it was.
+    fn check(&self, want: Option<&[u8]>, call: &str) {
+        for (i, memory) in self.memory.iter().enumerate() {
+            let mut expected = memory.before.clone();
+            if let Some(want) = want
+                && i == self.place.0
+            {
+                assert_eq!(want.len(), self.write.size);
+                expected[self.place.1..][..want.len()].copy_from_slice(want);
+            }
+            let wrong = memory
+                .bytes()
+                .iter()
+                .zip(&expected)
+                .position(|(a, b)| a != b);
+            assert_eq!(wrong, None, "{call}: the first wrong byte of buffer {i}");
+        }
+    }
+}
+
+/// Which of `all` has `value` in C.
+fn named<T: Copy>(all: &[T], value: u32) -> Option<T> {
+    all.get(usize::try_from(value).ok()?.checked_sub(1)?)
+        .copied()
+}
+
+/// A `pnblock_pixel_format`, most often one of `usual`.
+fn pixel_value(usual: &[PixelFormat], choices: &mut Choices<'_>) -> u32 {
+    if usual.is_empty() || choices.fault(8) {
+        return choices.value(1, 11);
+    }
+    let format = usual[choices.up_to(usual.len() - 1)];
+    let at = PIXELS.iter().position(|&p| p == format);
+    at.expect("a format of the API") as u32 + 1
+}
+
+fn decode(choices: &mut Choices<'_>, content: &[u8]) {
+    let format_value = choices.value(1, 11);
+    let format = named(&FORMATS, format_value);
+    let usual = format.map_or(&[][..], Format::pixel_formats);
+    let pixel_value = pixel_value(usual, choices);
+    let pixels = named(&PIXELS, pixel_value);
+    // What sizes the buffers where the call names no format.
+    let (as_format, as_pixels) = (
+        format.unwrap_or(Format::Bc7),
+        pixels.unwrap_or(PixelFormat::Rgba8),
+    );
+    let (width, height) = (choices.side(40), choices.side(40));
+    let row = row_bytes(as_pixels, width);
+    let given_stride = choices.stride(row);
+    let stride = if given_stride == 0 { row } else { given_stride };
+    let size = choices.len(as_pixels.len(width, height, stride));
+    let blocks = fill(content, choices.len(as_format.blocks_len(width, height)));
+    let buffers = Buffers::new(blocks.clone(), size, choices);
+    let reserved = choices.reserved();
+    let out = pnblock_pixels_mut {
+        struct_size: size_of::<pnblock_pixels_mut>(),
+        data: buffers.write.ptr,
+        size: buffers.write.size,
+        stride: given_stride,
+        width,
+        height,
+        format: pixel_value,
+        reserved,
+    };
+    let params = pnblock_decode_params {
+        struct_size: size_of::<pnblock_decode_params>(),
+        profile: choices.value(0, 3),
+        flags: choices.value(0, 1),
+    };
+    let out = Given::new(&out, choices);
+    let params_given = Given::optional(&params, choices);
+    let (profile, flags) = if params_given.null {
+        (0, 0)
+    } else {
+        (params.profile, params.flags)
+    };
+    let profile = PROFILES.get(profile as usize).copied();
+
+    let mut faults = Faults::default();
+    buffers.faults(&mut faults);
+    let wrong = out.unreadable()
+        || params_given.unreadable_unless_null()
+        || reserved != 0
+        || flags > PNBLOCK_FLIP_ROWS
+        || profile.is_none()
+        || format.is_none()
+        || pixels.is_none();
+    faults.when(wrong, PNBLOCK_INVALID_ARGUMENT);
+    if let (Some(format), Some(pixels)) = (format, pixels) {
+        faults.when(!format.decodes_to(pixels), PNBLOCK_BAD_PIXEL_FORMAT);
+        faults.sizes(
+            (width, height),
+            (format, buffers.read.size),
+            (pixels, stride, buffers.write.size),
+        );
+    }
+
+    // SAFETY: each struct is memory of its `struct_size`, or has one the
+    // call refuses; each buffer is as long as it says, or is refused.
+    let status = unsafe {
+        pnblock_decode(
+            format_value,
+            buffers.read.ptr,
+            buffers.read.size,
+            out.ptr(),
+            params_given.ptr(),
+        )
+    };
+    let want = faults.settle(status, "decode").then(|| {
+        let mut want = buffers.stale(size);
+        let decoder = Decoder::new().with_profile(profile.expect("a profile"));
+        let to = PixelsMut::new(&mut want, width, height, stride, as_pixels);
+        let done = decoder.decode(as_format, &blocks, to);
+        done.expect("what the C API decodes");
+        if flags == PNBLOCK_FLIP_ROWS && row != 0 {
+            for top in 0..height as usize / 2 {
+                let bottom = height as usize - 1 - top;
+                for x in 0..row {
+                    want.swap(top * stride + x, bottom * stride + x);
+                }
+            }
+        }
+        want
+    });
+    buffers.check(want.as_deref(), "decode");
+    assert!(out.memory.untouched() && params_given.memory.untouched());
+}
+
+/// A run's scratch, made when a call first takes it, and freed with the run.
+struct Scratch(*mut pnblock_bc7_scratch);
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        // SAFETY: NULL, or from `pnblock_bc7_scratch_new` and freed once.
+        unsafe { pnblock_bc7_scratch_free(self.0) };
+    }
+}
+
+/// The settings a struct asks for: none where a field asks for what the API
+/// does not have.
+fn settings(from: &pnblock_bc7_settings) -> Option<Settings> {
+    let effort = |value: u32| match value {
+        1 => Some(Effort::Fastest),
+        2 => Some(Effort::Faster),
+        3 => Some(Effort::Fast),
+        0 | 4 => Some(Effort::Default),
+        _ => None,
+    };
+    let metric = match from.metric {
+        0 => Metric::Uniform,
+        1 => Metric::Perceptual,
+        2 => Metric::Weights(from.weights),
+        _ => return None,
+    };
+    if from.flags > 15 {
+        return None;
+    }
+    let flag = |flag: u32| from.flags & flag != 0;
+    let mut settings = Settings::new(effort(from.effort)?)
+        .with_metric(metric)
+        .with_clear_color_ignored(flag(PNBLOCK_BC7_IGNORE_CLEAR_COLOR))
+        .with_alpha_counts(flag(PNBLOCK_BC7_ALPHA_COUNTS))
+        .with_exact_extremes(flag(PNBLOCK_BC7_EXACT_EXTREMES));
+    settings = match from.rdo {
+        0 => settings,
+        1 => settings.with_rdo(Rdo::Standard),
+        2 => settings.with_rdo(Rdo::NormalMap),
+        _ => return None,
+    };
+    if from.escalation != 0 {
+        settings = settings.with_escalation(effort(from.escalation)?);
+    }
+    if flag(PNBLOCK_BC7_THRESHOLD) {
+        settings = settings.with_threshold(u8::try_from(from.threshold).ok()?);
+    }
+    Some(settings)
+}
+
+/// A report that is none an encode makes, to tell one written.
+const STALE: pnblock_bc7_report = pnblock_bc7_report {
+    struct_size: size_of::<pnblock_bc7_report>(),
+    error: 0x11 << 56,
+    worst: 0x22 << 56,
+    pixels: 0x33 << 56,
+    modes: [0x44 << 56; 8],
+    over: 0x55 << 56,
+    alpha_clear: 0x66 << 56,
+    alpha_opaque: 0x77 << 56,
+    alpha_partial: 0x88 << 56,
+    rewritten: 0x99 << 56,
+    counted: 0xAA << 24,
+    reserved: 0xBB << 24,
+};
+
+/// A report a program might hold, its counts the input's: now and then of no
+/// blocks.
+fn some_report(choices: &mut Choices<'_>) -> pnblock_bc7_report {
+    let empty = choices.seldom(3);
+    let mut count = || match choices.up_to(3) {
+        0 => 0,
+        1 => u64::MAX - choices.up_to(2) as u64,
+        _ => choices.up_to(1000) as u64,
+    };
+    pnblock_bc7_report {
+        struct_size: size_of::<pnblock_bc7_report>(),
+        error: count(),
+        worst: count(),
+        pixels: count(),
+        modes: std::array::from_fn(|_| if empty { 0 } else { count() }),
+        over: count(),
+        alpha_clear: count(),
+        alpha_opaque: count(),
+        alpha_partial: count(),
+        rewritten: count(),
+        counted: choices.value(0, 7),
+        reserved: 0,
+    }
+}
+
+/// Holds a report to the Rust API's.
+fn same(got: &pnblock_bc7_report, want: &Report) {
+    let sums = (got.error, got.worst, got.pixels, got.reserved);
+    assert_eq!(sums, (want.error(), want.worst(), want.pixels(), 0));
+    for (m, &blocks) in (0..).zip(&got.modes) {
+        let mode = Mode::new(m).expect("one of eight modes");
+        assert_eq!(blocks, want.blocks_of(mode), "mode {m}");
+    }
+    // A count that was not made is 0.
+    let (over, alpha, rewritten) = (want.over(), want.alpha(), want.rewritten());
+    let mask = [
+        (over.is_some(), PNBLOCK_COUNTED_OVER),
+        (alpha.is_some(), PNBLOCK_COUNTED_ALPHA),
+        (rewritten.is_some(), PNBLOCK_COUNTED_REWRITTEN),
+    ];
+    let mask = mask.iter().map(|&(made, flag)| if made { flag } else { 0 });
+    assert_eq!(got.counted, mask.sum::<u32>(), "which counts were made");
+    assert_eq!(got.over, over.unwrap_or(0));
+    assert_eq!(got.rewritten, rewritten.unwrap_or(0));
+    let counts = (got.alpha_clear, got.alpha_opaque, got.alpha_partial);
+    let alpha = alpha.map_or((0, 0, 0), |a| (a.clear(), a.opaque(), a.partial()));
+    assert_eq!(counts, alpha);
+}
+
+fn encode(choices: &mut Choices<'_>, content: &[u8], scratch: &mut Scratch) {
+    const READ: [PixelFormat; 3] = [PixelFormat::Rgba8, PixelFormat::Bgra8, PixelFormat::Rgb8];
+    let asked = pnblock_bc7_settings {
+        struct_size: size_of::<pnblock_bc7_settings>(),
+        effort: choices.value(0, 4),
+        metric: choices.value(0, 2),
+        weights: std::array::from_fn(|_| choices.any() as u16),
+        rdo: choices.value(0, 2),
+        escalation: choices.value(0, 4),
+        threshold: choices.value(0, 255),
+        flags: choices.value(0, 15),
+    };
+    let pixel_value = pixel_value(&READ, choices);
+    let pixels = named(&PIXELS, pixel_value);
+    let as_pixels = pixels.unwrap_or(PixelFormat::Rgba8);
+    // Blocks enough for a row of them above, and rows enough for two of the
+    // bands that a flipped encode copies: more takes a fuzz build long.
+    let (width, height) = (choices.side(12), choices.side(20));
+    let row = row_bytes(as_pixels, width);
+    let given_stride = choices.stride(row);
+    let stride = if given_stride == 0 { row } else { given_stride };
+    let expected = Format::Bc7.blocks_len(width, height);
+    let blocks = choices.len(expected.filter(|&len| len <= 64 * 16));
+    let data = fill(content, choices.len(as_pixels.len(width, height, stride)));
+    let buffers = Buffers::new(data.clone(), blocks, choices);
+    let reserved = choices.reserved();
+    let image = pnblock_pixels {
+        struct_size: size_of::<pnblock_pixels>(),
+        data: buffers.read.ptr,
+        size: buffers.read.size,
+        stride: given_stride,
+        width,
+        height,
+        format: pixel_value,
+        reserved,
+    };
+
+    let across = width.div_ceil(4) as usize * 16;
+    // None, any bytes, or the blocks of the image's own first rows, which
+    // the pass for size may well take again.
+    let above_bytes = match choices.up_to(3) {
+        0 | 1 => Vec::new(),
+        2 => fill(content, choices.len(Some(across))),
+        _ => {
+            let mut above = vec![0; across.min(MOST)];
+            let first = Pixels::new(&data, width, 4, stride, as_pixels);
+            let quickest = Encoder::new(Settings::new(Effort::Fastest));
+            match quickest.encode(first, &mut above) {
+                Ok(_) => above,
+                // An image of fewer rows, or sizes that do not agree.
+                Err(_) => fill(content, above.len()),
+            }
+        }
+    };
+    let above_memory = Memory::holding(above_bytes.clone());
+    // Now and then the blocks' own first bytes, which the call must refuse.
+    let above_shared = choices.fault(24) && !buffers.write.wrong() && blocks != 0;
+    let above = if above_shared {
+        Told {
+            ptr: buffers.write.ptr,
+            size: across.clamp(1, blocks),
+        }
+    } else {
+        Told::new(above_memory.at(0), above_bytes.len(), choices)
+    };
+    let misaligned = choices.fault(24);
+    let scratch = match choices.up_to(1) {
+        // Never to be read.
+        _ if misaligned => ptr::without_provenance_mut(3),
+        0 => null_mut(),
+        _ => {
+            if scratch.0.is_null() {
+                scratch.0 = pnblock_bc7_scratch_new();
+                assert!(!scratch.0.is_null());
+            }
+            scratch.0
+        }
+    };
+    let params = pnblock_bc7_encode_params {
+        struct_size: size_of::<pnblock_bc7_encode_params>(),
+        scratch,
+        above: above.ptr,
+        above_size: above.size,
+        flags: choices.value(0, 1),
+        reserved: choices.reserved(),
+    };
+
+    let settings_given = Given::optional(&asked, choices);
+    let image = Given::new(&image, choices);
+    let params_given = Given::optional(&params, choices);
+    let report = Given::optional(&STALE, choices);
+
+    let settings = if settings_given.null {
+        Some(Settings::default())
+    } else {
+        settings(&asked)
+    };
+    let mut faults = Faults::default();
+    buffers.faults(&mut faults);
+    let wrong = settings_given.unreadable_unless_null()
+        || settings.is_none()
+        || image.unreadable()
+        || reserved != 0
+        || pixels.is_none()
+        || params_given.unreadable_unless_null()
+        || (!report.null && report.wrong);
+    faults.when(wrong, PNBLOCK_INVALID_ARGUMENT);
+    let (flags, above_bytes) = if params_given.null {
+        (0, &[][..])
+    } else {
+        let wrong = misaligned
+            || params.flags > PNBLOCK_FLIP_ROWS
+            || params.reserved != 0
+            || above.wrong()
+            || above_shared;
+        faults.when(wrong, PNBLOCK_INVALID_ARGUMENT);
+        faults.when(
+            above.size != 0 && above.size != across,
+            PNBLOCK_BAD_ABOVE_SIZE,
+        );
+        (params.flags, &above_bytes[..])
+    };
+    if let Some(pixels) = pixels {
+        faults.when(!READ.contains(&pixels), PNBLOCK_BAD_PIXEL_FORMAT);
+        faults.sizes(
+            (width, height),
+            (Format::Bc7, buffers.write.size),
+            (pixels, stride, buffers.read.size),
+        );
+    }
+
+    // A flipped encode given blocks for an image with no pixels looks at the
+    // stride before the blocks it refuses.
+    if flags == PNBLOCK_FLIP_ROWS && height == 0 && stride < row {
+        faults.besides.push(PNBLOCK_BAD_STRIDE);
+    }
+
+    // SAFETY: as in `decode`; the scratch is NULL, this run's, or misaligned
+    // and refused.
+    let status = unsafe {
+        pnblock_bc7_encode(
+            settings_given.ptr(),
+            image.ptr(),
+            buffers.write.ptr,
+            buffers.write.size,
+            params_given.ptr(),
+            report.ptr(),
+        )
+    };
+    let want = faults.settle(status, "encode").then(|| {
+        let mut want = buffers.stale(blocks);
+        let encoder = Encoder::new(settings.expect("settings"));
+        let (mut flipped, mut from, mut apart) = (Vec::new(), &data[..], stride);
+        if flags == PNBLOCK_FLIP_ROWS && blocks != 0 {
+            for y in (0..height as usize).rev() {
+                flipped.extend_from_slice(&data[y * stride..][..row]);
+            }
+            (from, apart) = (&flipped, row);
+        }
+        let from = Pixels::new(from, width, height, apart, as_pixels);
+        let job = encoder.job(from, &mut want).below(above_bytes);
+        let done = job.encode().expect("what the C API encodes");
+        if !report.null {
+            same(&report.written(), &done);
+        }
+        want
+    });
+    if want.is_none() {
+        assert!(report.memory.untouched(), "the report of a refused encode");
+    }
+    buffers.check(want.as_deref(), "encode");
+    let read = [
+        &above_memory,
+        &settings_given.memory,
+        &image.memory,
+        &params_given.memory,
+    ];
+    assert!(read.iter().all(|memory| memory.untouched()));
+}
+
+fn merge(choices: &mut Choices<'_>) {
+    let reserved = [choices.reserved(), choices.reserved()];
+    let a = pnblock_bc7_report {
+        reserved: reserved[0],
+        ..some_report(choices)
+    };
+    let b = pnblock_bc7_report {
+        reserved: reserved[1],
+        ..some_report(choices)
+    };
+    let into = Given::new(&a, choices);
+    // A report may be added to itself.
+    let own = choices.seldom(8);
+    let band = Given::new(&b, choices);
+    let (from, b, b_wrong) = if own {
+        (into.ptr(), a, into.unreadable())
+    } else {
+        (band.ptr(), b, band.unreadable())
+    };
+    let mut faults = Faults::default();
+    let wrong = into.unreadable() || b_wrong || a.reserved != 0 || b.reserved != 0;
+    faults.when(wrong, PNBLOCK_INVALID_ARGUMENT);
+    // SAFETY: each struct is memory of its `struct_size`, or has one the
+    // call refuses.
+    let status = unsafe { pnblock_bc7_report_merge(into.ptr(), from) };
+    if faults.settle(status, "merge") {
+        let sum: pnblock_bc7_report = into.written();
+        assert_eq!(sum.reserved, 0);
+        assert_eq!(sum.error, a.error.saturating_add(b.error));
+        assert_eq!(sum.worst, a.worst.max(b.worst));
+        assert_eq!(sum.pixels, a.pixels.saturating_add(b.pixels));
+        for (m, &blocks) in sum.modes.iter().enumerate() {
+            assert_eq!(blocks, a.modes[m].saturating_add(b.modes[m]));
+        }
+        let counts = [
+            (PNBLOCK_COUNTED_OVER, sum.over, a.over, b.over),
+            (
+                PNBLOCK_COUNTED_ALPHA,
+                sum.alpha_clear,
+                a.alpha_clear,
+                b.alpha_clear,
+            ),
+            (
+                PNBLOCK_COUNTED_ALPHA,
+                sum.alpha_opaque,
+                a.alpha_opaque,
+                b.alpha_opaque,
+            ),
+            (
+                PNBLOCK_COUNTED_ALPHA,
+                sum.alpha_partial,
+                a.alpha_partial,
+                b.alpha_partial,
+            ),
+            (
+                PNBLOCK_COUNTED_REWRITTEN,
+                sum.rewritten,
+                a.rewritten,
+                b.rewritten,
+            ),
+        ];
+        // A count is in the sum where each side made it or has no blocks, and
+        // one of them made it.
+        let empty = |report: &pnblock_bc7_report| report.modes == [0; 8];
+        for (flag, sum_of, a_of, b_of) in counts {
+            let (a_made, b_made) = (a.counted & flag != 0, b.counted & flag != 0);
+            let made = (a_made || empty(&a)) && (b_made || empty(&b)) && (a_made || b_made);
+            assert_eq!(sum.counted & flag != 0, made, "whether a count was made");
+            let want = if made { a_of.saturating_add(b_of) } else { 0 };
+            assert_eq!(sum_of, want);
+        }
+    } else {
+        assert!(into.memory.untouched(), "the report of a refused merge");
+    }
+    assert!(band.memory.untouched());
+}
+
+/// A number for a call to write: now and then at NULL, or misaligned.
+struct Number {
+    memory: Memory,
+    ptr: *mut u8,
+    wrong: bool,
+}
+
+impl Number {
+    fn new(choices: &mut Choices<'_>) -> Self {
+        let offset = usize::from(choices.fault(16));
+        let memory = Memory::holding(stale(8 + offset));
+        let null = choices.fault(16);
+        let ptr = if null { null_mut() } else { memory.at(offset) };
+        Self {
+            memory,
+            ptr,
+            wrong: null || offset != 0,
+        }
+    }
+
+    /// Holds what a size's call did to the Rust API's `want`.
+    fn check(&self, status: pnblock_status, want: Option<usize>, mut faults: Faults) {
+        faults.when(self.wrong, PNBLOCK_INVALID_ARGUMENT);
+        if faults.settle(status, "a size") {
+            let want = want.expect("a size the Rust API gives");
+            assert_eq!(self.memory.bytes(), want.to_ne_bytes());
+        } else {
+            assert!(self.memory.untouched(), "the size of a refused call");
+        }
+    }
+}
+
+/// The calls that tell of formats and sizes.
+fn ask(choices: &mut Choices<'_>) {
+    let (format_value, pixel_value) = (choices.value(0, 12), choices.value(0, 12));
+    let format = named(&FORMATS, format_value);
+    let pixels = named(&PIXELS, pixel_value);
+    let decodes = format.zip(pixels).is_some_and(|(f, p)| f.decodes_to(p));
+    assert_eq!(pnblock_decodes_to(format_value, pixel_value), decodes);
+
+    let info = pnblock_format_info {
+        struct_size: size_of::<pnblock_format_info>(),
+        block_bytes: 99,
+        block_width: 99,
+        block_height: 99,
+        channels: 99,
+        full_pixel_format: 99,
+        has_alpha: true,
+        is_signed: true,
+        is_float: true,
+        reserved: 99,
+    };
+    let info = Given::new(&info, choices);
+    let mut faults = Faults::default();
+    let wrong = info.unwritable() || format.is_none();
+    faults.when(wrong, PNBLOCK_INVALID_ARGUMENT);
+    // SAFETY: as in `merge`.
+    let status = unsafe { pnblock_describe_format(format_value, info.ptr()) };
+    if faults.settle(status, "describe") {
+        let (format, info): (_, pnblock_format_info) = (format.expect("a format"), info.written());
+        assert_eq!(info.block_bytes as usize, format.block_bytes());
+        assert_eq!((info.block_width, info.block_height), format.block_size());
+        assert_eq!(info.channels, u32::from(format.channels()));
+        let flags = (info.has_alpha, info.is_signed, info.is_float);
+        let want = (format.has_alpha(), format.is_signed(), format.is_float());
+        assert_eq!(flags, want);
+        let full = named(&PIXELS, info.full_pixel_format);
+        assert_eq!(full, Some(format.full_pixel_format()));
+        assert_eq!(info.reserved, 0);
+    } else {
+        assert!(info.memory.untouched(), "what a refused call describes");
+    }
+
+    let (width, height) = (choices.side(5000), choices.side(5000));
+    let mut faults = Faults::default();
+    let want = format.and_then(|f| f.blocks_len(width, height));
+    faults.when(format.is_none(), PNBLOCK_INVALID_ARGUMENT);
+    faults.when(format.is_some() && want.is_none(), PNBLOCK_TOO_LARGE);
+    let size = Number::new(choices);
+    // SAFETY: NULL, misaligned and refused, or a `usize`'s bytes.
+    let status = unsafe { pnblock_blocks_size(format_value, width, height, size.ptr.cast()) };
+    size.check(status, want, faults);
+
+    let mut faults = Faults::default();
+    let row = row_bytes(pixels.unwrap_or(PixelFormat::Rgba8), width);
+    let given_stride = choices.stride(row);
+    let stride = if given_stride == 0 { row } else { given_stride };
+    let want = pixels.and_then(|p| p.len(width, height, stride));
+    faults.when(pixels.is_none(), PNBLOCK_INVALID_ARGUMENT);
+    faults.when(pixels.is_some() && stride < row, PNBLOCK_BAD_STRIDE);
+    faults.when(pixels.is_some() && want.is_none(), PNBLOCK_TOO_LARGE);
+    let size = Number::new(choices);
+    // SAFETY: as above.
+    let status =
+        unsafe { pnblock_pixels_size(pixel_value, width, height, given_stride, size.ptr.cast()) };
+    size.check(status, want, faults);
+
+    let code = choices.value(0, 200);
+    for (from, to, rust, back) in [
+        (
+            pnblock_format_from_vk as unsafe extern "C" fn(u32, *mut u32) -> u32,
+            pnblock_format_to_vk as extern "C" fn(u32, u32) -> u32,
+            Format::from_vk_format(code),
+            Format::to_vk_format as fn(Format, Transfer) -> Option<u32>,
+        ),
+        (
+            pnblock_format_from_dxgi,
+            pnblock_format_to_dxgi,
+            Format::from_dxgi_format(code),
+            Format::to_dxgi_format,
+        ),
+    ] {
+        let transfer = Memory::holding(stale(4));
+        // SAFETY: a `u32`'s bytes.
+        let got = unsafe { from(code, transfer.at(0).cast()) };
+        // SAFETY: NULL is a caller that does not want the transfer.
+        assert_eq!(unsafe { from(code, null_mut()) }, got);
+        match rust {
+            Some((format, of)) => {
+                assert_eq!(named(&FORMATS, got), Some(format));
+                let want = u32::from(of == Transfer::Srgb);
+                assert_eq!(transfer.bytes(), want.to_ne_bytes());
+                // Not always `code`: two may name one format.
+                assert_eq!(to(got, want), back(format, of).unwrap_or(0));
+            }
+            None => assert!(got == 0 && transfer.untouched()),
+        }
+    }
+    let four_cc = match format.and_then(Format::to_dds_four_cc) {
+        Some(code) if !choices.seldom(4) => u32::from_le_bytes(code),
+        _ => choices.any() as u32,
+    };
+    let rust = Format::from_dds_four_cc(four_cc.to_le_bytes());
+    let got = pnblock_format_from_four_cc(four_cc);
+    match rust {
+        Some(format) => assert_eq!(named(&FORMATS, got), Some(format)),
+        None => assert_eq!(got, 0, "a FourCC that names no format"),
+    }
+}

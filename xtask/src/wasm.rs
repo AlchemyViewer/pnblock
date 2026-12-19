@@ -101,24 +101,8 @@ fn build(root: &Path, target: &Path, whole: bool) -> Result<(), String> {
     if !whole {
         command.arg("--no-default-features");
     }
-    // Cargo reads CARGO_ENCODED_RUSTFLAGS before RUSTFLAGS, and RUSTFLAGS
-    // before the target's own flags, and takes the first that is set:
-    // simd128 is added to that one.
     let simd = ["-C", "target-feature=+simd128"];
-    if let Some(flags) = env::var_os("CARGO_ENCODED_RUSTFLAGS") {
-        let mut flags = flags
-            .into_string()
-            .map_err(|_| "CARGO_ENCODED_RUSTFLAGS is not UTF-8")?;
-        for flag in simd {
-            if !flags.is_empty() {
-                flags.push('\x1f');
-            }
-            flags.push_str(flag);
-        }
-        command.env("CARGO_ENCODED_RUSTFLAGS", flags);
-    } else if let Ok(flags) = env::var("RUSTFLAGS") {
-        command.env("RUSTFLAGS", format!("{flags} {}", simd.join(" ")));
-    } else {
+    if !crate::add_rustflags(&mut command, &simd)? {
         command.env(
             "CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS",
             simd.join(" "),

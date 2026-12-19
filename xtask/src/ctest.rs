@@ -6,9 +6,15 @@
 //! `cargo xtask c-test --decoders` builds the library without its `encode`
 //! feature, and the program with `PNBLOCK_TEST_DECODERS` defined, so that it
 //! leaves out what such a library lacks.
+//!
+//! `cargo +nightly xtask c-test --asan` builds the library, with the
+//! standard library, and the program with AddressSanitizer, so that a bad
+//! read or write on either side of the boundary, and on Linux a leak, fails
+//! the run. That library is of the `ci` profile, not release.
 
 use std::collections::BTreeSet;
 use std::env;
+use std::ffi::OsString;
 use std::fs;
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
@@ -21,7 +27,17 @@ enum Language {
     Cpp,
 }
 
-pub(crate) fn run(root: &Path, decoders: bool) -> Result<(), String> {
+/// Runs `c-test`, with the options that follow it.
+pub(crate) fn run(options: &[&str], root: &Path) -> Result<(), String> {
+    let (mut decoders, mut asan) = (false, false);
+    for option in options {
+        match *option {
+            "--decoders" => decoders = true,
+            "--asan" => asan = true,
+            unknown => return Err(format!("c-test has no option {unknown}")),
+        }
+    }
+
     let crate_dir = root.join("capi");
     let source = crate_dir.join("ctest").join("pnblock_test.c");
     let header = crate_dir.join("include").join("pnblock.h");
@@ -33,7 +49,7 @@ pub(crate) fn run(root: &Path, decoders: bool) -> Result<(), String> {
     let mut command = Command::new(&cargo);
     command
         .current_dir(root)
-        .args(["rustc", "--release", "--package", "pnblock-capi", "--lib"])
+        .args(["rustc", "--package", "pnblock-capi", "--lib"])
         .args(["--crate-type", "staticlib"])
         // Named, so that the library is this host's and lies in the host's
         // own folder whatever target the environment or a config file sets.
@@ -41,10 +57,24 @@ pub(crate) fn run(root: &Path, decoders: bool) -> Result<(), String> {
     if decoders {
         command.arg("--no-default-features");
     }
+    // A sanitized release build takes many times as long, to check the same
+    // unsafe code.
+    let profile = if asan { "ci" } else { "release" };
+    command.args(["--profile", profile]);
+    if asan {
+        // rustc links no crate built with a sanitizer to one built without,
+        // so the standard library is built with it too. Line tables let a
+        // report name the library's lines.
+        let flags = ["-Zsanitizer=address", "-Cdebuginfo=line-tables-only"];
+        command.arg("-Zbuild-std");
+        if !crate::add_rustflags(&mut command, &flags)? {
+            command.env("RUSTFLAGS", flags.join(" "));
+        }
+    }
     let native = build_listing_libs(&mut command)?;
 
     let target = target_dir(root);
-    let library = target.join(&host).join("release").join(if msvc {
+    let library = target.join(&host).join(profile).join(if msvc {
         "pnblock_capi.lib"
     } else {
         "libpnblock_capi.a"
@@ -59,11 +89,26 @@ pub(crate) fn run(root: &Path, decoders: bool) -> Result<(), String> {
         library: &library,
         native: &native,
         decoders,
+        asan,
     };
-    let out = target.join(if decoders { "ctest-decoders" } else { "ctest" });
+    let runtime_path = if asan && msvc {
+        Some(asan_runtime_path(&host)?)
+    } else {
+        None
+    };
+    let out = target.join(match (asan, decoders) {
+        (false, false) => "ctest",
+        (false, true) => "ctest-decoders",
+        (true, false) => "ctest-asan",
+        (true, true) => "ctest-asan-decoders",
+    });
     for language in [Language::C, Language::Cpp] {
         let exe = build.compile(language, &out)?;
-        let status = Command::new(&exe)
+        let mut run = Command::new(&exe);
+        if let Some(path) = &runtime_path {
+            run.env("PATH", path);
+        }
+        let status = run
             .status()
             .map_err(|e| format!("{}: {e}", exe.display()))?;
         if !status.success() {
@@ -83,6 +128,8 @@ struct Build<'a> {
     native: &'a [String],
     /// Whether the library has the decoders alone.
     decoders: bool,
+    /// Whether the library and the program have AddressSanitizer.
+    asan: bool,
 }
 
 impl Build<'_> {
@@ -111,7 +158,9 @@ impl Build<'_> {
             .target(self.host)
             .host(self.host)
             .opt_level(0)
-            .debug(false)
+            // AddressSanitizer's reports name lines from the debug
+            // information.
+            .debug(self.asan)
             .out_dir(&dir)
             .include(self.include)
             .warnings(true)
@@ -124,6 +173,9 @@ impl Build<'_> {
             if language == Language::Cpp {
                 cmd.arg("/TP");
             }
+            if self.asan {
+                cmd.arg("/fsanitize=address");
+            }
             cmd.arg(self.source)
                 .arg(format!("/Fe{}", exe.display()))
                 .arg(format!("/Fo{}\\", dir.display()))
@@ -131,6 +183,9 @@ impl Build<'_> {
                 .arg(self.library)
                 .args(self.native);
         } else {
+            if self.asan {
+                cmd.args(["-fsanitize=address", "-fno-omit-frame-pointer"]);
+            }
             match language {
                 Language::C => cmd.arg("-std=c99").arg(self.source),
                 // The source keeps its `.c` name, so the language is named
@@ -253,6 +308,16 @@ fn called(code: &str) -> BTreeSet<&str> {
         }
     }
     names
+}
+
+/// `PATH` with the directory of MSVC's `cl.exe` first, which holds
+/// AddressSanitizer's runtime DLL.
+fn asan_runtime_path(host: &str) -> Result<OsString, String> {
+    let cl = cc::windows_registry::find_tool(host, "cl.exe")
+        .ok_or_else(|| "no cl.exe, whose directory holds ASan's runtime".to_owned())?;
+    let current = env::var_os("PATH").unwrap_or_default();
+    let dirs = cl.path().parent().map(Path::to_path_buf).into_iter();
+    env::join_paths(dirs.chain(env::split_paths(&current))).map_err(|e| format!("PATH: {e}"))
 }
 
 fn host_triple() -> Result<String, String> {

@@ -8,7 +8,7 @@
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::ExitCode;
+use std::process::{Command, ExitCode};
 
 mod ctest;
 mod wasm;
@@ -21,7 +21,8 @@ tasks:
   header --check    fail if the committed header differs from the C API
   c-test            build the C API's static library, and run the C program
                     that calls every function in its header, as C and as C++
-  c-test --decoders the same, the library built without its encoder
+                    `--decoders` builds the library without its encoder,
+                    and `--asan`, on nightly, with AddressSanitizer
   wasm              build the JavaScript package, in target/wasm/pkg or the
                     directory `--out` names; with `--test`, run its Node
                     tests
@@ -34,8 +35,7 @@ fn main() -> ExitCode {
     let result = match args.as_slice() {
         ["header"] => header(false),
         ["header", "--check"] => header(true),
-        ["c-test"] => ctest::run(&workspace_root(), false),
-        ["c-test", "--decoders"] => ctest::run(&workspace_root(), true),
+        ["c-test", options @ ..] => ctest::run(options, &workspace_root()),
         ["wasm", rest @ ..] => wasm::run(rest, &workspace_root()),
         [] | ["help" | "--help" | "-h"] => {
             print!("{USAGE}");
@@ -50,6 +50,31 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+/// Adds `extra` to the flags rustc gets in `command`, a cargo's, and gives
+/// whether the environment sets any to add them to.
+///
+/// Cargo reads `CARGO_ENCODED_RUSTFLAGS` before `RUSTFLAGS`, and that before
+/// a config file's, and takes the first that is set alone.
+fn add_rustflags(command: &mut Command, extra: &[&str]) -> Result<bool, String> {
+    if let Some(flags) = env::var_os("CARGO_ENCODED_RUSTFLAGS") {
+        let mut flags = flags
+            .into_string()
+            .map_err(|_| "CARGO_ENCODED_RUSTFLAGS is not UTF-8")?;
+        for flag in extra {
+            if !flags.is_empty() {
+                flags.push('\x1f');
+            }
+            flags.push_str(flag);
+        }
+        command.env("CARGO_ENCODED_RUSTFLAGS", flags);
+    } else if let Ok(flags) = env::var("RUSTFLAGS") {
+        command.env("RUSTFLAGS", format!("{flags} {}", extra.join(" ")));
+    } else {
+        return Ok(false);
+    }
+    Ok(true)
 }
 
 fn workspace_root() -> PathBuf {

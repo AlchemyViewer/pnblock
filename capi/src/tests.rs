@@ -344,6 +344,7 @@ fn container_codes_are_the_rust_apis() {
 /// the Rust API's pixels, flipped and not, packed and not; and a pair that
 /// does not decode is refused with nothing written.
 #[test]
+#[cfg_attr(miri, ignore = "minutes under Miri")]
 fn decodes_are_the_rust_apis() {
     let profiles = [
         Profile::Exact,
@@ -463,8 +464,8 @@ impl Drop for Fresh {
 }
 
 /// A decode writes every pixel of an image in memory nobody has written, and
-/// reads none of it first: which Miri checks, and any build that the pixels
-/// are those of a cleared buffer.
+/// reads none of it first: which Miri checks, and any other build that the
+/// pixels are those of a cleared buffer.
 #[test]
 fn fresh_memory_is_written_and_never_read() {
     // Two blocks, cropped on both sides: more takes Miri many minutes.
@@ -486,10 +487,14 @@ fn fresh_memory_is_written_and_never_read() {
                     ..clear
                 };
                 assert_eq!(decode(value, &blocks, &out, Some(&params)), PNBLOCK_OK);
+                let got = (0..h as usize).map(|y| fresh.read(y * stride, row));
+                let got: Vec<Vec<u8>> = got.collect();
+                if cfg!(miri) {
+                    continue;
+                }
                 assert_eq!(decode(value, &blocks, &clear, Some(&params)), PNBLOCK_OK);
-                for y in 0..h as usize {
-                    let want = &cleared[y * stride..][..row];
-                    assert_eq!(fresh.read(y * stride, row), want, "{format:?}");
+                for (got, want) in got.iter().zip(cleared.chunks(stride)) {
+                    assert_eq!(got, &want[..row], "{format:?}");
                 }
             }
         }
@@ -929,6 +934,7 @@ mod encode {
     /// Every setting gives the Rust API's blocks and report, with a scratch
     /// and without.
     #[test]
+    #[cfg_attr(miri, ignore = "minutes under Miri")]
     fn encodes_are_the_rust_apis() {
         let size = (46, 21);
         let data = picture(size, PixelFormat::Rgba8);
@@ -971,6 +977,7 @@ mod encode {
 
     /// The digests the C program holds its encodes to, of the Rust API's.
     #[test]
+    #[cfg_attr(miri, ignore = "minutes under Miri")]
     fn the_c_programs_blocks_are_the_rust_apis() {
         let (w, h) = C_SIZE;
         let mut picture = Vec::new();
@@ -1008,13 +1015,10 @@ mod encode {
     }
 
     /// An encode writes every block into memory nobody has written, and reads
-    /// none of it first, as a decode does.
+    /// none of it first, as a decode does. The second band of a flipped
+    /// image is encoded beside the blocks just written of the first.
     #[test]
     fn fresh_memory_is_written_and_never_read() {
-        let size = (9, 6);
-        let data = picture(size, PixelFormat::Rgba8);
-        let image = source(&data, size, RGBA8);
-        let len = Format::Bc7.blocks_len(size.0, size.1).unwrap();
         let every = pnblock_bc7_settings {
             effort: 3,
             rdo: 1,
@@ -1023,7 +1027,12 @@ mod encode {
             flags: 15,
             ..SETTINGS
         };
-        for (settings, flags) in [(SETTINGS, 0), (every, 0), (every, PNBLOCK_FLIP_ROWS)] {
+        // As few blocks as reach all of it: more takes Miri many minutes.
+        for (size, settings, flags) in [((5, 3), SETTINGS, 0), ((4, 17), every, PNBLOCK_FLIP_ROWS)]
+        {
+            let data = picture(size, PixelFormat::Rgba8);
+            let image = source(&data, size, RGBA8);
+            let len = Format::Bc7.blocks_len(size.0, size.1).unwrap();
             let params = pnblock_bc7_encode_params { flags, ..PARAMS };
             let (fresh, mut cleared) = (Fresh::new(len), vec![0; len]);
             // SAFETY: the pixels are live, and the blocks `len` writable
@@ -1039,9 +1048,13 @@ mod encode {
                 )
             };
             assert_eq!(status, PNBLOCK_OK);
+            let got = fresh.read(0, len);
+            if cfg!(miri) {
+                continue;
+            }
             let (status, _) = run(&settings, &image, &mut cleared, &params);
             assert_eq!(status, PNBLOCK_OK);
-            assert_eq!(fresh.read(0, len), cleared);
+            assert_eq!(got, cleared);
         }
     }
 
@@ -1049,6 +1062,7 @@ mod encode {
     /// at heights that end within a block and within a band, of each format
     /// the encoder reads, packed and not.
     #[test]
+    #[cfg_attr(miri, ignore = "minutes under Miri")]
     fn a_flipped_encode_is_the_flipped_images() {
         let kept = Kept::new();
         let settings = pnblock_bc7_settings {
@@ -1103,11 +1117,16 @@ mod encode {
     /// image's blocks, and their reports merged the whole image's.
     #[test]
     fn bands_make_the_whole_image() {
-        let size = (46, 37);
+        // Under Miri, two bands of a block or two at the quickest effort.
+        let (size, effort) = if cfg!(miri) {
+            ((4, 9), 1)
+        } else {
+            ((46, 37), 3)
+        };
         let data = picture(size, PixelFormat::Rgba8);
         let (row, across) = (size.0 as usize * 4, size.0.div_ceil(4) as usize * 16);
         let settings = pnblock_bc7_settings {
-            effort: 3,
+            effort,
             rdo: 1,
             threshold: 8,
             flags: PNBLOCK_BC7_THRESHOLD | PNBLOCK_BC7_ALPHA_COUNTS,
@@ -1150,15 +1169,17 @@ mod encode {
         }
     }
 
-    /// A merge takes the counts both sides made, as the Rust API's does, and
-    /// saturates rather than wrap.
+    /// `pnblock_bc7_report_merge`, and what it makes of `a`.
+    fn merge(mut a: pnblock_bc7_report, b: pnblock_bc7_report) -> (u32, pnblock_bc7_report) {
+        // SAFETY: two reports of this function's.
+        let status = unsafe { pnblock_bc7_report_merge(&raw mut a, &raw const b) };
+        (status, a)
+    }
+
+    /// A merge takes the counts both sides made, as the Rust API's does.
     #[test]
+    #[cfg_attr(miri, ignore = "minutes under Miri")]
     fn a_merge_is_the_rust_apis() {
-        let merge = |mut a: pnblock_bc7_report, b: pnblock_bc7_report| {
-            // SAFETY: two reports of this function's.
-            let status = unsafe { pnblock_bc7_report_merge(&raw mut a, &raw const b) };
-            (status, a)
-        };
         let size = (16, 8);
         let data = picture(size, PixelFormat::Rgba8);
         let (image, mut blocks) = (source(&data, size, RGBA8), vec![0; 8 * 16]);
@@ -1187,6 +1208,11 @@ mod encode {
                 same(&got, &want);
             }
         }
+    }
+
+    /// A merge saturates rather than wrap, and refuses what it cannot read.
+    #[test]
+    fn a_merge_saturates_and_refuses() {
         let full = pnblock_bc7_report {
             error: u64::MAX,
             pixels: u64::MAX,
@@ -1403,7 +1429,7 @@ mod encode {
     /// A scratch renewed, as one is after a panic, encodes as a new one.
     #[test]
     fn a_renewed_scratch_encodes() {
-        let size = (20, 12);
+        let size = if cfg!(miri) { (8, 4) } else { (20, 12) };
         let data = picture(size, PixelFormat::Rgba8);
         let image = source(&data, size, RGBA8);
         let kept = Kept::new();
@@ -1411,7 +1437,8 @@ mod encode {
             scratch: kept.0,
             ..PARAMS
         };
-        let (mut before, mut after) = (vec![0; 5 * 3 * 16], vec![0; 5 * 3 * 16]);
+        let len = Format::Bc7.blocks_len(size.0, size.1).unwrap();
+        let (mut before, mut after) = (vec![0; len], vec![0; len]);
         assert_eq!(run(&SETTINGS, &image, &mut before, &params).0, PNBLOCK_OK);
         // SAFETY: this test's own scratch, between encodes.
         unsafe { crate::encode::renew(kept.0) };
