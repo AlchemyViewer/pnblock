@@ -2022,7 +2022,9 @@ fn every_machine_makes_the_same_blocks() {
 /// 6. grey with a tint: the ramp's green, red 9 above it and blue 7 below,
 ///    opaque;
 /// 7. one colour that varies, the ramp's red, the others each one odd
-///    value, opaque.
+///    value, opaque;
+/// 8. two colours, the ramp's at the block's first pixel and one far from
+///    it, each pixel's alpha 0, 255 or any.
 ///
 /// A block of kind 5, 6 or 7 is of one channel, which the encoder codes
 /// by its rule for grey blocks.
@@ -2050,6 +2052,15 @@ fn varied(width: u32, height: u32, kind: impl Fn(usize) -> u8) -> Image {
                 5 => pixel[..3].fill(green),
                 6 => pixel[..3].copy_from_slice(&[green + 9, green, green - 7]),
                 7 => pixel[1..3].copy_from_slice(&[101, 33]),
+                8 => {
+                    let [r, g, b] = if noise[0].is_multiple_of(2) {
+                        [r, g, b]
+                    } else {
+                        [255 - r, g / 2, b ^ 0x5A]
+                    };
+                    let alpha = [0, 255, noise[1], noise[2]][usize::from(noise[3] % 4)];
+                    pixel.copy_from_slice(&[r, g, b, alpha]);
+                }
                 _ => {}
             }
         }
@@ -2373,6 +2384,44 @@ fn every_machine_makes_the_same_bytes_on_every_path() {
         ("escalation to the reference", 0xaa9d_41ad_e6df_4559),
     ];
     assert!(digests == expected, "{digests:#x?}");
+}
+
+/// What the quick efforts make of a [`varied`] image mostly of blocks with
+/// alpha and two colours, which Fast and Default fit in mode 4 beside the
+/// choices they predict, as digests, one an effort: the same on every
+/// machine and at every instruction set. Each is of the blocks and report
+/// of an encode with no other setting, with exact extremes and under the
+/// perceptual metric, in turn.
+#[test]
+fn every_machine_makes_the_same_blocks_of_two_colors() {
+    let image = varied(38, 23, |n| [8, 8, 2, 8, 1, 8, 0][n % 7]);
+    let digests = QUICK.map(|effort| {
+        let plain = Settings::new(effort);
+        let mut all = Vec::new();
+        for settings in [
+            plain,
+            plain.with_exact_extremes(true),
+            plain.with_metric(Metric::Perceptual),
+        ] {
+            let bytes = written(&Encoder::new(settings), &image, Call::Encode);
+            for level in Level::available() {
+                let encoder = Encoder::at(settings, level).expect("a level the machine has");
+                assert!(
+                    written(&encoder, &image, Call::Encode) == bytes,
+                    "{settings:?} at {level:?}"
+                );
+            }
+            all.extend(bytes);
+        }
+        digest(&all)
+    });
+    let expected = [
+        0xd86e_7744_559b_8a87,
+        0xd5a1_ad61_7ac9_c70f,
+        0x89b5_6463_fa82_75d9,
+        0x5c18_3d8f_6001_cdf4,
+    ];
+    assert!(digests == expected, "{digests:#018x?}");
 }
 
 /// Each quick effort encodes [`mixed_images`] at every level the machine

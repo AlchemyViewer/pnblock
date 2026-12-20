@@ -74,7 +74,7 @@ const MOST_PLANES: usize = 3 * Tuning::MOST_CHECKED;
 // apart from the metric's, no floor of the plainest block, and no block
 // coded straight from its extreme pixels. The list is the predictor's
 // whole: none of its choices left unfitted for being predicted far over
-// the best.
+// the best. A block with alpha has room for those offered beside it.
 const _: () = assert!(
     Tuning::DEFAULT.alpha_weight <= 1
         && !Tuning::DEFAULT.floor
@@ -83,7 +83,9 @@ const _: () = assert!(
         && Tuning::DEFAULT.narrow[0] <= 0.0
         && Tuning::DEFAULT.narrow[1] <= 0.0
         && Tuning::DEFAULT.narrow[2] <= 0.0
-        && !Tuning::DEFAULT.two_colors,
+        && Tuning::DEFAULT.exact_more >= 1
+        && (Tuning::DEFAULT.checked_alpha + Tuning::DEFAULT.exact_more) as usize
+            <= Tuning::MOST_CHECKED,
     "the best of the choices listed is the block"
 );
 
@@ -293,13 +295,13 @@ pub(super) fn blocks<S: Simd>(
             check_list(stats, work, at, weigh);
         }
     }
-    // Under exact extremes, each block with alpha at 0 or 255 offered
-    // modes 5 and 4 with alpha alone.
-    if work.exact {
-        for at in 0..count {
-            if !work.ruled[at] && !work.alone[at] {
-                super::offer_exact(simd, work, at, (weigh, default_of(work)));
-            }
+    // Each block with alpha of two colours fitted in mode 4 as well; and
+    // under exact extremes, each with alpha at 0 or 255 offered modes 5 and
+    // 4 with alpha alone.
+    for at in 0..count {
+        if !work.ruled[at] && !work.alone[at] {
+            super::offer_two_colors(work, at);
+            super::offer_exact(simd, work, at, (weigh, default_of(work)));
         }
     }
     // Weights whose numbers the fit's lanes cannot hold: each block's

@@ -196,6 +196,10 @@ pub struct Tuning {
     /// selector clear as well as the choices fitted for it, where they do
     /// not include that choice.
     pub two_colors: bool,
+    /// How many choices more than the list's a block with alpha may be
+    /// fitted as under exact extremes ([`Extremes::Exact`]), the one of two
+    /// colours ([`Tuning::two_colors`]) among them.
+    pub exact_more: u8,
 }
 
 /// What a block with alpha of at most two colours is fitted as beside its
@@ -235,15 +239,13 @@ pub(crate) const EXACT_CHOICES: [Choice; 3] = {
 /// The choices of [`EXACT_CHOICES`] that `tuning` adds, in order, to the
 /// choices `listed` of a block whose extremes it keeps: those not listed,
 /// while the list holds fewer than the choices fitted for a block with
-/// alpha and three more, or one more where a block of two colours may
-/// have taken it ([`Tuning::two_colors`]): Fast's lanes hold three
-/// choices of a block with alpha, of two planes each. Nothing where the
-/// tuning does not keep extremes exactly.
+/// alpha and [`Tuning::exact_more`]. Nothing where the tuning does not keep
+/// extremes exactly.
 pub(crate) fn exact_offers(tuning: &Tuning, listed: &[u16]) -> ([Choice; 3], usize) {
     if tuning.extremes != Extremes::Exact {
         return (EXACT_CHOICES, 0);
     }
-    let room = tuning.checked_for(false) + if tuning.two_colors { 1 } else { 3 };
+    let room = tuning.checked_for(false) + usize::from(tuning.exact_more);
     offers_within(room, listed)
 }
 
@@ -410,6 +412,12 @@ impl Tuning {
     /// exact 0s and 255s over the forty textures; at a price of 1, 61,269
     /// 0s against 103,778, with alpha PSNR 0.1 dB higher at the median and
     /// colour PSNR level.
+    ///
+    /// A block with alpha whose pixels take two colours at most is fitted
+    /// in mode 4 as well ([`Tuning::two_colors`]), as at `Fast`. On 444
+    /// textures with alpha, most of them hard ones, the error fell on 85,
+    /// by up to 3.6 dB, and rose on none; two of them had scored under
+    /// `Fast` for the want of it.
     pub const DEFAULT: Self = Self {
         model: model::FITTED,
         modes: 0b1111_1111,
@@ -441,7 +449,8 @@ impl Tuning {
         alpha_weight: 1,
         pin_margin: 1,
         extreme_price: 1,
-        two_colors: false,
+        two_colors: true,
+        exact_more: 3,
     };
 
     /// What [`Effort::Fast`](super::Effort::Fast) uses: the two choices
@@ -516,7 +525,9 @@ impl Tuning {
         settle_three: 1280.0,
         pin_margin: 1,
         extreme_price: 16,
-        two_colors: true,
+        // Fast's lanes hold three choices of a block with alpha, of two
+        // planes each.
+        exact_more: 1,
         ..Self::DEFAULT
     };
 

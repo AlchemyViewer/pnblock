@@ -811,19 +811,22 @@ fn two_colors_along_a_partition_are_fitted_as_two_subsets_of_one_value() {
     }
 }
 
-/// Under Fast's tuning a block with alpha whose pixels take two colours at
-/// most, alpha apart, is fitted in mode 4 as well as its list
-/// ([`Tuning::two_colors`]): never worse than its list alone, and better on
-/// some; an opaque block, or one of three colours, is the block its list
-/// makes.
+/// Under Fast's and Default's tunings a block with alpha whose pixels take
+/// two colours at most, alpha apart, is fitted in mode 4 as well as its
+/// list ([`Tuning::two_colors`]): never worse than its list alone, and
+/// better on some; an opaque block, or one of three colours, is the block
+/// its list makes.
 #[test]
 fn a_block_with_alpha_of_two_colors_is_fitted_in_mode_4_as_well() {
-    let alone = Tuning {
-        two_colors: false,
-        ..Tuning::FAST
-    };
+    let efforts = [Tuning::FAST, Tuning::DEFAULT].map(|with| {
+        let alone = Tuning {
+            two_colors: false,
+            ..with
+        };
+        (with, alone)
+    });
     let mut random = Random(fresh(17));
-    let mut better = 0;
+    let mut better = [0; 2];
     for case in 0..3000u32 {
         let colors: [[u8; 3]; 3] =
             core::array::from_fn(|_| core::array::from_fn(|_| random.next() as u8));
@@ -843,20 +846,22 @@ fn a_block_with_alpha_of_two_colors_is_fitted_in_mode_4_as_well() {
             mask: if case % 5 == 0 { 0x0777 } else { u16::MAX },
         };
         for weights in [[1; 4], [3, 5, 1, 2]] {
-            let with = encode(&texels, &weights, &Tuning::FAST);
-            let without = encode(&texels, &weights, &alone);
-            if texels.two_colors() && !texels.opaque() {
-                assert!(with.error <= without.error, "case {case}, {weights:?}");
-                better += usize::from(with.error < without.error);
-            } else {
-                assert!(
-                    with.block == without.block && with.error == without.error,
-                    "case {case}, {weights:?}"
-                );
+            for ((with, alone), better) in efforts.iter().zip(&mut better) {
+                let with = encode(&texels, &weights, with);
+                let without = encode(&texels, &weights, alone);
+                if texels.two_colors() && !texels.opaque() {
+                    assert!(with.error <= without.error, "case {case}, {weights:?}");
+                    *better += usize::from(with.error < without.error);
+                } else {
+                    assert!(
+                        with.block == without.block && with.error == without.error,
+                        "case {case}, {weights:?}"
+                    );
+                }
             }
         }
     }
-    assert!(better > 0, "mode 4 better on none");
+    assert!(better.iter().all(|&better| better > 0), "{better:?}");
 }
 
 /// Half the stack of a Windows program's main thread.

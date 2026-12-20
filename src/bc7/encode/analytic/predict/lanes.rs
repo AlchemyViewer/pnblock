@@ -117,11 +117,20 @@ const _: () = assert!(
     "the setting for the last choice met by the first"
 );
 
+// Both efforts fit a block with alpha of two colours as one more choice
+// ([`offer_two_colors`]).
+const _: () = assert!(
+    Tuning::FAST.two_colors && Tuning::DEFAULT.two_colors,
+    "a block of two colours in mode 4 as well"
+);
+
 // A batch's choices leave a group's room in the planes' places: two a
 // block of three planes at most, or for a block with alpha, whose choices
 // have two at most, three ([`Tuning::two_colors`]).
 const _: () = assert!(
-    2 * 3 * BATCH <= PLANES - LANES && Tuning::FAST.checked as usize <= 2,
+    2 * 3 * BATCH <= PLANES - LANES
+        && Tuning::FAST.checked as usize <= 2
+        && Tuning::FAST.exact_more as usize <= 1,
     "a batch's planes and a group past them"
 );
 
@@ -508,18 +517,14 @@ fn batch<S: Simd, const LISTED: bool>(
             }
         }
         work.tied[at] = cut::tied_of(&planes, mask);
-        if LISTED {
-            if mask != u16::MAX {
-                // A block the image has only some pixels of is predicted a
-                // block at a time, over those pixels, and its planes fitted
-                // in the lanes with the rest.
-                let texels = cut::texels_of(&work.x[at], mask);
-                listed::listed_alone(stats, work, at, &texels, weigh);
-                continue;
-            }
-        } else {
-            work.two[at] =
-                FAST.two_colors && !opaque && cut::two_colors(simd, &work.x[at], &planes, mask);
+        work.two[at] = !opaque && cut::two_colors(simd, &work.x[at], &planes, mask);
+        if LISTED && mask != u16::MAX {
+            // A block the image has only some pixels of is predicted a
+            // block at a time, over those pixels, and its planes fitted in
+            // the lanes with the rest.
+            let texels = cut::texels_of(&work.x[at], mask);
+            listed::listed_alone(stats, work, at, &texels, weigh);
+            continue;
         }
         bins.add(if opaque { Bin::Held } else { Bin::Free }, at);
     }
@@ -629,13 +634,7 @@ fn blocks<S: Simd>(
         work.listed_count[at] = fitted_of(work, at);
         #[cfg(debug_assertions)]
         check(stats, weigh, work, at);
-        // A block with alpha of two colours fitted as one more choice, as
-        // the encode a block at a time fits it.
-        let fitted = usize::from(work.listed_count[at]);
-        if work.two[at] && !work.listed[at][..fitted].contains(&TWO_COLORS.bits()) {
-            work.listed[at][fitted % Tuning::MOST_CHECKED] = TWO_COLORS.bits();
-            work.listed_count[at] += 1;
-        }
+        offer_two_colors(work, at);
         // Under exact extremes, a block with alpha at 0 or 255 offered
         // modes 5 and 4 with alpha alone, likewise.
         offer_exact(simd, work, at, (weigh, work.fast()));
@@ -923,6 +922,18 @@ fn threes_of(stats: &Stats, model: &Model<'_>, work: &mut Work, at: usize) {
     for (place, out) in out.iter().enumerate() {
         work.listed[at][place] = out.choice.bits();
         work.listed_cost[at][place] = out.predicted;
+    }
+}
+
+/// Adds [`TWO_COLORS`] to the `at`th block's choices where it has alpha and
+/// two colours at most and they lack it, as the encode a block at a time
+/// adds it ([`Tuning::two_colors`]).
+#[cfg_attr(not(debug_assertions), inline(always))]
+fn offer_two_colors(work: &mut Work, at: usize) {
+    let count = usize::from(work.listed_count[at]);
+    if work.two[at] && !work.listed[at][..count].contains(&TWO_COLORS.bits()) {
+        work.listed[at][count % Tuning::MOST_CHECKED] = TWO_COLORS.bits();
+        work.listed_count[at] += 1;
     }
 }
 

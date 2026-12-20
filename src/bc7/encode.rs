@@ -158,7 +158,9 @@ pub enum Effort {
     ///
     /// Its predictions cover every partition into two subsets, where
     /// [`Effort::Fast`]'s cover one. Both cover every partition into three,
-    /// for the opaque blocks that nothing else is predicted to code well.
+    /// for the opaque blocks that nothing else is predicted to code well. A
+    /// block with alpha of two colours at most is fitted in mode 4 as well, as
+    /// at [`Effort::Fast`].
     #[default]
     Default = 3,
     /// Tries every way to code each block. It takes milliseconds per block,

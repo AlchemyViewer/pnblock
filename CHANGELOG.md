@@ -29,6 +29,10 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   others score about the same, and an encode takes about 7% longer. The
   blocks it writes differ from 0.1.0's, and so do those of an encode that
   escalates to it.
+- `Effort::Default` also fits a block with alpha in mode 4 where its
+  pixels take at most two colours, as `Effort::Fast` does. Textures of
+  flat colours under soft alpha gain up to 3.6 dB of PSNR, and no block's
+  error grows.
 
 ## [0.1.0] - 2026-12-18
 
