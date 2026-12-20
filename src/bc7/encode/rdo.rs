@@ -305,36 +305,55 @@ pub(crate) fn rewrite_below(
     rdo: &Rdo,
 ) -> Tally {
     debug_assert!(above.is_empty() || above.len() == (pixels.width as usize).div_ceil(4));
-    let mut tally = if weigh.sum() > LANE_WEIGHT {
-        let across = (pixels.width as usize).div_ceil(4);
-        let mut tally = Tally::default();
-        for (n, block) in blocks.iter().enumerate() {
-            let texels = Texels::cut(pixels, 4 * (n % across), 4 * (n / across));
-            let weights = weigh.at(texels.opaque()).weights;
-            let error = texels.error(&crate::bc7::reference::texels(block), &weights);
-            tally.blocks += 1;
-            tally.kinds[KEPT] += 1;
-            tally.error_before += error;
-            tally.error_after += error;
-            tally.worst_after = tally.worst_after.max(error);
+    let tally = match in_units(weigh, rdo) {
+        Some(rdo) => {
+            fearless_simd::dispatch!(level, simd => rewrite_in(simd, pixels, blocks, above, weigh, &rdo))
         }
-        tally
-    } else {
-        // The settings in the weights' units.
-        let unit = f64::from(1u32 << weigh.shift);
-        let rdo = Rdo {
-            lambda: rdo.lambda * unit,
-            #[cfg(any(feature = "unstable-measure", test))]
-            smooth: rdo.smooth * unit,
-            guard: rdo.guard.map(|guard| Guard {
-                floor: guard.floor.saturating_mul(1 << weigh.shift),
-                ..guard
-            }),
-            ..*rdo
-        };
-        fearless_simd::dispatch!(level, simd => rewrite_in(simd, pixels, blocks, above, weigh, &rdo))
+        None => kept(pixels, blocks, weigh),
     };
-    // The error in the metric's own units.
+    in_metric_units(tally, weigh)
+}
+
+/// `rdo`'s settings in the units of `weigh`'s weights, or none where the
+/// weights sum past [`LANE_WEIGHT`], which leave every block as it is.
+fn in_units(weigh: &Weigh, rdo: &Rdo) -> Option<Rdo> {
+    if weigh.sum() > LANE_WEIGHT {
+        return None;
+    }
+    let unit = f64::from(1u32 << weigh.shift);
+    Some(Rdo {
+        lambda: rdo.lambda * unit,
+        #[cfg(any(feature = "unstable-measure", test))]
+        smooth: rdo.smooth * unit,
+        guard: rdo.guard.map(|guard| Guard {
+            floor: guard.floor.saturating_mul(1 << weigh.shift),
+            ..guard
+        }),
+        ..*rdo
+    })
+}
+
+/// What a pass that leaves `blocks`, an encode of `pixels`, as they are
+/// comes to, each block's error counted by `weigh`'s weights.
+fn kept(pixels: &Pixels<'_>, blocks: &[[u8; 16]], weigh: &Weigh) -> Tally {
+    let across = (pixels.width as usize).div_ceil(4);
+    let mut tally = Tally::default();
+    for (n, block) in blocks.iter().enumerate() {
+        let texels = Texels::cut(pixels, 4 * (n % across), 4 * (n / across));
+        let weights = weigh.at(texels.opaque()).weights;
+        let error = texels.error(&crate::bc7::reference::texels(block), &weights);
+        tally.blocks += 1;
+        tally.kinds[KEPT] += 1;
+        tally.error_before += error;
+        tally.error_after += error;
+        tally.worst_after = tally.worst_after.max(error);
+    }
+    tally
+}
+
+/// `tally`, its errors counted in `weigh`'s weights, with its errors in
+/// the metric's own units.
+fn in_metric_units(mut tally: Tally, weigh: &Weigh) -> Tally {
     let factor = u64::from(weigh.factor);
     tally.error_before = tally.error_before.saturating_mul(factor);
     tally.error_after = tally.error_after.saturating_mul(factor);
@@ -342,7 +361,8 @@ pub(crate) fn rewrite_below(
     tally
 }
 
-/// [`rewrite`] with `simd`'s instruction set.
+/// [`rewrite`] with `simd`'s instruction set, a row at a time as
+/// [`Row::run`] rewrites one.
 #[inline(always)]
 fn rewrite_in<S: Simd>(
     simd: S,
@@ -352,128 +372,219 @@ fn rewrite_in<S: Simd>(
     weigh: &Weigh,
     rdo: &Rdo,
 ) -> Tally {
+    let mut tally = Tally::default();
+    if blocks.is_empty() {
+        return tally;
+    }
     let across = (pixels.width as usize).div_ceil(4);
-    // The error of the blocks given from `n` to `end`, each by its weights.
-    let given =
-        |blocks: &[[u8; 16]], span: (usize, usize)| given_error(simd, pixels, weigh, blocks, span);
+    // The mean the guard reads, for the measuring tool, of every block or
+    // of the rows so far; an encode's pass takes the row's own.
+    #[cfg(any(feature = "unstable-measure", test))]
     let meant = rdo.guard.is_some_and(|guard| guard.mean > 0.0);
-    // Each row afresh, as an encode's pass always is; the measuring tool
-    // may carry a row's last run into the next.
     #[cfg(any(feature = "unstable-measure", test))]
-    let afresh = rdo.afresh;
-    #[cfg(not(any(feature = "unstable-measure", test)))]
-    let afresh = true;
-    #[cfg(any(feature = "unstable-measure", test))]
-    let image = (meant && rdo.mean_of == MeanOf::Image).then(|| given(blocks, (0, blocks.len())));
-    // The error and the blocks of the rows so far, for a running mean.
+    let image = (meant && rdo.mean_of == MeanOf::Image)
+        .then(|| (given_error(simd, pixels, weigh, blocks, 0), blocks.len()));
     #[cfg(any(feature = "unstable-measure", test))]
     let mut so_far = (0u64, 0usize);
-    let mut guard = None;
-    let mut tally = Tally::default();
-    let mut carry = None;
-    let mut exact = false;
+    // The measuring tool may carry a row's last block and run into the
+    // next; an encode's pass starts each row afresh.
+    #[cfg(any(feature = "unstable-measure", test))]
+    let mut last = (None, None);
     let mut tables = Tables::new();
-    for n in 0..blocks.len() {
-        // The guard's growth, and the error it allows any block of this
-        // row, from the blocks given before the row is rewritten; and
-        // whether the encode made every block of the row exact.
-        if n % across == 0 {
-            let end = (n + across).min(blocks.len());
-            exact = (n..end).all(|k| given(blocks, (k, k + 1)) == 0);
-            // The mean of the row's own blocks, as an encode's pass takes
-            // it, or, for the measuring tool, of every block or the rows so
-            // far.
-            #[cfg(not(any(feature = "unstable-measure", test)))]
-            let (sum, count) = if meant {
-                (given(blocks, (n, end)), end - n)
-            } else {
-                (0, 1)
-            };
-            #[cfg(any(feature = "unstable-measure", test))]
-            let (sum, count) = match (meant, rdo.mean_of, image) {
-                (false, ..) => (0, 1),
-                (true, MeanOf::Image, Some(sum)) => (sum, blocks.len()),
-                (true, MeanOf::Rows, _) => {
-                    so_far = (so_far.0 + given(blocks, (n, end)), so_far.1 + end - n);
-                    so_far
-                }
-                (true, ..) => (given(blocks, (n, end)), end - n),
-            };
-            guard = rdo.guard.map(|guard| {
-                let mean = sum as f64 / count.max(1) as f64;
-                (guard.growth, guard.floor.max((mean * guard.mean) as u64))
-            });
-            if afresh {
-                carry = None;
+    for r in 0..blocks.len().div_ceil(across) {
+        let (done, rest) = blocks.split_at_mut(r * across);
+        let len = across.min(rest.len());
+        let row = &mut rest[..len];
+        #[cfg(any(feature = "unstable-measure", test))]
+        let mean = match (meant, rdo.mean_of) {
+            (true, MeanOf::Image) => image,
+            (true, MeanOf::Rows) => {
+                let sum = given_error(simd, pixels, weigh, row, r * across);
+                so_far = (so_far.0 + sum, so_far.1 + row.len());
+                Some(so_far)
             }
-        }
-        let texels = Texels::cut(pixels, 4 * (n % across), 4 * (n / across));
-        let weights = weigh.at(texels.opaque()).weights;
-        let first = afresh && n % across == 0;
-        let window = Window {
-            left: n
-                .checked_sub(1)
-                .filter(|_| !first)
-                .map(|k| u128::from_le_bytes(blocks[k])),
-            above: match n.checked_sub(across) {
-                Some(k) => Some(u128::from_le_bytes(blocks[k])),
-                None => above.get(n).map(|&row| u128::from_le_bytes(row)),
-            },
-            carry,
+            _ => None,
         };
-        // A row made exact stays as given, and so does a block of one
-        // colour, which the encode made by rule: it decodes to its colour
-        // exactly, as the same bytes wherever it lies. Its error is read
-        // through `given`, which keeps the decode out of this function's
-        // frame.
-        let solid = !exact && texels.solid().is_some();
-        let kept = if solid { given(blocks, (n, n + 1)) } else { 0 };
-        let given = blocks[n];
-        if exact || solid {
-            let (left, above) = window.same(u128::from_le_bytes(given));
-            carry = source(size(left, above, window.carry, rdo).1);
-            tally.error_before += kept;
-            tally.error_after += kept;
-            tally.worst_after = tally.worst_after.max(kept);
-            tally.blocks += 1;
-            tally.kinds[KEPT] += 1;
-            continue;
+        #[cfg(not(any(feature = "unstable-measure", test)))]
+        let mean = None;
+        let mut next = Row::start(simd, pixels, weigh, rdo, r, row, mean);
+        #[cfg(any(feature = "unstable-measure", test))]
+        if !rdo.afresh {
+            (next.left, next.carry) = last;
         }
-        let chosen = choose(
+        let row_above = match r.checked_sub(1) {
+            Some(q) => Some(&done[q * across..]),
+            None => (!above.is_empty()).then_some(above),
+        };
+        next.run(
             simd,
-            &texels,
-            &weights,
-            (rdo, guard),
-            given,
-            &window,
+            pixels,
+            weigh,
+            rdo,
+            row,
+            row_above,
             &mut tables,
+            &mut tally,
         );
-        blocks[n] = chosen.bits.to_le_bytes();
-        carry = chosen.trail;
-        tally.blocks += 1;
-        tally.kinds[chosen.kind] += 1;
-        tally.error_before += chosen.before;
-        tally.error_after += chosen.error;
-        tally.worst_after = tally.worst_after.max(chosen.error);
-        tally.rewritten += u64::from(blocks[n] != given);
+        #[cfg(any(feature = "unstable-measure", test))]
+        {
+            last = (next.left, next.carry);
+        }
     }
     tally
 }
 
-/// The error of the blocks given from `n` to `end`, each by its weights.
-/// Out of line, built for `simd`'s instruction set inside
-/// [`Simd::vectorize`]: it keeps the decode out of [`rewrite_in`]'s frame.
+/// A row of blocks part way through the pass: where it is, and what its
+/// next block reads beside the blocks around it.
+#[derive(Clone, Copy, Debug)]
+struct Row {
+    /// The row's number among the image's rows of blocks.
+    r: usize,
+    /// The column of the row's next block.
+    x: usize,
+    /// The block before the next, final; none at the row's start.
+    left: Option<u128>,
+    /// The neighbour whose run the block before ended in.
+    carry: Option<Source>,
+    /// The guard's growth, and the error it allows any block of the row.
+    guard: Option<(f64, u64)>,
+    /// Whether the encode made every block of the row exact.
+    exact: bool,
+}
+
+impl Row {
+    /// Row `r` of the image `pixels`, its blocks as given `blocks`, before
+    /// any is rewritten: whether the encode made each block exact, and the
+    /// guard's growth and the error it allows any of its blocks, from the
+    /// mean of `mean`, a sum of errors and a count of blocks, or where it
+    /// is none of the row's own blocks.
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    fn start<S: Simd>(
+        simd: S,
+        pixels: &Pixels<'_>,
+        weigh: &Weigh,
+        rdo: &Rdo,
+        r: usize,
+        blocks: &[[u8; 16]],
+        mean: Option<(u64, usize)>,
+    ) -> Self {
+        let first = r * (pixels.width as usize).div_ceil(4);
+        let exact = (0..blocks.len())
+            .all(|k| given_error(simd, pixels, weigh, &blocks[k..=k], first + k) == 0);
+        let meant = rdo.guard.is_some_and(|guard| guard.mean > 0.0);
+        let (sum, count) = match mean {
+            Some(mean) => mean,
+            None if meant => (
+                given_error(simd, pixels, weigh, blocks, first),
+                blocks.len(),
+            ),
+            None => (0, 1),
+        };
+        let guard = rdo.guard.map(|guard| {
+            let mean = sum as f64 / count.max(1) as f64;
+            (guard.growth, guard.floor.max((mean * guard.mean) as u64))
+        });
+        Self {
+            r,
+            x: 0,
+            left: None,
+            carry: None,
+            guard,
+            exact,
+        }
+    }
+
+    /// Rewrites `blocks`, the row's next blocks, below `above`, the same
+    /// columns of the row above, final, or none at the top of an image with
+    /// nothing above it; makes each block's tables in `tables`, and counts
+    /// each block in `tally`.
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "a row's blocks, the row above, the settings and the working memory"
+    )]
+    fn run<S: Simd>(
+        &mut self,
+        simd: S,
+        pixels: &Pixels<'_>,
+        weigh: &Weigh,
+        rdo: &Rdo,
+        blocks: &mut [[u8; 16]],
+        above: Option<&[[u8; 16]]>,
+        tables: &mut Tables,
+        tally: &mut Tally,
+    ) {
+        let first = self.r * (pixels.width as usize).div_ceil(4);
+        for (k, slot) in blocks.iter_mut().enumerate() {
+            let x = self.x + k;
+            let texels = Texels::cut(pixels, 4 * x, 4 * self.r);
+            let weights = weigh.at(texels.opaque()).weights;
+            let window = Window {
+                left: self.left,
+                above: above.map(|row| u128::from_le_bytes(row[k])),
+                carry: self.carry,
+            };
+            // A row made exact stays as given, and so does a block of one
+            // colour, which the encode made by rule: it decodes to its
+            // colour exactly, as the same bytes wherever it lies. Its error
+            // is read through `given_error`, which keeps the decode out of
+            // this function's frame.
+            let solid = !self.exact && texels.solid().is_some();
+            let kept = if solid {
+                given_error(simd, pixels, weigh, core::slice::from_ref(slot), first + x)
+            } else {
+                0
+            };
+            let given = *slot;
+            if self.exact || solid {
+                let (left, above) = window.same(u128::from_le_bytes(given));
+                self.carry = source(size(left, above, window.carry, rdo).1);
+                self.left = Some(u128::from_le_bytes(given));
+                tally.error_before += kept;
+                tally.error_after += kept;
+                tally.worst_after = tally.worst_after.max(kept);
+                tally.blocks += 1;
+                tally.kinds[KEPT] += 1;
+                continue;
+            }
+            let chosen = choose(
+                simd,
+                &texels,
+                &weights,
+                (rdo, self.guard),
+                given,
+                &window,
+                tables,
+            );
+            *slot = chosen.bits.to_le_bytes();
+            self.carry = chosen.trail;
+            self.left = Some(chosen.bits);
+            tally.blocks += 1;
+            tally.kinds[chosen.kind] += 1;
+            tally.error_before += chosen.before;
+            tally.error_after += chosen.error;
+            tally.worst_after = tally.worst_after.max(chosen.error);
+            tally.rewritten += u64::from(*slot != given);
+        }
+        self.x += blocks.len();
+    }
+}
+
+/// The error of `blocks` as given, block `first` of the image and those
+/// after it, each by its weights. Out of line, built for `simd`'s
+/// instruction set inside [`Simd::vectorize`]: it keeps the decode out of
+/// [`Row::run`]'s frame.
 #[inline(never)]
 fn given_error<S: Simd>(
     simd: S,
     pixels: &Pixels<'_>,
     weigh: &Weigh,
     blocks: &[[u8; 16]],
-    span: (usize, usize),
+    first: usize,
 ) -> u64 {
     simd.vectorize(
         #[inline(always)]
-        || given_error_in(simd, pixels, weigh, blocks, span),
+        || given_error_in(simd, pixels, weigh, blocks, first),
     )
 }
 
@@ -485,11 +596,11 @@ fn given_error_in<S: Simd>(
     pixels: &Pixels<'_>,
     weigh: &Weigh,
     blocks: &[[u8; 16]],
-    (n, end): (usize, usize),
+    first: usize,
 ) -> u64 {
     let across = (pixels.width as usize).div_ceil(4);
     let mut sum = 0u64;
-    for (n, block) in (n..end).zip(&blocks[n..end]) {
+    for (n, block) in (first..).zip(blocks) {
         let texels = Texels::cut(pixels, 4 * (n % across), 4 * (n / across));
         let weights = weigh.at(texels.opaque()).weights;
         let errors = held(simd, block, &texels, ALL).errors;
