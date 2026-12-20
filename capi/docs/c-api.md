@@ -294,7 +294,9 @@ static uint32_t dds_format(uint32_t four_cc, uint32_t dxgi_format,
     if (four_cc == 0x30315844) { /* "DX10" */
         return pnblock_format_from_dxgi(dxgi_format, transfer);
     }
-    *transfer = PNBLOCK_TRANSFER_LINEAR; /* a FourCC doesn't say */
+    if (transfer != NULL) {
+        *transfer = PNBLOCK_TRANSFER_LINEAR; /* a FourCC doesn't say */
+    }
     return pnblock_format_from_four_cc(four_cc);
 }
 ```

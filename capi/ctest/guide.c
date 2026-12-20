@@ -93,7 +93,9 @@ static uint32_t dds_format(uint32_t four_cc, uint32_t dxgi_format,
     if (four_cc == 0x30315844) { /* "DX10" */
         return pnblock_format_from_dxgi(dxgi_format, transfer);
     }
-    *transfer = PNBLOCK_TRANSFER_LINEAR; /* a FourCC doesn't say */
+    if (transfer != NULL) {
+        *transfer = PNBLOCK_TRANSFER_LINEAR; /* a FourCC doesn't say */
+    }
     return pnblock_format_from_four_cc(four_cc);
 }
 
@@ -305,6 +307,8 @@ static void test_formats(void) {
     CHECK(dds_format(0x31545844, 99, &transfer) == PNBLOCK_FORMAT_BC1_RGBA);
     CHECK(transfer == PNBLOCK_TRANSFER_LINEAR);
     CHECK(dds_format(0, 99, &transfer) == PNBLOCK_FORMAT_NONE);
+    CHECK(dds_format(0x30315844, 99, NULL) == PNBLOCK_FORMAT_BC7);
+    CHECK(dds_format(0x31545844, 99, NULL) == PNBLOCK_FORMAT_BC1_RGBA);
 
     /* 16 by 4 takes four blocks, 8 by 2 two, 4 by 1 one and 2 by 1 one. */
     CHECK(level_offset(PNBLOCK_FORMAT_BC1_RGB, 16, 4, 0, &offset) == PNBLOCK_OK);
