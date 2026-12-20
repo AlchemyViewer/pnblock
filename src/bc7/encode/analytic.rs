@@ -203,6 +203,12 @@ pub struct Tuning {
     /// fitted as under exact extremes ([`Extremes::Exact`]), the one of two
     /// colours ([`Tuning::two_colors`]) among them.
     pub exact_more: u8,
+    /// Whether a block with alpha takes a choice that an opaque block would
+    /// not be fitted as, past [`Tuning::checked`] or [`Tuning::margin`], only
+    /// where it lowers the block's error and that of its colours as they
+    /// show together ([`shows_better`]), where alpha has some weight. Off,
+    /// every choice is taken by the block's error alone.
+    pub shown: bool,
 }
 
 /// What a block with alpha of at most two colours is fitted as beside its
@@ -341,6 +347,20 @@ impl Tuning {
         }
     }
 
+    /// Of the `listed` choices of a block with alpha, predicted at `costs`,
+    /// how many an opaque block would be fitted as: the rest are taken under
+    /// [`Tuning::shown`]'s condition.
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    pub(crate) fn plain_of(&self, costs: impl Fn(usize) -> f32, listed: usize) -> usize {
+        let most = self.checked_for(true).min(listed);
+        let bar = self.margin * costs(0);
+        let mut count = most.min(1);
+        while count < most && (self.margin <= 0.0 || costs(count) <= bar) {
+            count += 1;
+        }
+        count
+    }
+
     /// How many of the choices listed are fitted for a block whose every
     /// pixel is opaque or not: 1 to [`Tuning::MOST_CHECKED`].
     pub(crate) fn checked_for(&self, opaque: bool) -> usize {
@@ -465,6 +485,7 @@ impl Tuning {
         extreme_price: 1,
         two_colors: true,
         exact_more: 3,
+        shown: false,
     };
 
     /// What [`Effort::Fast`](super::Effort::Fast) uses: the two choices
@@ -521,10 +542,17 @@ impl Tuning {
     /// `Faster`, which fits three, on 112 of 444 textures with alpha, most
     /// of them hard ones, by up to 5.1 dB. PSNR rose on 442 of them, by 0.11
     /// dB at the median and by up to 7.1, and fell on none. Eight are left
-    /// under `Faster`, by 0.14 dB at most: on a few blocks of each, rotations
+    /// under `Faster`, by 0.15 dB at most: on a few blocks of each, rotations
     /// of modes 4 and 5 are predicted before the choice `Faster` fits, which
-    /// has none. The encode took a quarter longer on a texture with alpha,
-    /// and 3 to 4% over the sample.
+    /// has none. The encode took a third longer on a texture with alpha, and
+    /// 3 to 6% over the sample.
+    ///
+    /// Of those three, the ones an opaque block would not be fitted as are
+    /// taken only where the block's error and that of its colours as they
+    /// show fall together ([`Tuning::shown`]). By the error alone, a few
+    /// nearly clear pixels outweighed the one that showed: the colours as
+    /// they show fell by more than 0.01 dB on 25 of those textures, one by
+    /// 13.9, where they now do on nine, by 0.5 at most.
     ///
     /// Partitions into three are offered in mode 0 as well as mode 2. On the
     /// forty textures RGB PSNR rose on 12 and fell on none; on a texture of
@@ -554,6 +582,7 @@ impl Tuning {
         // Two, as the lean efforts add: with one, the third choice listed
         // took the place of one that keeps alpha.
         exact_more: 2,
+        shown: true,
         ..Self::DEFAULT
     };
 
@@ -1330,6 +1359,23 @@ fn heavier(stats: &Stats, weigh: &Weigh, tuning: &Tuning) -> Option<Weigh> {
     })
 }
 
+/// Whether a block of `texels` is better as `new` than as `old`, each its
+/// pixels as they decode and its error, counting the colours as they show
+/// beside the error ([`Tuning::shown`]): a pixel nearly clear may move the
+/// error far and show nothing of it.
+#[cfg_attr(not(debug_assertions), inline(always))]
+pub(crate) fn shows_better(
+    texels: &Texels,
+    weights: &[u32; 4],
+    old: (&[[u8; 4]; 16], u64),
+    new: (&[[u8; 4]; 16], u64),
+) -> bool {
+    let of = |(decoded, error): (&[[u8; 4]; 16], u64)| {
+        255 * error + texels.shown_error(decoded, weights)
+    };
+    of(new) < of(old)
+}
+
 /// `fitted` with its error measured again under `weigh`: what the block
 /// decodes to against the pixels the image has.
 fn measured(texels: &Texels, weigh: &Weigh, fitted: Fitted) -> Fitted {
@@ -1384,6 +1430,12 @@ fn encode_filled(
         &mut out[..size],
         &mut axes,
     );
+    // The choices taken only where they show better too: of those listed.
+    let past = if tuning.shown && !opaque(stats) && weights[3] != 0 {
+        tuning.plain_of(|place| out[place].predicted, count)..count
+    } else {
+        0..0
+    };
     if also_two_colors(texels, stats, tuning, out[..count].iter().map(|c| c.choice)) {
         out[count].choice = TWO_COLORS;
         count += 1;
@@ -1418,13 +1470,19 @@ fn encode_filled(
     }
     let six = mode_6();
     let mut best: Option<Fitted> = None;
+    let mut other: Option<Fitted> = None;
     let mut has_six = false;
-    for candidate in &out[..count] {
+    for (place, candidate) in out[..count].iter().enumerate() {
         has_six |= candidate.choice == six;
         // A choice need only be fitted while it may still beat the best:
         // it is given up as soon as its error reaches that, the sooner for
         // its planes of most error first.
-        let (bound, order) = match best {
+        let past = past.contains(&place);
+        let least = match other {
+            Some(other) if past && best.is_none_or(|best| other.error < best.error) => Some(other),
+            _ => best,
+        };
+        let (bound, order) = match least {
             Some(best) => (best.error, order(candidate.choice, stats, weights)),
             None => (u64::MAX, IN_ORDER),
         };
@@ -1438,8 +1496,21 @@ fn encode_filled(
             &axes,
             order,
         );
-        if best.is_none_or(|best| fitted.error < best.error) {
+        if past {
+            if least.is_none_or(|least| fitted.error < least.error) {
+                other = Some(fitted);
+            }
+        } else if best.is_none_or(|best| fitted.error < best.error) {
             best = Some(fitted);
+        }
+    }
+    if let (Some(old), Some(new)) = (best, other)
+        && new.error < old.error
+    {
+        let [was, is] =
+            [old, new].map(|fitted| crate::bc7::reference::texels(&fitted.block.bytes()));
+        if shows_better(texels, weights, (&was, old.error), (&is, new.error)) {
+            best = Some(new);
         }
     }
     if !floor {

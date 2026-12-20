@@ -131,7 +131,7 @@ encode fastest, escalation: c6a17b3b7ac39563
 encode fastest, clear colour ignored: 83a666d89ff75691
 encode fastest, alpha counts: 643720b4e572f58b
 encode fastest, exact extremes: e5ec4f2371220778
-encode fastest, every option: 99bcd574e7fe0460
+encode fastest, every option: d03e71cfbf74cad9
 encode faster, plain: 57604841e36fae75
 encode faster, perceptual: 4e256d5b1dd0b117
 encode faster, light weights: 6705f671c28ae5a9
@@ -144,20 +144,20 @@ encode faster, escalation: c7b516a90732e5fa
 encode faster, clear colour ignored: 4117c8b8a18140e1
 encode faster, alpha counts: 4771f735a15bb014
 encode faster, exact extremes: 2847abbbbd099218
-encode faster, every option: 1d9b1e2e88933121
-encode fast, plain: a19547686eb41b20
-encode fast, perceptual: 002ce567bb3ea13a
-encode fast, light weights: 357bc05c0ea8a3a5
-encode fast, heavy weights: 8ced6e005cb29e93
+encode faster, every option: e68b36869dee35bc
+encode fast, plain: 3873caa3a529ff6f
+encode fast, perceptual: 73a34dc68e213f72
+encode fast, light weights: cd33056e25424919
+encode fast, heavy weights: b7117c7765d8601a
 encode fast, no alpha: 074f2d79601b7b17
-encode fast, rdo: 101148a9144d1909
-encode fast, rdo of a normal map: 95415a48e5973da6
-encode fast, threshold: 548c958ae3ec8550
-encode fast, escalation: 36a006eccf63160b
-encode fast, clear colour ignored: 567dac3774baf7b0
-encode fast, alpha counts: 090128c157cac6d9
-encode fast, exact extremes: 9fc34821b9eb4d78
-encode fast, every option: e20518e075180275
+encode fast, rdo: c43601da29d2f216
+encode fast, rdo of a normal map: 93524c99b4f4a4ad
+encode fast, threshold: 804eeab50320643f
+encode fast, escalation: 97c6fb33a14971b5
+encode fast, clear colour ignored: 80f49cee88ba8a5f
+encode fast, alpha counts: 13bf011d7586d2f6
+encode fast, exact extremes: 16a4a836424448fe
+encode fast, every option: d9dd7723c7afa871
 encode default, plain: ea4ae9bcb235670a
 encode default, perceptual: 44fd9faef193b536
 encode default, light weights: b652a84d473136fc

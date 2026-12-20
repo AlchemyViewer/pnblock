@@ -75,7 +75,7 @@ use super::super::kernel::{BATCH, F, LANES, M, Room, U, bit, channels, pick, rep
 use super::super::model::Principal;
 use super::super::model::lanes::{CURVES, Reading, costs};
 use super::super::quick::lanes::{
-    Binned, PLANES, Work, assembled, extremes, fit_planes, texels_of,
+    Binned, PLANES, Work, assembled, extremes, fit_planes, shown, shows_better_as, texels_of,
 };
 #[cfg(any(feature = "unstable-measure", test))]
 use super::super::quick::lanes::{Shown, scaled};
@@ -698,9 +698,16 @@ fn blocks<S: Simd>(
                 continue;
             }
             let (bits, packed, error) = if work.alone[at] {
-                fitted_alone(stats, work, at, weigh, &mut axes)
+                fitted_alone(simd, stats, work, at, weigh, &mut axes)
             } else {
-                let (bits, packed, error, planes) = assembled(work, at, weigh, job);
+                let (mut bits, mut packed, mut error, planes) = assembled(work, at, weigh, job);
+                if !work.held[at] {
+                    let past = past_of(work, at, weigh);
+                    if work.listed[at][past.0..past.1].contains(&bits) {
+                        let made = (bits, packed, error);
+                        (bits, packed, error) = shown(simd, work, at, weigh, job, past, made);
+                    }
+                }
                 job += planes;
                 (bits, packed, error)
             };
@@ -1006,27 +1013,50 @@ fn fitted_of(work: &Work, at: usize) -> u8 {
     count as u8
 }
 
+/// The places, from the first to the second, of the `at`th block's choices
+/// taken only where they show better too: those of a block with alpha that an
+/// opaque block would not be fitted as ([`Tuning::shown`]), none where alpha
+/// has no weight under `weigh`.
+#[cfg_attr(not(debug_assertions), inline(always))]
+fn past_of(work: &Work, at: usize, weigh: &Weigh) -> (usize, usize) {
+    let moments = &work.moments[at];
+    let held = work.held[at] || !alpha_counts(weigh);
+    if !FAST.shown || held || moments.sum[3] == 255 * moments.n {
+        return (0, 0);
+    }
+    let cost = &work.listed_cost[at];
+    (FAST.plain_of(|place| cost[place], KEPT_ALPHA), KEPT_ALPHA)
+}
+
 /// The `at`th block's choices fitted alone, a block at a time, each after
 /// the first only while it may still beat the best so far, and the first
-/// of the least error kept, as the encode a block at a time keeps it: its
-/// bits, bytes and error.
+/// of the least error kept, as the encode a block at a time keeps it
+/// ([`past_of`]): its bits, bytes and error.
 #[cfg_attr(debug_assertions, inline(never))]
 #[cfg_attr(not(debug_assertions), inline(always))]
-fn fitted_alone(
+fn fitted_alone<S: Simd>(
+    simd: S,
     stats: &mut Stats,
     work: &Work,
     at: usize,
     weigh: &Weigh,
     axes: &mut Axes,
 ) -> (u16, [u8; 16], u64) {
+    let past = past_of(work, at, weigh);
     let weigh = &weigh.at(work.held[at]);
     let mut best = (0, [0; 16], u64::MAX);
+    let mut other = best;
     for place in 0..usize::from(work.listed_count[at]) {
+        let past = past.0 <= place && place < past.1;
         let bits = work.listed[at][place];
         let choice = settle(stats, work, at, bits);
         // A fit given up at the bound is not kept: the same block as the
         // whole fit's, in any order of its planes.
-        let bound = if place == 0 { u64::MAX } else { best.2 };
+        let bound = match place {
+            0 => u64::MAX,
+            _ if past => best.2.min(other.2),
+            _ => best.2,
+        };
         let fitted = fit_under(
             &texels_of(work, at),
             stats,
@@ -1037,11 +1067,19 @@ fn fitted_alone(
             axes_of(axes, work, at, choice),
             IN_ORDER,
         );
-        if place == 0 || fitted.error < best.2 {
+        if past {
+            if fitted.error < bound {
+                other = (bits, fitted.block.bytes(), fitted.error);
+            }
+        } else if place == 0 || fitted.error < best.2 {
             best = (bits, fitted.block.bytes(), fitted.error);
         }
     }
-    best
+    if shows_better_as(simd, &work.x[at], &weigh.weights, &best, &other) {
+        other
+    } else {
+        best
+    }
 }
 
 /// Holds the bytes and error made of the `at`th block, `made`, to those of

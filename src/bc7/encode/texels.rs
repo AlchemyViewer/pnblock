@@ -158,6 +158,30 @@ impl Texels {
         present.all(|texel| texel == first).then_some(*first)
     }
 
+    /// The squared error of the colours of `decoded` as they show, against
+    /// the pixels the image has: each pixel's by its alpha, in 255ths, and
+    /// each channel's by its weight.
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    pub(crate) fn shown_error(&self, decoded: &[[u8; 4]; 16], weights: &[u32; 4]) -> u64 {
+        // A channel's sum is under 2^32: sixteen pixels' 255 cubed.
+        let mut sums = [0u32; 3];
+        for (pixel, (texel, decoded)) in self.rgba.iter().zip(decoded).enumerate() {
+            let alpha = if self.has(pixel) {
+                u32::from(texel[3])
+            } else {
+                0
+            };
+            for (channel, sum) in sums.iter_mut().enumerate() {
+                let off = u32::from(texel[channel].abs_diff(decoded[channel]));
+                *sum += alpha * off * off;
+            }
+        }
+        sums.iter()
+            .zip(weights)
+            .map(|(&sum, &weight)| u64::from(weight) * u64::from(sum))
+            .sum()
+    }
+
     /// The squared error of `decoded` against the pixels the image has,
     /// each channel's by its weight.
     pub(crate) fn error(&self, decoded: &[[u8; 4]; 16], weights: &[u32; 4]) -> u64 {

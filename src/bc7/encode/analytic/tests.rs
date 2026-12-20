@@ -818,7 +818,12 @@ fn two_colors_along_a_partition_are_fitted_as_two_subsets_of_one_value() {
 /// its list makes.
 #[test]
 fn a_block_with_alpha_of_two_colors_is_fitted_in_mode_4_as_well() {
+    // By the error alone: which choice shows better may turn on another.
     let efforts = [Tuning::FAST, Tuning::DEFAULT].map(|with| {
+        let with = Tuning {
+            shown: false,
+            ..with
+        };
         let alone = Tuning {
             two_colors: false,
             ..with
@@ -862,6 +867,80 @@ fn a_block_with_alpha_of_two_colors_is_fitted_in_mode_4_as_well() {
         }
     }
     assert!(better.iter().all(|&better| better > 0), "{better:?}");
+}
+
+/// Under [`Tuning::shown`] a block with alpha is the one an opaque block's
+/// choices make of it, or one of both less error and less with the colours
+/// counted as they show; and where the block is opaque, or alpha has no
+/// weight, the one of least error.
+#[test]
+fn a_choice_past_an_opaque_blocks_is_taken_where_it_shows_better() {
+    let shown = Tuning::FAST;
+    assert!(shown.shown, "Fast's rule");
+    let least = Tuning {
+        shown: false,
+        ..shown
+    };
+    let plain = Tuning {
+        checked_alpha: shown.checked,
+        margin_alpha: shown.margin,
+        ..least
+    };
+    let mut random = Random(fresh(23));
+    let (mut taken, mut passed) = (0, 0);
+    for case in 0..4000u32 {
+        // Two colours and what lies between, under alpha that hides many of
+        // the pixels and shows a few.
+        let ends: [[u8; 4]; 2] = core::array::from_fn(|_| random.next().to_le_bytes());
+        let spread = [4, 40, 200][(case % 3) as usize];
+        let rgba: [[u8; 4]; 16] = core::array::from_fn(|_| {
+            let bytes = random.next().to_le_bytes();
+            let along = u32::from(bytes[0]);
+            let mut texel = [0u8; 4];
+            for (channel, texel) in texel[..3].iter_mut().enumerate() {
+                let (a, b) = (u32::from(ends[0][channel]), u32::from(ends[1][channel]));
+                let at = (a * (255 - along) + b * along) / 255;
+                let noise = u32::from(bytes[1 + channel]) * spread / 255;
+                *texel = (at + noise).min(255) as u8;
+            }
+            let [kind, alpha, ..] = random.next().to_le_bytes();
+            texel[3] = match (kind % 8, case % 5) {
+                (_, 0) => 255,
+                (0..=3, _) => 0,
+                (4..=5, _) => alpha % 6,
+                (6, _) => alpha,
+                _ => 255 - alpha % 20,
+            };
+            texel
+        });
+        let texels = Texels {
+            rgba,
+            mask: if case % 7 == 0 { 0x0777 } else { u16::MAX },
+        };
+        for weights in [[1; 4], [3, 5, 1, 2], [1, 1, 1, 0]] {
+            let [shown, least, plain] =
+                [&shown, &least, &plain].map(|tuning| encode(&texels, &weights, tuning));
+            if texels.opaque() || weights[3] == 0 {
+                assert!(shown.block == least.block, "case {case}, {weights:?}");
+                continue;
+            }
+            if shown.block == plain.block {
+                passed += usize::from(least.block != plain.block);
+                continue;
+            }
+            taken += 1;
+            let both = |fitted: &crate::bc7::encode::fit::Fitted| {
+                let decoded = crate::bc7::reference::texels(&fitted.block.bytes());
+                255 * fitted.error + texels.shown_error(&decoded, &weights)
+            };
+            assert!(shown.error < plain.error, "case {case}, {weights:?}");
+            assert!(both(&shown) < both(&plain), "case {case}, {weights:?}");
+        }
+    }
+    assert!(
+        taken > 0 && passed > 0,
+        "taken {taken}, passed over {passed}"
+    );
 }
 
 /// Half the stack of a Windows program's main thread.

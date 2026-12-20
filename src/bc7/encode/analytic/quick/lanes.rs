@@ -17,6 +17,8 @@ use super::super::kernel::layout::{KIND_LIST, KINDS, LAYOUTS, Shape};
 use super::super::kernel::load::{lanes_in, turn};
 use super::super::kernel::{BATCH, F, LANES, M, Room, U, bit, settle};
 use super::super::model::Principal;
+#[cfg(doc)]
+use super::super::shows_better;
 use super::super::stats::{Moments, Stats};
 use super::super::{FAST, FAST_EXACT, Tuning};
 #[cfg(any(feature = "unstable-measure", test))]
@@ -217,6 +219,115 @@ pub(in crate::bc7::encode::analytic) fn assembled(
         packed |= u128::from(work.low[place]) | u128::from(work.high[place]) << 64;
     }
     (bits, packed.to_le_bytes(), best_error, next - job)
+}
+
+/// The `at`th block where [`assembled`] makes it, `made`, of a choice at a
+/// place from `past.0` to `past.1`: that one where it shows better too than
+/// the best of its choices at other places, and otherwise that best
+/// ([`Tuning::shown`]). Of any other choice, the block is `made` as it is,
+/// and this need not be asked: a function of its own, as few blocks ask.
+#[inline(never)]
+pub(in crate::bc7::encode::analytic) fn shown<S: Simd>(
+    simd: S,
+    work: &Work,
+    at: usize,
+    weigh: &Weigh,
+    job: usize,
+    past: (usize, usize),
+    made: (u16, [u8; 16], u64),
+) -> (u16, [u8; 16], u64) {
+    simd.vectorize(
+        #[inline(always)]
+        || {
+            let rest = plain(work, at, job, past);
+            let weights = &weigh.at(work.held[at]).weights;
+            if shows_better_as(simd, &work.x[at], weights, &rest, &made) {
+                made
+            } else {
+                rest
+            }
+        },
+    )
+}
+
+/// What [`assembled`] makes of the `at`th block's choices but those at the
+/// places from `past.0` to `past.1`: its bits, bytes and error.
+#[cfg_attr(not(debug_assertions), inline(always))]
+fn plain(work: &Work, at: usize, job: usize, past: (usize, usize)) -> (u16, [u8; 16], u64) {
+    let mut best = (0, [0; 16], u64::MAX);
+    let mut next = job;
+    let size = usize::from(work.listed_count[at]);
+    for (index, &bits) in work.listed[at][..size].iter().enumerate() {
+        // A block with alpha, whose alpha is not held.
+        let layout = &LAYOUTS[usize::from((bits & 511) << 1)];
+        debug_assert!(!work.held[at] && !layout.opaque, "a block with alpha");
+        let places = &work.place[next..next + usize::from(layout.count)];
+        next += places.len();
+        if past.0 <= index && index < past.1 {
+            continue;
+        }
+        let mut error = 0;
+        let mut packed = layout.header;
+        for &place in places {
+            let place = usize::from(place);
+            error += u64::from(work.errors[place]);
+            packed |= u128::from(work.low[place]) | u128::from(work.high[place]) << 64;
+        }
+        if index == 0 || error < best.2 {
+            best = (bits, packed.to_le_bytes(), error);
+        }
+    }
+    best
+}
+
+/// Whether a block is better as `new` than as `old`, each its bits, its
+/// bytes and its error: of less error, and better with its colours counted
+/// as they show too ([`shows_better`]), decoded with the vectors of `simd`.
+/// Its channels are `x`, the pixels the image lacks at nothing.
+#[cfg_attr(not(debug_assertions), inline(always))]
+pub(in crate::bc7::encode::analytic) fn shows_better_as<S: Simd>(
+    simd: S,
+    x: &[[u8; 16]; 4],
+    weights: &[u32; 4],
+    old: &(u16, [u8; 16], u64),
+    new: &(u16, [u8; 16], u64),
+) -> bool {
+    if new.2 >= old.2 {
+        return false;
+    }
+    // The colours as they show are never further than the block is: at
+    // under half the error, `new` is better whatever they are.
+    if 2 * new.2 < old.2 {
+        return true;
+    }
+    let [was, is] = [old, new].map(|(_, bytes, error)| {
+        let mut decoded = [0u8; 64];
+        for (row, out) in crate::bc7::fast::block(simd, bytes)
+            .iter()
+            .zip(decoded.as_chunks_mut::<16>().0)
+        {
+            row.store_slice(out);
+        }
+        // Each pixel's four channels as one number, red the lowest: the
+        // steps after are the same in every lane.
+        let mut pixels = [0u32; 16];
+        for (pixel, bytes) in pixels.iter_mut().zip(decoded.as_chunks::<4>().0) {
+            *pixel = u32::from_le_bytes(*bytes);
+        }
+        let mut shown = 0;
+        for (channel, &weight) in weights[..3].iter().enumerate() {
+            // Under 2^32: sixteen pixels' 255 cubed.
+            let mut sum = 0u32;
+            for pixel in 0..16 {
+                let decoded = pixels[pixel] >> (8 * channel) & 255;
+                let off = u32::from(x[channel][pixel]).abs_diff(decoded);
+                sum += u32::from(x[3][pixel]) * off * off;
+            }
+            shown += u64::from(weight) * u64::from(sum);
+        }
+        255 * error + shown
+    });
+    is < was
 }
 
 /// The planes of a batch's choices, a job each in the order of the blocks
