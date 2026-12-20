@@ -11,9 +11,10 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `pnblock-capi`, a C API: decodes of every format by every profile, BC7
   encodes with every setting but `Effort::Reference`, the sizes of
   buffers, and the codes containers name formats by. Rows can be flipped
-  in a decode and in an encode. Its header is `include/pnblock.h`. Its
-  `encode` feature, on by default, can be turned off for a library of the
-  decoders alone.
+  in a decode and in an encode. Its header is `include/pnblock.h`, and its
+  guide, with an example of each task, is `docs/c-api.md`. Its `encode`
+  feature, on by default, can be turned off for a library of the decoders
+  alone.
 - `pnblock-wasm`, a JavaScript package built for WebAssembly with
   `cargo xtask wasm`, with TypeScript types. It decodes every format,
   named as WebGPU names it, by every profile, and encodes BC7 with every

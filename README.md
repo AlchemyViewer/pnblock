@@ -124,6 +124,17 @@ also includes a guide for viewers and games, which covers choosing an
 effort, making blocks smaller for a disk cache, and handling
 alpha-tested textures.
 
+### From C, C++ and JavaScript
+
+- **C and C++:** `pnblock-capi` builds a static and a shared library with a
+  C header. [Its guide][capi] covers linking, decoding and encoding.
+- **JavaScript:** `pnblock-wasm` is an npm package for browsers and Node,
+  compiled to WebAssembly, with TypeScript types. You build it from this
+  repository, as [its README][wasm] shows.
+
+Both decode every format here, and encode BC7 to the same bytes as the Rust
+crate.
+
 ### Debug builds
 
 In a debug build, the encoder is much slower than in an optimised one,
@@ -447,5 +458,7 @@ conditions.
 [`ARB_texture_compression_rgtc`]: https://registry.khronos.org/OpenGL/extensions/ARB/ARB_texture_compression_rgtc.txt
 [`ARB_texture_compression_bptc`]: https://registry.khronos.org/OpenGL/extensions/ARB/ARB_texture_compression_bptc.txt
 [Khronos Data Format Specification]: https://registry.khronos.org/DataFormat/
+[capi]: https://github.com/AlchemyViewer/pnblock/blob/main/capi/docs/c-api.md
+[wasm]: https://github.com/AlchemyViewer/pnblock/blob/main/wasm/README.md
 [gpu-check]: https://github.com/AlchemyViewer/pnblock/blob/main/gpu-check/README.md
 [contributing]: https://github.com/AlchemyViewer/pnblock/blob/main/CONTRIBUTING.md
