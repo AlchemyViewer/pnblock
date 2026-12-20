@@ -94,9 +94,15 @@ cargo xtask c-test
 cargo xtask c-test --decoders
 ```
 
-The program holds blocks and pixels to digests that the C API's Rust tests
-also hold, so a change to what the encoder writes moves both. The C API's
-`unsafe` code has [checks of its own](#the-c-apis-unsafe-code).
+`cargo xtask c-test` also runs a second program, `capi/ctest/guide.c`, which
+holds the C examples of the C API's guide (`capi/docs/c-api.md`) and its
+README. It fails if a page has an example that the program doesn't, so
+change an example in both places. It fails too if the guide doesn't mention
+a function that the header declares.
+
+`pnblock_test.c` holds blocks and pixels to digests that the C API's Rust
+tests also hold, so a change to what the encoder writes moves both. The C
+API's `unsafe` code has [checks of its own](#the-c-apis-unsafe-code).
 
 The JavaScript package, `pnblock-wasm` in `wasm/`, is built by `cargo xtask
 wasm`. It builds the crate for `wasm32-unknown-unknown` in the `wasm`
@@ -181,7 +187,7 @@ toolchain with the `miri` and `rust-src` components:
   baseline's code unless the build turns on more, so they run again on
   AVX2's. A test that takes minutes under Miri is marked
   `#[cfg_attr(miri, ignore = "minutes under Miri")]`.
-- **AddressSanitizer** runs the same tests and the C program, and stops at
+- **AddressSanitizer** runs the same tests and the C programs, and stops at
   a read or write past what a caller gave the library, or past what the
   library allocated. On Linux it fails a leak too. The library and the
   standard library are both built with it.

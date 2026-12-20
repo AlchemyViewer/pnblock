@@ -253,9 +253,10 @@ jobs:
       # The C API, held to the Rust one, with the encoder and without.
       - run: cargo nextest run --package pnblock-capi --locked --no-fail-fast --cargo-profile ci
       - run: cargo nextest run --package pnblock-capi --locked --no-fail-fast --cargo-profile ci --no-default-features
-      # A C program that calls every function of its header, compiled as C
-      # and as C++ and linked to the static library as a release builds it,
-      # then to one of the decoders alone.
+      # A C program that calls every function of its header, and one of the
+      # examples in its guide, compiled as C and as C++ and linked to the
+      # static library as a release builds it, then the first alone linked
+      # to one of the decoders alone.
       - run: cargo --locked xtask c-test
       - run: cargo --locked xtask c-test --decoders
       - run: cargo test --doc --locked --profile ci

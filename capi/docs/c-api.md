@@ -1,0 +1,662 @@
+# The C API
+
+This guide is for C and C++ programmers using `pnblock-capi`, pnblock's C
+library. It shows how to build and link the library, the rules every call
+follows, and how to decode and encode textures. The header,
+[`pnblock.h`](../include/pnblock.h), documents each declaration on its
+own.
+
+The library can:
+
+- **decode** BC1 to BC7 into 8-bit, 16-bit or floating-point pixels;
+- **encode** BC7 from RGBA, BGRA or RGB pixels;
+- **size buffers**, and translate the codes that KTX2 and DDS files name
+  formats by.
+
+## Contents
+
+- [Building and linking](#building-and-linking)
+- [The ABI](#the-abi)
+- [Conventions](#conventions)
+- [Decoding](#decoding)
+- [Formats from files](#formats-from-files)
+- [Encoding to BC7](#encoding-to-bc7)
+- [Threads and stacks](#threads-and-stacks)
+- [Statuses](#statuses)
+- [Beside another Rust library](#beside-another-rust-library)
+- [Not in the C API](#not-in-the-c-api)
+
+## Building and linking
+
+```sh
+cargo build --package pnblock-capi --release
+```
+
+This writes a static library and a shared library to `target/release`:
+
+| | Static | Shared |
+|---|---|---|
+| Windows (MSVC) | `pnblock_capi.lib` | `pnblock_capi.dll`, with its import library `pnblock_capi.dll.lib` |
+| Linux | `libpnblock_capi.a` | `libpnblock_capi.so` |
+| macOS | `libpnblock_capi.a` | `libpnblock_capi.dylib` |
+
+Add `capi/include` to your compiler's include path, and link one of the
+two. The library builds for 64-bit little-endian targets only.
+
+A static link also needs the system libraries that Rust's standard
+library uses. rustc lists them for your platform:
+
+```sh
+cargo rustc --package pnblock-capi --release --lib --crate-type staticlib -- --print=native-static-libs
+```
+
+That command builds the static library alone, which also makes it less than
+half the size: Cargo can apply link-time optimisation only when it builds
+one kind of library at a time.
+
+### Installing it
+
+[cargo-c] installs the library as `pnblock`, with its header and a
+pkg-config file that lists the system libraries:
+
+```sh
+cargo cinstall --package pnblock-capi --release --prefix /usr/local
+cc app.c $(pkg-config --cflags --libs --static pnblock)
+```
+
+### The decoders alone
+
+The encoder is most of the library. If you only decode, build without the
+`encode` feature. The library then has no functions named `pnblock_bc7_`,
+and everything else is the same:
+
+```sh
+cargo build --package pnblock-capi --release --no-default-features
+```
+
+### Debug builds
+
+The encoder is much slower in an unoptimised build, and needs more stack.
+Link a release build of the library, even into a debug build of your
+program.
+
+## The ABI
+
+Before any other call, check that the library implements the ABI your
+header describes:
+
+```c
+if (pnblock_abi_version() != PNBLOCK_ABI_VERSION) {
+    fprintf(stderr, "pnblock %s has another ABI\n", pnblock_version());
+    return 1;
+}
+```
+
+`PNBLOCK_ABI_VERSION` goes up with every change that would break a program
+built against an earlier header. These changes don't raise it:
+
+- a new function, constant, enumeration value or status;
+- a new field at the end of a struct, or in its `reserved` bytes.
+
+Two more functions return static strings for your program's log:
+
+- `pnblock_version()` returns the library's own version, such as `0.1.0`;
+- `pnblock_instruction_set()` returns the best instruction set the library
+  can use on this machine, such as `AVX2`, or `baseline`. The library
+  picks it by itself, and the results are the same on every one.
+
+## Conventions
+
+### Every struct starts with `struct_size`
+
+Zero a struct, then set its `struct_size`, before you pass it. Zero is the
+default of every other field. This goes for the structs the library fills
+as well as for those it reads:
+
+```c
+pnblock_pixels_mut out;
+memset(&out, 0, sizeof out);
+out.struct_size = sizeof out;
+```
+
+The size is how programs and libraries of different ages work together.
+In a shorter struct, from an older header, the missing fields take their
+defaults. In a longer one, from a newer header, any field the library
+doesn't know must be zero, so that it never ignores something you asked
+for.
+
+Fields named `reserved` must be zero too.
+
+### Enumerations are `uint32_t`
+
+Assign the named constants, such as `out.format = PNBLOCK_PIXELS_RGBA8;`.
+A value that no constant names is refused with
+`PNBLOCK_INVALID_ARGUMENT`.
+
+### Calls that can fail return a status
+
+`PNBLOCK_OK` is 0. Any other `pnblock_status` says which argument was
+wrong, and `pnblock_status_message` describes it. [Statuses](#statuses)
+lists them all.
+
+Sizes and strides are checked against the image they describe before
+anything is written. So when a call fails, your buffers are as they were.
+The one exception is `PNBLOCK_INTERNAL`, which means a bug in the library:
+throw away what that call wrote, and please report it.
+
+Pointers are checked for NULL, but the library can't tell whether any
+other pointer is valid.
+
+### Your memory stays yours
+
+The library keeps no pointer after a call returns. Buffers it writes to
+can come straight from `malloc`, since it never reads what they held. A
+buffer it writes to must not overlap one it reads.
+
+## Decoding
+
+`pnblock_decode` takes a format, an image's blocks, and a
+`pnblock_pixels_mut` that says where the pixels go and what they look
+like. This decodes an image of any BC1, BC2, BC3 or BC7 format to RGBA8:
+
+```c
+/* Decodes an image of any size to RGBA8, with its rows packed together.
+ * Returns NULL if it can't. The caller frees the pixels. */
+static uint8_t *decode_rgba8(uint32_t format, const uint8_t *blocks,
+                             size_t blocks_size, uint32_t width,
+                             uint32_t height) {
+    pnblock_pixels_mut out;
+    memset(&out, 0, sizeof out);
+    out.struct_size = sizeof out;
+    out.width = width;
+    out.height = height;
+    out.format = PNBLOCK_PIXELS_RGBA8;
+
+    pnblock_status status =
+        pnblock_pixels_size(out.format, width, height, out.stride, &out.size);
+    if (status == PNBLOCK_OK) {
+        out.data = (uint8_t *)malloc(out.size);
+        if (out.data == NULL) {
+            return NULL;
+        }
+        status = pnblock_decode(format, blocks, blocks_size, &out, NULL);
+    }
+    if (status != PNBLOCK_OK) {
+        fprintf(stderr, "can't decode: %s\n", pnblock_status_message(status));
+        free(out.data);
+        return NULL;
+    }
+    return out.data;
+}
+```
+
+- **Any width and height will do.** Blocks at the right and bottom edges
+  are cropped to the image.
+- **`blocks_size` must be exact:** the number of bytes
+  `pnblock_blocks_size` gives for the format, width and height. In a file
+  with mip levels, pass one level at a time.
+- **`size` may be larger than the image needs.** `pnblock_pixels_size`
+  gives the least it can be.
+- **`stride` is the number of bytes from one row to the next,** or 0 for
+  rows packed together. Set it to a mapped texture's row pitch to decode
+  straight into that texture. The bytes between rows are left as they
+  were.
+
+### Choosing a pixel format
+
+| Format | Decodes to |
+|---|---|
+| `BC1_RGB`, `BC1_RGBA`, `BC2`, `BC3`, `BC7` | `RGBA8`, `BGRA8` |
+| `BC4_UNORM` | `R8`, `R16`, `R32F`, `RGBA8`, `BGRA8` |
+| `BC4_SNORM` | `R8`, `R16`, `R32F` |
+| `BC5_UNORM` | `RG8`, `RG16`, `RG32F`, `RGBA8`, `BGRA8` |
+| `BC5_SNORM` | `RG8`, `RG16`, `RG32F` |
+| `BC6H_UFLOAT`, `BC6H_SFLOAT` | `RGBA16F`, `RGBA32F` |
+
+The formats' names start with `PNBLOCK_FORMAT_`, and the pixel formats'
+with `PNBLOCK_PIXELS_`. `PNBLOCK_PIXELS_RGB8` is for encoding only.
+
+- The two BC1 formats differ only in blocks of three colours and black.
+  That black is opaque in `BC1_RGB` and transparent in `BC1_RGBA`.
+- BC4 and BC5 hold more than 8 bits per channel, so `R16` and `RG16` keep
+  more than `R8` and `RG8`.
+- Signed formats are written in two's complement, and values wider than a
+  byte are little-endian.
+
+`pnblock_decodes_to` answers the same question as the table, and
+`pnblock_describe_format` fills in a `pnblock_format_info`: the bytes and
+pixels of a block, the channels, and the pixel format that keeps
+everything.
+
+```c
+/* Returns RGBA8 where the format decodes to it, and otherwise the pixel
+ * format that keeps everything a decode gives. */
+static uint32_t pixels_for(uint32_t format) {
+    if (pnblock_decodes_to(format, PNBLOCK_PIXELS_RGBA8)) {
+        return PNBLOCK_PIXELS_RGBA8;
+    }
+    pnblock_format_info info;
+    memset(&info, 0, sizeof info);
+    info.struct_size = sizeof info;
+    if (pnblock_describe_format(format, &info) != PNBLOCK_OK) {
+        return PNBLOCK_PIXELS_NONE;
+    }
+    return info.full_pixel_format;
+}
+```
+
+### Rounding like a GPU, and flipping rows
+
+The last argument of `pnblock_decode` is a `pnblock_decode_params`, or
+NULL for the defaults. It holds two choices:
+
+- **`profile`** says how BC1 to BC5 round, which their specifications
+  leave to the decoder. `PNBLOCK_PROFILE_EXACT`, the default, rounds each
+  exact value once. `PNBLOCK_PROFILE_AMD`, `_APPLE`, `_INTEL` and
+  `_NVIDIA` give the values that vendor's GPUs give, bit for bit.
+- **`flags`** can be `PNBLOCK_FLIP_ROWS`, which writes the image's last row
+  first, as OpenGL stores an image.
+
+```c
+/* Decodes as an NVIDIA GPU does, with the image's last row first. */
+static pnblock_status decode_for_opengl(uint32_t format, const uint8_t *blocks,
+                                        size_t blocks_size,
+                                        const pnblock_pixels_mut *out) {
+    pnblock_decode_params params;
+    memset(&params, 0, sizeof params);
+    params.struct_size = sizeof params;
+    params.profile = PNBLOCK_PROFILE_NVIDIA;
+    params.flags = PNBLOCK_FLIP_ROWS;
+    return pnblock_decode(format, blocks, blocks_size, out, &params);
+}
+```
+
+## Formats from files
+
+Blocks don't record their own format, so it has to come from the file
+that holds them:
+
+| The file has | Read it with | Write it with |
+|---|---|---|
+| A `VkFormat`, as KTX2 does | `pnblock_format_from_vk` | `pnblock_format_to_vk` |
+| A `DXGI_FORMAT`, as newer DDS files do | `pnblock_format_from_dxgi` | `pnblock_format_to_dxgi` |
+| A FourCC, as older DDS files do | `pnblock_format_from_four_cc` | `pnblock_format_to_four_cc` |
+
+Reading a code that names no BC format gives `PNBLOCK_FORMAT_NONE`.
+Writing a format that has no such code gives 0. A FourCC is its four bytes
+read as a little-endian `uint32_t`, as they are in a DDS header.
+
+```c
+/* Returns the format of a DDS file's blocks, or PNBLOCK_FORMAT_NONE.
+ * `dxgi_format` is read only where the FourCC is "DX10". */
+static uint32_t dds_format(uint32_t four_cc, uint32_t dxgi_format,
+                           uint32_t *transfer) {
+    if (four_cc == 0x30315844) { /* "DX10" */
+        return pnblock_format_from_dxgi(dxgi_format, transfer);
+    }
+    *transfer = PNBLOCK_TRANSFER_LINEAR; /* a FourCC doesn't say */
+    return pnblock_format_from_four_cc(four_cc);
+}
+```
+
+`transfer` gets `PNBLOCK_TRANSFER_SRGB` where the file marks its colours as
+sRGB. A decode gives the values as they are stored either way, and leaves
+the curve to you or the GPU. Pass NULL if you don't need to know.
+
+`pnblock_blocks_size` also finds the mip levels inside a file:
+
+```c
+/* Finds where a mip level starts in a DDS file's blocks, which hold the
+ * largest level first. */
+static pnblock_status level_offset(uint32_t format, uint32_t width,
+                                   uint32_t height, uint32_t level,
+                                   size_t *offset) {
+    *offset = 0;
+    for (uint32_t i = 0; i < level; i++) {
+        size_t size;
+        pnblock_status status = pnblock_blocks_size(format, width, height, &size);
+        if (status != PNBLOCK_OK) {
+            return status;
+        }
+        *offset += size;
+        width = width > 1 ? width / 2 : 1;
+        height = height > 1 ? height / 2 : 1;
+    }
+    return PNBLOCK_OK;
+}
+```
+
+## Encoding to BC7
+
+`pnblock_bc7_encode` takes settings, an image's pixels, and a buffer for
+its blocks, which is exactly as long as `pnblock_blocks_size` gives:
+
+```c
+/* Encodes a colour texture. Returns NULL if it can't. The caller frees the
+ * blocks. */
+static uint8_t *encode_bc7(const uint8_t *rgba, uint32_t width,
+                           uint32_t height, size_t *blocks_size) {
+    pnblock_pixels pixels;
+    memset(&pixels, 0, sizeof pixels);
+    pixels.struct_size = sizeof pixels;
+    pixels.data = rgba;
+    pixels.size = (size_t)width * height * 4;
+    pixels.width = width;
+    pixels.height = height;
+    pixels.format = PNBLOCK_PIXELS_RGBA8;
+
+    pnblock_bc7_settings settings;
+    memset(&settings, 0, sizeof settings);
+    settings.struct_size = sizeof settings;
+    settings.effort = PNBLOCK_EFFORT_FAST;
+    settings.metric = PNBLOCK_METRIC_PERCEPTUAL;
+
+    if (pnblock_blocks_size(PNBLOCK_FORMAT_BC7, width, height, blocks_size) != PNBLOCK_OK) {
+        return NULL;
+    }
+    uint8_t *blocks = (uint8_t *)malloc(*blocks_size);
+    if (blocks == NULL) {
+        return NULL;
+    }
+    pnblock_status status =
+        pnblock_bc7_encode(&settings, &pixels, blocks, *blocks_size, NULL, NULL);
+    if (status != PNBLOCK_OK) {
+        fprintf(stderr, "can't encode: %s\n", pnblock_status_message(status));
+        free(blocks);
+        return NULL;
+    }
+    return blocks;
+}
+```
+
+The pixels can be `RGBA8`, `BGRA8` or `RGB8`, whose alpha counts as 255. A
+`pnblock_pixels` has the fields of a `pnblock_pixels_mut`, and its `stride`
+works the same way.
+
+The same pixels and settings make the same blocks on every machine, with
+one version of the library. A later version may make better ones, so put
+`pnblock_version()` in the keys of a cache.
+
+### Settings
+
+A `pnblock_bc7_settings` holds everything about how to encode. The
+defaults, which NULL also gives, are the default effort and nothing else.
+
+**`effort`** trades time for quality:
+
+| Effort | 1024×1024 texture | Good for |
+|---|---|---|
+| `PNBLOCK_EFFORT_FASTEST` | About 5 ms | Textures as they stream in |
+| `PNBLOCK_EFFORT_FASTER` | About 8 ms | Re-encoding when there's time to spare |
+| `PNBLOCK_EFFORT_FAST` | About 11 ms | Blocks written once and loaded many times |
+| `PNBLOCK_EFFORT_DEFAULT`, or 0 | About 30 ms | Build steps, where an asset is encoded once for everyone |
+
+These are for one thread of a Ryzen 9 9950X3D with AVX2. The README has
+[the full figures][efforts], with each effort's quality. A program that
+streams textures should name its effort, since a zeroed struct asks for
+the slowest.
+
+**`metric`** says what counts as error. `PNBLOCK_METRIC_UNIFORM`, the
+default, treats every channel alike, for normal maps, masks and other
+data. `PNBLOCK_METRIC_PERCEPTUAL` weighs colour the way people see it, for
+colour textures. `PNBLOCK_METRIC_WEIGHTS` takes a weight for each channel
+from `weights`.
+
+**`rdo`** picks blocks that pack smaller, for blocks you keep in a
+compressed cache: `PNBLOCK_RDO_STANDARD`, or `PNBLOCK_RDO_NORMAL_MAP` for
+normal maps. It takes about 2 µs more per block. Blocks that go straight
+to the GPU gain nothing from it.
+
+**`flags`** can be any of these together:
+
+| Flag | What it does |
+|---|---|
+| `PNBLOCK_BC7_THRESHOLD` | Counts the blocks with a pixel that decodes more than `threshold` away from the image in some channel. |
+| `PNBLOCK_BC7_IGNORE_CLEAR_COLOR` | Holds a pixel whose alpha is 0 to that threshold in alpha alone, where nothing shows its colour. |
+| `PNBLOCK_BC7_ALPHA_COUNTS` | Counts the clear, opaque and partly clear pixels. |
+| `PNBLOCK_BC7_EXACT_EXTREMES` | Keeps every alpha of 0 and 255 exact, for alpha testing. |
+
+**`escalation`** names an effort to encode the blocks over the threshold
+again at. It needs `PNBLOCK_BC7_THRESHOLD`.
+
+### The report
+
+Pass a `pnblock_bc7_report` to learn what an encode did: the squared error
+of the blocks as they decode, the worst block's, and how many blocks took
+each of BC7's eight modes. Its other counts are made only when a setting
+asks for them, and `counted` says which were:
+
+| `counted` has | Asked for by | Fields |
+|---|---|---|
+| `PNBLOCK_COUNTED_OVER` | `PNBLOCK_BC7_THRESHOLD` | `over` |
+| `PNBLOCK_COUNTED_ALPHA` | `PNBLOCK_BC7_ALPHA_COUNTS` | `alpha_clear`, `alpha_opaque`, `alpha_partial` |
+| `PNBLOCK_COUNTED_REWRITTEN` | `rdo` | `rewritten` |
+
+A viewer can use a threshold to decide whether a texture is good enough as
+BC7, or should stay as RGBA8. Here the quickest effort encodes the
+texture, and the slowest encodes the few blocks that came out worst:
+
+```c
+/* Encodes a texture as it loads. Sets `*keep` to whether its blocks are
+ * close enough to show: at most 1% of them with a pixel more than 16 away
+ * from the image in some channel. */
+static pnblock_status encode_for_viewer(const pnblock_pixels *pixels,
+                                        uint8_t *blocks, size_t blocks_size,
+                                        bool *keep) {
+    pnblock_bc7_settings settings;
+    memset(&settings, 0, sizeof settings);
+    settings.struct_size = sizeof settings;
+    settings.effort = PNBLOCK_EFFORT_FASTEST;
+    settings.flags = PNBLOCK_BC7_THRESHOLD;
+    settings.threshold = 16;
+    settings.escalation = PNBLOCK_EFFORT_DEFAULT;
+
+    pnblock_bc7_report report;
+    memset(&report, 0, sizeof report);
+    report.struct_size = sizeof report;
+
+    pnblock_status status =
+        pnblock_bc7_encode(&settings, pixels, blocks, blocks_size, NULL, &report);
+    *keep = status == PNBLOCK_OK && report.over * 100 <= blocks_size / 16;
+    return status;
+}
+```
+
+pnblock's [guide for viewers and games][viewers] has more on choosing
+these settings, with measurements.
+
+### Flipped rows, working memory and bands
+
+A `pnblock_bc7_encode_params` holds what one encode takes beside its
+settings. Pass NULL if you need none of it.
+
+- **`flags`** can be `PNBLOCK_FLIP_ROWS`, for an image whose last row is
+  first in memory.
+- **`scratch`** is working memory you keep between encodes. Make it with
+  `pnblock_bc7_scratch_new` and free it with `pnblock_bc7_scratch_free`. It
+  takes about 260 KB. It saves stack, and the few hundred nanoseconds it
+  takes to set up, which matters when you encode many small images.
+- **`above`** and **`above_size`** let you encode an image in bands, from
+  the top down. Give each band the last row of blocks of the band above,
+  and you get the blocks of the whole image. Every band but the last must
+  be a multiple of 4 rows high.
+
+`pnblock_bc7_report_merge` adds a band's report to a total, which starts
+as a zeroed report with its `struct_size` set.
+
+```c
+/* Encodes an RGBA8 image 64 rows at a time. `blocks` holds the whole
+ * image's blocks, and `total` gets the whole image's report. */
+static pnblock_status encode_in_bands(const pnblock_bc7_settings *settings,
+                                      const uint8_t *rgba, uint32_t width,
+                                      uint32_t height, uint8_t *blocks,
+                                      pnblock_bc7_report *total) {
+    const uint32_t band = 64; /* a multiple of 4 */
+    const size_t stride = (size_t)width * 4;
+    size_t row_of_blocks;
+    pnblock_status status =
+        pnblock_blocks_size(PNBLOCK_FORMAT_BC7, width, 1, &row_of_blocks);
+
+    pnblock_pixels pixels;
+    memset(&pixels, 0, sizeof pixels);
+    pixels.struct_size = sizeof pixels;
+    pixels.width = width;
+    pixels.format = PNBLOCK_PIXELS_RGBA8;
+
+    pnblock_bc7_encode_params params;
+    memset(&params, 0, sizeof params);
+    params.struct_size = sizeof params;
+    params.scratch = pnblock_bc7_scratch_new(); /* for every band */
+
+    memset(total, 0, sizeof *total);
+    total->struct_size = sizeof *total;
+
+    for (uint32_t y = 0; y < height && status == PNBLOCK_OK; y += band) {
+        pixels.height = height - y < band ? height - y : band;
+        pixels.data = rgba + y * stride;
+        pixels.size = pixels.height * stride;
+
+        uint8_t *to = blocks + y / 4 * row_of_blocks;
+        if (y > 0) {
+            params.above = to - row_of_blocks; /* the band above's last row */
+            params.above_size = row_of_blocks;
+        }
+
+        pnblock_bc7_report report;
+        memset(&report, 0, sizeof report);
+        report.struct_size = sizeof report;
+        status = pnblock_bc7_encode(settings, &pixels, to,
+                                    (pixels.height + 3) / 4 * row_of_blocks,
+                                    &params, &report);
+        if (status == PNBLOCK_OK) {
+            status = pnblock_bc7_report_merge(total, &report);
+        }
+    }
+    pnblock_bc7_scratch_free(params.scratch);
+    return status;
+}
+```
+
+Only `rdo` looks at the row above. Without it, bands don't depend on each
+other, so you can encode them in any order, or on several threads.
+
+## Threads and stacks
+
+The library starts no threads of its own. Every function can run on any
+number of threads at once, with one rule: one call at a time uses a
+scratch. So make a scratch for each thread that encodes. You can free it
+on any thread.
+
+Encoding needs a fair amount of stack, which matters on a job system's
+small threads. These are for an optimised x86-64 build:
+
+| Encode | Stack it uses | Thread size to allow on Windows |
+|---|---|---|
+| With a scratch | Up to 50 KB | 128 KB |
+| Without, at `FASTEST` or `FASTER` | 120 KB | 192 KB |
+| Without, at `FAST` or `DEFAULT` | 220 KB | 256 KB |
+| Without, with an escalation | 230 KB | 320 KB |
+
+## Statuses
+
+| Status | What was wrong |
+|---|---|
+| `PNBLOCK_OK` | Nothing. |
+| `PNBLOCK_INVALID_ARGUMENT` | A pointer is NULL, a value or flag names nothing, a `struct_size` or `reserved` field is wrong, or two buffers overlap. |
+| `PNBLOCK_BAD_BLOCKS_SIZE` | `blocks_size` isn't what `pnblock_blocks_size` gives. |
+| `PNBLOCK_BAD_STRIDE` | The stride is shorter than a row of pixels. |
+| `PNBLOCK_BAD_PIXELS_SIZE` | The pixels' buffer is smaller than `pnblock_pixels_size` gives. |
+| `PNBLOCK_BAD_PIXEL_FORMAT` | The blocks don't decode to that pixel format, or the encoder doesn't read it. |
+| `PNBLOCK_BAD_ABOVE_SIZE` | `above` isn't one row of the image's blocks. |
+| `PNBLOCK_TOO_LARGE` | The image is larger than memory can hold. |
+| `PNBLOCK_INTERNAL` | A bug in the library. |
+
+Blocks themselves are never wrong: any bytes decode to something.
+
+The library allocates very little. An encode with `PNBLOCK_FLIP_ROWS` copies
+a few rows at a time, and returns `PNBLOCK_TOO_LARGE` if the system has no
+memory for them. If there is none for a scratch, `pnblock_bc7_scratch_new`
+ends the program, as Rust programs do.
+
+## Beside another Rust library
+
+Your program may also link another Rust library's C API, such as
+[pnj2k]'s. Build the two into one library, from a small crate of your own.
+
+**Why not link two static libraries?** Each holds a copy of Rust's
+standard library. If different versions of the compiler built them, the
+program may not link: on Windows, we saw `rust_eh_personality` defined
+twice. Static libraries built with link-time optimisation can clash in the
+same way on macOS and Linux. Two shared libraries do work, at the cost of
+a second copy of the standard library.
+
+Make the crate in your program's own repository, and add the libraries to
+it:
+
+```sh
+cargo new --lib codecs
+cd codecs
+cargo add pnblock-capi pnj2k-capi
+```
+
+In its `Cargo.toml`, ask for the kind of library you link, `staticlib` or
+`cdylib`:
+
+```toml
+[lib]
+crate-type = ["staticlib"]
+
+[profile.release]
+codegen-units = 1
+lto = "thin"
+```
+
+Its `src/lib.rs` only has to name each library, which puts their C
+functions in yours:
+
+```rust
+pub use pnblock_capi::*;
+pub use pnj2k_capi::*;
+```
+
+`cargo build --release` then makes one library with both. Keep a copy of
+each header beside the crate, from the version you depend on.
+
+Four things to know:
+
+- **Let panics unwind.** The build profile is now yours. With
+  `panic = "abort"`, a bug in either library ends your program instead of
+  returning a status such as `PNBLOCK_INTERNAL`.
+- **The allocator is shared.** If the crate sets a global allocator, or
+  turns on a feature that does, such as `pnj2k-capi`'s `mimalloc`, pnblock
+  uses it too.
+- **Keep one version of `pnblock-capi`.** Cargo does this by itself while
+  everything asks for compatible versions. Two incompatible ones would
+  define the same C functions twice, and not link.
+- **Optimise debug builds.** Cargo doesn't apply a library's own profile
+  to your build, so [debug builds](#debug-builds) need this in the crate's
+  `Cargo.toml`:
+
+  ```toml
+  [profile.dev.package.pnblock]
+  opt-level = 3
+  debug-assertions = false
+  ```
+
+## Not in the C API
+
+The Rust crate, [pnblock], can do a few things that the C API can't:
+
+- `Effort::Reference` and the reference decoder, which are yardsticks for
+  measuring the others;
+- choosing an instruction set yourself;
+- reading, building and encoding single BC7 blocks by their fields.
+
+Neither makes mip levels: resize the image yourself, and encode each
+level.
+
+[cargo-c]: https://github.com/lu-zero/cargo-c
+[efforts]: https://github.com/AlchemyViewer/pnblock#choosing-an-effort
+[pnblock]: https://docs.rs/pnblock
+[pnj2k]: https://github.com/AlchemyViewer/pnj2k
+[viewers]: https://docs.rs/pnblock/latest/pnblock/#for-viewers-and-games

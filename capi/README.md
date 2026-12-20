@@ -1,51 +1,63 @@
 # pnblock-capi
 
-The C API of [pnblock](https://crates.io/crates/pnblock): decoders for
-every BC texture format (BC1 to BC7), and a BC7 encoder.
+**The C and C++ API of [pnblock]:** fast, exact decoders for every BC
+texture format (BC1 to BC7), and a BC7 encoder. It builds a static and a
+shared library, with one header, `pnblock.h`.
+
+- **[The guide](docs/c-api.md)** shows how to build, link and use it, with
+  an example of each task.
+- **[The header](include/pnblock.h)** documents every function and struct.
+
+## Building
 
 ```sh
 cargo build --package pnblock-capi --release
 ```
 
-writes the static and shared libraries to `target/release`. The header is
-[`include/pnblock.h`](include/pnblock.h), which documents every function.
-To install the library as `pnblock`, with its header and a pkg-config file,
-use [cargo-c]:
+This writes the static and shared libraries to `target/release`. To install
+the library as `pnblock`, with its header and a pkg-config file, use
+[cargo-c]:
 
 ```sh
 cargo cinstall --package pnblock-capi --release --prefix /usr/local
 ```
 
-A first call, from C:
+The library builds for 64-bit little-endian targets. One Cargo feature
+changes what it holds:
+
+| Feature | What it adds |
+|---|---|
+| `encode` (on by default) | The BC7 encoder: the `pnblock_bc7_` functions. |
+
+If your program also links another Rust library's C API, build both into
+one library. The guide [shows how](docs/c-api.md#beside-another-rust-library).
+
+## A first call
 
 ```c
 #include <pnblock.h>
+#include <string.h>
 
 /* Decodes a BC7 image into RGBA8 rows packed together. */
-pnblock_status decode(const uint8_t *blocks, size_t size, uint32_t width,
-                      uint32_t height, uint8_t *rgba, size_t rgba_size) {
-    pnblock_pixels_mut out = {0};
+static pnblock_status decode_bc7(const uint8_t *blocks, size_t blocks_size,
+                                 uint32_t width, uint32_t height,
+                                 uint8_t *rgba, size_t rgba_size) {
+    pnblock_pixels_mut out;
+    memset(&out, 0, sizeof out);
     out.struct_size = sizeof out;
     out.data = rgba;
     out.size = rgba_size;
     out.width = width;
     out.height = height;
     out.format = PNBLOCK_PIXELS_RGBA8;
-    return pnblock_decode(PNBLOCK_FORMAT_BC7, blocks, size, &out, NULL);
+    return pnblock_decode(PNBLOCK_FORMAT_BC7, blocks, blocks_size, &out, NULL);
 }
 ```
 
-An application that also links another Rust library's C API builds both
-into one library, from a crate of its own that depends on each.
-
-| Feature | What it adds |
-|---|---|
-| `encode` (default) | The BC7 encoder: the `pnblock_bc7_` functions. |
-
-The library builds for 64-bit little-endian targets.
-
 ## Licence
 
-MIT OR Apache-2.0.
+Licensed under either the [Apache License, Version 2.0](LICENSE-APACHE)
+or the [MIT license](LICENSE-MIT), at your option.
 
 [cargo-c]: https://github.com/lu-zero/cargo-c
+[pnblock]: https://crates.io/crates/pnblock

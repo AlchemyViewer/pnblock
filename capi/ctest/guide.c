@@ -1,0 +1,385 @@
+/* SPDX-License-Identifier: MIT OR Apache-2.0 */
+
+/*
+ * The C examples of docs/c-api.md and README.md, compiled and run.
+ *
+ * `cargo xtask c-test` builds this as C and as C++ against the static
+ * library and runs each, and fails where a page has an example that is not
+ * here word for word. So change an example in both places. It exits 0 when
+ * every check passes.
+ */
+
+#include <stdio.h>
+#include <stdlib.h>
+
+#include <pnblock.h>
+#include <string.h>
+
+/* Decodes a BC7 image into RGBA8 rows packed together. */
+static pnblock_status decode_bc7(const uint8_t *blocks, size_t blocks_size,
+                                 uint32_t width, uint32_t height,
+                                 uint8_t *rgba, size_t rgba_size) {
+    pnblock_pixels_mut out;
+    memset(&out, 0, sizeof out);
+    out.struct_size = sizeof out;
+    out.data = rgba;
+    out.size = rgba_size;
+    out.width = width;
+    out.height = height;
+    out.format = PNBLOCK_PIXELS_RGBA8;
+    return pnblock_decode(PNBLOCK_FORMAT_BC7, blocks, blocks_size, &out, NULL);
+}
+
+/* Decodes an image of any size to RGBA8, with its rows packed together.
+ * Returns NULL if it can't. The caller frees the pixels. */
+static uint8_t *decode_rgba8(uint32_t format, const uint8_t *blocks,
+                             size_t blocks_size, uint32_t width,
+                             uint32_t height) {
+    pnblock_pixels_mut out;
+    memset(&out, 0, sizeof out);
+    out.struct_size = sizeof out;
+    out.width = width;
+    out.height = height;
+    out.format = PNBLOCK_PIXELS_RGBA8;
+
+    pnblock_status status =
+        pnblock_pixels_size(out.format, width, height, out.stride, &out.size);
+    if (status == PNBLOCK_OK) {
+        out.data = (uint8_t *)malloc(out.size);
+        if (out.data == NULL) {
+            return NULL;
+        }
+        status = pnblock_decode(format, blocks, blocks_size, &out, NULL);
+    }
+    if (status != PNBLOCK_OK) {
+        fprintf(stderr, "can't decode: %s\n", pnblock_status_message(status));
+        free(out.data);
+        return NULL;
+    }
+    return out.data;
+}
+
+/* Returns RGBA8 where the format decodes to it, and otherwise the pixel
+ * format that keeps everything a decode gives. */
+static uint32_t pixels_for(uint32_t format) {
+    if (pnblock_decodes_to(format, PNBLOCK_PIXELS_RGBA8)) {
+        return PNBLOCK_PIXELS_RGBA8;
+    }
+    pnblock_format_info info;
+    memset(&info, 0, sizeof info);
+    info.struct_size = sizeof info;
+    if (pnblock_describe_format(format, &info) != PNBLOCK_OK) {
+        return PNBLOCK_PIXELS_NONE;
+    }
+    return info.full_pixel_format;
+}
+
+/* Decodes as an NVIDIA GPU does, with the image's last row first. */
+static pnblock_status decode_for_opengl(uint32_t format, const uint8_t *blocks,
+                                        size_t blocks_size,
+                                        const pnblock_pixels_mut *out) {
+    pnblock_decode_params params;
+    memset(&params, 0, sizeof params);
+    params.struct_size = sizeof params;
+    params.profile = PNBLOCK_PROFILE_NVIDIA;
+    params.flags = PNBLOCK_FLIP_ROWS;
+    return pnblock_decode(format, blocks, blocks_size, out, &params);
+}
+
+/* Returns the format of a DDS file's blocks, or PNBLOCK_FORMAT_NONE.
+ * `dxgi_format` is read only where the FourCC is "DX10". */
+static uint32_t dds_format(uint32_t four_cc, uint32_t dxgi_format,
+                           uint32_t *transfer) {
+    if (four_cc == 0x30315844) { /* "DX10" */
+        return pnblock_format_from_dxgi(dxgi_format, transfer);
+    }
+    *transfer = PNBLOCK_TRANSFER_LINEAR; /* a FourCC doesn't say */
+    return pnblock_format_from_four_cc(four_cc);
+}
+
+/* Finds where a mip level starts in a DDS file's blocks, which hold the
+ * largest level first. */
+static pnblock_status level_offset(uint32_t format, uint32_t width,
+                                   uint32_t height, uint32_t level,
+                                   size_t *offset) {
+    *offset = 0;
+    for (uint32_t i = 0; i < level; i++) {
+        size_t size;
+        pnblock_status status = pnblock_blocks_size(format, width, height, &size);
+        if (status != PNBLOCK_OK) {
+            return status;
+        }
+        *offset += size;
+        width = width > 1 ? width / 2 : 1;
+        height = height > 1 ? height / 2 : 1;
+    }
+    return PNBLOCK_OK;
+}
+
+/* Encodes a colour texture. Returns NULL if it can't. The caller frees the
+ * blocks. */
+static uint8_t *encode_bc7(const uint8_t *rgba, uint32_t width,
+                           uint32_t height, size_t *blocks_size) {
+    pnblock_pixels pixels;
+    memset(&pixels, 0, sizeof pixels);
+    pixels.struct_size = sizeof pixels;
+    pixels.data = rgba;
+    pixels.size = (size_t)width * height * 4;
+    pixels.width = width;
+    pixels.height = height;
+    pixels.format = PNBLOCK_PIXELS_RGBA8;
+
+    pnblock_bc7_settings settings;
+    memset(&settings, 0, sizeof settings);
+    settings.struct_size = sizeof settings;
+    settings.effort = PNBLOCK_EFFORT_FAST;
+    settings.metric = PNBLOCK_METRIC_PERCEPTUAL;
+
+    if (pnblock_blocks_size(PNBLOCK_FORMAT_BC7, width, height, blocks_size) != PNBLOCK_OK) {
+        return NULL;
+    }
+    uint8_t *blocks = (uint8_t *)malloc(*blocks_size);
+    if (blocks == NULL) {
+        return NULL;
+    }
+    pnblock_status status =
+        pnblock_bc7_encode(&settings, &pixels, blocks, *blocks_size, NULL, NULL);
+    if (status != PNBLOCK_OK) {
+        fprintf(stderr, "can't encode: %s\n", pnblock_status_message(status));
+        free(blocks);
+        return NULL;
+    }
+    return blocks;
+}
+
+/* Encodes a texture as it loads. Sets `*keep` to whether its blocks are
+ * close enough to show: at most 1% of them with a pixel more than 16 away
+ * from the image in some channel. */
+static pnblock_status encode_for_viewer(const pnblock_pixels *pixels,
+                                        uint8_t *blocks, size_t blocks_size,
+                                        bool *keep) {
+    pnblock_bc7_settings settings;
+    memset(&settings, 0, sizeof settings);
+    settings.struct_size = sizeof settings;
+    settings.effort = PNBLOCK_EFFORT_FASTEST;
+    settings.flags = PNBLOCK_BC7_THRESHOLD;
+    settings.threshold = 16;
+    settings.escalation = PNBLOCK_EFFORT_DEFAULT;
+
+    pnblock_bc7_report report;
+    memset(&report, 0, sizeof report);
+    report.struct_size = sizeof report;
+
+    pnblock_status status =
+        pnblock_bc7_encode(&settings, pixels, blocks, blocks_size, NULL, &report);
+    *keep = status == PNBLOCK_OK && report.over * 100 <= blocks_size / 16;
+    return status;
+}
+
+/* Encodes an RGBA8 image 64 rows at a time. `blocks` holds the whole
+ * image's blocks, and `total` gets the whole image's report. */
+static pnblock_status encode_in_bands(const pnblock_bc7_settings *settings,
+                                      const uint8_t *rgba, uint32_t width,
+                                      uint32_t height, uint8_t *blocks,
+                                      pnblock_bc7_report *total) {
+    const uint32_t band = 64; /* a multiple of 4 */
+    const size_t stride = (size_t)width * 4;
+    size_t row_of_blocks;
+    pnblock_status status =
+        pnblock_blocks_size(PNBLOCK_FORMAT_BC7, width, 1, &row_of_blocks);
+
+    pnblock_pixels pixels;
+    memset(&pixels, 0, sizeof pixels);
+    pixels.struct_size = sizeof pixels;
+    pixels.width = width;
+    pixels.format = PNBLOCK_PIXELS_RGBA8;
+
+    pnblock_bc7_encode_params params;
+    memset(&params, 0, sizeof params);
+    params.struct_size = sizeof params;
+    params.scratch = pnblock_bc7_scratch_new(); /* for every band */
+
+    memset(total, 0, sizeof *total);
+    total->struct_size = sizeof *total;
+
+    for (uint32_t y = 0; y < height && status == PNBLOCK_OK; y += band) {
+        pixels.height = height - y < band ? height - y : band;
+        pixels.data = rgba + y * stride;
+        pixels.size = pixels.height * stride;
+
+        uint8_t *to = blocks + y / 4 * row_of_blocks;
+        if (y > 0) {
+            params.above = to - row_of_blocks; /* the band above's last row */
+            params.above_size = row_of_blocks;
+        }
+
+        pnblock_bc7_report report;
+        memset(&report, 0, sizeof report);
+        report.struct_size = sizeof report;
+        status = pnblock_bc7_encode(settings, &pixels, to,
+                                    (pixels.height + 3) / 4 * row_of_blocks,
+                                    &params, &report);
+        if (status == PNBLOCK_OK) {
+            status = pnblock_bc7_report_merge(total, &report);
+        }
+    }
+    pnblock_bc7_scratch_free(params.scratch);
+    return status;
+}
+
+/* What follows is the program's own: it runs each example and checks what
+ * it gives. */
+
+static int failures;
+
+#define CHECK(cond)                                                       \
+    do {                                                                  \
+        if (!(cond)) {                                                    \
+            fprintf(stderr, "%s:%d: check failed: %s\n", __FILE__,        \
+                    __LINE__, #cond);                                     \
+            failures++;                                                   \
+        }                                                                 \
+    } while (0)
+
+/* An image of several bands, whose blocks are cropped at both edges. */
+#define WIDTH 70
+#define HEIGHT 150
+#define PIXELS (4 * WIDTH * HEIGHT)
+#define BLOCKS (((WIDTH + 3) / 4) * ((HEIGHT + 3) / 4) * 16)
+
+static uint8_t image[PIXELS];
+
+/* The most a byte of `a` and of `b` differ. */
+static int furthest(const uint8_t *a, const uint8_t *b, size_t size) {
+    int most = 0;
+    for (size_t i = 0; i < size; i++) {
+        int apart = a[i] < b[i] ? b[i] - a[i] : a[i] - b[i];
+        most = apart > most ? apart : most;
+    }
+    return most;
+}
+
+static void test_decodes(void) {
+    static uint8_t blocks[BLOCKS], upright[PIXELS], flipped[PIXELS];
+    pnblock_pixels_mut out;
+    uint8_t *pixels;
+    uint32_t y;
+
+    /* Any bytes are blocks of something. */
+    memcpy(blocks, image, sizeof blocks);
+
+    CHECK(decode_bc7(blocks, sizeof blocks, WIDTH, HEIGHT, upright, sizeof upright) ==
+          PNBLOCK_OK);
+    pixels = decode_rgba8(PNBLOCK_FORMAT_BC7, blocks, sizeof blocks, WIDTH, HEIGHT);
+    CHECK(pixels != NULL && memcmp(pixels, upright, sizeof upright) == 0);
+    free(pixels);
+
+    /* BC7's pixels are the same under every profile, so only the rows'
+     * order tells the two apart. */
+    memset(&out, 0, sizeof out);
+    out.struct_size = sizeof out;
+    out.data = flipped;
+    out.size = sizeof flipped;
+    out.width = WIDTH;
+    out.height = HEIGHT;
+    out.format = PNBLOCK_PIXELS_RGBA8;
+    CHECK(decode_for_opengl(PNBLOCK_FORMAT_BC7, blocks, sizeof blocks, &out) == PNBLOCK_OK);
+    for (y = 0; y < HEIGHT; y++) {
+        CHECK(memcmp(flipped + y * WIDTH * 4, upright + (HEIGHT - 1 - y) * WIDTH * 4,
+                     WIDTH * 4) == 0);
+    }
+}
+
+static void test_formats(void) {
+    uint32_t transfer = 9;
+    size_t offset = 1;
+
+    CHECK(pixels_for(PNBLOCK_FORMAT_BC3) == PNBLOCK_PIXELS_RGBA8);
+    CHECK(pixels_for(PNBLOCK_FORMAT_BC5_SNORM) == PNBLOCK_PIXELS_RG16);
+    CHECK(pixels_for(PNBLOCK_FORMAT_BC6H_UFLOAT) == PNBLOCK_PIXELS_RGBA16F);
+    CHECK(pixels_for(PNBLOCK_FORMAT_NONE) == PNBLOCK_PIXELS_NONE);
+
+    /* DXGI_FORMAT_BC7_UNORM_SRGB, then "DXT1", then a code of neither. */
+    CHECK(dds_format(0x30315844, 99, &transfer) == PNBLOCK_FORMAT_BC7);
+    CHECK(transfer == PNBLOCK_TRANSFER_SRGB);
+    CHECK(dds_format(0x31545844, 99, &transfer) == PNBLOCK_FORMAT_BC1_RGBA);
+    CHECK(transfer == PNBLOCK_TRANSFER_LINEAR);
+    CHECK(dds_format(0, 99, &transfer) == PNBLOCK_FORMAT_NONE);
+
+    /* 16 by 4 takes four blocks, 8 by 2 two, 4 by 1 one and 2 by 1 one. */
+    CHECK(level_offset(PNBLOCK_FORMAT_BC1_RGB, 16, 4, 0, &offset) == PNBLOCK_OK);
+    CHECK(offset == 0);
+    CHECK(level_offset(PNBLOCK_FORMAT_BC1_RGB, 16, 4, 4, &offset) == PNBLOCK_OK);
+    CHECK(offset == 8 * 8);
+    CHECK(level_offset(PNBLOCK_FORMAT_NONE, 16, 4, 1, &offset) == PNBLOCK_INVALID_ARGUMENT);
+}
+
+static void test_encodes(void) {
+    static uint8_t blocks[BLOCKS], bands[BLOCKS], decoded[PIXELS];
+    pnblock_pixels pixels;
+    pnblock_bc7_settings settings;
+    pnblock_bc7_report whole, total;
+    uint8_t *made;
+    size_t size = 0;
+    bool keep = false;
+
+    made = encode_bc7(image, WIDTH, HEIGHT, &size);
+    CHECK(made != NULL && size == sizeof blocks);
+    CHECK(decode_bc7(made, size, WIDTH, HEIGHT, decoded, sizeof decoded) == PNBLOCK_OK);
+    CHECK(furthest(image, decoded, sizeof image) <= 16);
+    free(made);
+
+    memset(&pixels, 0, sizeof pixels);
+    pixels.struct_size = sizeof pixels;
+    pixels.data = image;
+    pixels.size = sizeof image;
+    pixels.width = WIDTH;
+    pixels.height = HEIGHT;
+    pixels.format = PNBLOCK_PIXELS_RGBA8;
+    CHECK(encode_for_viewer(&pixels, blocks, sizeof blocks, &keep) == PNBLOCK_OK);
+    CHECK(keep);
+
+    /* The bands' blocks and report are the whole image's, with RDO too,
+     * which chooses each row of blocks beside the one above. */
+    memset(&settings, 0, sizeof settings);
+    settings.struct_size = sizeof settings;
+    settings.effort = PNBLOCK_EFFORT_FASTEST;
+    settings.rdo = PNBLOCK_RDO_STANDARD;
+    memset(&whole, 0, sizeof whole);
+    whole.struct_size = sizeof whole;
+    CHECK(pnblock_bc7_encode(&settings, &pixels, blocks, sizeof blocks, NULL, &whole) ==
+          PNBLOCK_OK);
+    CHECK(whole.rewritten > 0);
+    CHECK(encode_in_bands(&settings, image, WIDTH, HEIGHT, bands, &total) == PNBLOCK_OK);
+    CHECK(memcmp(bands, blocks, sizeof blocks) == 0);
+    CHECK(memcmp(&total, &whole, sizeof whole) == 0);
+}
+
+int main(void) {
+    uint32_t x, y;
+
+    if (pnblock_abi_version() != PNBLOCK_ABI_VERSION) {
+        fprintf(stderr, "pnblock %s has another ABI\n", pnblock_version());
+        return 1;
+    }
+    printf("pnblock %s, using %s\n", pnblock_version(), pnblock_instruction_set());
+
+    /* Smooth colour, opaque. */
+    for (y = 0; y < HEIGHT; y++) {
+        for (x = 0; x < WIDTH; x++) {
+            uint8_t *pixel = image + 4 * (y * WIDTH + x);
+            pixel[0] = (uint8_t)(x * 3);
+            pixel[1] = (uint8_t)(y + x / 2);
+            pixel[2] = (uint8_t)(200 - y);
+            pixel[3] = 255;
+        }
+    }
+    test_decodes();
+    test_formats();
+    test_encodes();
+    if (failures) {
+        fprintf(stderr, "%d checks of the guide's examples failed\n", failures);
+        return 1;
+    }
+    return 0;
+}

@@ -1,14 +1,19 @@
 //! `cargo xtask c-test`: builds the C API's static library in release,
-//! compiles `capi/ctest/pnblock_test.c` against it with the platform's
-//! compiler, as C and again as C++, warnings as errors, and runs each. It
-//! also checks that the program calls every function the header declares.
+//! compiles two programs against it with the platform's compiler, as C and
+//! again as C++, warnings as errors, and runs each:
+//!
+//! - `capi/ctest/pnblock_test.c`, which tests the API. The task checks that
+//!   it calls every function the header declares.
+//! - `capi/ctest/guide.c`, which holds the C examples of the C API's guide
+//!   and README. The task checks that it has every one, and that the guide
+//!   names every function.
 //!
 //! `cargo xtask c-test --decoders` builds the library without its `encode`
-//! feature, and the program with `PNBLOCK_TEST_DECODERS` defined, so that it
-//! leaves out what such a library lacks.
+//! feature, and the test program alone, with `PNBLOCK_TEST_DECODERS`
+//! defined, so that it leaves out what such a library lacks.
 //!
 //! `cargo +nightly xtask c-test --asan` builds the library, with the
-//! standard library, and the program with AddressSanitizer, so that a bad
+//! standard library, and the programs with AddressSanitizer, so that a bad
 //! read or write on either side of the boundary, and on Linux a leak, fails
 //! the run. That library is of the `ci` profile, not release.
 
@@ -39,9 +44,15 @@ pub(crate) fn run(options: &[&str], root: &Path) -> Result<(), String> {
     }
 
     let crate_dir = root.join("capi");
-    let source = crate_dir.join("ctest").join("pnblock_test.c");
     let header = crate_dir.join("include").join("pnblock.h");
-    every_function_called(&header, &source)?;
+    let test = crate_dir.join("ctest").join("pnblock_test.c");
+    every_function_called(&header, &test)?;
+    let examples = crate_dir.join("ctest").join("guide.c");
+    let guide = crate_dir.join("docs").join("c-api.md");
+    every_function_named(&header, &guide)?;
+    for page in [&guide, &crate_dir.join("README.md")] {
+        every_example_compiled(page, &examples)?;
+    }
 
     let host = host_triple()?;
     let msvc = host.ends_with("-msvc");
@@ -85,7 +96,6 @@ pub(crate) fn run(options: &[&str], root: &Path) -> Result<(), String> {
     let build = Build {
         host: &host,
         include: &crate_dir.join("include"),
-        source: &source,
         library: &library,
         native: &native,
         decoders,
@@ -102,51 +112,55 @@ pub(crate) fn run(options: &[&str], root: &Path) -> Result<(), String> {
         (true, false) => "ctest-asan",
         (true, true) => "ctest-asan-decoders",
     });
-    for language in [Language::C, Language::Cpp] {
-        let exe = build.compile(language, &out)?;
-        let mut run = Command::new(&exe);
-        if let Some(path) = &runtime_path {
-            run.env("PATH", path);
-        }
-        let status = run
-            .status()
-            .map_err(|e| format!("{}: {e}", exe.display()))?;
-        if !status.success() {
-            return Err(format!("{}: {status}", exe.display()));
+    // The guide's examples encode too.
+    let programs: &[&Path] = if decoders {
+        &[&test]
+    } else {
+        &[&test, &examples]
+    };
+    for source in programs {
+        for language in [Language::C, Language::Cpp] {
+            let exe = build.compile(source, language, &out)?;
+            let mut run = Command::new(&exe);
+            if let Some(path) = &runtime_path {
+                run.env("PATH", path);
+            }
+            let status = run
+                .status()
+                .map_err(|e| format!("{}: {e}", exe.display()))?;
+            if !status.success() {
+                return Err(format!("{}: {status}", exe.display()));
+            }
         }
     }
     Ok(())
 }
 
-/// What every compile of the test program shares.
+/// What every compile of a program shares.
 struct Build<'a> {
     host: &'a str,
     include: &'a Path,
-    source: &'a Path,
     library: &'a Path,
     /// The system libraries the static library needs.
     native: &'a [String],
     /// Whether the library has the decoders alone.
     decoders: bool,
-    /// Whether the library and the program have AddressSanitizer.
+    /// Whether the library and the programs have AddressSanitizer.
     asan: bool,
 }
 
 impl Build<'_> {
-    /// Compiles the test program as `language` into a directory of its own
-    /// under `out`, and gives the executable's path.
-    fn compile(&self, language: Language, out: &Path) -> Result<PathBuf, String> {
+    /// Compiles the program `source` as `language` into that language's
+    /// directory under `out`, and gives the executable's path.
+    fn compile(&self, source: &Path, language: Language, out: &Path) -> Result<PathBuf, String> {
         let dir = out.join(match language {
             Language::C => "c",
             Language::Cpp => "cpp",
         });
         fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
         let msvc = self.host.ends_with("-msvc");
-        let exe = dir.join(if msvc {
-            "pnblock_test.exe"
-        } else {
-            "pnblock_test"
-        });
+        let name = source.file_stem().ok_or("a program with no name")?;
+        let exe = dir.join(name).with_extension(if msvc { "exe" } else { "" });
         let mut build = cc::Build::new();
         if self.decoders {
             build.define("PNBLOCK_TEST_DECODERS", None);
@@ -176,7 +190,7 @@ impl Build<'_> {
             if self.asan {
                 cmd.arg("/fsanitize=address");
             }
-            cmd.arg(self.source)
+            cmd.arg(source)
                 .arg(format!("/Fe{}", exe.display()))
                 .arg(format!("/Fo{}\\", dir.display()))
                 .arg("/link")
@@ -187,12 +201,12 @@ impl Build<'_> {
                 cmd.args(["-fsanitize=address", "-fno-omit-frame-pointer"]);
             }
             match language {
-                Language::C => cmd.arg("-std=c99").arg(self.source),
+                Language::C => cmd.arg("-std=c99").arg(source),
                 // The source keeps its `.c` name, so the language is named
                 // for it alone, not for the libraries after it.
                 Language::Cpp => cmd
                     .args(["-std=c++11", "-x", "c++"])
-                    .arg(self.source)
+                    .arg(source)
                     .args(["-x", "none"]),
             };
             cmd.arg("-o").arg(&exe).arg(self.library).args(self.native);
@@ -203,33 +217,44 @@ impl Build<'_> {
         if !status.success() {
             return Err(format!(
                 "compiling {} as {language:?}: {status}",
-                self.source.display()
+                source.display()
             ));
         }
         Ok(exe)
     }
 }
 
-/// Fails unless every function `header` declares is called in `source`.
-fn every_function_called(header: &Path, source: &Path) -> Result<(), String> {
+/// The text of the file at `path`.
+fn read(path: &Path) -> Result<String, String> {
+    fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// The functions `declarations` declares: a header's [`code_only`].
+fn declared(declarations: &str) -> Result<BTreeSet<&str>, String> {
     /// The functions of the first ABI: fewer found is a header misread.
     const LEAST: usize = 19;
-    let header = fs::read_to_string(header).map_err(|e| format!("{}: {e}", header.display()))?;
-    let source = fs::read_to_string(source).map_err(|e| format!("{}: {e}", source.display()))?;
-    let declarations = code_only(&header);
-    let declared: BTreeSet<&str> = called(&declarations)
+    let found: BTreeSet<&str> = called(declarations)
         .into_iter()
         .filter(|name| name.starts_with("pnblock_"))
         .collect();
-    if declared.len() < LEAST {
+    if found.len() < LEAST {
         return Err(format!(
             "only {} functions found in the header",
-            declared.len()
+            found.len()
         ));
     }
-    let code = code_only(&source);
+    Ok(found)
+}
+
+/// Fails unless every function `header` declares is called in `source`.
+fn every_function_called(header: &Path, source: &Path) -> Result<(), String> {
+    let declarations = code_only(&read(header)?);
+    let code = code_only(&read(source)?);
     let calls = called(&code);
-    let missing: Vec<&str> = declared.difference(&calls).copied().collect();
+    let missing: Vec<&str> = declared(&declarations)?
+        .difference(&calls)
+        .copied()
+        .collect();
     if missing.is_empty() {
         Ok(())
     } else {
@@ -238,6 +263,81 @@ fn every_function_called(header: &Path, source: &Path) -> Result<(), String> {
             missing.join(", ")
         ))
     }
+}
+
+/// Fails unless every function `header` declares is named in `page`.
+fn every_function_named(header: &Path, page: &Path) -> Result<(), String> {
+    let declarations = code_only(&read(header)?);
+    let text = read(page)?;
+    let names: BTreeSet<&str> = text
+        .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+        .collect();
+    let missing: Vec<&str> = declared(&declarations)?
+        .difference(&names)
+        .copied()
+        .collect();
+    if missing.is_empty() {
+        Ok(())
+    } else {
+        Err(format!(
+            "{} does not name {}",
+            page.display(),
+            missing.join(", ")
+        ))
+    }
+}
+
+/// Fails unless every C example of `page` is in `source`, the program that
+/// compiles and runs them.
+fn every_example_compiled(page: &Path, source: &Path) -> Result<(), String> {
+    let (text, program) = (read(page)?, read(source)?);
+    let examples = c_examples(&text);
+    if examples.is_empty() {
+        return Err(format!("no C examples found in {}", page.display()));
+    }
+    let program: Vec<&str> = lines_of_code(program.lines());
+    for (line, example) in examples {
+        if !program.windows(example.len()).any(|at| at == example) {
+            return Err(format!(
+                "{}:{line}: this example is not in {} word for word",
+                page.display(),
+                source.display()
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// The blocks of Markdown `page` fenced as C, each with the line it opens
+/// on and its [`lines_of_code`].
+fn c_examples(page: &str) -> Vec<(usize, Vec<&str>)> {
+    let mut examples = Vec::new();
+    let mut lines = page.lines().enumerate();
+    while let Some((at, line)) = lines.next() {
+        let Some(language) = line.trim_start().strip_prefix("```") else {
+            continue;
+        };
+        // Read to its end whatever its language, whose closing fence would
+        // otherwise open the next.
+        let block = lines
+            .by_ref()
+            .map(|(_, line)| line)
+            .take_while(|line| !line.trim_start().starts_with("```"));
+        let code = lines_of_code(block);
+        if language.trim() == "c" && !code.is_empty() {
+            examples.push((at + 1, code));
+        }
+    }
+    examples
+}
+
+/// `lines` without their indentation, which differs where a page shows the
+/// inside of a function, and without the blank ones.
+fn lines_of_code<'a>(lines: impl Iterator<Item = &'a str>) -> Vec<&'a str> {
+    lines
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect()
 }
 
 /// C source with its comments, string literals and character literals
@@ -443,6 +543,48 @@ mod tests {
         fs::remove_dir_all(&dir).unwrap();
         let message = result.unwrap_err();
         assert!(message.ends_with("pnblock_f30, pnblock_f31"), "{message}");
+    }
+
+    /// Of a page's blocks, those fenced as C are its examples, whatever the
+    /// ones around them hold.
+    #[test]
+    fn a_pages_c_examples_are_found() {
+        let page = concat!(
+            "Text.\n\n```sh\ncc app.c\n```\n\n",
+            "```c\nif (a) {\n\n    b();\n}\n```\n\n",
+            "- An item:\n\n  ```c\n  c();\n  ```\n\n",
+            "```cpp\nd();\n```\n",
+        );
+        let examples = c_examples(page);
+        assert_eq!(
+            examples,
+            [(7, vec!["if (a) {", "b();", "}"]), (16, vec!["c();"])]
+        );
+    }
+
+    /// An example counts as compiled only where the program has all its
+    /// lines, in order and together.
+    #[test]
+    fn an_example_the_program_lacks_is_found() {
+        let dir = env::temp_dir().join(format!("pnblock-xtask-guide-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let (page, source) = (dir.join("page.md"), dir.join("guide.c"));
+        fs::write(
+            &source,
+            "int main(void) {\n    a();\n\n    b();\n    c();\n}\n",
+        )
+        .unwrap();
+        let check = |text: &str| {
+            fs::write(&page, text).unwrap();
+            every_example_compiled(&page, &source)
+        };
+        let held = check("```c\na();\nb();\n```\n");
+        let apart = check("```c\na();\nb();\n```\n\n```c\na();\nc();\n```\n");
+        let none = check("```sh\na\n```\n");
+        fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(held, Ok(()));
+        assert!(apart.unwrap_err().contains("page.md:6: "));
+        assert!(none.unwrap_err().starts_with("no C examples"));
     }
 
     /// Only calls in code count: not a name in a comment or a string, nor

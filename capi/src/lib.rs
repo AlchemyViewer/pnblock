@@ -1,5 +1,6 @@
 //! C API of [pnblock]: decoders for BC1 to BC7, and an encoder for BC7.
 //!
+//! The [guide] shows C and C++ programs how to link the library and use it.
 //! Names use the C prefixes `pnblock_` and `PNBLOCK_`.
 //!
 //! - Structs the caller passes start with `struct_size`. Set it to `sizeof`
@@ -17,6 +18,8 @@
 //! The library starts no threads, and keeps no pointer it is handed. Its
 //! one object is `pnblock_bc7_scratch`, which one call uses at a time.
 //! Every other call can run on any number of threads at once.
+//!
+//! [guide]: https://github.com/AlchemyViewer/pnblock/blob/main/capi/docs/c-api.md
 
 #![expect(
     non_camel_case_types,
