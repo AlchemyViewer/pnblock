@@ -987,17 +987,27 @@ fn sum<T>(counts: [Option<T>; 2], empty: [bool; 2], add: impl FnOnce(T, T) -> T)
 /// and without.
 ///
 /// A scratch is about 260 KB, so keep it on the heap. [`Scratch::boxed`] makes
-/// one there. Without `std`, box one from a constant (`const NEW: Scratch =
-/// Scratch::new();` then `Box::new(NEW)`), which writes it in place, as `boxed`
-/// does. `Box::new(Scratch::new())` makes it on the stack before moving it, and
-/// an optimised build may hold two copies there, over 500 KB.
+/// one there:
 ///
 /// ```
 /// use pnblock::bc7::Scratch;
 ///
+/// # #[cfg(feature = "std")]
 /// let scratch = Scratch::boxed();
-/// # drop(scratch);
 /// ```
+///
+/// Without `std`, box one from a constant, which writes it in place, as
+/// `boxed` does:
+///
+/// ```
+/// use pnblock::bc7::Scratch;
+///
+/// const NEW: Scratch = Scratch::new();
+/// let scratch = Box::new(NEW);
+/// ```
+///
+/// `Box::new(Scratch::new())` makes it on the stack before moving it, and an
+/// optimised build may hold two copies there, over 500 KB.
 pub struct Scratch {
     lean: analytic::lean::Work,
     predict: analytic::predict::Work,
@@ -1225,7 +1235,13 @@ impl Encoder {
     /// let pixels = [90u8, 160, 220, 255].repeat(8 * 8);
     /// let mut blocks = [0u8; 4 * 16];
     /// let encoder = Encoder::new(Settings::new(Effort::Default));
+    /// # #[cfg(feature = "std")]
     /// let mut scratch = Scratch::boxed();
+    /// # #[cfg(not(feature = "std"))]
+    /// # let mut scratch = {
+    /// #     const NEW: Scratch = Scratch::new();
+    /// #     Box::new(NEW)
+    /// # };
     /// let report = encoder
     ///     .job(Pixels::rgba8(&pixels, 8, 8, 8 * 4), &mut blocks)
     ///     .scratch(&mut scratch)

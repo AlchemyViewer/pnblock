@@ -341,7 +341,8 @@ pub use pixels::{PixelFormat, Pixels, PixelsMut};
 #[doc(inline)]
 pub use profile::Profile;
 
-/// The examples in `README.md`, compiled and run with the doctests.
-#[cfg(doctest)]
+/// The examples in `README.md`, compiled and run with the doctests: those of
+/// a build with `std`, as the README's are.
+#[cfg(all(doctest, feature = "std"))]
 #[doc = include_str!("../README.md")]
 pub struct ReadmeDoctests;

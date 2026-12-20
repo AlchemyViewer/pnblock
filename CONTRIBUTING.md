@@ -41,6 +41,7 @@ cargo nextest run --cargo-profile ci
 cargo nextest run --no-default-features --cargo-profile ci
 RUSTFLAGS='--cfg pnblock_unstable' cargo nextest run --cargo-profile ci --features unstable-measure --test encode
 cargo test --doc --profile ci
+cargo test --doc --profile ci --no-default-features
 ```
 
 The tests that claim something of any input draw new inputs every run, so

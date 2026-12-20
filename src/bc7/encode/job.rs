@@ -24,7 +24,13 @@ use crate::pixels::Pixels;
 /// use pnblock::{Effort, Pixels};
 ///
 /// let encoder = Encoder::new(Settings::new(Effort::Default));
+/// # #[cfg(feature = "std")]
 /// let mut scratch = Scratch::boxed();
+/// # #[cfg(not(feature = "std"))]
+/// # let mut scratch = {
+/// #     const NEW: Scratch = Scratch::new();
+/// #     Box::new(NEW)
+/// # };
 /// // Many small images in a row, all with the one scratch.
 /// for color in [[90u8, 160, 220, 255], [20, 40, 60, 255]] {
 ///     let pixels = color.repeat(8 * 8);
@@ -113,7 +119,13 @@ impl<'a> Job<'a> {
     /// let (top, bottom) = rgba.split_at(16 * 8 * 4);
     /// let mut blocks = vec![0u8; Format::Bc7.blocks_len(16, 16).unwrap()];
     /// let encoder = Encoder::new(Settings::new(Effort::Default).with_rdo(Rdo::Standard));
+    /// # #[cfg(feature = "std")]
     /// let mut scratch = Scratch::boxed();
+    /// # #[cfg(not(feature = "std"))]
+    /// # let mut scratch = {
+    /// #     const NEW: Scratch = Scratch::new();
+    /// #     Box::new(NEW)
+    /// # };
     /// let (upper, lower) = blocks.split_at_mut(Format::Bc7.blocks_len(16, 8).unwrap());
     /// let mut report = encoder
     ///     .job(Pixels::rgba8(top, 16, 8, 16 * 4), upper)
