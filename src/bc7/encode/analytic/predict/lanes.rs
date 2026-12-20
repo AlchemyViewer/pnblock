@@ -1014,9 +1014,9 @@ fn fitted_of(work: &Work, at: usize) -> u8 {
 }
 
 /// The places, from the first to the second, of the `at`th block's choices
-/// taken only where they show better too: those of a block with alpha that an
-/// opaque block would not be fitted as ([`Tuning::shown`]), none where alpha
-/// has no weight under `weigh`.
+/// taken only where the sum of both errors falls too: those of a block with
+/// alpha that an opaque block would not be fitted as ([`Tuning::shown`]),
+/// none where alpha has no weight under `weigh`.
 #[cfg_attr(not(debug_assertions), inline(always))]
 fn past_of(work: &Work, at: usize, weigh: &Weigh) -> (usize, usize) {
     let moments = &work.moments[at];

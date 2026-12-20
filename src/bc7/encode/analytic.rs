@@ -205,9 +205,11 @@ pub struct Tuning {
     pub exact_more: u8,
     /// Whether a block with alpha takes a choice that an opaque block would
     /// not be fitted as, past [`Tuning::checked`] or [`Tuning::margin`], only
-    /// where it lowers the block's error and that of its colours as they
-    /// show together ([`shows_better`]), where alpha has some weight. Off,
-    /// every choice is taken by the block's error alone.
+    /// where it lowers the block's error, and lowers the sum of that error
+    /// and the error of the block's colours as they show (`shows_better`).
+    /// The second of the two may grow by less than the first falls. It holds
+    /// where alpha has some weight. Off, every choice is taken by the
+    /// block's error alone.
     pub shown: bool,
 }
 
@@ -548,11 +550,13 @@ impl Tuning {
     /// 3 to 6% over the sample.
     ///
     /// Of those three, the ones an opaque block would not be fitted as are
-    /// taken only where the block's error and that of its colours as they
-    /// show fall together ([`Tuning::shown`]). By the error alone, a few
+    /// taken only where the sum of the block's error and of its colours' as
+    /// they show falls too ([`Tuning::shown`]). By the error alone, a few
     /// nearly clear pixels outweighed the one that showed: the colours as
     /// they show fell by more than 0.01 dB on 25 of those textures, one by
-    /// 13.9, where they now do on nine, by 0.5 at most.
+    /// 13.9, where they now do on nine, by 0.5 at most. Were they never to
+    /// fall on any block, 19 textures would be left under `Faster`, not
+    /// eight, and one of them by 5.0 dB.
     ///
     /// Partitions into three are offered in mode 0 as well as mode 2. On the
     /// forty textures RGB PSNR rose on 12 and fell on none; on a texture of
@@ -1360,9 +1364,10 @@ fn heavier(stats: &Stats, weigh: &Weigh, tuning: &Tuning) -> Option<Weigh> {
 }
 
 /// Whether a block of `texels` is better as `new` than as `old`, each its
-/// pixels as they decode and its error, counting the colours as they show
-/// beside the error ([`Tuning::shown`]): a pixel nearly clear may move the
-/// error far and show nothing of it.
+/// pixels as they decode and its error, by the sum of that error and the
+/// error of its colours as they show ([`Tuning::shown`]): a pixel nearly
+/// clear may move the first far and show nothing of it. The sum is what
+/// falls, so the second may grow by less than the first falls.
 #[cfg_attr(not(debug_assertions), inline(always))]
 pub(crate) fn shows_better(
     texels: &Texels,
@@ -1430,7 +1435,8 @@ fn encode_filled(
         &mut out[..size],
         &mut axes,
     );
-    // The choices taken only where they show better too: of those listed.
+    // The choices taken only where the sum of both errors falls too: of
+    // those listed.
     let past = if tuning.shown && !opaque(stats) && weights[3] != 0 {
         tuning.plain_of(|place| out[place].predicted, count)..count
     } else {

@@ -818,7 +818,7 @@ fn two_colors_along_a_partition_are_fitted_as_two_subsets_of_one_value() {
 /// its list makes.
 #[test]
 fn a_block_with_alpha_of_two_colors_is_fitted_in_mode_4_as_well() {
-    // By the error alone: which choice shows better may turn on another.
+    // By the error alone: whether a choice is taken may turn on another.
     let efforts = [Tuning::FAST, Tuning::DEFAULT].map(|with| {
         let with = Tuning {
             shown: false,
@@ -870,9 +870,9 @@ fn a_block_with_alpha_of_two_colors_is_fitted_in_mode_4_as_well() {
 }
 
 /// Under [`Tuning::shown`] a block with alpha is the one an opaque block's
-/// choices make of it, or one of both less error and less with the colours
-/// counted as they show; and where the block is opaque, or alpha has no
-/// weight, the one of least error.
+/// choices make of it, or one of less error and of a smaller sum of that
+/// error and the colours' as they show; and where the block is opaque, or
+/// alpha has no weight, the one of least error. The colours' alone may grow.
 #[test]
 fn a_choice_past_an_opaque_blocks_is_taken_where_it_shows_better() {
     let shown = Tuning::FAST;

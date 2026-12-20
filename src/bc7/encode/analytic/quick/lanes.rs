@@ -222,10 +222,11 @@ pub(in crate::bc7::encode::analytic) fn assembled(
 }
 
 /// The `at`th block where [`assembled`] makes it, `made`, of a choice at a
-/// place from `past.0` to `past.1`: that one where it shows better too than
-/// the best of its choices at other places, and otherwise that best
-/// ([`Tuning::shown`]). Of any other choice, the block is `made` as it is,
-/// and this need not be asked: a function of its own, as few blocks ask.
+/// place from `past.0` to `past.1`: that one where it is better by both its
+/// error and [`shows_better`] than the best of its choices at other places,
+/// and otherwise that best ([`Tuning::shown`]). Of any other choice, the
+/// block is `made` as it is, and this need not be asked: a function of its
+/// own, as few blocks ask.
 #[inline(never)]
 pub(in crate::bc7::encode::analytic) fn shown<S: Simd>(
     simd: S,
@@ -281,9 +282,10 @@ fn plain(work: &Work, at: usize, job: usize, past: (usize, usize)) -> (u16, [u8;
 }
 
 /// Whether a block is better as `new` than as `old`, each its bits, its
-/// bytes and its error: of less error, and better with its colours counted
-/// as they show too ([`shows_better`]), decoded with the vectors of `simd`.
-/// Its channels are `x`, the pixels the image lacks at nothing.
+/// bytes and its error: of less error, and of a smaller sum of that error
+/// and its colours' as they show ([`shows_better`]), decoded with the
+/// vectors of `simd`. Its channels are `x`, the pixels the image lacks at
+/// nothing.
 #[cfg_attr(not(debug_assertions), inline(always))]
 pub(in crate::bc7::encode::analytic) fn shows_better_as<S: Simd>(
     simd: S,
@@ -295,8 +297,9 @@ pub(in crate::bc7::encode::analytic) fn shows_better_as<S: Simd>(
     if new.2 >= old.2 {
         return false;
     }
-    // The colours as they show are never further than the block is: at
-    // under half the error, `new` is better whatever they are.
+    // The colours as they show are never further than the block is, so the
+    // sum is at most twice the error: at under half the error of `old`,
+    // `new` has the smaller sum whatever its colours are.
     if 2 * new.2 < old.2 {
         return true;
     }
