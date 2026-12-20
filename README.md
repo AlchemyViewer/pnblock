@@ -144,7 +144,7 @@ debug-assertions = false
 |---|---|---|---|---|---|
 | `Fastest` | 76 ns | 53 ns | 5.0 ms | 50.6 dB | Textures as they stream in |
 | `Faster` | 117 ns | 82 ns | 7.7 ms | 51.0 dB | Re-encoding when there's time to spare |
-| `Fast` | 164 ns | 106 ns | 10.7 ms | 51.4 dB | Blocks written once and loaded many times |
+| `Fast` | 166 ns | 107 ns | 10.9 ms | 51.4 dB | Blocks written once and loaded many times |
 | `Default` | 467 ns | 272 ns | 30.6 ms | 52.1 dB | Build steps, where an asset is encoded once for everyone |
 | `Reference` | milliseconds | | | | Measuring the others |
 

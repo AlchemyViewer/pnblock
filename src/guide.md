@@ -26,7 +26,7 @@ sets of textures, 86 images in all:
 |---|---|---|---|---|---|
 | [`Fastest`](crate::Effort::Fastest) | 76 ns | 53 ns | 5.0 ms | 50.6 dB | 91.4 |
 | [`Faster`](crate::Effort::Faster) | 117 ns | 82 ns | 7.7 ms | 51.0 dB | 92.1 |
-| [`Fast`](crate::Effort::Fast) | 164 ns | 106 ns | 10.7 ms | 51.4 dB | 92.2 |
+| [`Fast`](crate::Effort::Fast) | 166 ns | 107 ns | 10.9 ms | 51.4 dB | 92.2 |
 | [`Default`](crate::Effort::Default) | 467 ns | 272 ns | 30.6 ms | 52.1 dB | 92.8 |
 
 Each effort ran with its default settings (`Settings::new(effort)`). The
