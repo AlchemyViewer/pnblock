@@ -481,6 +481,9 @@ fn args(list: impl Iterator<Item = String>) -> Args {
                 args.tuning.narrow = [parts[0], parts[1], parts[2]];
             }
             "--margin" => args.tuning.margin = value("a factor").parse().expect("a factor"),
+            "--margin-alpha" => {
+                args.tuning.margin_alpha = value("a factor").parse().expect("a factor");
+            }
             "--pin-margin" => {
                 args.tuning.pin_margin = value("a factor").parse().expect("a factor");
             }
@@ -1388,6 +1391,7 @@ struct Rules {
     checked_alpha: usize,
     narrow: [f32; 3],
     margin: f32,
+    margin_alpha: f32,
     settle: f32,
     settle_three: f32,
     settle_last: f32,
@@ -1405,6 +1409,7 @@ impl Rules {
             .clamp(1, Tuning::MOST_CHECKED),
             narrow: tuning.narrow,
             margin: tuning.margin,
+            margin_alpha: tuning.margin_alpha,
             settle: tuning.settle,
             settle_three: tuning.settle_three,
             settle_last: tuning.settle_last,
@@ -1651,8 +1656,13 @@ fn left_of(
             most = most.min(3 - fewer);
         }
     }
-    if rules.margin > 0.0 {
-        let bar = rules.margin * best;
+    let margin = if case.opaque {
+        rules.margin
+    } else {
+        rules.margin_alpha
+    };
+    if margin > 0.0 {
+        let bar = margin * best;
         let mut within = 1;
         while within < most && list[within].0 <= bar {
             within += 1;

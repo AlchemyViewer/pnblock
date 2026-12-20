@@ -1584,8 +1584,9 @@ fn bound_cases() -> (Vec<Tuning>, [[u32; 4]; 6]) {
 /// How many choices a block whose every choice is predicted as `every`
 /// says, the least first, is fitted as under `tuning`, at most: four, or
 /// fewer under each of its [`Tuning::narrow`], and no more than are
-/// predicted within its [`Tuning::margin`] of the first.
-fn fitted(tuning: &Tuning, every: &[Candidate]) -> usize {
+/// predicted within its [`Tuning::margin`] of the first, or where the block
+/// is not `opaque` its [`Tuning::margin_alpha`].
+fn fitted(tuning: &Tuning, opaque: bool, every: &[Candidate]) -> usize {
     let best = every[0].predicted;
     let narrowed = match tuning.narrow {
         [_, _, one] if best < one => 1,
@@ -1593,10 +1594,11 @@ fn fitted(tuning: &Tuning, every: &[Candidate]) -> usize {
         [three, _, _] if best < three => 3,
         _ => usize::MAX,
     };
-    if tuning.margin <= 0.0 {
+    let margin = tuning.margin_for(opaque);
+    if margin <= 0.0 {
         return narrowed;
     }
-    let bar = tuning.margin * best;
+    let bar = margin * best;
     let within = 1 + every[1..]
         .iter()
         .take_while(|candidate| candidate.predicted <= bar)
@@ -1631,6 +1633,7 @@ fn a_block_predicted_near_exact_is_fitted_as_fewer_choices() {
             Tuning {
                 narrow: [0.0; 3],
                 margin: 1.5,
+                margin_alpha: 3.0,
                 ..Tuning::DEFAULT
             },
         ] {
@@ -1638,7 +1641,10 @@ fn a_block_predicted_near_exact_is_fitted_as_fewer_choices() {
             let every = offered(&tuning, &every, 4);
             let mut list = [Candidate::NONE; 4];
             let count = predict::rank(&stats, opaque, &[1; 4], &tuning, &mut list);
-            assert_eq!(count, every.len().min(4).min(fitted(&tuning, &every)));
+            assert_eq!(
+                count,
+                every.len().min(4).min(fitted(&tuning, opaque, &every))
+            );
             narrowed[count - 1] += 1;
             for (a, b) in list[..count].iter().zip(&every) {
                 assert_eq!(a.choice, b.choice);
@@ -1799,7 +1805,7 @@ fn a_short_list_is_the_head_of_the_whole_list() {
                     let fitted = if head.is_empty() {
                         0
                     } else {
-                        fitted(tuning, &head)
+                        fitted(tuning, opaque, &head)
                     };
                     let most = size.min(head.len());
                     assert_eq!(count, most.min(fitted), "kind {kind}, {weights:?}");

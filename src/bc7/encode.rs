@@ -138,7 +138,8 @@ pub enum Effort {
     ///
     /// It predicts each mode's error, with one partition into two subsets,
     /// and fits the best by least squares directly, with no search. A block
-    /// with alpha whose pixels take two colours at most is also fitted in
+    /// with alpha is fitted the three ways predicted best, whose order is less
+    /// sure there. One whose pixels take two colours at most is also fitted in
     /// mode 4, which often holds such a block exactly.
     Fast = 2,
     /// The default: for build steps, where an asset is encoded once for

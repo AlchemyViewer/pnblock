@@ -37,6 +37,11 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   alpha that `Effort::Fastest` tries. It could leave one out, and score
   below `Effort::Fastest` on some textures, one of them by 8.5 dB. No
   block's error grows, and encodes without exact extremes are unchanged.
+- `Effort::Fast` fits a block with alpha the three ways it predicts best,
+  where it fitted two at most. It could score below `Effort::Faster` on
+  textures with alpha, by up to 5.1 dB. Now it does on few, by 0.14 dB at
+  most, or 0.4 dB with exact extremes. Textures with alpha gain 0.1 dB of
+  PSNR at the median, and take about 25% longer to encode.
 
 ## [0.1.0] - 2026-12-18
 

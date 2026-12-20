@@ -784,8 +784,9 @@ pub(crate) fn rank_by(
                 most = most.min(3 - fewer);
             }
         }
-        if tuning.margin > 0.0 {
-            let bar = tuning.margin * best;
+        let margin = tuning.margin_for(opaque);
+        if margin > 0.0 {
+            let bar = margin * best;
             let mut within = 1;
             while within < most && out[within].predicted <= bar {
                 within += 1;

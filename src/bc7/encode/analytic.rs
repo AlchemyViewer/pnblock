@@ -173,6 +173,9 @@ pub struct Tuning {
     /// How many times the best choice's predicted error a later choice
     /// may be predicted at and still be fitted: 0 fits every one listed.
     pub margin: f32,
+    /// [`Tuning::margin`] for a block with alpha, where the model is less
+    /// sure of its order.
+    pub margin_alpha: f32,
     /// A factor on alpha's weight in a block with alpha, where alpha has
     /// some: the block is predicted, fitted and chosen as though alpha
     /// counted that many times more, and its error is then measured under
@@ -349,6 +352,16 @@ impl Tuning {
         usize::from(checked).clamp(1, Self::MOST_CHECKED)
     }
 
+    /// [`Tuning::margin`] for a block whose every pixel is opaque, or
+    /// [`Tuning::margin_alpha`] for another.
+    pub(crate) const fn margin_for(&self, opaque: bool) -> f32 {
+        if opaque {
+            self.margin
+        } else {
+            self.margin_alpha
+        }
+    }
+
     /// What [`Effort::Default`](super::Effort::Default) uses: the four
     /// choices predicted best, every partition scored unless mode 6 is
     /// predicted under an error of 32.
@@ -446,6 +459,7 @@ impl Tuning {
         settle_last: 300.0,
         narrow: [0.0; 3],
         margin: 0.0,
+        margin_alpha: 0.0,
         alpha_weight: 1,
         pin_margin: 1,
         extreme_price: 1,
@@ -454,8 +468,9 @@ impl Tuning {
     };
 
     /// What [`Effort::Fast`](super::Effort::Fast) uses: the two choices
-    /// predicted best, the second fitted only where it is predicted within
-    /// twice the first, and the better kept; one partition into two,
+    /// predicted best of an opaque block, the second fitted only where it is
+    /// predicted within twice the first, and the three of a block with
+    /// alpha, and the best kept; one partition into two,
     /// nearest the split of the block's places at their mean
     /// ([`Shortlist::Sign`]); none where mode 6 is predicted
     /// under an error of 64, and none into three where the best choice
@@ -500,6 +515,17 @@ impl Tuning {
     /// forty textures it changed 5, none for the worse. Such blocks are 2%
     /// of the sample's, and the encode took about 2% longer.
     ///
+    /// A block with alpha is fitted as the three choices predicted best,
+    /// however they are predicted: the model is less sure of their order.
+    /// Fitted as an opaque block's two, such blocks left `Fast` under
+    /// `Faster`, which fits three, on 112 of 444 textures with alpha, most
+    /// of them hard ones, by up to 5.1 dB. PSNR rose on 442 of them, by 0.11
+    /// dB at the median and by up to 7.1, and fell on none. Eight are left
+    /// under `Faster`, by 0.14 dB at most: on a few blocks of each, rotations
+    /// of modes 4 and 5 are predicted before the choice `Faster` fits, which
+    /// has none. The encode took a quarter longer on a texture with alpha,
+    /// and 3 to 4% over the sample.
+    ///
     /// Partitions into three are offered in mode 0 as well as mode 2. On the
     /// forty textures RGB PSNR rose on 12 and fell on none; on a texture of
     /// fine detail it rose 0.18 dB, on a photograph's darkest 0.09; the
@@ -516,7 +542,7 @@ impl Tuning {
         model: model::FITTED,
         shortlist: Shortlist::Sign(1),
         checked: 2,
-        checked_alpha: 0,
+        checked_alpha: 3,
         margin: 2.0,
         model_turns: 0,
         fit_turns: 1,
@@ -525,9 +551,9 @@ impl Tuning {
         settle_three: 1280.0,
         pin_margin: 1,
         extreme_price: 16,
-        // Fast's lanes hold three choices of a block with alpha, of two
-        // planes each.
-        exact_more: 1,
+        // Two, as the lean efforts add: with one, the third choice listed
+        // took the place of one that keeps alpha.
+        exact_more: 2,
         ..Self::DEFAULT
     };
 

@@ -25,9 +25,10 @@
 //! 4. **The choices.** An opaque block that nothing so far predicts low is
 //!    offered every partition into three, sixteen whole blocks at a time
 //!    and a partition each, all sixteen blocks at once, and a block the
-//!    image has only some pixels of a block at a time. A choice after the
-//!    first is fitted where it is predicted within [`Tuning::margin`] of
-//!    the first.
+//!    image has only some pixels of a block at a time. An opaque block's
+//!    second choice is fitted where it is predicted within
+//!    [`Tuning::margin`] of the first, and every choice listed for a block
+//!    with alpha.
 //! 5. **The fit.** Each choice is cut into its planes, and the planes are
 //!    binned by how they are stored and fitted sixteen at a time, a plane a
 //!    lane, by the quick fit's steps ([`fit`]). A block is the first of its
@@ -85,23 +86,28 @@ use super::super::{
 use super::{Axes, Best, Candidate, Families, List, Model, threes};
 use crate::bc7::encode::weigh::Weigh;
 
-/// The most choices the tuning fits a block: the first, and a second
-/// where it is predicted within [`Tuning::margin`] of the first.
+/// The most choices the tuning fits an opaque block: the first, and a
+/// second where it is predicted within [`Tuning::margin`] of the first.
 const KEPT: usize = Tuning::FAST.checked as usize;
 
-// One choice or two for every block, the better of them kept as it is
-// fitted: no fewer for a low prediction, no weight on alpha's error apart
-// from the metric's, no floor, and no block coded from its extreme pixels.
+/// The choices it fits a block with alpha, every one of them.
+const KEPT_ALPHA: usize = Tuning::FAST.checked_alpha as usize;
+
+// One choice or two for an opaque block, and as many as are listed for one
+// with alpha, the best of them kept as it is fitted: no fewer for a low
+// prediction, no weight on alpha's error apart from the metric's, no floor,
+// and no block coded from its extreme pixels.
 const _: () = assert!(
     (KEPT == 1 || KEPT == 2)
-        && Tuning::FAST.checked_alpha == 0
+        && KEPT_ALPHA >= 1
+        && Tuning::FAST.margin_alpha <= 0.0
         && Tuning::FAST.narrow[0] <= 0.0
         && Tuning::FAST.narrow[1] <= 0.0
         && Tuning::FAST.narrow[2] <= 0.0
         && Tuning::FAST.alpha_weight <= 1
         && !Tuning::FAST.floor
         && Tuning::FAST.flat <= 0.0,
-    "the better of one choice or two is the block"
+    "the best of the choices fitted is the block"
 );
 
 // Both efforts' partitions into three are every one ([`threes::every`]).
@@ -124,14 +130,18 @@ const _: () = assert!(
     "a block of two colours in mode 4 as well"
 );
 
-// A batch's choices leave a group's room in the planes' places: two a
-// block of three planes at most, or for a block with alpha, whose choices
-// have two at most, three ([`Tuning::two_colors`]).
+/// The most planes a block's choices can have: three each of an opaque
+/// block's, and two each of one's with alpha, those offered beside its list
+/// among them ([`Tuning::two_colors`], [`Tuning::exact_more`]).
+const MOST_PLANES: usize = {
+    let more = Tuning::FAST.exact_more as usize;
+    let alpha = 2 * (KEPT_ALPHA + if more > 1 { more } else { 1 });
+    if alpha > 3 * KEPT { alpha } else { 3 * KEPT }
+};
+
 const _: () = assert!(
-    2 * 3 * BATCH <= PLANES - LANES
-        && Tuning::FAST.checked as usize <= 2
-        && Tuning::FAST.exact_more as usize <= 1,
-    "a batch's planes and a group past them"
+    MOST_PLANES <= PLANES - LANES && MOST_PLANES <= 2 * Tuning::MOST_CHECKED,
+    "a block's planes and a group past them"
 );
 
 pub(super) mod listed;
@@ -576,7 +586,12 @@ impl Estimates for Quick {
         group: &[u8],
         wf: &[f32; 4],
     ) -> u64 {
-        whole::<S, HELD, KEPT, true>(simd, (work, &mut rooms.lanes), group, wf, &FAST)
+        let room = (work, &mut rooms.lanes);
+        if HELD {
+            whole::<S, HELD, KEPT, true>(simd, room, group, wf, &FAST)
+        } else {
+            whole::<S, HELD, KEPT_ALPHA, true>(simd, room, group, wf, &FAST)
+        }
     }
 
     #[cfg_attr(not(debug_assertions), inline(always))]
@@ -619,81 +634,90 @@ fn blocks<S: Simd>(
     // image has only some pixels of, a block at a time.
     offer_threes::<S, KEPT>(simd, (work, rooms), count, &held_wf, FAST.model_turns);
     let room = &mut rooms.lanes;
-    let mut binned = Binned::NONE;
-    for at in 0..count {
-        if work.ruled[at] {
-            continue;
-        }
-        let partial = work.mask[at] != u16::MAX;
-        if (work.three[at] && partial) || cfg!(debug_assertions) {
-            settle(stats, work, at, work.listed[at][0]);
-            if work.three[at] && partial {
-                threes_of(stats, &model, work, at);
-            }
-        }
-        work.listed_count[at] = fitted_of(work, at);
-        #[cfg(debug_assertions)]
-        check(stats, weigh, work, at);
-        offer_two_colors(work, at);
-        // Under exact extremes, a block with alpha at 0 or 255 offered
-        // modes 5 and 4 with alpha alone, likewise.
-        offer_exact(simd, work, at, (weigh, work.fast()));
-        // A block whose weights the lanes cannot hold is fitted alone; one
-        // the image has only some pixels of has its planes fitted over
-        // those, in the lanes with the rest.
-        let alone = !in_lanes;
-        work.alone[at] = alone;
-        if alone {
-            continue;
-        }
-        let extremes = extremes(simd, work, at, weigh);
-        for place in 0..usize::from(work.listed_count[at]) {
-            binned.add(work, at, work.listed[at][place], extremes);
-        }
-    }
-    debug_assert!(binned.jobs <= PLANES, "at most six planes a block");
-    let tuning = work.fast();
-    fit_planes(
-        simd,
-        (work, room),
-        stats,
-        &binned,
-        weigh,
-        #[cfg(any(feature = "unstable-measure", test))]
-        None,
-        tuning,
-    );
-
-    // The blocks: of each one's choices the first of the least error, its
-    // planes' shares and its choice's own bits, or its choices fitted
-    // alone.
-    let mut job = 0;
     // The axes given a fit alone, one place changed block by block: the
     // fit reads an entry at a time, never the whole.
     let mut axes = Axes::NONE;
-    for (at, bytes) in out.iter_mut().enumerate() {
-        let mask = work.mask[at];
-        if work.ruled[at] {
-            continue;
+    // As many blocks at a time as their planes' places hold: a batch, but
+    // where nearly every block has alpha and as many planes as it can.
+    let mut from = 0;
+    while from < count {
+        let mut binned = Binned::NONE;
+        let mut to = from;
+        while to < count && binned.jobs + MOST_PLANES <= PLANES - LANES {
+            let at = to;
+            to += 1;
+            if work.ruled[at] {
+                continue;
+            }
+            let partial = work.mask[at] != u16::MAX;
+            if (work.three[at] && partial) || cfg!(debug_assertions) {
+                settle(stats, work, at, work.listed[at][0]);
+                if work.three[at] && partial {
+                    threes_of(stats, &model, work, at);
+                }
+            }
+            work.listed_count[at] = fitted_of(work, at);
+            #[cfg(debug_assertions)]
+            check(stats, weigh, work, at);
+            offer_two_colors(work, at);
+            // Under exact extremes, a block with alpha at 0 or 255 offered
+            // modes 5 and 4 with alpha alone, likewise.
+            offer_exact(simd, work, at, (weigh, work.fast()));
+            // A block whose weights the lanes cannot hold is fitted alone; one
+            // the image has only some pixels of has its planes fitted over
+            // those, in the lanes with the rest.
+            let alone = !in_lanes;
+            work.alone[at] = alone;
+            if alone {
+                continue;
+            }
+            let extremes = extremes(simd, work, at, weigh);
+            for place in 0..usize::from(work.listed_count[at]) {
+                binned.add(work, at, work.listed[at][place], extremes);
+            }
         }
-        let (bits, packed, error) = if work.alone[at] {
-            fitted_alone(stats, work, at, weigh, &mut axes)
-        } else {
-            let (bits, packed, error, planes) = assembled(work, at, weigh, job);
-            job += planes;
-            (bits, packed, error)
-        };
-        // A grey block's bytes as one channel are written already.
-        let grey = work.grey[at];
-        let (bits, error) = if grey_kept((bits & 7) as u8, error, grey) {
-            (6, grey)
-        } else {
-            *bytes = packed;
-            (bits, error)
-        };
-        #[cfg(debug_assertions)]
-        check_block(simd.level(), work, at, weigh, (*bytes, error));
-        report.count(Mode::ALL[usize::from(bits & 7)], mask.count_ones(), error);
+        let tuning = work.fast();
+        fit_planes(
+            simd,
+            (work, room),
+            stats,
+            &binned,
+            weigh,
+            #[cfg(any(feature = "unstable-measure", test))]
+            None,
+            tuning,
+        );
+
+        // The blocks: of each one's choices the first of the least error, its
+        // planes' shares and its choice's own bits, or its choices fitted
+        // alone.
+        let mut job = 0;
+        for (at, bytes) in out.iter_mut().enumerate().take(to).skip(from) {
+            let mask = work.mask[at];
+            if work.ruled[at] {
+                continue;
+            }
+            let (bits, packed, error) = if work.alone[at] {
+                fitted_alone(stats, work, at, weigh, &mut axes)
+            } else {
+                let (bits, packed, error, planes) = assembled(work, at, weigh, job);
+                job += planes;
+                (bits, packed, error)
+            };
+            // A grey block's bytes as one channel are written already.
+            let grey = work.grey[at];
+            let (bits, error) = if grey_kept((bits & 7) as u8, error, grey) {
+                (6, grey)
+            } else {
+                *bytes = packed;
+                (bits, error)
+            };
+            #[cfg(debug_assertions)]
+            check_block(simd.level(), work, at, weigh, (*bytes, error));
+            report.count(Mode::ALL[usize::from(bits & 7)], mask.count_ones(), error);
+        }
+        debug_assert_eq!(job, binned.jobs, "every plane of a block's");
+        from = to;
     }
 }
 
@@ -962,12 +986,17 @@ fn choice_of(bits: u16) -> Choice {
     choice
 }
 
-/// How many of the `at`th block's choices are fitted: the first, and each
-/// after it while it is predicted within [`Tuning::margin`] times the
-/// first's, every one where there is no margin, as
-/// [`rank_with`](super::rank_with) counts them.
+/// How many of the `at`th block's choices are fitted, as
+/// [`rank_with`](super::rank_with) counts them: every one listed for a block
+/// with alpha; for an opaque one the first, and each after it while it is
+/// predicted within [`Tuning::margin`] times the first's, every one where
+/// there is no margin.
 #[cfg_attr(not(debug_assertions), inline(always))]
 fn fitted_of(work: &Work, at: usize) -> u8 {
+    let moments = &work.moments[at];
+    if moments.sum[3] != 255 * moments.n {
+        return KEPT_ALPHA as u8;
+    }
     let cost = &work.listed_cost[at];
     let bar = FAST.margin * cost[0];
     let mut count = 1;
@@ -1111,7 +1140,7 @@ fn check(stats: &Stats, weigh: &Weigh, work: &Work, at: usize) {
         "the statistics a block at a time"
     );
     let opaque = super::super::opaque(stats);
-    let mut out = [Candidate::NONE; KEPT];
+    let mut out = [Candidate::NONE; Tuning::MOST_CHECKED];
     let mut axes = Axes::NONE;
     let size = FAST.checked_for(opaque);
     let wf = weigh.floats();
@@ -1125,12 +1154,12 @@ fn check(stats: &Stats, weigh: &Weigh, work: &Work, at: usize) {
         &mut axes,
     );
     // The whole list, and how many of it are fitted.
-    let mut expected = [(0u16, 0u32); KEPT];
-    for (expected, candidate) in expected.iter_mut().zip(&out) {
+    let mut expected = [(0u16, 0u32); Tuning::MOST_CHECKED];
+    for (expected, candidate) in expected.iter_mut().zip(&out[..size]) {
         *expected = (candidate.choice.bits(), candidate.predicted.to_bits());
     }
-    let mut listed = [(0u16, 0u32); KEPT];
-    for (place, listed) in listed.iter_mut().enumerate() {
+    let mut listed = [(0u16, 0u32); Tuning::MOST_CHECKED];
+    for (place, listed) in listed.iter_mut().enumerate().take(size) {
         *listed = (
             work.listed[at][place],
             work.listed_cost[at][place].to_bits(),
@@ -1877,16 +1906,16 @@ fn partition<S: Simd, const HELD: bool>(
     if wf[3].to_bits() == 0 {
         colors_partition(simd, (work, room), group, wf, HELD);
     } else if HELD {
-        partition_in::<S, 3, 3, true>(simd, (work, room), group, wf);
+        partition_in::<S, 3, 3, KEPT, true>(simd, (work, room), group, wf);
     } else {
-        partition_in::<S, 4, 4, true>(simd, (work, room), group, wf);
+        partition_in::<S, 4, 4, KEPT_ALPHA, true>(simd, (work, room), group, wf);
     }
 }
 
 /// [`partition_of`] of the blocks of `group` in their first `C` channels,
 /// loaded into `room` and their second subsets' pixels kept there.
 #[cfg_attr(not(debug_assertions), inline(always))]
-fn partition_in<S: Simd, const C: usize, const P: usize, const AXES: bool>(
+fn partition_in<S: Simd, const C: usize, const P: usize, const K: usize, const AXES: bool>(
     simd: S,
     (work, room): (&mut Work, &mut Room<S>),
     group: &[u8],
@@ -1895,7 +1924,7 @@ fn partition_in<S: Simd, const C: usize, const P: usize, const AXES: bool>(
     let x = channels::<_, C>(&mut room.x);
     let (masks, n) = gather_in::<S, C>(simd, (&work.x, &work.mask), group, x);
     let kept = channels::<_, C>(&mut room.fit.kept);
-    partition_of::<S, C, P, AXES>(simd, work, group, wf, x, kept, (masks, n));
+    partition_of::<S, C, P, K, AXES>(simd, work, group, wf, x, kept, (masks, n));
 }
 
 /// [`partition`] where alpha has no weight, of opaque blocks where `opaque`
@@ -1929,9 +1958,9 @@ fn colors_partition_in<S: Simd>(
     opaque: bool,
 ) {
     if opaque {
-        partition_in::<S, 3, 3, false>(simd, (work, room), group, wf);
+        partition_in::<S, 3, 3, KEPT, false>(simd, (work, room), group, wf);
     } else {
-        partition_in::<S, 4, 3, false>(simd, (work, room), group, wf);
+        partition_in::<S, 4, 3, KEPT_ALPHA, false>(simd, (work, room), group, wf);
     }
 }
 
@@ -1939,11 +1968,11 @@ fn colors_partition_in<S: Simd>(
 /// they are opaque: their pixels `x`, which of them the image has,
 /// `masks`, and how many, `n`; those of a partition's second subset written
 /// in `kept`. The subsets' planes are in the first `P` of those channels:
-/// the colours alone where alpha has no weight. Their axes are kept for the
-/// fit where `AXES`.
+/// the colours alone where alpha has no weight; and their lists hold `K`
+/// choices. Their axes are kept for the fit where `AXES`.
 #[cfg_attr(debug_assertions, inline(never))]
 #[cfg_attr(not(debug_assertions), inline(always))]
-fn partition_of<S: Simd, const C: usize, const P: usize, const AXES: bool>(
+fn partition_of<S: Simd, const C: usize, const P: usize, const K: usize, const AXES: bool>(
     simd: S,
     work: &mut Work,
     group: &[u8],
@@ -1955,7 +1984,7 @@ fn partition_of<S: Simd, const C: usize, const P: usize, const AXES: bool>(
     let held = C == 3;
     let zero = F::splat(simd, 0.0);
     let (sum, products) = sums::<S, C>(x);
-    let mut ranked = Ranked::<S, KEPT>::load(simd, work, group);
+    let mut ranked = Ranked::<S, K>::load(simd, work, group);
     let mut channels = [0usize; P];
     for (k, channel) in channels.iter_mut().enumerate() {
         *channel = k;

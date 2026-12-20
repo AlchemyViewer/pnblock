@@ -2001,7 +2001,7 @@ fn every_machine_makes_the_same_blocks() {
         [
             0x9d00_9ed8_d6a8_671e,
             0x0de0_7699_4387_4ced,
-            0xf509_8051_7302_cb8c,
+            0xf8d7_b27f_7472_6b6b,
             0x75b2_9838_8c8a_cf24
         ]
     );
@@ -2268,26 +2268,26 @@ fn every_machine_makes_the_same_bytes_under_every_setting() {
         digests.push((name, digest(&written(&encoder, &small, call))));
     }
     let expected: [(&str, u64); 20] = [
-        ("RDO", 0x60e2_146b_bfd9_b46f),
-        ("RDO for normal maps", 0xbfea_1952_d82a_7880),
-        ("perceptual", 0xeeac_6ad8_84e8_6eeb),
-        ("perceptual, RDO", 0x8441_ca8b_1ad3_f90a),
-        ("weights", 0x7ece_0f38_4403_580b),
-        ("weights, RDO", 0x7c8c_5922_2534_0f7c),
+        ("RDO", 0x8ef8_3af5_6182_134a),
+        ("RDO for normal maps", 0x1a25_3ddc_1d15_8be1),
+        ("perceptual", 0x60e6_b93b_dcf3_5621),
+        ("perceptual, RDO", 0x6fb2_5ca8_7797_6774),
+        ("weights", 0xb708_1dec_6040_c079),
+        ("weights, RDO", 0xab3d_7599_0c4c_9b2a),
         ("weights past 255", 0x30e4_c5e4_c7e9_7e10),
-        ("weights far past 255, RDO", 0xf517_8aea_9a50_e5fe),
+        ("weights far past 255, RDO", 0xa241_b999_b080_4f33),
         ("weights without alpha", 0xd04d_bff4_0b92_ce52),
-        ("exact extremes", 0x6b79_ccf4_8cfc_98e1),
-        ("exact extremes, RDO", 0xbd28_6a30_f7c5_b054),
-        ("escalation", 0xb4b0_c7da_bc6e_36ae),
+        ("exact extremes", 0xafcb_0ce4_89e0_3a2e),
+        ("exact extremes, RDO", 0x0b4c_cbaf_e6a9_9252),
+        ("escalation", 0xf5c4_8643_6e6a_5af6),
         (
             "escalation, clear colour ignored, RDO",
-            0xcb14_989b_408c_8159,
+            0xebe3_a2ee_e3ec_92d9,
         ),
-        ("alpha counts", 0x6109_b522_d3f2_5b53),
+        ("alpha counts", 0x240b_3aa7_af35_93db),
         ("told its choices", 0x007e_9988_40db_cdc6),
         ("told its choices, exact extremes", 0x5ad9_c335_dc5a_a0ae),
-        ("bands below one another", 0x1820_c0f2_87f4_7824),
+        ("bands below one another", 0xd6e2_f34a_4428_6d8e),
         ("reference", 0x6525_8901_5471_9a1c),
         ("reference, every other setting", 0x6e78_520a_cb3f_2665),
         ("reference told its choices", 0x056e_1aa8_fd16_a8ab),
@@ -2369,7 +2369,7 @@ fn every_machine_makes_the_same_bytes_on_every_path() {
     digests.push(("escalation to the reference", digest(&bytes)));
     let expected: [(&str, u64); 8] = [
         ("no weight on blue or alpha", 0x32ee_7c46_94f9_4cec),
-        ("no weight on red", 0x70b1_09be_7b5c_78a7),
+        ("no weight on red", 0x4764_ce8b_cb66_539f),
         (
             "told its choices, no weight on blue or alpha",
             0xd2c2_61d0_6eec_3427,
@@ -2377,10 +2377,10 @@ fn every_machine_makes_the_same_bytes_on_every_path() {
         ("told its choices, weights past 255", 0x3e91_b360_f0e2_1f1a),
         (
             "told its own choices, weights past 255",
-            0xc17b_7387_3ef6_94ad,
+            0xf300_2fef_2dab_7fa4,
         ),
-        ("escalation to Faster", 0x72df_1427_12ce_79b2),
-        ("escalation to Fast, perceptual", 0x1f50_b03d_4226_f909),
+        ("escalation to Faster", 0x6ff3_2164_3bb4_78ee),
+        ("escalation to Fast, perceptual", 0x0239_eff4_7afd_498e),
         ("escalation to the reference", 0xaa9d_41ad_e6df_4559),
     ];
     assert!(digests == expected, "{digests:#x?}");
@@ -2418,7 +2418,7 @@ fn every_machine_makes_the_same_blocks_of_two_colors() {
     let expected = [
         0xd86e_7744_559b_8a87,
         0x4c85_9d83_ba28_938c,
-        0x89b5_6463_fa82_75d9,
+        0x69c9_fbba_c8cc_b43c,
         0x5c18_3d8f_6001_cdf4,
     ];
     assert!(digests == expected, "{digests:#018x?}");
@@ -3280,6 +3280,33 @@ fn bands_below_one_another_write_the_whole_images_blocks() {
                     }
                 }
                 assert!(changed > 0, "{effort:?} {metric:?} {threshold:?}");
+            }
+        }
+    }
+}
+
+/// An image of whole batches of blocks with alpha, 256 blocks each, whose
+/// choices under exact extremes have more planes than are fitted at once:
+/// its blocks are those of its rows of blocks encoded alone, whose planes
+/// are never as many, at every instruction set.
+#[test]
+fn a_batch_of_many_planes_writes_the_blocks_of_its_rows() {
+    let image = varied(128, 72, |n| [1, 8, 1, 2][n % 4]);
+    for effort in QUICK {
+        for settings in [
+            Settings::new(effort),
+            Settings::new(effort).with_exact_extremes(true),
+        ] {
+            for level in Level::available() {
+                let encoder = Encoder::at(settings, level).expect("a level the machine has");
+                let mut blocks = vec![0u8; 16 * image.blocks()];
+                let report = encoder
+                    .encode(image.pixels(), &mut blocks)
+                    .expect("sizes that agree");
+                assert!(
+                    (blocks, report) == banded(&image, &encoder, 1),
+                    "{settings:?} at {level:?}"
+                );
             }
         }
     }
