@@ -104,12 +104,17 @@ const _: () = assert!(
     "the better of one choice or two is the block"
 );
 
-// Fast's partitions into three are every one ([`threes::every`]), and
-// Default's those its predictor finds by splitting the block twice
-// ([`threes::by_splitting`]).
+// Both efforts' partitions into three are every one ([`threes::every`]).
 const _: () = assert!(
-    !Tuning::FAST.split && Tuning::DEFAULT.split,
-    "each effort's partitions into three"
+    !Tuning::FAST.split && !Tuning::DEFAULT.split,
+    "every partition into three predicted"
+);
+
+// Fast asks for partitions into three by its first choice alone
+// ([`partition_of`]): its last is predicted no lower.
+const _: () = assert!(
+    Tuning::FAST.settle_three >= Tuning::FAST.settle_last,
+    "the setting for the last choice met by the first"
 );
 
 // A batch's choices leave a group's room in the planes' places: two a
@@ -131,9 +136,9 @@ static FAMILIES: Families = Families::of(&Tuning::FAST.model);
 /// The predictor's room, set up once an encode or kept in a scratch
 /// ([`KeptRooms`]): the lanes' arrays ([`Room`]); for Default's ranking the
 /// least each partition into two could be predicted at (`listed::rank`);
-/// and for Fast's partitions into three each different subset's cost in
-/// mode 2, the first of them in mode 0 written in Default's `leasts`
-/// ([`threes::Costs`]).
+/// and for the partitions into three each different subset's cost in mode
+/// 2, the first of them in mode 0 written in `leasts`, which the ranking
+/// has read by then ([`threes::Costs`]).
 pub(crate) struct Rooms<S: Simd> {
     pub(in crate::bc7::encode::analytic) lanes: Room<S>,
     pub(super) leasts: [F<S>; 64],
@@ -456,10 +461,9 @@ fn batch<S: Simd, const LISTED: bool>(
     for (at, bytes) in out.iter_mut().enumerate() {
         let n = place.start + at;
         let (left, top) = (4 * (n % place.across), 4 * (n / place.across));
+        work.three[at] = false;
         if LISTED {
             work.alone[at] = false;
-        } else {
-            work.three[at] = false;
         }
         let block = cut::block(simd, pixels, left, top, &mut work.x[at]);
         let (mask, planes) = (block.mask, block.planes);
@@ -524,6 +528,7 @@ fn batch<S: Simd, const LISTED: bool>(
     let (held_wf, wf) = (weigh.at(true).floats(), weigh.at(false).floats());
     if LISTED {
         bins::estimate(simd, &listed::Listed, (work, rooms), &bins, (&held_wf, &wf));
+        listed::rank::threes_apart(simd, (work, rooms), out.len(), &held_wf);
         listed::blocks(
             simd,
             (work, &mut rooms.lanes),
@@ -595,11 +600,6 @@ fn blocks<S: Simd>(
     weigh: &Weigh,
     report: &mut Report,
 ) {
-    let Rooms {
-        lanes: room,
-        leasts,
-        threes: two_costs,
-    } = rooms;
     let count = out.len();
     // The choices: partitions into three where they are asked for, and
     // the planes of each choice fitted, counted by kind. Only opaque blocks
@@ -612,27 +612,8 @@ fn blocks<S: Simd>(
     };
     // Partitions into three, sixteen whole blocks at a time; of a block the
     // image has only some pixels of, a block at a time.
-    let mut threes = [0u8; BATCH];
-    let mut threes_count = 0;
-    for at in 0..count {
-        if !work.ruled[at] && work.three[at] && work.mask[at] == u16::MAX {
-            threes[threes_count] = at as u8;
-            threes_count += 1;
-        }
-    }
-    // Each group's predictions of the partitions' subsets, in room set up
-    // once an encode.
-    let mut costs = threes::Costs::in_room(two_costs, leasts);
-    for group in threes[..threes_count].chunks(LANES) {
-        let x = channels::<_, 3>(&mut room.x);
-        gather_in::<S, 3>(simd, (&work.x, &work.mask), group, x);
-        let mut ranked = Ranked::<S, KEPT>::load(simd, work, group);
-        let every = M::from_bitmask(simd, 0xFFFF);
-        let partitions = (&held_wf, &*x);
-        let asked = (FAST.model_turns, every);
-        threes::every(simd, partitions, asked, &mut ranked, &mut costs);
-        ranked.store(work, group);
-    }
+    offer_threes::<S, KEPT>(simd, (work, rooms), count, &held_wf, FAST.model_turns);
+    let room = &mut rooms.lanes;
     let mut binned = Binned::NONE;
     for at in 0..count {
         if work.ruled[at] {
@@ -714,6 +695,39 @@ fn blocks<S: Simd>(
         #[cfg(debug_assertions)]
         check_block(simd.level(), work, at, weigh, (*bytes, error));
         report.count(Mode::ALL[usize::from(bits & 7)], mask.count_ones(), error);
+    }
+}
+
+/// Every partition into three of the whole blocks that ask for them
+/// ([`Work::three`]), of the first `count` of a batch, predicted sixteen
+/// blocks at a time ([`threes::every`]) and offered to their lists of
+/// `KEPT` choices: the opaque blocks' weights `wf`, and `turns` the power
+/// method's turns before the one each eigenvalue is read from.
+#[cfg_attr(not(debug_assertions), inline(always))]
+fn offer_threes<S: Simd, const KEPT: usize>(
+    simd: S,
+    (work, rooms): (&mut Work, &mut Rooms<S>),
+    count: usize,
+    wf: &[f32; 4],
+    turns: u8,
+) {
+    let mut asking = [0u8; BATCH];
+    let mut asked = 0;
+    for at in 0..count {
+        if !work.ruled[at] && work.three[at] && work.mask[at] == u16::MAX {
+            asking[asked] = at as u8;
+            asked += 1;
+        }
+    }
+    // Each group's predictions of the partitions' subsets, in room set up
+    // once an encode.
+    let mut costs = threes::Costs::in_room(&mut rooms.threes, &mut rooms.leasts);
+    for group in asking[..asked].chunks(LANES) {
+        let x = channels::<_, 3>(&mut rooms.lanes.x);
+        gather_in::<S, 3>(simd, (&work.x, &work.mask), group, x);
+        let mut ranked = Ranked::<S, KEPT>::load(simd, work, group);
+        threes::every(simd, (wf, &*x), turns, &mut ranked, &mut costs);
+        ranked.store(work, group);
     }
 }
 

@@ -8,9 +8,9 @@
 //! # Families
 //!
 //! Every mode is predicted; the two of three subsets, 0 and 2, for every
-//! partition into three or for one each, found by splitting the block
-//! twice ([`Tuning::split`](super::Tuning::split)). Modes 0 to 3 store no
-//! alpha and decode it as
+//! partition into three, or, where a tuning asks for it
+//! ([`Tuning::split`](super::Tuning::split)), for one each, found by
+//! splitting the block twice. Modes 0 to 3 store no alpha and decode it as
 //! 255, so they are only for opaque blocks; mode 7 is only for blocks with
 //! alpha, since on an opaque one it holds alpha with half its colour bits.
 //!
@@ -998,8 +998,9 @@ fn rank_into(
     }
     // Partitions into three only where nothing listed yet is predicted
     // under the setting: they are for the blocks two subsets do not code.
-    let best = list.least();
-    if three && gate(500.0) && best >= tuning.settle_three {
+    // Nor where the list is full of choices predicted under another.
+    let (best, last) = (list.least(), list.bar());
+    if three && gate(500.0) && best >= tuning.settle_three && last >= tuning.settle_last {
         threes(stats, &model, channels, &outline, list);
     }
 }

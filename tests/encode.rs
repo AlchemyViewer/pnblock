@@ -2257,26 +2257,26 @@ fn every_machine_makes_the_same_bytes_under_every_setting() {
         digests.push((name, digest(&written(&encoder, &small, call))));
     }
     let expected: [(&str, u64); 20] = [
-        ("RDO", 0x5092_92ba_20d7_ac64),
-        ("RDO for normal maps", 0xafee_76fc_a869_c1af),
-        ("perceptual", 0xadb5_6638_a2fe_51ff),
-        ("perceptual, RDO", 0x6b5c_b4bb_e478_3028),
-        ("weights", 0x57e1_a63f_113c_6bd2),
-        ("weights, RDO", 0x775c_147d_58e1_def3),
-        ("weights past 255", 0x5f89_f2a2_15be_d6f5),
-        ("weights far past 255, RDO", 0x9955_08ea_96ed_a270),
-        ("weights without alpha", 0xb9bc_2321_27fa_c886),
-        ("exact extremes", 0xe5ae_e780_ab32_5df0),
-        ("exact extremes, RDO", 0x5505_3861_d4e6_f95f),
-        ("escalation", 0x22bb_a437_2cdd_dfb5),
+        ("RDO", 0x60e2_146b_bfd9_b46f),
+        ("RDO for normal maps", 0xbfea_1952_d82a_7880),
+        ("perceptual", 0xeeac_6ad8_84e8_6eeb),
+        ("perceptual, RDO", 0x8441_ca8b_1ad3_f90a),
+        ("weights", 0x7ece_0f38_4403_580b),
+        ("weights, RDO", 0x7c8c_5922_2534_0f7c),
+        ("weights past 255", 0x30e4_c5e4_c7e9_7e10),
+        ("weights far past 255, RDO", 0xf517_8aea_9a50_e5fe),
+        ("weights without alpha", 0xd04d_bff4_0b92_ce52),
+        ("exact extremes", 0xbb4c_731b_7906_cb0a),
+        ("exact extremes, RDO", 0xb3f8_d474_9009_ad45),
+        ("escalation", 0xb4b0_c7da_bc6e_36ae),
         (
             "escalation, clear colour ignored, RDO",
-            0x3ed5_1b19_d5a0_9978,
+            0xcb14_989b_408c_8159,
         ),
-        ("alpha counts", 0x3523_df56_c356_75fc),
+        ("alpha counts", 0x6109_b522_d3f2_5b53),
         ("told its choices", 0x007e_9988_40db_cdc6),
         ("told its choices, exact extremes", 0x5ad9_c335_dc5a_a0ae),
-        ("bands below one another", 0xf883_e8d2_6268_805e),
+        ("bands below one another", 0x1820_c0f2_87f4_7824),
         ("reference", 0x6525_8901_5471_9a1c),
         ("reference, every other setting", 0x6e78_520a_cb3f_2665),
         ("reference told its choices", 0x056e_1aa8_fd16_a8ab),
@@ -2357,8 +2357,8 @@ fn every_machine_makes_the_same_bytes_on_every_path() {
     }
     digests.push(("escalation to the reference", digest(&bytes)));
     let expected: [(&str, u64); 8] = [
-        ("no weight on blue or alpha", 0xe020_f693_0505_eae1),
-        ("no weight on red", 0xddb9_1bea_1710_1a42),
+        ("no weight on blue or alpha", 0x32ee_7c46_94f9_4cec),
+        ("no weight on red", 0x70b1_09be_7b5c_78a7),
         (
             "told its choices, no weight on blue or alpha",
             0xd2c2_61d0_6eec_3427,
@@ -2366,10 +2366,10 @@ fn every_machine_makes_the_same_bytes_on_every_path() {
         ("told its choices, weights past 255", 0x3e91_b360_f0e2_1f1a),
         (
             "told its own choices, weights past 255",
-            0x0efe_52b7_db64_075d,
+            0xc17b_7387_3ef6_94ad,
         ),
-        ("escalation to Faster", 0x92e4_20e0_0347_dadc),
-        ("escalation to Fast, perceptual", 0xff56_5e6a_ec24_bbeb),
+        ("escalation to Faster", 0x72df_1427_12ce_79b2),
+        ("escalation to Fast, perceptual", 0x1f50_b03d_4226_f909),
         ("escalation to the reference", 0xaa9d_41ad_e6df_4559),
     ];
     assert!(digests == expected, "{digests:#x?}");

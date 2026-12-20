@@ -127,7 +127,7 @@ encode fastest, no alpha: c5c817dd7e930037
 encode fastest, rdo: 84dbc17498d4c5be
 encode fastest, rdo of a normal map: 84dbc17498d4c5be
 encode fastest, threshold: 844c191225917cb1
-encode fastest, escalation: d1dd690b0d70f0f9
+encode fastest, escalation: c6a17b3b7ac39563
 encode fastest, clear colour ignored: 83a666d89ff75691
 encode fastest, alpha counts: 643720b4e572f58b
 encode fastest, exact extremes: e5ec4f2371220778
@@ -140,7 +140,7 @@ encode faster, no alpha: 229ddc360415e22a
 encode faster, rdo: f73da86ecc400b15
 encode faster, rdo of a normal map: 4d18493dcc675cd4
 encode faster, threshold: 3f26b20c10b2ce81
-encode faster, escalation: 31627400b02ec7b4
+encode faster, escalation: c7b516a90732e5fa
 encode faster, clear colour ignored: 4117c8b8a18140e1
 encode faster, alpha counts: 4771f735a15bb014
 encode faster, exact extremes: e9208c484c66cec0
@@ -153,21 +153,21 @@ encode fast, no alpha: f42a68a8ec712c62
 encode fast, rdo: 2fe89f8fc6b884d0
 encode fast, rdo of a normal map: 47771048dd709eee
 encode fast, threshold: 57963f6f5919ad2f
-encode fast, escalation: a0c16769d778b6bf
+encode fast, escalation: dc538b7a8d95c4df
 encode fast, clear colour ignored: 5987561be9e81f8f
 encode fast, alpha counts: b8c0a432b5075bc6
 encode fast, exact extremes: 894f568702092841
 encode fast, every option: 396ce23d20ac8d56
-encode default, plain: 486fe56fd878614d
-encode default, perceptual: c390e4af07a2d133
-encode default, light weights: b403283177931d7c
-encode default, heavy weights: 3b6032a666cb4a74
-encode default, no alpha: e22618186850ae57
-encode default, rdo: 10b385378459bfd7
-encode default, rdo of a normal map: 0cdf0c9843efebef
-encode default, threshold: 3563e106328cb259
-encode default, escalation: 3563e106328cb259
-encode default, clear colour ignored: 3372ca59a1be3ff9
-encode default, alpha counts: 4615adbc1ac0a35c
-encode default, exact extremes: c4502527eba706f3
-encode default, every option: ce6ebe6d24c76f34
+encode default, plain: ea4ae9bcb235670a
+encode default, perceptual: 44fd9faef193b536
+encode default, light weights: b652a84d473136fc
+encode default, heavy weights: 1c583615d6249caf
+encode default, no alpha: b45ca2d5c449e609
+encode default, rdo: 1071d085bfb807cb
+encode default, rdo of a normal map: 06404a1625671fdc
+encode default, threshold: fd56ee26582115fe
+encode default, escalation: fd56ee26582115fe
+encode default, clear colour ignored: ff4804d2e8ef885e
+encode default, alpha counts: 50a839f4ce10dff3
+encode default, exact extremes: 9dad457fb90e97a4
+encode default, every option: bb09a964c4cc4e61

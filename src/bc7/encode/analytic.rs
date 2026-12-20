@@ -141,7 +141,8 @@ pub struct Tuning {
     /// least and greatest of the places themselves.
     pub packed: bool,
     /// Whether the partitions into three are one a mode found by
-    /// splitting the block twice, in place of every one.
+    /// splitting the block twice, in place of every one. No effort's are:
+    /// it is for the repository's tools and tests.
     pub split: bool,
     /// How the model predicts.
     pub form: Form,
@@ -160,6 +161,11 @@ pub struct Tuning {
     /// The predicted error under which, for the best choice listed before
     /// them, partitions into three are not scored. 0 scores them always.
     pub settle_three: f32,
+    /// The predicted error under which, for the last choice of a full list,
+    /// partitions into three are not scored: every choice listed before
+    /// them is predicted as low already, and they would better such a block
+    /// by little. 0 scores them always.
+    pub settle_last: f32,
     /// The predicted errors of the best choice under which fewer of the
     /// choices listed are fitted: under the first, three at most; under the
     /// second, two; under the third, one. 0 for never.
@@ -361,22 +367,38 @@ impl Tuning {
     /// The fit decodes nothing to choose: it starts from the span of the
     /// pixels along their axis, solves once, rounds the endpoints by the
     /// form and corrects each index by one level where that decodes
-    /// nearer. Modes 0 and 2 are scored, each with one partition found by
-    /// splitting the block twice, and no block is held to the plainest
-    /// mode 6 block. Against `Default` as it was, that took half the time,
-    /// for RGB PSNR of 52.1 / 39.2 against 52.6 / 39.0.
+    /// nearer. Modes 0 and 2 are scored, and no block is held to the
+    /// plainest mode 6 block. Against `Default` as it was, that took half
+    /// the time, for RGB PSNR of 52.1 / 39.2 against 52.6 / 39.0.
     ///
     /// The small planes' eigenvalues are found in closed form, with one
     /// turn of the model's power method and two of the fit's.
     ///
+    /// Every partition into three is predicted, not one a mode found by
+    /// splitting the block twice, which left `Default` under `Fast` on
+    /// opaque textures of fine detail, by up to 2.2 dB: where three subsets
+    /// would code a block best, the partition splitting found was seldom the
+    /// one. On 963 opaque textures, most of them hard ones, PSNR is at or
+    /// above `Fast`'s on every one. It rose by more than 0.01 dB on 688, by
+    /// up to 2.5 dB, and fell by as much on 58, one by 0.45. The encode took
+    /// 7% longer over the sample, and 1% at the median texture.
+    ///
+    /// A block whose four choices before them are all predicted under 300
+    /// is not offered partitions into three ([`Tuning::settle_last`]). None
+    /// is ever predicted under 120, so where the last is under that nothing
+    /// is lost. From there to 300 it moved PSNR by more than 0.01 dB on
+    /// three of those textures, up on two and down 0.018 on one; without
+    /// it, the encode took a quarter longer than before. At 500, PSNR fell
+    /// on 13.
+    ///
     /// Every block is fitted as its best four choices, by the curves
-    /// searched for the first choice alone, and every partition into three
-    /// is scored. Fitting fewer where the best is predicted under a set
-    /// error ([`Tuning::narrow`]), passing over partitions into three
-    /// likewise ([`Tuning::settle_three`]), or reading curves searched for
-    /// the cost of the choices fitted, took up to a quarter off the time,
-    /// but cost textures that score high, where nearly every block is
-    /// under such an error, up to 1.4 dB, and over 60 dB up to 13.
+    /// searched for the first choice alone. Fitting fewer where the best is
+    /// predicted under a set error ([`Tuning::narrow`]), passing over
+    /// partitions into three likewise ([`Tuning::settle_three`]), or
+    /// reading curves searched for the cost of the choices fitted, took up
+    /// to a quarter off the time, but cost textures that score high, where
+    /// nearly every block is under such an error, up to 1.4 dB, and over 60
+    /// dB up to 13.
     ///
     /// Alpha's ends are pinned to the 0 and 255 a subset holds and fitted
     /// free as well, and the free fit kept only where it is better by more
@@ -407,12 +429,13 @@ impl Tuning {
         corrected: true,
         correlation: false,
         packed: false,
-        split: true,
+        split: false,
         form: Form::Curves,
         floor: false,
         extremes: Extremes::Ends,
         closed: true,
         settle_three: 0.0,
+        settle_last: 300.0,
         narrow: [0.0; 3],
         margin: 0.0,
         alpha_weight: 1,
@@ -491,7 +514,6 @@ impl Tuning {
         settle: 64.0,
         closed: true,
         settle_three: 1280.0,
-        split: false,
         pin_margin: 1,
         extreme_price: 16,
         two_colors: true,

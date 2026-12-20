@@ -1545,6 +1545,7 @@ fn bound_cases() -> (Vec<Tuning>, [[u32; 4]; 6]) {
             model_turns: 3,
             settle: 0.0,
             settle_three: 0.0,
+            settle_last: 0.0,
             ..Tuning::DEFAULT
         },
         Tuning {
@@ -1553,7 +1554,7 @@ fn bound_cases() -> (Vec<Tuning>, [[u32; 4]; 6]) {
             ..Tuning::DEFAULT
         },
         Tuning {
-            split: false,
+            split: true,
             settle: 0.0,
             ..Tuning::DEFAULT
         },
@@ -1629,6 +1630,7 @@ fn a_block_predicted_near_exact_is_fitted_as_fewer_choices() {
             },
         ] {
             let every = predict::rank_in_order(&stats, opaque, &[1; 4], &tuning);
+            let every = offered(&tuning, &every, 4);
             let mut list = [Candidate::NONE; 4];
             let count = predict::rank(&stats, opaque, &[1; 4], &tuning, &mut list);
             assert_eq!(count, every.len().min(4).min(fitted(&tuning, &every)));
@@ -1745,15 +1747,31 @@ fn no_partition_is_predicted_under_its_least() {
     }
 }
 
+/// What a list of `size` is offered of `every`, the whole list in order:
+/// all of it, or, where the list is full before the partitions into three
+/// and its last choice is predicted under [`Tuning::settle_last`], all but
+/// those.
+fn offered(tuning: &Tuning, every: &[Candidate], size: usize) -> Vec<Candidate> {
+    let three = |candidate: &&Candidate| matches!(candidate.choice.mode().number(), 0 | 2);
+    let others: Vec<Candidate> = every.iter().filter(|c| !three(c)).copied().collect();
+    if others.len() >= size && others[size - 1].predicted < tuning.settle_last {
+        others
+    } else {
+        every.to_vec()
+    }
+}
+
 /// A list that passes over the partitions it could not take, and scores
-/// some before others, holds what the first of the whole list does, every
-/// choice offered in the predictor's order and none passed over: the same
-/// choices in the same order, predicted to the bit, read of the same
-/// parts. Blocks laid out by a rule have many choices predicted alike.
+/// some before others, holds the first of the whole list it is
+/// [`offered`], every choice offered in the predictor's order and none
+/// passed over: the same choices in the same order, predicted to the bit,
+/// read of the same parts. Blocks laid out by a rule have many choices
+/// predicted alike.
 #[test]
 fn a_short_list_is_the_head_of_the_whole_list() {
     let mut random = Random(fresh(71));
     let (tunings, weights) = bound_cases();
+    let mut spared = 0;
     for kind in 0..340 {
         let texels = if kind < 300 {
             made(kind, &mut random)
@@ -1771,18 +1789,21 @@ fn a_short_list_is_the_head_of_the_whole_list() {
                     let mut whole = [Candidate::NONE; MOST];
                     let all = predict::rank_listed(&stats, opaque, weights, tuning, &mut whole);
                     assert_eq!(all, every.len(), "kind {kind}, {weights:?}");
-                    let fitted = if every.is_empty() {
+                    let head = offered(tuning, &every, size);
+                    spared += usize::from(head.len() < all);
+                    let fitted = if head.is_empty() {
                         0
                     } else {
-                        fitted(tuning, &every)
+                        fitted(tuning, &head)
                     };
-                    assert_eq!(count, size.min(all).min(fitted), "kind {kind}, {weights:?}");
+                    let most = size.min(head.len());
+                    assert_eq!(count, most.min(fitted), "kind {kind}, {weights:?}");
                     for (a, b) in whole[..all].iter().zip(&every) {
                         assert_eq!(a.choice, b.choice, "kind {kind}, {weights:?}");
                         assert_eq!(a.predicted.to_bits(), b.predicted.to_bits());
                         assert_eq!(a.parts, b.parts, "kind {kind}, {weights:?}");
                     }
-                    for (a, b) in short[..count].iter().zip(&every) {
+                    for (a, b) in short[..count].iter().zip(&head) {
                         assert_eq!(a.choice, b.choice, "kind {kind}, {weights:?}, {size}");
                         assert_eq!(a.predicted.to_bits(), b.predicted.to_bits());
                         if size > 1 {
@@ -1793,6 +1814,10 @@ fn a_short_list_is_the_head_of_the_whole_list() {
             }
         }
     }
+    assert!(
+        spared > 0,
+        "some lists are full before partitions into three"
+    );
 }
 
 /// A list keeps the same choices however they are offered: the least

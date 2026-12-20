@@ -20,6 +20,16 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   setting but `Effort::Reference`, to the native library's bytes. It holds
   two modules: the whole, and the decoders alone, a tenth of its size.
 
+### Changed
+
+- `Effort::Default` predicts every partition into three subsets for the
+  opaque blocks that need one, as `Effort::Fast` does. Until now it tried
+  one for each mode, and could score below `Effort::Fast` on opaque
+  textures of fine detail. Such textures gain up to 2.5 dB of PSNR, most
+  others score about the same, and an encode takes about 7% longer. The
+  blocks it writes differ from 0.1.0's, and so do those of an encode that
+  escalates to it.
+
 ## [0.1.0] - 2026-12-18
 
 The first release.

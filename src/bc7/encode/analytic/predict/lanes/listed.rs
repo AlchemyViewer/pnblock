@@ -235,8 +235,9 @@ fn encode_in<S: Simd>(
 }
 
 /// Default's estimates: each block's list, the whole block's choices,
-/// then for those mode 6 leaves open every partition into two, and for the
-/// opaque ones of those the partitions into three.
+/// then for those mode 6 leaves open every partition into two, and which
+/// of the opaque ones ask for partitions into three, offered once every
+/// block's list is made ([`rank::threes_apart`]).
 pub(super) struct Listed;
 
 impl Estimates for Listed {

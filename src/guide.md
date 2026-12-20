@@ -27,7 +27,7 @@ sets of textures, 86 images in all:
 | [`Fastest`](crate::Effort::Fastest) | 76 ns | 53 ns | 5.0 ms | 50.6 dB | 91.4 |
 | [`Faster`](crate::Effort::Faster) | 117 ns | 82 ns | 7.7 ms | 51.0 dB | 92.1 |
 | [`Fast`](crate::Effort::Fast) | 159 ns | 103 ns | 10.4 ms | 51.4 dB | 92.2 |
-| [`Default`](crate::Effort::Default) | 438 ns | 252 ns | 28.7 ms | 52.1 dB | 92.8 |
+| [`Default`](crate::Effort::Default) | 470 ns | 270 ns | 30.8 ms | 52.1 dB | 92.8 |
 
 Each effort ran with its default settings (`Settings::new(effort)`). The
 1024×1024 column is the time per block times 65,536 blocks. The scores
