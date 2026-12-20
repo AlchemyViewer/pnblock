@@ -265,11 +265,12 @@ fn a_decoder_follows_the_exact_profile_unless_set_to_another() {
     }
 }
 
-const PROFILES: [Profile; 4] = [
+const PROFILES: [Profile; 5] = [
     Profile::Exact,
     Profile::Intel,
     Profile::Amd,
     Profile::Nvidia,
+    Profile::Apple,
 ];
 
 #[test]
@@ -285,9 +286,11 @@ fn a_decoder_keeps_the_profile_it_is_set_to() {
 }
 
 #[test]
-fn bc7_decodes_alike_under_every_profile() {
+fn bc7_decodes_alike_under_every_profile_but_for_apples_reserved_alpha() {
     // Random bytes under each mode's bit: every mode, and the reserved
-    // first byte.
+    // first byte, whose blocks are zeros but for an alpha of 255 by
+    // Apple's. The image is cut within its last blocks, across and down,
+    // and one of those is reserved; nothing past a row is written.
     let mut blocks = Vec::new();
     let mut state = 0x9E37_79B9_7F4A_7C15u64;
     for n in 0..36 {
@@ -302,19 +305,43 @@ fn bc7_decodes_alike_under_every_profile() {
         };
         blocks.extend_from_slice(&bytes);
     }
+    assert_eq!(blocks[16 * 35], 0, "the last block is reserved");
+    let (width, height, stride) = (22, 23, 4 * 22 + 5);
     for decoder in decoders() {
-        let decode = |profile: Profile| {
-            let mut out = vec![0u8; 4 * 24 * 24];
-            let to = PixelsMut::new(&mut out, 24, 24, 4 * 24, PixelFormat::Rgba8);
-            decoder
-                .with_profile(profile)
-                .decode(Format::Bc7, &blocks, to)
-                .expect("sizes that agree");
-            out
-        };
-        let exact = decode(Profile::Exact);
-        for profile in PROFILES {
-            assert!(decode(profile) == exact, "{decoder:?} by {profile:?}");
+        for pixels in [PixelFormat::Rgba8, PixelFormat::Bgra8] {
+            let decode = |profile: Profile| {
+                let mut out = vec![0xE7u8; stride * (height - 1) + 4 * width + 3];
+                let (w, h) = (width as u32, height as u32);
+                let to = PixelsMut::new(&mut out, w, h, stride, pixels);
+                decoder
+                    .with_profile(profile)
+                    .decode(Format::Bc7, &blocks, to)
+                    .expect("sizes that agree");
+                out
+            };
+            let exact = decode(Profile::Exact);
+            let mut opaque = exact.clone();
+            let mut reserved = 0;
+            for (y, x) in (0..height).flat_map(|y| (0..width).map(move |x| (y, x))) {
+                if blocks[16 * (y / 4 * 6 + x / 4)] == 0 {
+                    let at = y * stride + 4 * x;
+                    assert_eq!(opaque[at..at + 4], [0; 4]);
+                    opaque[at + 3] = 255;
+                    reserved += 1;
+                }
+            }
+            assert!(reserved > 16, "more than a block's pixels");
+            for profile in PROFILES {
+                let expected = if profile == Profile::Apple {
+                    &opaque
+                } else {
+                    &exact
+                };
+                assert!(
+                    decode(profile) == *expected,
+                    "{pixels:?}, {decoder:?} by {profile:?}"
+                );
+            }
         }
     }
 }

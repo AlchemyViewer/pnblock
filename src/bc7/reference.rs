@@ -8,7 +8,8 @@
 //! interpolation, its table 133 for the rotation). A block whose first
 //! byte is 0 is reserved, and decodes to zeros in every channel as that
 //! chapter says hardware should; it allows an alpha of 255 there too, and
-//! this decoder gives 0.
+//! this decoder gives 0. [`Profile::Apple`](crate::Profile::Apple) has the
+//! 255, which [`image`](super::image) puts in after either decoder.
 
 use crate::bc7::block::Block;
 use crate::decode::walk;

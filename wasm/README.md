@@ -30,8 +30,8 @@ with typed options and results.
 
 | Module | What it holds | WebAssembly | Over brotli |
 |---|---|---|---|
-| `pnblock` | Everything: the decoders and the BC7 encoder. | 3.9 MiB | 590 KiB |
-| `pnblock/decode` | The decoders alone, with the same API. | 485 KiB | 53 KiB |
+| `pnblock` | Everything: the decoders and the BC7 encoder. | 4.0 MiB | 592 KiB |
+| `pnblock/decode` | The decoders alone, with the same API. | 519 KiB | 56 KiB |
 
 A page that only shows textures wants `pnblock/decode`, which leaves the
 encoder out of what it fetches.
@@ -154,7 +154,7 @@ FourCC is the format itself: `DXT1` is `"bc1-rgba-unorm"`, `DXT3`
 | Option | What it does |
 |---|---|
 | `pixelFormat` | The pixels to decode to, from the table above. |
-| `profile` | Whose rounding BC1 to BC5 decode by: `"exact"`, the default, or `"amd"`, `"intel"` or `"nvidia"`, to show the values that vendor's GPUs give. |
+| `profile` | Whose rounding BC1 to BC5 decode by: `"exact"`, the default, or `"amd"`, `"intel"`, `"nvidia"` or `"apple"`, to show the values that vendor's GPUs give. |
 | `flipRows` | Gives the last row first, as OpenGL and WebGL have it. |
 
 The result has the image's `width`, `height`, `pixelFormat` and

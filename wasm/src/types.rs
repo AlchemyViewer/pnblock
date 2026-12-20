@@ -51,9 +51,10 @@ export type BlockPixelFormat =
  * Whose rounding BC1 to BC5 decode by: their specifications leave it to the
  * decoder. `"exact"` rounds each exact value once, and the others give what
  * that vendor's GPUs give, bit for bit. BC6H and BC7 decode the same under
- * each.
+ * each, except that a BC7 block in the reserved mode has an alpha of 255
+ * under `"apple"` and of 0 under the others.
  */
-export type BlockProfile = "exact" | "amd" | "intel" | "nvidia";
+export type BlockProfile = "exact" | "amd" | "intel" | "nvidia" | "apple";
 
 /** How to decode blocks. */
 export interface BlockDecodeOptions {

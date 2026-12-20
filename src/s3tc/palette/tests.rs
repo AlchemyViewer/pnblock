@@ -113,8 +113,8 @@ fn vendor(profile: Profile, a: u32, b: u32, bits: u32, four: bool, code: usize) 
     };
     match (profile, four) {
         (Profile::Intel, true) => (ex * 171 + ey * 85 + 128) >> 8,
-        (Profile::Amd, true) => (ex * 43 + ey * 21 + 32) >> 6,
-        (Profile::Intel | Profile::Amd, false) => (ea + eb + 1) >> 1,
+        (Profile::Amd | Profile::Apple, true) => (ex * 43 + ey * 21 + 32) >> 6,
+        (Profile::Intel | Profile::Amd | Profile::Apple, false) => (ea + eb + 1) >> 1,
         (Profile::Nvidia, _) if bits == 5 => {
             if four {
                 ((2 * x + y) * 22) >> 3
@@ -140,7 +140,12 @@ fn vendor(profile: Profile, a: u32, b: u32, bits: u32, four: bool, code: usize) 
     }
 }
 
-const VENDORS: [Profile; 3] = [Profile::Intel, Profile::Amd, Profile::Nvidia];
+const VENDORS: [Profile; 4] = [
+    Profile::Intel,
+    Profile::Amd,
+    Profile::Nvidia,
+    Profile::Apple,
+];
 
 #[test]
 fn the_vendors_colors_are_their_rules_as_described() {

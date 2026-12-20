@@ -164,7 +164,8 @@
 //!   is +0, as GPUs give it, where following the steps word for word
 //!   would give -0. BC6H's `Rgba32f` output holds each half float's exact
 //!   value. A BC6H block in a reserved mode decodes to (0, 0, 0, 1), and a
-//!   BC7 block in a reserved mode to zeros in every channel.
+//!   BC7 block in the reserved mode to zeros in every channel
+//!   ([`Profile::Apple`] alone gives it an alpha of 255).
 //!
 //! The other profiles reproduce a GPU vendor's hardware, each at its own
 //! precision. [`Profile`] describes how each one was checked.

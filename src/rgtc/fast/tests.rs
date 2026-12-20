@@ -8,7 +8,7 @@ use std::vec::Vec;
 use fearless_simd::prelude::*;
 use fearless_simd::{Level, dispatch, i32x8};
 
-use super::{Amd, Channel, Ends, Exact, Intel, Nvidia, Palette, image};
+use super::{Amd, Apple, Channel, Exact, Intel, Nvidia, Palette, image};
 use crate::bc7::block::tests::Random;
 use crate::format::Format;
 use crate::pixels::PixelFormat;
@@ -27,11 +27,12 @@ const FORMATS: [Format; 4] = [
     Format::Bc5Snorm,
 ];
 
-const PROFILES: [Profile; 4] = [
+const PROFILES: [Profile; 5] = [
     Profile::Exact,
     Profile::Intel,
     Profile::Amd,
     Profile::Nvidia,
+    Profile::Apple,
 ];
 
 /// Every instruction set level this host can run, best first, down to the
@@ -184,8 +185,8 @@ fn expected(profile: Profile, a: u8, b: u8) -> [[u32; 8]; 7] {
 /// endpoints `a` and `b`: each lane's bytes as the output keeps them.
 fn in_lanes<P: Palette, S: Simd>(simd: S, a: u8, b: u8) -> [[u32; 8]; 7] {
     let bytes = [a, b, 0x6C, 0x3B, 1, 2, 3, 4];
-    let unsigned = Channel::one(simd, &bytes, Ends::read(a, b, false));
-    let signed = Channel::one(simd, &bytes, Ends::read(a, b, true));
+    let unsigned = Channel::one(simd, &bytes, P::ends(a, b, false));
+    let signed = Channel::one(simd, &bytes, P::ends(a, b, true));
     let low8 = |lanes: i32x8<S>| lanes.as_array().map(|lane| u32::from(lane as u8));
     let low16 = |lanes: i32x8<S>| lanes.as_array().map(|lane| u32::from(lane as u16));
     [
@@ -227,6 +228,7 @@ fn every_palette_in_lanes_is_the_references_for_every_pair_of_endpoints() {
     palettes_in_lanes::<Intel>(Profile::Intel);
     palettes_in_lanes::<Amd>(Profile::Amd);
     palettes_in_lanes::<Nvidia>(Profile::Nvidia);
+    palettes_in_lanes::<Apple>(Profile::Apple);
 }
 
 /// Whether each of the sums `first` to `first + 7` is among AMD's low ones,

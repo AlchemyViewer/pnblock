@@ -12,7 +12,8 @@
 //! `rg16`, `rgba16f`, `rgba32f`, `r32f` or `rg32f`; the default is the one
 //! that keeps all a format's blocks hold ([`Format::full_pixel_format`]). A
 //! format that does not decode to the pixel format is reported and not
-//! timed. A profile is `exact`, the default, `intel`, `amd` or `nvidia`.
+//! timed. A profile is `exact`, the default, `intel`, `amd`, `nvidia` or
+//! `apple`.
 //!
 //! A level is `best`, `avx512`, `avx2`, `sse4.2`, `neon`, `wasm` or
 //! `reference`; with none named, every one the machine has and the
@@ -120,11 +121,12 @@ const PIXELS: [(&str, PixelFormat); 10] = [
 ];
 
 /// The profiles by the names the command line takes.
-const PROFILES: [(&str, Profile); 4] = [
+const PROFILES: [(&str, Profile); 5] = [
     ("exact", Profile::Exact),
     ("intel", Profile::Intel),
     ("amd", Profile::Amd),
     ("nvidia", Profile::Nvidia),
+    ("apple", Profile::Apple),
 ];
 
 /// The levels by the names the command line takes.

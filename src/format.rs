@@ -38,9 +38,10 @@ pub enum Format {
     /// BC3: BC1's colours with alpha coded as a [`Format::Bc4Unorm`]
     /// block, in 16 bytes.
     ///
-    /// Under [`Profile::Exact`](crate::Profile::Exact) and
-    /// [`Profile::Amd`](crate::Profile::Amd), the alpha decodes as a BC4
-    /// block's channel does to
+    /// Under [`Profile::Exact`](crate::Profile::Exact),
+    /// [`Profile::Amd`](crate::Profile::Amd) and
+    /// [`Profile::Apple`](crate::Profile::Apple), the alpha decodes as a
+    /// BC4 block's channel does to
     /// [`PixelFormat::R8`](crate::PixelFormat::R8). Under the other
     /// profiles it follows the vendor's own arithmetic for BC3's alpha
     /// ([`Profile`](crate::Profile)).

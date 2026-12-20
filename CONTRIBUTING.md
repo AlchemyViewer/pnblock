@@ -537,7 +537,7 @@ pixels, and that no decode writes outside the image.
 |---|---|---|
 | 0 | all | The format: one of the 11 in `Format`'s order, modulo 11 |
 | 1 | 0-3 | The pixel format, among those the format decodes to, modulo their count. With sizes of its own, among all 11 pixel formats, so that the decode may be refused |
-| 1 | 4-5 | The profile: exact, Intel, AMD or NVIDIA |
+| 1 | 4-6 | The profile, modulo 5: exact, Intel, AMD, NVIDIA or Apple |
 | 2 | 0-4 | The image's width, less 1 (not read with sizes of its own) |
 | 2 | 5-7 | What each row's stride runs past the row |
 | 3 | 0-1 | Rows cut from the last row of blocks |
@@ -671,10 +671,10 @@ blocks or the pixels, repeated to fill them.
 
 `gpu-check` decodes BC1 to BC7 blocks on every GPU it finds, compares
 each value with pnblock's decoders, and reports which `Profile` matches
-the GPU's BC1 to BC5 values exactly. It's a workspace of its own. CI
-lints it, but it needs a GPU, so it only runs by hand. Its
-[README](gpu-check/README.md) explains how to run it, and how to send in
-a measurement of a GPU we haven't seen yet:
+the GPU's values exactly. It's a workspace of its own. CI lints it, but it
+needs a GPU, so it only runs by hand. Its [README](gpu-check/README.md)
+explains how to run it, and how to send in a measurement of a GPU we
+haven't seen yet:
 
 ```
 cargo run --release --manifest-path gpu-check/Cargo.toml

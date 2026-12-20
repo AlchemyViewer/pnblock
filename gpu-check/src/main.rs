@@ -4,8 +4,10 @@
 //! - **BC1 to BC5:** every endpoint pair of every channel width, with every
 //!   code, decoded under each [`Profile`]. The report says which profiles
 //!   give the GPU's values exactly, and how near the others come.
-//! - **BC6H and BC7:** random blocks of every mode, held to the decoder's
-//!   exact values, which every profile shares.
+//! - **BC7:** random blocks of every mode, and of the reserved one, whose
+//!   alpha is all the profiles differ on, likewise.
+//! - **BC6H:** random blocks of every mode, held to the decoder's exact
+//!   values, which every profile shares.
 //!
 //! A compute shader reads each texel with `textureLoad` into 32-bit floats.
 //! The GPU's floats are compared as 8-bit levels where pnblock gives RGBA8
@@ -66,11 +68,12 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
 }
 ";
 
-const PROFILES: [(&str, Profile); 4] = [
+const PROFILES: [(&str, Profile); 5] = [
     ("Exact", Profile::Exact),
     ("Intel", Profile::Intel),
     ("Amd", Profile::Amd),
     ("Nvidia", Profile::Nvidia),
+    ("Apple", Profile::Apple),
 ];
 
 /// How a format's values are compared.
@@ -91,7 +94,7 @@ struct Case {
     kind: Kind,
     /// The channels compared: all four but for BC4 and BC5.
     channels: usize,
-    /// Whether the profiles can differ on it: BC1 to BC5.
+    /// Whether the profiles can differ on it: all but BC6H.
     profiled: bool,
     blocks: Vec<u8>,
     /// pnblock's values under each profile in `PROFILES` (only `Exact` when
@@ -336,7 +339,7 @@ fn cases() -> Vec<Case> {
             F::Bc7RgbaUnorm,
             P::Bc7,
             Px::Rgba8,
-            false,
+            true,
             random_blocks(RANDOM, 16, 0x8CB9_2BA7_2F3D_8DD7),
         ),
     ]
@@ -695,7 +698,7 @@ fn check(gpu: &Gpu, cases: &[Case], dump: Option<&Path>) -> (String, bool) {
                 .map(|&(name, _)| name)
                 .zip(&tallies)
                 .min_by_key(|(_, t)| t.differ)
-                .expect("four profiles");
+                .expect("five profiles");
             if let Some(example) = &t.example {
                 let _ = writeln!(report, "      nearest {name}, e.g. {example}");
             }
@@ -708,12 +711,15 @@ fn check(gpu: &Gpu, cases: &[Case], dump: Option<&Path>) -> (String, bool) {
         .filter(|name| matched.iter().all(|m| m.contains(name)))
         .collect();
     let profiled = if all.is_empty() {
-        "No profile gives every BC1 to BC5 value this GPU gives".to_owned()
+        "No profile gives every BC1 to BC5 and BC7 value this GPU gives".to_owned()
     } else {
-        format!("Every BC1 to BC5 value equals profile {}", all.join(", "))
+        format!(
+            "Every BC1 to BC5 and BC7 value equals profile {}",
+            all.join(", ")
+        )
     };
     let unprofiled = if unequal.is_empty() {
-        "every BC6H and BC7 value equals pnblock's".to_owned()
+        "every BC6H value equals pnblock's".to_owned()
     } else {
         format!("{} differ from pnblock", unequal.join(", "))
     };

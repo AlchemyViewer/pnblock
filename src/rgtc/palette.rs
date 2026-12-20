@@ -96,8 +96,9 @@ pub(crate) const fn place(code: usize, seven: bool) -> Place {
     }
 }
 
-/// A signed endpoint as the palette reads it: -128 means -1, as -127
-/// does, and is read as -127 before the endpoints are compared.
+/// A signed endpoint as every palette but [`Profile::Apple`]'s reads it:
+/// -128 means -1, as -127 does, and is read as -127 before the endpoints
+/// are compared.
 pub(crate) fn signed_end(byte: u8) -> i32 {
     i32::from(byte as i8).max(-127)
 }
@@ -110,18 +111,24 @@ pub(crate) fn unsigned(profile: Profile, a: u8, b: u8) -> [Value; 8] {
         Profile::Intel => intel(a, b, false),
         Profile::Amd => amd(a, b, false),
         Profile::Nvidia => nvidia(a, b, false),
+        Profile::Apple => apple(a, b, false),
     }
 }
 
 /// The palette of a signed channel whose endpoints are the bytes `a` and
 /// `b`, two's complement.
 pub(crate) fn signed(profile: Profile, a: u8, b: u8) -> [Value; 8] {
-    let (a, b) = (signed_end(a), signed_end(b));
+    let read: fn(u8) -> i32 = match profile {
+        Profile::Apple => |byte| i32::from(byte as i8),
+        _ => signed_end,
+    };
+    let (a, b) = (read(a), read(b));
     match profile {
         Profile::Exact => exact(a, b, 127),
         Profile::Intel => intel(a, b, true),
         Profile::Amd => amd(a, b, true),
         Profile::Nvidia => nvidia(a, b, true),
+        Profile::Apple => apple(a, b, true),
     }
 }
 
@@ -139,7 +146,7 @@ pub(crate) fn alpha(profile: Profile, a: u8, b: u8) -> [u8; 8] {
                 let w = weight(k, m, 256);
                 ((256 - w) * a + w * b + 128) >> 8
             }
-            (Profile::Amd, Place::Mix { k, m }) => {
+            (Profile::Amd | Profile::Apple, Place::Mix { k, m }) => {
                 let w = weight(k, m, 64);
                 ((64 - w) * a + w * b + 32) >> 6
             }
@@ -257,6 +264,17 @@ fn amd(a: i32, b: i32, signed: bool) -> [Value; 8] {
         }
         Place::Least => least(signed),
         Place::Most => most(),
+    })
+}
+
+/// [`Profile::Apple`]'s palette: [`amd`]'s sums, with no float below its
+/// quotient, and none less than -1. A signed endpoint of -128 is compared
+/// and mixed as it is, and so a sum can pass -8,128, which is -1.
+fn apple(a: i32, b: i32, signed: bool) -> [Value; 8] {
+    amd(a, b, signed).map(|value| Value {
+        num: value.num.max(-value.den),
+        den: value.den,
+        low: false,
     })
 }
 

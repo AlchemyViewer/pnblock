@@ -224,7 +224,7 @@ test("options of the wrong type", () => {
 test("options out of their range", () => {
   for (const [call, key, wrong, message] of [
     [decode, "pixelFormat", "rgb8", /"rgb8", not one of r8, rg8, rgba8/],
-    [decode, "profile", "arm", /"arm", not one of exact, amd, intel, nvidia$/],
+    [decode, "profile", "arm", /"arm", not one of exact, amd, intel, nvidia, apple$/],
     [encodeOnce, "pixelFormat", "r8", /"r8", not one of rgba8, bgra8, rgb8$/],
     [construct, "effort", "reference", /not one of fastest, faster, fast, default$/],
     [construct, "escalation", "best", /not one of fastest, faster, fast, default$/],

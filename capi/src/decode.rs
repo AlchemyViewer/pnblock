@@ -13,7 +13,8 @@ use crate::types::{
 /// Whose rounding BC1 to BC5 decode by.
 ///
 /// Their specifications leave it to the decoder. BC6H and BC7 are exact, and
-/// decode the same under each.
+/// decode the same under each, except that a BC7 block in the reserved mode
+/// has an alpha of 255 as Apple's GPUs and of 0 as the others.
 #[repr(u32)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum pnblock_profile {
@@ -25,6 +26,8 @@ pub enum pnblock_profile {
     PNBLOCK_PROFILE_AMD = 2,
     /// As NVIDIA's GPUs.
     PNBLOCK_PROFILE_NVIDIA = 3,
+    /// As Apple's GPUs.
+    PNBLOCK_PROFILE_APPLE = 4,
 }
 
 /// How to decode. Zeros are the defaults.
@@ -46,11 +49,12 @@ unsafe impl Plain for pnblock_decode_params {}
 
 /// The profile a `pnblock_profile` names.
 fn read_profile(value: u32) -> Result<Profile> {
-    const ALL: [(pnblock_profile, Profile); 4] = [
+    const ALL: [(pnblock_profile, Profile); 5] = [
         (pnblock_profile::PNBLOCK_PROFILE_EXACT, Profile::Exact),
         (pnblock_profile::PNBLOCK_PROFILE_INTEL, Profile::Intel),
         (pnblock_profile::PNBLOCK_PROFILE_AMD, Profile::Amd),
         (pnblock_profile::PNBLOCK_PROFILE_NVIDIA, Profile::Nvidia),
+        (pnblock_profile::PNBLOCK_PROFILE_APPLE, Profile::Apple),
     ];
     let found = ALL.iter().find(|(c, _)| *c as u32 == value);
     found.map(|&(_, p)| p).ok_or(PNBLOCK_INVALID_ARGUMENT)

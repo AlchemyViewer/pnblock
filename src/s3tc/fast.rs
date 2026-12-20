@@ -22,7 +22,8 @@
 //! 3. **The lookup.** One byte shuffle picks every byte of the block's
 //!    sixteen pixels from the palette's sixteen.
 //!
-//! Each profile's palette is a type of its own. [`Exact`], [`Intel`] and
+//! Each profile's palette is a type of its own, but for Apple's, whose
+//! hardware decodes these formats as AMD's does. [`Exact`], [`Intel`] and
 //! [`Amd`] share one form, an affine sum of the endpoints rounded by the
 //! high half of a product, whose weights each fills its tables with.
 //! [`Nvidia`]'s takes red's and blue's colours between the ends from the
@@ -739,7 +740,7 @@ pub(crate) fn image(
     match profile {
         Profile::Exact => image_by::<Exact, channel::Exact>(at),
         Profile::Intel => image_by::<Intel, channel::Intel>(at),
-        Profile::Amd => image_by::<Amd, channel::Amd>(at),
+        Profile::Amd | Profile::Apple => image_by::<Amd, channel::Amd>(at),
         Profile::Nvidia => image_by::<Nvidia, channel::Nvidia>(at),
     }
 }

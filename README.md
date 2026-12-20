@@ -26,7 +26,7 @@ SIMD code on every modern CPU, and gives the same bytes on every machine.
 - **Exact by default, or matched to a GPU.** BC6H and BC7 have a single
   correct answer, and pnblock gives it. BC1 to BC5 leave the rounding to
   each decoder, so you choose: exact values (the default), or bit-for-bit
-  what AMD, Intel or NVIDIA hardware produces.
+  what AMD, Apple, Intel or NVIDIA hardware produces.
 - **A BC7 encoder with five efforts,** from 53 ns per block for
   textures as they stream in, up to an exhaustive reference search.
 - **The same output everywhere.** Every decoder and every effort
@@ -286,7 +286,8 @@ the sRGB curve for you to apply.
 The BC1 to BC5 specifications define each value as a real number, and
 leave the rounding to the decoder, so different GPUs can give slightly
 different results. A `Profile` chooses the rounding. BC6H and BC7 decode
-the same under every profile.
+the same under every profile, apart from BC7's reserved mode, which no
+encoder should write.
 
 **`Profile::Exact`**, the default, works out each exact value and rounds
 it once, to the output's precision:
@@ -302,15 +303,16 @@ it once, to the output's precision:
 - A signed endpoint of -128 is read as -127 (both mean -1.0) before the
   endpoints are compared.
 
-**`Profile::Amd`, `Profile::Intel` and `Profile::Nvidia`** decode BC1 to
-BC5 bit-for-bit as those vendors' GPUs do, each at its hardware's own
-precision. They were checked on these GPUs:
+**`Profile::Amd`, `Profile::Apple`, `Profile::Intel` and
+`Profile::Nvidia`** decode BC1 to BC5 bit-for-bit as those vendors' GPUs
+do, each at its hardware's own precision. They were checked on these GPUs:
 
 | Profile | Checked on | Through |
 |---|---|---|
 | `Amd` | The Radeon graphics (RDNA 2) of a Ryzen 9 9950X3D, driver 32.0.21045.29003 (Vulkan driver 26.11.2) | Vulkan and Direct3D 12 |
 | `Nvidia` | A GeForce RTX 4080 (Ada), driver 621.14 | Vulkan and Direct3D 12 |
 | `Intel` | The Intel Graphics of an Alder Lake-N (ADL-N) and the Intel UHD Graphics of a Comet Lake (CML GT2), Mesa 25.0.7 on Linux | Vulkan |
+| `Apple` | An M1 (G13G B1) and an M2 Max | Vulkan and OpenGL on the M1, Metal on the M2 Max |
 
 For each one, the GPU decoded BC1 to BC5 blocks, unsigned and signed,
 covering every pair of endpoints with every code. Each texel was read
@@ -320,6 +322,11 @@ AMD's BC4 and BC5 values fall between the steps of a 16-bit output, so
 decode to `R32f` or `Rg32f` to keep them exactly. Under `Profile::Amd`, a
 signed value between the endpoints whose exact value is 0 can come out as
 ±1/8128, as the hardware gives it.
+
+Apple's GPUs decode BC1 to BC3 exactly as AMD's do, and mix BC4 and BC5 by
+the same weights. Under `Profile::Apple`, a signed endpoint of -128 stays
+-128 until the result is clamped to -1.0, and a BC7 block in the reserved
+mode is opaque black, where the other profiles make it transparent.
 
 The repository's [`gpu-check`][gpu-check] tool runs the same
 check on any GPU. If you have one that hasn't been measured yet, we'd
