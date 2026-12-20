@@ -258,7 +258,11 @@ jobs:
       # then to one of the decoders alone.
       - run: cargo --locked xtask c-test
       - run: cargo --locked xtask c-test --decoders
+      # The examples in the docs, with `std` and, where the tests run without
+      # it, without.
       - run: cargo test --doc --locked --profile ci
+      - if: matrix.os == 'ubuntu-latest'
+        run: cargo test --doc --locked --profile ci --no-default-features
       # The tests that hold an unoptimised build's stack frames to a main
       # thread's stack, or half of it, mean nothing optimised, which gives
       # smaller frames: they run again unoptimised, as a debug build of a
