@@ -308,15 +308,16 @@ fn every_example_compiled(page: &Path, source: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// The blocks of Markdown `page` fenced as C, each with the line it opens
-/// on and its [`lines_of_code`].
+/// The blocks of Markdown `page` fenced as C, whatever follows the language's
+/// name, each with the line it opens on and its [`lines_of_code`].
 fn c_examples(page: &str) -> Vec<(usize, Vec<&str>)> {
     let mut examples = Vec::new();
     let mut lines = page.lines().enumerate();
     while let Some((at, line)) = lines.next() {
-        let Some(language) = line.trim_start().strip_prefix("```") else {
+        let Some(info) = line.trim_start().strip_prefix("```") else {
             continue;
         };
+        let language = info.split_whitespace().next().unwrap_or_default();
         // Read to its end whatever its language, whose closing fence would
         // otherwise open the next.
         let block = lines
@@ -324,7 +325,7 @@ fn c_examples(page: &str) -> Vec<(usize, Vec<&str>)> {
             .map(|(_, line)| line)
             .take_while(|line| !line.trim_start().starts_with("```"));
         let code = lines_of_code(block);
-        if language.trim() == "c" && !code.is_empty() {
+        if language.eq_ignore_ascii_case("c") && !code.is_empty() {
             examples.push((at + 1, code));
         }
     }
@@ -553,12 +554,19 @@ mod tests {
             "Text.\n\n```sh\ncc app.c\n```\n\n",
             "```c\nif (a) {\n\n    b();\n}\n```\n\n",
             "- An item:\n\n  ```c\n  c();\n  ```\n\n",
-            "```cpp\nd();\n```\n",
+            "```cpp\nd();\n```\n\n",
+            "```c title=\"e.c\"\ne();\n```\n\n",
+            "``` C\nf();\n```\n",
         );
         let examples = c_examples(page);
         assert_eq!(
             examples,
-            [(7, vec!["if (a) {", "b();", "}"]), (16, vec!["c();"])]
+            [
+                (7, vec!["if (a) {", "b();", "}"]),
+                (16, vec!["c();"]),
+                (24, vec!["e();"]),
+                (28, vec!["f();"]),
+            ]
         );
     }
 
