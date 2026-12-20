@@ -38,10 +38,13 @@
 //! same bytes.
 //!
 //! Each profile's palettes are a type of their own: [`Exact`], [`Intel`],
-//! [`Amd`] and [`Nvidia`], their weights in tables made from the chapter's
-//! when the crate is compiled. AMD's floats are a unit in the last place
-//! lower for thirteen sums. Lifted by a constant, each lies in a bucket of
-//! 256 of its own, and a lane compares its sum with its bucket's.
+//! [`Amd`], [`Nvidia`] and [`Apple`], their weights in tables made from the
+//! chapter's when the crate is compiled. AMD's floats are a unit in the
+//! last place lower for thirteen sums. Lifted by a constant, each lies in
+//! a bucket of 256 of its own, and a lane compares its sum with its
+//! bucket's. Apple's palettes are AMD's without those, and read a signed
+//! endpoint of -128 as it is stored, where every other reads -127. Unsigned
+//! to eight or sixteen bits the two are alike, and share their kernels.
 //!
 //! Only the scalar fallback runs the reference instead
 //! ([`vectors`](crate::level::vectors)). At x86's SSE2, below SSE4.2, each
@@ -69,7 +72,7 @@ use crate::profile::Profile;
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Ends {
     /// The first endpoint: 0 to 255, or -127 to 127 signed, with -128
-    /// read as -127.
+    /// read as -127 but by [`Apple`].
     pub(crate) a: i32,
     /// The second.
     pub(crate) b: i32,
@@ -79,19 +82,34 @@ pub(crate) struct Ends {
 }
 
 impl Ends {
-    /// The endpoints of the channel whose block begins with `a` and `b`,
-    /// signed or not.
+    /// The endpoints `a` and `b`, and the shape they make.
     #[inline(always)]
-    pub(crate) fn read(a: u8, b: u8, signed: bool) -> Self {
-        let (a, b) = if signed {
-            (signed_end(a), signed_end(b))
-        } else {
-            (i32::from(a), i32::from(b))
-        };
+    fn new(a: i32, b: i32) -> Self {
         Self {
             a,
             b,
             five: usize::from(a <= b),
+        }
+    }
+
+    /// The endpoints of the channel whose block begins with `a` and `b`,
+    /// signed or not, -128 read as -127.
+    #[inline(always)]
+    pub(crate) fn read(a: u8, b: u8, signed: bool) -> Self {
+        if signed {
+            Self::new(signed_end(a), signed_end(b))
+        } else {
+            Self::new(i32::from(a), i32::from(b))
+        }
+    }
+
+    /// [`Ends::read`] with a signed -128 kept as it is.
+    #[inline(always)]
+    fn stored(a: u8, b: u8, signed: bool) -> Self {
+        if signed {
+            Self::new(i32::from(a as i8), i32::from(b as i8))
+        } else {
+            Self::new(i32::from(a), i32::from(b))
         }
     }
 }
@@ -129,20 +147,27 @@ impl<S: Simd> Channel<S> {
 
     /// The endpoints in every 32-bit lane as two 16-bit ones, the first in
     /// the low half: unsigned as they are, or signed and lifted by 256,
-    /// with -128 read as -127. A shuffle brings each endpoint's byte to
-    /// both bytes of its half, and a mask keeps the one wanted.
+    /// with -128 read as -127.
     #[inline(always)]
     fn pairs(self, simd: S, signed: bool) -> i16x16<S> {
+        let stored = self.stored_pairs(simd, signed);
+        if signed {
+            stored.max(i16x16::splat(simd, -127 * 256))
+        } else {
+            stored
+        }
+    }
+
+    /// [`Channel::pairs`] with a signed -128 kept as it is. A shuffle
+    /// brings each endpoint's byte to both bytes of its half, and a mask
+    /// keeps the one wanted.
+    #[inline(always)]
+    fn stored_pairs(self, simd: S, signed: bool) -> i16x16<S> {
         let twice: u16x16<S> = u8x32::block_splat(self.block)
             .swizzle_dyn_within_blocks(u8x32::load_array_ref(simd, &PICKS.0[self.at / 8]))
             .bitcast();
-        if signed {
-            (twice & u16x16::splat(simd, 0xFF00))
-                .bitcast::<i16x16<S>>()
-                .max(i16x16::splat(simd, -127 * 256))
-        } else {
-            (twice & u16x16::splat(simd, 0x00FF)).bitcast()
-        }
+        let wanted = if signed { 0xFF00 } else { 0x00FF };
+        (twice & u16x16::splat(simd, wanted)).bitcast()
     }
 }
 
@@ -192,6 +217,12 @@ fn dot<S: Simd>(simd: S, pairs: i16x16<S>, row: &Dot) -> i32x8<S> {
 /// in an output's precision. The fast kernels take one as a type
 /// parameter, and each profile is compiled on its own.
 pub(crate) trait Palette: Copy {
+    /// The endpoints of the channel whose block begins with `a` and `b`,
+    /// signed or not, as the palette reads them.
+    #[inline(always)]
+    fn ends(a: u8, b: u8, signed: bool) -> Ends {
+        Ends::read(a, b, signed)
+    }
     /// Unsigned, to eight bits: 0 to 255.
     fn unsigned8<S: Simd>(simd: S, channel: Channel<S>) -> i32x8<S>;
     /// Unsigned, to sixteen bits: 0 to 65,535.
@@ -806,6 +837,32 @@ impl Amd {
             &AMD_SIGNED[channel.ends.five & 1],
         )
     }
+
+    /// The signed sums `t`, lifted by 256, to eight bits.
+    #[inline(always)]
+    fn to_signed8<S: Simd>(t: i32x8<S>) -> i32x8<S> {
+        // t * 127 / 8128 is t / 64, away from zero where halfway: of the
+        // sum lifted by 256, over 16,384.
+        signed_as(t, (t.abs() + 32 * 256) >> 14)
+    }
+
+    /// The signed sums `t`, lifted by 256, to sixteen bits.
+    #[inline(always)]
+    fn to_signed16<S: Simd>(t: i32x8<S>) -> i32x8<S> {
+        // t * 32767 / 8128 is 4t + 255t / 8128, the second rounded away
+        // from zero where halfway: of the magnitude `m`, `(255m + 4064) /
+        // 8128` rounded down is `(32897m + 524352) >> 20` for every `m` to
+        // 8128, which a test holds.
+        let magnitude = t.abs() >> 8;
+        signed_as(t, (magnitude << 2) + ((magnitude * 32_897 + 524_352) >> 20))
+    }
+
+    /// The signed sums `t`, lifted by 256, to floats: they and their
+    /// denominator, lifted alike, are both below 2^24.
+    #[inline(always)]
+    fn to_signed32<S: Simd>(t: i32x8<S>) -> u32x8<S> {
+        quotient(t, (8_128 * 256) as f32)
+    }
 }
 
 impl Palette for Amd {
@@ -831,32 +888,84 @@ impl Palette for Amd {
 
     #[inline(always)]
     fn signed8<S: Simd>(simd: S, channel: Channel<S>) -> i32x8<S> {
-        // t * 127 / 8128 is t / 64, away from zero where halfway: of the
-        // sum lifted by 256, over 16,384.
-        let t = Self::signed(simd, channel);
-        signed_as(t, (t.abs() + 32 * 256) >> 14)
+        Self::to_signed8(Self::signed(simd, channel))
     }
 
     #[inline(always)]
     fn signed16<S: Simd>(simd: S, channel: Channel<S>) -> i32x8<S> {
-        // t * 32767 / 8128 is 4t + 255t / 8128, the second rounded away
-        // from zero where halfway: of the magnitude `m`, `(255m + 4064) /
-        // 8128` rounded down is `(32897m + 524352) >> 20` for every `m` to
-        // 8128, which a test holds.
-        let t = Self::signed(simd, channel);
-        let magnitude = t.abs() >> 8;
-        signed_as(t, (magnitude << 2) + ((magnitude * 32_897 + 524_352) >> 20))
+        Self::to_signed16(Self::signed(simd, channel))
     }
 
     #[inline(always)]
     fn signed32<S: Simd>(simd: S, channel: Channel<S>) -> u32x8<S> {
-        // The sum and the denominator lifted by 256 are both below 2^24.
-        quotient(Self::signed(simd, channel), (8_128 * 256) as f32)
+        Self::to_signed32(Self::signed(simd, channel))
     }
 
     #[inline(always)]
     fn alpha<S: Simd>(simd: S, ends: Ends) -> i32x8<S> {
         (mix(simd, ends, &AMD_ALPHA) + 32) >> 6
+    }
+}
+
+/// The palette of [`Profile::Apple`]: [`Amd`]'s sums, whose floats are all
+/// the quotients rounded, and whose signed endpoints are read as stored,
+/// -128 too, with no value below -1.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Apple;
+
+impl Apple {
+    /// The signed sums, lifted by 256: an endpoint of -128 can take one
+    /// below -8,128, which is -1.
+    #[inline(always)]
+    fn signed<S: Simd>(simd: S, channel: Channel<S>) -> i32x8<S> {
+        dot(
+            simd,
+            channel.stored_pairs(simd, true),
+            &AMD_SIGNED[channel.ends.five & 1],
+        )
+        .max(i32x8::splat(simd, -8_128 * 256))
+    }
+}
+
+impl Palette for Apple {
+    #[inline(always)]
+    fn ends(a: u8, b: u8, signed: bool) -> Ends {
+        Ends::stored(a, b, signed)
+    }
+
+    #[inline(always)]
+    fn unsigned8<S: Simd>(simd: S, channel: Channel<S>) -> i32x8<S> {
+        Amd::unsigned8(simd, channel)
+    }
+
+    #[inline(always)]
+    fn unsigned16<S: Simd>(simd: S, channel: Channel<S>) -> i32x8<S> {
+        Amd::unsigned16(simd, channel)
+    }
+
+    #[inline(always)]
+    fn unsigned32<S: Simd>(simd: S, channel: Channel<S>) -> u32x8<S> {
+        quotient(Amd::unsigned(simd, channel), 16_320.0)
+    }
+
+    #[inline(always)]
+    fn signed8<S: Simd>(simd: S, channel: Channel<S>) -> i32x8<S> {
+        Amd::to_signed8(Self::signed(simd, channel))
+    }
+
+    #[inline(always)]
+    fn signed16<S: Simd>(simd: S, channel: Channel<S>) -> i32x8<S> {
+        Amd::to_signed16(Self::signed(simd, channel))
+    }
+
+    #[inline(always)]
+    fn signed32<S: Simd>(simd: S, channel: Channel<S>) -> u32x8<S> {
+        Amd::to_signed32(Self::signed(simd, channel))
+    }
+
+    #[inline(always)]
+    fn alpha<S: Simd>(simd: S, ends: Ends) -> i32x8<S> {
+        Amd::alpha(simd, ends)
     }
 }
 
@@ -1426,7 +1535,7 @@ impl<P: Palette, const SIGNED: bool> Kernel<8, 4> for Red8<P, SIGNED> {
 
     #[inline(always)]
     fn parse(self, bytes: &[u8; 8]) -> Ends {
-        Ends::read(bytes[0], bytes[1], SIGNED)
+        P::ends(bytes[0], bytes[1], SIGNED)
     }
 
     #[inline(always)]
@@ -1463,7 +1572,7 @@ impl<P: Palette, const SIGNED: bool> Kernel<8, 8> for Red16<P, SIGNED> {
 
     #[inline(always)]
     fn parse(self, bytes: &[u8; 8]) -> Ends {
-        Ends::read(bytes[0], bytes[1], SIGNED)
+        P::ends(bytes[0], bytes[1], SIGNED)
     }
 
     #[inline(always)]
@@ -1500,7 +1609,7 @@ impl<P: Palette, const SIGNED: bool> Kernel<8, 16> for Red32<P, SIGNED> {
 
     #[inline(always)]
     fn parse(self, bytes: &[u8; 8]) -> Ends {
-        Ends::read(bytes[0], bytes[1], SIGNED)
+        P::ends(bytes[0], bytes[1], SIGNED)
     }
 
     #[inline(always)]
@@ -1552,7 +1661,7 @@ impl<P: Palette> Kernel<8, 16> for RedRgba<P> {
 
     #[inline(always)]
     fn parse(self, bytes: &[u8; 8]) -> Ends {
-        Ends::read(bytes[0], bytes[1], false)
+        P::ends(bytes[0], bytes[1], false)
     }
 
     #[inline(always)]
@@ -1578,10 +1687,10 @@ impl<P: Palette> Kernel<8, 16> for RedRgba<P> {
 /// A BC5 block's two channels, red's and green's, as the scalar part
 /// reads them.
 #[inline(always)]
-fn ends_two(bytes: &[u8; 16], signed: bool) -> [Ends; 2] {
+fn ends_two<P: Palette>(bytes: &[u8; 16], signed: bool) -> [Ends; 2] {
     [
-        Ends::read(bytes[0], bytes[1], signed),
-        Ends::read(bytes[8], bytes[9], signed),
+        P::ends(bytes[0], bytes[1], signed),
+        P::ends(bytes[8], bytes[9], signed),
     ]
 }
 
@@ -1656,7 +1765,7 @@ impl<P: Palette, const SIGNED: bool> Kernel<16, 8> for Pair8<P, SIGNED> {
 
     #[inline(always)]
     fn parse(self, bytes: &[u8; 16]) -> [Ends; 2] {
-        ends_two(bytes, SIGNED)
+        ends_two::<P>(bytes, SIGNED)
     }
 
     #[inline(always)]
@@ -1686,7 +1795,7 @@ impl<P: Palette, const SIGNED: bool> Kernel<16, 16> for Pair16<P, SIGNED> {
 
     #[inline(always)]
     fn parse(self, bytes: &[u8; 16]) -> [Ends; 2] {
-        ends_two(bytes, SIGNED)
+        ends_two::<P>(bytes, SIGNED)
     }
 
     #[inline(always)]
@@ -1731,7 +1840,7 @@ impl<P: Palette, const SIGNED: bool> Kernel<16, 32> for Pair32<P, SIGNED> {
 
     #[inline(always)]
     fn parse(self, bytes: &[u8; 16]) -> [Ends; 2] {
-        ends_two(bytes, SIGNED)
+        ends_two::<P>(bytes, SIGNED)
     }
 
     #[inline(always)]
@@ -1784,7 +1893,7 @@ impl<P: Palette> Kernel<16, 16> for PairRgba<P> {
 
     #[inline(always)]
     fn parse(self, bytes: &[u8; 16]) -> [Ends; 2] {
-        ends_two(bytes, false)
+        ends_two::<P>(bytes, false)
     }
 
     #[inline(always)]
@@ -1825,34 +1934,45 @@ pub(crate) fn image(
     out: &mut [u8],
     stride: usize,
 ) {
-    match profile {
-        Profile::Exact => {
-            image_by::<Exact>(level, format, pixels, blocks, width, height, out, stride);
+    let at = (level, format, pixels, blocks, width, height, out, stride);
+    let unsigned = matches!(format, Format::Bc4Unorm | Format::Bc5Unorm);
+    if unsigned && !matches!(pixels, PixelFormat::R32f | PixelFormat::Rg32f) {
+        match profile {
+            Profile::Exact => narrow_by::<Exact>(at),
+            Profile::Intel => narrow_by::<Intel>(at),
+            // Apple's differ from AMD's only in floats and where signed.
+            Profile::Amd | Profile::Apple => narrow_by::<Amd>(at),
+            Profile::Nvidia => narrow_by::<Nvidia>(at),
         }
-        Profile::Intel => {
-            image_by::<Intel>(level, format, pixels, blocks, width, height, out, stride);
-        }
-        Profile::Amd => image_by::<Amd>(level, format, pixels, blocks, width, height, out, stride),
-        Profile::Nvidia => {
-            image_by::<Nvidia>(level, format, pixels, blocks, width, height, out, stride);
+    } else {
+        match profile {
+            Profile::Exact => image_by::<Exact>(at),
+            Profile::Intel => image_by::<Intel>(at),
+            Profile::Amd => image_by::<Amd>(at),
+            Profile::Nvidia => image_by::<Nvidia>(at),
+            Profile::Apple => image_by::<Apple>(at),
         }
     }
 }
 
-/// [`image`] by the palettes `P`.
-#[expect(clippy::too_many_arguments, reason = "an image, and how to read it")]
-fn image_by<P: Palette>(
-    level: Level,
-    format: Format,
-    pixels: PixelFormat,
-    blocks: &[u8],
-    width: usize,
-    height: usize,
-    out: &mut [u8],
-    stride: usize,
-) {
-    use Format::{Bc4Snorm, Bc4Unorm, Bc5Snorm, Bc5Unorm};
-    use PixelFormat::{Bgra8, R8, R16, R32f, Rg8, Rg16, Rg32f, Rgba8};
+/// An image to decode, and how: [`image`]'s arguments but the profile.
+type Image<'a> = (
+    Level,
+    Format,
+    PixelFormat,
+    &'a [u8],
+    usize,
+    usize,
+    &'a mut [u8],
+    usize,
+);
+
+/// [`image`] by the palettes `P`, unsigned to eight or sixteen bits: apart
+/// from the rest, so that two profiles whose palettes are alike there take
+/// the same kernels, compiled once.
+fn narrow_by<P: Palette>((level, format, pixels, blocks, width, height, out, stride): Image<'_>) {
+    use Format::{Bc4Unorm, Bc5Unorm};
+    use PixelFormat::{Bgra8, R8, R16, Rg8, Rg16, Rgba8};
     let fill = usize::from(pixels == Bgra8);
     match (format, pixels) {
         (Bc4Unorm, R8) => run(
@@ -1864,18 +1984,60 @@ fn image_by<P: Palette>(
             out,
             stride,
         ),
-        (Bc4Snorm, R8) => run(
+        (Bc4Unorm, R16) => run(
             level,
-            Red8::<P, true>(PhantomData),
+            Red16::<P, false>(PhantomData),
             blocks,
             width,
             height,
             out,
             stride,
         ),
-        (Bc4Unorm, R16) => run(
+        (Bc4Unorm, Rgba8 | Bgra8) => {
+            let kernel = RedRgba::<P> {
+                fill: &FILLS[0][fill],
+                palette: PhantomData,
+            };
+            run(level, kernel, blocks, width, height, out, stride);
+        }
+        (Bc5Unorm, Rg8) => run(
             level,
-            Red16::<P, false>(PhantomData),
+            Pair8::<P, false>(PhantomData),
+            blocks,
+            width,
+            height,
+            out,
+            stride,
+        ),
+        (Bc5Unorm, Rg16) => run(
+            level,
+            Pair16::<P, false>(PhantomData),
+            blocks,
+            width,
+            height,
+            out,
+            stride,
+        ),
+        (Bc5Unorm, Rgba8 | Bgra8) => {
+            let kernel = PairRgba::<P> {
+                fill: &FILLS[1][fill],
+                palette: PhantomData,
+            };
+            run(level, kernel, blocks, width, height, out, stride);
+        }
+        _ => unreachable!("{format:?} does not decode to {pixels:?}, and was refused"),
+    }
+}
+
+/// [`image`] by the palettes `P`, to what [`narrow_by`] does not take:
+/// signed, or to floats.
+fn image_by<P: Palette>((level, format, pixels, blocks, width, height, out, stride): Image<'_>) {
+    use Format::{Bc4Snorm, Bc4Unorm, Bc5Snorm, Bc5Unorm};
+    use PixelFormat::{R8, R16, R32f, Rg8, Rg16, Rg32f};
+    match (format, pixels) {
+        (Bc4Snorm, R8) => run(
+            level,
+            Red8::<P, true>(PhantomData),
             blocks,
             width,
             height,
@@ -1909,34 +2071,9 @@ fn image_by<P: Palette>(
             out,
             stride,
         ),
-        (Bc4Unorm, Rgba8 | Bgra8) => {
-            let kernel = RedRgba::<P> {
-                fill: &FILLS[0][fill],
-                palette: PhantomData,
-            };
-            run(level, kernel, blocks, width, height, out, stride);
-        }
-        (Bc5Unorm, Rg8) => run(
-            level,
-            Pair8::<P, false>(PhantomData),
-            blocks,
-            width,
-            height,
-            out,
-            stride,
-        ),
         (Bc5Snorm, Rg8) => run(
             level,
             Pair8::<P, true>(PhantomData),
-            blocks,
-            width,
-            height,
-            out,
-            stride,
-        ),
-        (Bc5Unorm, Rg16) => run(
-            level,
-            Pair16::<P, false>(PhantomData),
             blocks,
             width,
             height,
@@ -1970,13 +2107,6 @@ fn image_by<P: Palette>(
             out,
             stride,
         ),
-        (Bc5Unorm, Rgba8 | Bgra8) => {
-            let kernel = PairRgba::<P> {
-                fill: &FILLS[1][fill],
-                palette: PhantomData,
-            };
-            run(level, kernel, blocks, width, height, out, stride);
-        }
         _ => unreachable!("{format:?} does not decode to {pixels:?}, and was refused"),
     }
 }

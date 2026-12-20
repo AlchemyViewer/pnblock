@@ -40,7 +40,7 @@ pub(crate) fn colors(profile: Profile, color0: u16, color1: u16, four: bool) -> 
         let mixed = match profile {
             Profile::Exact => exact(a, b, four),
             Profile::Intel => fixed(a, b, four, [85, 171], 128, 8),
-            Profile::Amd => fixed(a, b, four, [21, 43], 32, 6),
+            Profile::Amd | Profile::Apple => fixed(a, b, four, [21, 43], 32, 6),
             // Alpha is 255 at both ends, and so between them.
             Profile::Nvidia if channel == 3 => fixed(a, b, four, [21, 43], 32, 6),
             Profile::Nvidia => {

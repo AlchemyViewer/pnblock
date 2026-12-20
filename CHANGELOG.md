@@ -19,6 +19,10 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   named as WebGPU names it, by every profile, and encodes BC7 with every
   setting but `Effort::Reference`, to the native library's bytes. It holds
   two modules: the whole, and the decoders alone, a tenth of its size.
+- `Profile::Apple` decodes as Apple's GPUs do. It matches an M1 and an M2
+  Max on every value of BC1 to BC5, floats bit for bit, through Metal,
+  Vulkan and OpenGL, and gives BC7's reserved mode their opaque black. It
+  is `PNBLOCK_PROFILE_APPLE` in the C API and `"apple"` in JavaScript.
 
 ## [0.1.0] - 2026-12-18
 

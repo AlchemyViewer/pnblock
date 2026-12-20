@@ -24,11 +24,12 @@ const FORMATS: [Format; 4] = [Format::Bc1Rgb, Format::Bc1Rgba, Format::Bc2, Form
 
 const PIXELS: [PixelFormat; 2] = [PixelFormat::Rgba8, PixelFormat::Bgra8];
 
-const PROFILES: [Profile; 4] = [
+const PROFILES: [Profile; 5] = [
     Profile::Exact,
     Profile::Intel,
     Profile::Amd,
     Profile::Nvidia,
+    Profile::Apple,
 ];
 
 /// Every instruction set level this host can run, best first, down to the
@@ -238,6 +239,8 @@ fn every_palette_in_lanes_is_the_references_for_every_pair_of_each_channel() {
     palettes_in_lanes::<Intel>(Profile::Intel);
     palettes_in_lanes::<Amd>(Profile::Amd);
     palettes_in_lanes::<Nvidia>(Profile::Nvidia);
+    // Apple's hardware decodes these formats as AMD's.
+    palettes_in_lanes::<Amd>(Profile::Apple);
 }
 
 #[test]

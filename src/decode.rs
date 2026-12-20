@@ -179,7 +179,10 @@ impl Decoder {
             Path::Fast(level) => Some(level),
         };
         match format {
-            Format::Bc7 => bc7::image(level, blocks.as_chunks().0, w, h, data, stride, pixels),
+            Format::Bc7 => {
+                let blocks = blocks.as_chunks().0;
+                bc7::image(level, self.profile, blocks, w, h, data, stride, pixels);
+            }
             Format::Bc1Rgb | Format::Bc1Rgba | Format::Bc2 | Format::Bc3 => {
                 let profile = self.profile;
                 s3tc::DECODERS.image(level, profile, format, pixels, blocks, w, h, data, stride);

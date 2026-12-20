@@ -46,11 +46,12 @@ const PIXEL_FORMATS: [(&str, PixelFormat); 10] = [
     ("rg32f", PixelFormat::Rg32f),
 ];
 
-const PROFILES: [(&str, Profile); 4] = [
+const PROFILES: [(&str, Profile); 5] = [
     ("exact", Profile::Exact),
     ("amd", Profile::Amd),
     ("intel", Profile::Intel),
     ("nvidia", Profile::Nvidia),
+    ("apple", Profile::Apple),
 ];
 
 const EFFORTS: [(&str, Effort); 4] = [

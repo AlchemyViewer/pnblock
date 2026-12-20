@@ -18,6 +18,7 @@ const PROFILES: &[(&str, Profile)] = &[
     ("amd", Profile::Amd),
     ("intel", Profile::Intel),
     ("nvidia", Profile::Nvidia),
+    ("apple", Profile::Apple),
 ];
 
 /// The pixel format blocks of `format` decode to where the caller names

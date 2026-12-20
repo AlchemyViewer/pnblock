@@ -57,11 +57,12 @@ const PIXEL_FORMATS: [PixelFormat; 11] = [
     PixelFormat::Rg32f,
 ];
 
-const PROFILES: [Profile; 4] = [
+const PROFILES: [Profile; 5] = [
     Profile::Exact,
     Profile::Intel,
     Profile::Amd,
     Profile::Nvidia,
+    Profile::Apple,
 ];
 
 /// The fast decoder as it makes itself, and held to each instruction set
@@ -78,7 +79,7 @@ fuzz_target!(|data: &[u8]| {
         return;
     };
     let format = FORMATS[usize::from(*format) % FORMATS.len()];
-    let profile = PROFILES[usize::from(choice >> 4) & 3];
+    let profile = PROFILES[(usize::from(choice >> 4) & 7) % PROFILES.len()];
     if cut & 64 != 0 {
         let pixels = PIXEL_FORMATS[usize::from(choice & 15) % PIXEL_FORMATS.len()];
         if let Some((sizes, blocks)) = Sizes::read(blocks, format) {

@@ -69,11 +69,12 @@ const PIXELS: [PixelFormat; 11] = [
     PixelFormat::Rg32f,
 ];
 
-const PROFILES: [Profile; 4] = [
+const PROFILES: [Profile; 5] = [
     Profile::Exact,
     Profile::Intel,
     Profile::Amd,
     Profile::Nvidia,
+    Profile::Apple,
 ];
 
 /// The most bytes of blocks or of pixels a call is given: an image that
@@ -588,7 +589,7 @@ fn decode(choices: &mut Choices<'_>, content: &[u8]) {
     };
     let params = pnblock_decode_params {
         struct_size: size_of::<pnblock_decode_params>(),
-        profile: choices.value(0, 3),
+        profile: choices.value(0, 4),
         flags: choices.value(0, 1),
     };
     let out = Given::new(&out, choices);

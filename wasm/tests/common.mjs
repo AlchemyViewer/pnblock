@@ -47,7 +47,7 @@ export const FORMATS = {
   "bc7-rgba-unorm": COLOR,
 };
 
-export const PROFILES = ["exact", "amd", "intel", "nvidia"];
+export const PROFILES = ["exact", "amd", "intel", "nvidia", "apple"];
 export const EFFORTS = ["fastest", "faster", "fast", "default"];
 
 /** Every option an encode takes, by the name digests.rs gives the case. */

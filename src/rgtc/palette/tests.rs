@@ -137,9 +137,10 @@ fn a_signed_block_of_minus_127_and_minus_128_has_four_values_between() {
 }
 
 /// The value of code `code` of a block with endpoints `a` and `b`, read
-/// (-128 as -127), by `profile`'s rules as the published description of
-/// each vendor's hardware gives them, corrected where the hardware
-/// measured differs, written out again: as a fraction `(num, den)`.
+/// (-128 as -127, but by Apple's), by `profile`'s rules as the published
+/// description of each vendor's hardware gives them, corrected where the
+/// hardware measured differs, or for Apple's as measured, written out
+/// again: as a fraction `(num, den)`.
 fn vendor(profile: Profile, a: i64, b: i64, signed: bool, code: usize) -> (i64, i64) {
     let greater = a > b;
     // The codes between the ends, as k parts in m.
@@ -167,6 +168,16 @@ fn vendor(profile: Profile, a: i64, b: i64, signed: bool, code: usize) -> (i64, 
         Profile::Amd => {
             let w = weight(64);
             ((64 - w) * a + w * b, if signed { 8_128 } else { 16_320 })
+        }
+        Profile::Apple => {
+            let w = weight(64);
+            let sum = (64 - w) * a + w * b;
+            if signed {
+                // An endpoint of -128 reaches below -1, which is clamped.
+                (sum.clamp(-8_128, 8_128), 8_128)
+            } else {
+                (sum, 16_320)
+            }
         }
         Profile::Nvidia => {
             let expand = |x: i64| {
@@ -216,7 +227,7 @@ fn vendor_alpha(profile: Profile, a: i64, b: i64, code: usize) -> i64 {
             let w = weight(256);
             ((256 - w) * a + w * b + 128) >> 8
         }
-        Profile::Amd => {
+        Profile::Amd | Profile::Apple => {
             let w = weight(64);
             ((64 - w) * a + w * b + 32) >> 6
         }
@@ -237,7 +248,12 @@ fn vendor_alpha(profile: Profile, a: i64, b: i64, code: usize) -> i64 {
     }
 }
 
-const VENDORS: [Profile; 3] = [Profile::Intel, Profile::Amd, Profile::Nvidia];
+const VENDORS: [Profile; 4] = [
+    Profile::Intel,
+    Profile::Amd,
+    Profile::Nvidia,
+    Profile::Apple,
+];
 
 #[test]
 fn the_vendors_palettes_are_their_rules_as_described_in_every_output() {
@@ -278,13 +294,73 @@ fn the_vendors_palettes_are_their_rules_as_described_in_every_output() {
                     );
                 }
                 let found = signed(profile, red0, red1);
-                let read = |x: u8| i64::from(x as i8).max(-127);
+                let least = if profile == Profile::Apple {
+                    -128
+                } else {
+                    -127
+                };
+                let read = |x: u8| i64::from(x as i8).max(least);
                 let (a, b) = (read(red0), read(red1));
                 for (code, &value) in found.iter().enumerate() {
                     let expected = vendor(profile, a, b, true, code);
                     assert!(!value.low);
                     holds(value, expected, true, (a, b, code));
                 }
+            }
+        }
+    }
+}
+
+/// Apple's GPUs compare and mix a signed -128 as it is stored, and clamp
+/// what comes out: values read back from an M1 and an M2 Max, in parts of
+/// 8,128.
+#[test]
+fn apples_signed_minus_128_is_compared_and_mixed_as_stored() {
+    for (red0, red1, parts) in [
+        // Six between the ends, mixed from -128: a seventh of the way is 9
+        // parts of it, where from -127 it would be -1,143.
+        (
+            0i8,
+            -128i8,
+            [0, -8_128, -1_152, -2_304, -3_456, -4_736, -5_888, -7_040],
+        ),
+        // Six between them, for -127 is the greater: all -1, the last code
+        // too, which is 1 by every other profile.
+        (-127, -128, [-8_128; 8]),
+        // Four the other way round, then the least and the greatest.
+        (
+            -128,
+            -127,
+            [
+                -8_128, -8_128, -8_128, -8_128, -8_128, -8_128, -8_128, 8_128,
+            ],
+        ),
+    ] {
+        let found = signed(Profile::Apple, red0 as u8, red1 as u8);
+        let found = found.map(|value| i64::from(value.num) * 8_128 / i64::from(value.den));
+        assert_eq!(found, parts, "{red0}/{red1}");
+    }
+    let others = signed(Profile::Amd, -127i8 as u8, -128i8 as u8);
+    assert_eq!(others[7].snorm8(), 127);
+}
+
+/// But for a signed -128 and the floats a unit low, Apple's values are
+/// AMD's.
+#[test]
+fn apples_values_are_amds_but_for_minus_128_and_the_low_floats() {
+    for red0 in 0..=255u8 {
+        for red1 in 0..=255u8 {
+            let rounded = |value: Value| Value {
+                low: false,
+                ..value
+            };
+            let found = unsigned(Profile::Apple, red0, red1);
+            assert_eq!(found, unsigned(Profile::Amd, red0, red1).map(rounded));
+            let found = alpha(Profile::Apple, red0, red1);
+            assert_eq!(found, alpha(Profile::Amd, red0, red1));
+            if red0 != 0x80 && red1 != 0x80 {
+                let found = signed(Profile::Apple, red0, red1);
+                assert_eq!(found, signed(Profile::Amd, red0, red1));
             }
         }
     }
@@ -339,6 +415,11 @@ fn every_profile_lies_within_the_tolerance_of_the_exact_values() {
                     assert!(ok, "{profile:?} alpha {a}/{b} code {code}");
                 }
                 let (a, b) = (i64::from(red0 as i8), i64::from(red1 as i8));
+                if profile == Profile::Apple && a.min(b) == -128 {
+                    // Mixed as stored, which lies further off:
+                    // `apples_signed_minus_128_is_compared_and_mixed_as_stored`.
+                    continue;
+                }
                 let read = |x: i64| x.max(-127) as f64 / 127.0;
                 let ends = (read(a), read(b));
                 for (code, value) in signed(profile, red0, red1).iter().enumerate() {

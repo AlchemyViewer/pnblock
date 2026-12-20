@@ -280,7 +280,8 @@ typedef uint32_t pnblock_transfer;
  * Whose rounding BC1 to BC5 decode by.
  *
  * Their specifications leave it to the decoder. BC6H and BC7 are exact, and
- * decode the same under each.
+ * decode the same under each, except that a BC7 block in the reserved mode
+ * has an alpha of 255 as Apple's GPUs and of 0 as the others.
  */
 enum pnblock_profile
 #if defined(__cplusplus) || __STDC_VERSION__ >= 202311L
@@ -303,6 +304,10 @@ enum pnblock_profile
    * As NVIDIA's GPUs.
    */
   PNBLOCK_PROFILE_NVIDIA = 3,
+  /**
+   * As Apple's GPUs.
+   */
+  PNBLOCK_PROFILE_APPLE = 4,
 };
 #ifndef __cplusplus
 #if __STDC_VERSION__ >= 202311L

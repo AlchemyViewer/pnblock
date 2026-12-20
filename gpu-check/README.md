@@ -2,9 +2,9 @@
 
 This tool decodes BC1 to BC7 blocks on every GPU it can find, and
 compares each value the GPU gives with pnblock's decoders. It's how
-pnblock's `Profile::Amd`, `Profile::Intel` and `Profile::Nvidia` were
-checked, and how you can measure a GPU, driver or generation we haven't
-seen yet.
+pnblock's vendor profiles (`Profile::Amd`, `Profile::Apple`,
+`Profile::Intel` and `Profile::Nvidia`) were checked, and how you can
+measure a GPU, driver or generation we haven't seen yet.
 
 What it checks:
 
@@ -12,9 +12,12 @@ What it checks:
   every code, about 13 million values. Each `Profile` decodes the same
   blocks, and the report says which profiles give every value the GPU
   gives, and how far off the others are.
-- **BC6H and BC7:** 131,072 random blocks of each, covering every mode.
-  Every profile decodes these the same way, to the formats' exact values,
-  so the GPU is compared against those.
+- **BC7:** 131,072 random blocks, covering every mode and the reserved
+  one. These have exact values, so the profiles differ only in the alpha
+  of reserved blocks: 255 for `Apple`, and 0 for the others.
+- **BC6H:** 131,072 random blocks, covering every mode, unsigned and then
+  signed. Every profile decodes these the same way, to the format's exact
+  values, so the GPU is compared against those.
 
 The GPU reads each texel with `textureLoad` in a compute shader and
 writes it out as a 32-bit float. Where pnblock gives RGBA8 (BC1 to BC3
@@ -65,7 +68,7 @@ device IDs, and driver. Then, for each format:
   -0, or the other way round.
 
 The last line for each adapter says whether one profile gives every BC1
-to BC5 value of the GPU, and whether every BC6H and BC7 value matches
+to BC5 and BC7 value of the GPU, and whether every BC6H value matches
 pnblock's.
 
 The exit status tells a script how the run went:
@@ -100,16 +103,23 @@ included.
 
 ## Measured so far
 
-| GPU | Driver | Backends | BC1 to BC5 |
+| GPU | Driver | Backends | BC1 to BC5 and BC7 |
 |---|---|---|---|
 | NVIDIA GeForce RTX 4080 (Ada) | 621.14 | Vulkan, Direct3D 12, OpenGL 4.6 | `Nvidia` on every value |
 | AMD Radeon integrated graphics (RDNA 2) of a Ryzen 9 9950X3D | 32.0.21045.29003 (Vulkan 26.11.2) | Vulkan, Direct3D 12 | `Amd` on every value |
 | Intel Graphics (ADL-N) of an Alder Lake-N | Mesa 25.0.7 (Linux) | Vulkan | `Intel` on every value |
 | Intel UHD Graphics (CML GT2) of a Comet Lake | Mesa 25.0.7 (Linux) | Vulkan | `Intel` on every value |
-| Microsoft Basic Render Driver (WARP, software) | 10.0.26100.9818 | Direct3D 12 | None: it truncates where the profiles round |
+| Apple M1 (G13G B1) | Not recorded | Vulkan, OpenGL | `Apple` on every value |
+| Apple M2 Max | Not reported by Metal | Metal | `Apple` on every value |
+| Microsoft Basic Render Driver (WARP, software) | 10.0.26100.9818 | Direct3D 12 | None: it truncates where the profiles round BC1 to BC5 |
 
-On all of these, BC6H and BC7 match pnblock on every value.
+On all of these, BC6H matches pnblock on every value, and so does BC7 in
+every mode but the reserved one, which is opaque black on Apple's GPUs
+and transparent black on the others.
 
 `Profile::Intel` was written from a public description of Intel's
 hardware before any Intel GPU was measured. Both Intel GPUs measured
 since match it.
+
+`Profile::Apple` was written from dumps of the two Apple GPUs, which gave
+the same bytes for every format on all three backends.

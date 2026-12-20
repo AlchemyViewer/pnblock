@@ -7,7 +7,9 @@
 /// The BC1 to BC5 specifications define values as real numbers, and each
 /// decoder rounds them its own way, GPUs included. BC6H and BC7 are exact
 /// by their specifications, in integer steps, and decode the same under
-/// every profile.
+/// every profile. The one exception is a BC7 block in the reserved mode,
+/// which no encoder should write: its alpha is 255 under
+/// [`Profile::Apple`], and 0 under the others.
 ///
 /// - [`Profile::Exact`] is the default, for when you aren't matching any
 ///   particular hardware.
@@ -17,19 +19,21 @@
 ///
 /// Every vendor profile stays within one unit of its precision, plus 3% of
 /// the endpoints' difference, of [`Profile::Exact`]'s values, as graphics
-/// APIs allow a decoder.
+/// APIs allow a decoder. Only [`Profile::Apple`] goes further, and only
+/// where a signed endpoint is -128.
 ///
 /// Each profile works at its hardware's precision. BC1 to BC3, and BC3's
 /// alpha, are 8 bits under all of them. BC4 and BC5 are 16 bits, except
-/// under [`Profile::Amd`], whose values lie between 16-bit levels.
+/// under [`Profile::Amd`] and [`Profile::Apple`], whose values lie between
+/// 16-bit levels.
 /// [`PixelFormat::R32f`](crate::PixelFormat::R32f) and
 /// [`PixelFormat::Rg32f`](crate::PixelFormat::Rg32f) hold a profile's
 /// values exactly as the hardware reads them back. Narrower outputs round
 /// them to nearest, with halves rounding up, or away from zero when
 /// signed.
 ///
-/// Every profile reads a signed endpoint of -128 as -127, before the
-/// endpoints are compared.
+/// Every profile but [`Profile::Apple`] reads a signed endpoint of -128 as
+/// -127, before the endpoints are compared.
 ///
 /// Decoders use [`Profile::Exact`] unless
 /// [`Decoder::with_profile`](crate::Decoder::with_profile) sets another.
@@ -38,7 +42,8 @@
 ///
 /// [`Profile::Amd`] and [`Profile::Nvidia`] were each checked on a GPU in
 /// December 2026, through both Vulkan and Direct3D 12. [`Profile::Intel`]
-/// was checked on two GPUs, through Vulkan with Linux's Mesa driver.
+/// was checked on two GPUs, through Vulkan with Linux's Mesa driver, and
+/// [`Profile::Apple`] on two, through Metal, Vulkan and OpenGL.
 ///
 /// The GPU decoded textures of BC1, BC2, BC3, BC4 and BC5 blocks, unsigned
 /// and signed, covering every pair of endpoints with every code. A compute
@@ -47,8 +52,10 @@
 /// holds for BC1 to BC3, and as the float itself for BC4 and BC5. None
 /// differed, on any of them.
 ///
-/// BC6H and BC7 decode the same under every profile, so the checks didn't
-/// need to cover them: their specifications leave no rounding open.
+/// BC6H and BC7 leave no rounding open, so no profile has rules of its own
+/// for their values. Random blocks of every mode were checked on the same
+/// GPUs, and differed only in the alpha of BC7's reserved mode, on
+/// Apple's.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum Profile {
@@ -118,4 +125,26 @@ pub enum Profile {
     /// bits first, and step by 36 or 48 for each unit of difference
     /// between the 8-bit endpoints.
     Nvidia,
+    /// Decodes as Apple's GPUs do.
+    ///
+    /// This profile was written from the values two GPUs gave: an M1 (G13G
+    /// B1), through Vulkan and OpenGL, and an M2 Max, through Metal. Both
+    /// gave the same values through all three. The profile matches them on
+    /// every value of BC1 to BC5, floats bit for bit, and on BC7's
+    /// reserved blocks.
+    ///
+    /// BC1 to BC3, alpha included, decode as under [`Profile::Amd`]. BC4
+    /// and BC5 mix by the same weights, with these differences:
+    ///
+    /// - Every float is the quotient rounded to nearest, with none a unit
+    ///   below.
+    /// - A signed endpoint of -128 stays -128 when the endpoints are
+    ///   compared and when they're mixed. A value that comes out below -1
+    ///   is then -1. For example, endpoints of -127 and -128 have six
+    ///   values between them, all -1, where the other profiles read them as
+    ///   equal and give 1 for the last code.
+    ///
+    /// A BC7 block in the reserved mode decodes to opaque black. The other
+    /// profiles give it an alpha of 0. BC7's specification allows both.
+    Apple,
 }

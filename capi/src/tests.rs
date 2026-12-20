@@ -351,6 +351,7 @@ fn decodes_are_the_rust_apis() {
         Profile::Intel,
         Profile::Amd,
         Profile::Nvidia,
+        Profile::Apple,
     ];
     for (w, h) in [(13, 10), (8, 4), (1, 1)] {
         for (value, format) in (1..).zip(FORMATS) {
@@ -575,7 +576,7 @@ fn a_decode_refuses_what_is_wrong() {
         refused(want, BC7, &blocks, out, None);
         refused(want, BC7, &blocks, out, Some(decode_params(0, 1)));
     }
-    refused(bad, BC7, &blocks, good, Some(decode_params(4, 0)));
+    refused(bad, BC7, &blocks, good, Some(decode_params(5, 0)));
     refused(bad, BC7, &blocks, good, Some(decode_params(0, 2)));
     // SAFETY: NULL is refused.
     let status = unsafe { pnblock_decode(BC7, blocks.as_ptr(), blocks.len(), null(), null()) };
