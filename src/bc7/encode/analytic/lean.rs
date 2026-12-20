@@ -16,7 +16,7 @@
 //!   Each estimate is the model's ([`super::model`]): what no line reaches,
 //!   and a cost a pixel read from a curve of the spread.
 //! - **The fits.** The choice estimated best is fitted, and a few more
-//!   where the block asks for them, four at most: on a block with alpha,
+//!   where the block asks for them, five at most: on a block with alpha,
 //!   the next estimated best ([`Lean::checks_alpha`]); where
 //!   [`Lean::margin`] asks, an opaque block's second where it is estimated
 //!   near its first; mode 6 on an opaque block whose colours tie
@@ -143,6 +143,19 @@ impl Lean {
     #[cfg_attr(not(debug_assertions), inline(always))]
     pub(super) const fn corrects(&self, shape: &Shape) -> bool {
         self.corrected && (shape.index_bits == 4 || matches!(shape.p, PBits::Subset))
+    }
+
+    /// How many choices a block with alpha at 0 or 255 is fitted as under
+    /// exact extremes, at most: those it is fitted as without them, and two
+    /// of the choices that keep them ([`offers_within`](super::offers_within)).
+    ///
+    /// Such a block has five choices here: modes 6 and 7, mode 5, and mode
+    /// 4 with each index selection. An effort that checks one more than
+    /// another has the other's among its own, whichever it adds, so it
+    /// tries every choice the other tries.
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    const fn exact_room(&self) -> usize {
+        self.checks_alpha as usize + 2
     }
 }
 
@@ -656,8 +669,8 @@ fn block_own<S: Simd>(
         *room = Some(six);
     }
     // Under exact extremes, a block with alpha at 0 or 255 offered modes 4
-    // and 5 with alpha alone, as many as four choices hold.
-    let mut listed = [choice.bits(); 4];
+    // and 5 with alpha alone, as many as there is room for.
+    let mut listed = [choice.bits(); lanes::SLOTS + 1];
     let mut count = 1;
     for more in more.into_iter().flatten() {
         listed[count] = more.bits();
@@ -665,7 +678,7 @@ fn block_own<S: Simd>(
     }
     let kept = !held && !clear && weights[3] != 0 && super::extreme(stats);
     let (offers, offered) = if lean.price == UNLIMITED && kept {
-        super::offers_within(4, &listed[..count])
+        super::offers_within(lean.exact_room(), &listed[..count])
     } else {
         (super::EXACT_CHOICES, 0)
     };

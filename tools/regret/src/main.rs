@@ -481,6 +481,9 @@ fn args(list: impl Iterator<Item = String>) -> Args {
                 args.tuning.narrow = [parts[0], parts[1], parts[2]];
             }
             "--margin" => args.tuning.margin = value("a factor").parse().expect("a factor"),
+            "--margin-alpha" => {
+                args.tuning.margin_alpha = value("a factor").parse().expect("a factor");
+            }
             "--pin-margin" => {
                 args.tuning.pin_margin = value("a factor").parse().expect("a factor");
             }
@@ -496,6 +499,9 @@ fn args(list: impl Iterator<Item = String>) -> Args {
             "--half" => args.half = Some(value("0 or 1").parse().expect("0 or 1")),
             "--settle-three" => {
                 args.tuning.settle_three = value("an error").parse().expect("an error");
+            }
+            "--settle-last" => {
+                args.tuning.settle_last = value("an error").parse().expect("an error");
             }
             "--kinds" => {
                 args.kinds = value("a list of kinds")
@@ -1255,6 +1261,7 @@ fn calibrate(args: &Args) {
             settle: 0.0,
             gates: false,
             correlation: false,
+            settle_last: 0.0,
             split: false,
             form: Form::Spans,
             ..args.tuning
@@ -1384,8 +1391,10 @@ struct Rules {
     checked_alpha: usize,
     narrow: [f32; 3],
     margin: f32,
+    margin_alpha: f32,
     settle: f32,
     settle_three: f32,
+    settle_last: f32,
 }
 
 impl Rules {
@@ -1400,8 +1409,10 @@ impl Rules {
             .clamp(1, Tuning::MOST_CHECKED),
             narrow: tuning.narrow,
             margin: tuning.margin,
+            margin_alpha: tuning.margin_alpha,
             settle: tuning.settle,
             settle_three: tuning.settle_three,
+            settle_last: tuning.settle_last,
         }
     }
 }
@@ -1482,6 +1493,7 @@ fn make_lists(sample: &Sample, args: &Args) -> Vec<Lists> {
         shortlist: Shortlist::Every,
         settle: 0.0,
         settle_three: 0.0,
+        settle_last: 0.0,
         gates: false,
         correlation: false,
         form: Form::Curves,
@@ -1612,22 +1624,23 @@ fn left_of(
     let mode = |at: usize| case.choices[at].mode;
     // Partitions are scored only where mode 6 is predicted at or over the
     // settle, and into three only where nothing else is predicted under
-    // their own.
+    // their own and no list is full of choices predicted under the last's.
     let settled = six < rules.settle;
     predicted.retain(|&(_, at)| !settled || matches!(mode(at), 4..=6));
-    let others = predicted
-        .iter()
-        .filter(|&&(_, at)| mode(at) != 0 && mode(at) != 2)
-        .map(|&(sum, _)| sum)
-        .fold(f32::INFINITY, f32::min);
-    if others < rules.settle_three {
-        predicted.retain(|&(_, at)| mode(at) != 0 && mode(at) != 2);
-    }
     let checked = if case.opaque {
         rules.checked
     } else {
         rules.checked_alpha
     };
+    let others = predicted
+        .iter()
+        .filter(|&&(_, at)| mode(at) != 0 && mode(at) != 2)
+        .map(|&(sum, _)| sum);
+    let lowest = others.clone().fold(f32::INFINITY, f32::min);
+    let low = others.filter(|&sum| sum < rules.settle_last).count();
+    if lowest < rules.settle_three || low >= checked {
+        predicted.retain(|&(_, at)| mode(at) != 0 && mode(at) != 2);
+    }
     let size = checked.min(predicted.len());
     if size == 0 {
         return Left::default();
@@ -1643,8 +1656,13 @@ fn left_of(
             most = most.min(3 - fewer);
         }
     }
-    if rules.margin > 0.0 {
-        let bar = rules.margin * best;
+    let margin = if case.opaque {
+        rules.margin
+    } else {
+        rules.margin_alpha
+    };
+    if margin > 0.0 {
+        let bar = margin * best;
         let mut within = 1;
         while within < most && list[within].0 <= bar {
             within += 1;
@@ -1917,7 +1935,7 @@ fn lists(args: &Args) {
         quality: args.quality,
     };
     println!(
-        "{} blocks; checked {} ({} with alpha), narrow {:?}, margin {}, settle {}, settle three {}; penalty {}, tolerance {} dB, quality {}\n",
+        "{} blocks; checked {} ({} with alpha), narrow {:?}, margin {}, settle {}, settle three {}, settle last {}; penalty {}, tolerance {} dB, quality {}\n",
         cases.len(),
         rules.checked,
         rules.checked_alpha,
@@ -1925,6 +1943,7 @@ fn lists(args: &Args) {
         rules.margin,
         rules.settle,
         rules.settle_three,
+        rules.settle_last,
         weighing.penalty,
         weighing.tolerance,
         weighing.quality,
@@ -2558,6 +2577,7 @@ fn ranked_of(rgba: &Rgba, mode: u8, count: usize) -> Vec<Choice> {
         split: false,
         shortlist: Shortlist::Every,
         settle_three: 0.0,
+        settle_last: 0.0,
         ..Tuning::DEFAULT
     };
     let none = Ranked {

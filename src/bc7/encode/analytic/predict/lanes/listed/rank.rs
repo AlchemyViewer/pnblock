@@ -5,9 +5,8 @@
 //! Under [`Tuning::DEFAULT`] the predictor offers a block mode 6, mode 5's
 //! four rotations and mode 4's eight; where mode 6 does not settle the
 //! block, every partition into two in modes 1 and 3, or 7; and for an
-//! opaque block one partition into three a mode, found by splitting the
-//! block twice. A list keeps the four predicted least, of two alike the one
-//! offered first.
+//! opaque block every partition into three, in modes 0 and 2. A list keeps
+//! the four predicted least, of two alike the one offered first.
 //!
 //! Here the whole blocks' outlines and the predictions of mode 6 and of the
 //! rotations are made for sixteen blocks of a bin at a time, as Fast's are,
@@ -25,11 +24,11 @@
 //! they are kept by it on a tie, as its list keeps them, and a partition
 //! passed over would not have been taken: the list is the predictor's.
 //!
-//! For the opaque blocks left open, the partitions into three are found by
-//! splitting each block's pixels twice and matching partitions to the
-//! parts, and predicted, sixteen blocks at a time again
-//! (`threes::by_splitting`). Fast's tuning, which does not split the block,
-//! has every partition into three predicted instead (`threes::every`).
+//! The partitions into three are predicted last, as Fast's are
+//! (`lanes::offer_threes`), for the opaque blocks left open whose four
+//! choices are not all predicted low ([`Tuning::settle_last`]). Those
+//! blocks are put together sixteen at a time again, so that the blocks
+//! passed over take no time.
 //!
 //! The whole blocks' estimates and the list in lanes are Fast's too
 //! (`lanes::whole` and `lanes::Ranked`), under Default's constants and a
@@ -43,10 +42,9 @@ use crate::bc7::encode::analytic::stats::{PAIR, SECOND};
 
 use super::super::super::super::kernel::channels;
 use super::super::super::{Form, MARGIN, Shortlist, Tuning};
-use super::super::threes;
 use super::super::{
-    F, LANES, M, Ranked, Rooms, U, Work, bit, entries_at, gather_in, mean_of, pick, read, scatter,
-    sums, turned, weighed,
+    F, LANES, M, Ranked, Rooms, U, Work, bit, entries_at, gather_in, mean_of, offer_threes, pick,
+    read, scatter, sums, turned, weighed,
 };
 
 type I<S> = fearless_simd::i32x16<S>;
@@ -76,14 +74,13 @@ const _: () = assert!(
     "Fast's curves are Default's"
 );
 
-// The predictor as it is here: every mode, every partition into two
-// scored, no gates, the partitions into three found by splitting, the
-// small planes in closed form, and costs read off the curves.
+// The predictor as it is here: every mode, every partition scored, no
+// gates, the small planes in closed form, and costs read off the curves.
 const _: () = assert!(
     Tuning::DEFAULT.modes == 0xFF
         && matches!(Tuning::DEFAULT.shortlist, Shortlist::Every)
         && !Tuning::DEFAULT.gates
-        && Tuning::DEFAULT.split
+        && !Tuning::DEFAULT.split
         && Tuning::DEFAULT.closed
         && matches!(Tuning::DEFAULT.form, Form::Curves),
     "Default's predictor as offered here"
@@ -258,13 +255,14 @@ pub(super) fn partitions<S: Simd, const HELD: bool>(
         let x = channels::<_, 3>(&mut x);
         let (_, n) = gather_in::<S, 3>(simd, (&work.x, &work.mask), group, x);
         partitions_of::<S, 3, false>(simd, work, group, wf, x, (&mut pairs, leasts), n);
-        let mut list = Ranked::<S, KEPT>::load(simd, work, group);
-        // A block's partitions are offered only where nothing listed is
-        // predicted under the setting.
-        let wanted = list.cost[0].simd_ge(F::splat(simd, Tuning::DEFAULT.settle_three));
-        let asked = (Tuning::DEFAULT.model_turns, wanted);
-        threes::by_splitting(simd, work, group, (wf, &*x), asked, &mut list);
-        list.store(work, group);
+        // A block asks for partitions into three where nothing listed is
+        // predicted under the one setting, nor the last under the other.
+        for &at in group {
+            let at = usize::from(at);
+            let cost = &work.listed_cost[at];
+            work.three[at] = cost[0] >= Tuning::DEFAULT.settle_three
+                && cost[KEPT - 1] >= Tuning::DEFAULT.settle_last;
+        }
     } else {
         let x = channels::<_, 4>(&mut x);
         let (_, n) = gather_in::<S, 4>(simd, (&work.x, &work.mask), group, x);
@@ -286,6 +284,22 @@ pub(super) fn partitions_apart<S: Simd, const HELD: bool>(
     simd.vectorize(
         #[inline(always)]
         || partitions::<S, HELD>(simd, room, group, wf),
+    );
+}
+
+/// Every partition into three of the first `count` blocks of a batch that
+/// ask for them, offered to their lists ([`offer_threes`]): a function of
+/// its own, made for `simd`'s instruction set, as [`partitions_apart`] is.
+#[inline(never)]
+pub(in super::super) fn threes_apart<S: Simd>(
+    simd: S,
+    room: (&mut Work, &mut Rooms<S>),
+    count: usize,
+    wf: &[f32; 4],
+) {
+    simd.vectorize(
+        #[inline(always)]
+        || offer_threes::<S, KEPT>(simd, room, count, wf, Tuning::DEFAULT.model_turns),
     );
 }
 

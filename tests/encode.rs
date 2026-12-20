@@ -2001,7 +2001,7 @@ fn every_machine_makes_the_same_blocks() {
         [
             0x9d00_9ed8_d6a8_671e,
             0x0de0_7699_4387_4ced,
-            0xf509_8051_7302_cb8c,
+            0xb659_42c8_e18f_1bc2,
             0x75b2_9838_8c8a_cf24
         ]
     );
@@ -2022,7 +2022,9 @@ fn every_machine_makes_the_same_blocks() {
 /// 6. grey with a tint: the ramp's green, red 9 above it and blue 7 below,
 ///    opaque;
 /// 7. one colour that varies, the ramp's red, the others each one odd
-///    value, opaque.
+///    value, opaque;
+/// 8. two colours, the ramp's at the block's first pixel and one far from
+///    it, each pixel's alpha 0, 255 or any.
 ///
 /// A block of kind 5, 6 or 7 is of one channel, which the encoder codes
 /// by its rule for grey blocks.
@@ -2050,6 +2052,15 @@ fn varied(width: u32, height: u32, kind: impl Fn(usize) -> u8) -> Image {
                 5 => pixel[..3].fill(green),
                 6 => pixel[..3].copy_from_slice(&[green + 9, green, green - 7]),
                 7 => pixel[1..3].copy_from_slice(&[101, 33]),
+                8 => {
+                    let [r, g, b] = if noise[0].is_multiple_of(2) {
+                        [r, g, b]
+                    } else {
+                        [255 - r, g / 2, b ^ 0x5A]
+                    };
+                    let alpha = [0, 255, noise[1], noise[2]][usize::from(noise[3] % 4)];
+                    pixel.copy_from_slice(&[r, g, b, alpha]);
+                }
                 _ => {}
             }
         }
@@ -2257,26 +2268,26 @@ fn every_machine_makes_the_same_bytes_under_every_setting() {
         digests.push((name, digest(&written(&encoder, &small, call))));
     }
     let expected: [(&str, u64); 20] = [
-        ("RDO", 0x5092_92ba_20d7_ac64),
-        ("RDO for normal maps", 0xafee_76fc_a869_c1af),
-        ("perceptual", 0xadb5_6638_a2fe_51ff),
-        ("perceptual, RDO", 0x6b5c_b4bb_e478_3028),
-        ("weights", 0x57e1_a63f_113c_6bd2),
-        ("weights, RDO", 0x775c_147d_58e1_def3),
-        ("weights past 255", 0x5f89_f2a2_15be_d6f5),
-        ("weights far past 255, RDO", 0x9955_08ea_96ed_a270),
-        ("weights without alpha", 0xb9bc_2321_27fa_c886),
-        ("exact extremes", 0xe5ae_e780_ab32_5df0),
-        ("exact extremes, RDO", 0x5505_3861_d4e6_f95f),
-        ("escalation", 0x22bb_a437_2cdd_dfb5),
+        ("RDO", 0x8ef8_3af5_6182_134a),
+        ("RDO for normal maps", 0x1a25_3ddc_1d15_8be1),
+        ("perceptual", 0x60e6_b93b_dcf3_5621),
+        ("perceptual, RDO", 0x6fb2_5ca8_7797_6774),
+        ("weights", 0xb708_1dec_6040_c079),
+        ("weights, RDO", 0xab3d_7599_0c4c_9b2a),
+        ("weights past 255", 0x30e4_c5e4_c7e9_7e10),
+        ("weights far past 255, RDO", 0xa241_b999_b080_4f33),
+        ("weights without alpha", 0xd04d_bff4_0b92_ce52),
+        ("exact extremes", 0xafcb_0ce4_89e0_3a2e),
+        ("exact extremes, RDO", 0x0b4c_cbaf_e6a9_9252),
+        ("escalation", 0xf5c4_8643_6e6a_5af6),
         (
             "escalation, clear colour ignored, RDO",
-            0x3ed5_1b19_d5a0_9978,
+            0xebe3_a2ee_e3ec_92d9,
         ),
-        ("alpha counts", 0x3523_df56_c356_75fc),
+        ("alpha counts", 0x240b_3aa7_af35_93db),
         ("told its choices", 0x007e_9988_40db_cdc6),
         ("told its choices, exact extremes", 0x5ad9_c335_dc5a_a0ae),
-        ("bands below one another", 0xf883_e8d2_6268_805e),
+        ("bands below one another", 0xd6e2_f34a_4428_6d8e),
         ("reference", 0x6525_8901_5471_9a1c),
         ("reference, every other setting", 0x6e78_520a_cb3f_2665),
         ("reference told its choices", 0x056e_1aa8_fd16_a8ab),
@@ -2357,8 +2368,8 @@ fn every_machine_makes_the_same_bytes_on_every_path() {
     }
     digests.push(("escalation to the reference", digest(&bytes)));
     let expected: [(&str, u64); 8] = [
-        ("no weight on blue or alpha", 0xe020_f693_0505_eae1),
-        ("no weight on red", 0xddb9_1bea_1710_1a42),
+        ("no weight on blue or alpha", 0x32ee_7c46_94f9_4cec),
+        ("no weight on red", 0x4764_ce8b_cb66_539f),
         (
             "told its choices, no weight on blue or alpha",
             0xd2c2_61d0_6eec_3427,
@@ -2366,13 +2377,51 @@ fn every_machine_makes_the_same_bytes_on_every_path() {
         ("told its choices, weights past 255", 0x3e91_b360_f0e2_1f1a),
         (
             "told its own choices, weights past 255",
-            0x0efe_52b7_db64_075d,
+            0xf300_2fef_2dab_7fa4,
         ),
-        ("escalation to Faster", 0x92e4_20e0_0347_dadc),
-        ("escalation to Fast, perceptual", 0xff56_5e6a_ec24_bbeb),
+        ("escalation to Faster", 0x6ff3_2164_3bb4_78ee),
+        ("escalation to Fast, perceptual", 0x0239_eff4_7afd_498e),
         ("escalation to the reference", 0xaa9d_41ad_e6df_4559),
     ];
     assert!(digests == expected, "{digests:#x?}");
+}
+
+/// What the quick efforts make of a [`varied`] image mostly of blocks with
+/// alpha and two colours, which Fast and Default fit in mode 4 beside the
+/// choices they predict, as digests, one an effort: the same on every
+/// machine and at every instruction set. Each is of the blocks and report
+/// of an encode with no other setting, with exact extremes and under the
+/// perceptual metric, in turn.
+#[test]
+fn every_machine_makes_the_same_blocks_of_two_colors() {
+    let image = varied(38, 23, |n| [8, 8, 2, 8, 1, 8, 0][n % 7]);
+    let digests = QUICK.map(|effort| {
+        let plain = Settings::new(effort);
+        let mut all = Vec::new();
+        for settings in [
+            plain,
+            plain.with_exact_extremes(true),
+            plain.with_metric(Metric::Perceptual),
+        ] {
+            let bytes = written(&Encoder::new(settings), &image, Call::Encode);
+            for level in Level::available() {
+                let encoder = Encoder::at(settings, level).expect("a level the machine has");
+                assert!(
+                    written(&encoder, &image, Call::Encode) == bytes,
+                    "{settings:?} at {level:?}"
+                );
+            }
+            all.extend(bytes);
+        }
+        digest(&all)
+    });
+    let expected = [
+        0xd86e_7744_559b_8a87,
+        0x4c85_9d83_ba28_938c,
+        0x69c9_fbba_c8cc_b43c,
+        0x5c18_3d8f_6001_cdf4,
+    ];
+    assert!(digests == expected, "{digests:#018x?}");
 }
 
 /// Each quick effort encodes [`mixed_images`] at every level the machine
@@ -3231,6 +3280,33 @@ fn bands_below_one_another_write_the_whole_images_blocks() {
                     }
                 }
                 assert!(changed > 0, "{effort:?} {metric:?} {threshold:?}");
+            }
+        }
+    }
+}
+
+/// An image of whole batches of blocks with alpha, 256 blocks each, whose
+/// choices under exact extremes have more planes than are fitted at once:
+/// its blocks are those of its rows of blocks encoded alone, whose planes
+/// are never as many, at every instruction set.
+#[test]
+fn a_batch_of_many_planes_writes_the_blocks_of_its_rows() {
+    let image = varied(128, 72, |n| [1, 8, 1, 2][n % 4]);
+    for effort in QUICK {
+        for settings in [
+            Settings::new(effort),
+            Settings::new(effort).with_exact_extremes(true),
+        ] {
+            for level in Level::available() {
+                let encoder = Encoder::at(settings, level).expect("a level the machine has");
+                let mut blocks = vec![0u8; 16 * image.blocks()];
+                let report = encoder
+                    .encode(image.pixels(), &mut blocks)
+                    .expect("sizes that agree");
+                assert!(
+                    (blocks, report) == banded(&image, &encoder, 1),
+                    "{settings:?} at {level:?}"
+                );
             }
         }
     }

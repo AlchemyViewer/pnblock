@@ -1009,8 +1009,8 @@ mod encode {
         let expected = [
             0xa0e1_3cc9_cce3_a94f,
             0x828a_210e_4c75_8856,
-            0x9b61_7f21_d27a_f567,
-            0xa031_e303_e772_c71d,
+            0x4673_b4a7_a874_893e,
+            0xdbf4_8f86_ecd9_35e8,
         ];
         assert_eq!(digests, expected, "{digests:#018x?}");
     }

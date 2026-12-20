@@ -811,19 +811,27 @@ fn two_colors_along_a_partition_are_fitted_as_two_subsets_of_one_value() {
     }
 }
 
-/// Under Fast's tuning a block with alpha whose pixels take two colours at
-/// most, alpha apart, is fitted in mode 4 as well as its list
-/// ([`Tuning::two_colors`]): never worse than its list alone, and better on
-/// some; an opaque block, or one of three colours, is the block its list
-/// makes.
+/// Under Fast's and Default's tunings a block with alpha whose pixels take
+/// two colours at most, alpha apart, is fitted in mode 4 as well as its
+/// list ([`Tuning::two_colors`]): never worse than its list alone, and
+/// better on some; an opaque block, or one of three colours, is the block
+/// its list makes.
 #[test]
 fn a_block_with_alpha_of_two_colors_is_fitted_in_mode_4_as_well() {
-    let alone = Tuning {
-        two_colors: false,
-        ..Tuning::FAST
-    };
+    // By the error alone: whether a choice is taken may turn on another.
+    let efforts = [Tuning::FAST, Tuning::DEFAULT].map(|with| {
+        let with = Tuning {
+            shown: false,
+            ..with
+        };
+        let alone = Tuning {
+            two_colors: false,
+            ..with
+        };
+        (with, alone)
+    });
     let mut random = Random(fresh(17));
-    let mut better = 0;
+    let mut better = [0; 2];
     for case in 0..3000u32 {
         let colors: [[u8; 3]; 3] =
             core::array::from_fn(|_| core::array::from_fn(|_| random.next() as u8));
@@ -843,20 +851,96 @@ fn a_block_with_alpha_of_two_colors_is_fitted_in_mode_4_as_well() {
             mask: if case % 5 == 0 { 0x0777 } else { u16::MAX },
         };
         for weights in [[1; 4], [3, 5, 1, 2]] {
-            let with = encode(&texels, &weights, &Tuning::FAST);
-            let without = encode(&texels, &weights, &alone);
-            if texels.two_colors() && !texels.opaque() {
-                assert!(with.error <= without.error, "case {case}, {weights:?}");
-                better += usize::from(with.error < without.error);
-            } else {
-                assert!(
-                    with.block == without.block && with.error == without.error,
-                    "case {case}, {weights:?}"
-                );
+            for ((with, alone), better) in efforts.iter().zip(&mut better) {
+                let with = encode(&texels, &weights, with);
+                let without = encode(&texels, &weights, alone);
+                if texels.two_colors() && !texels.opaque() {
+                    assert!(with.error <= without.error, "case {case}, {weights:?}");
+                    *better += usize::from(with.error < without.error);
+                } else {
+                    assert!(
+                        with.block == without.block && with.error == without.error,
+                        "case {case}, {weights:?}"
+                    );
+                }
             }
         }
     }
-    assert!(better > 0, "mode 4 better on none");
+    assert!(better.iter().all(|&better| better > 0), "{better:?}");
+}
+
+/// Under [`Tuning::shown`] a block with alpha is the one an opaque block's
+/// choices make of it, or one of less error and of a smaller sum of that
+/// error and the colours' as they show; and where the block is opaque, or
+/// alpha has no weight, the one of least error. The colours' alone may grow.
+#[test]
+fn a_choice_past_an_opaque_blocks_is_taken_where_it_shows_better() {
+    let shown = Tuning::FAST;
+    assert!(shown.shown, "Fast's rule");
+    let least = Tuning {
+        shown: false,
+        ..shown
+    };
+    let plain = Tuning {
+        checked_alpha: shown.checked,
+        margin_alpha: shown.margin,
+        ..least
+    };
+    let mut random = Random(fresh(23));
+    let (mut taken, mut passed) = (0, 0);
+    for case in 0..4000u32 {
+        // Two colours and what lies between, under alpha that hides many of
+        // the pixels and shows a few.
+        let ends: [[u8; 4]; 2] = core::array::from_fn(|_| random.next().to_le_bytes());
+        let spread = [4, 40, 200][(case % 3) as usize];
+        let rgba: [[u8; 4]; 16] = core::array::from_fn(|_| {
+            let bytes = random.next().to_le_bytes();
+            let along = u32::from(bytes[0]);
+            let mut texel = [0u8; 4];
+            for (channel, texel) in texel[..3].iter_mut().enumerate() {
+                let (a, b) = (u32::from(ends[0][channel]), u32::from(ends[1][channel]));
+                let at = (a * (255 - along) + b * along) / 255;
+                let noise = u32::from(bytes[1 + channel]) * spread / 255;
+                *texel = (at + noise).min(255) as u8;
+            }
+            let [kind, alpha, ..] = random.next().to_le_bytes();
+            texel[3] = match (kind % 8, case % 5) {
+                (_, 0) => 255,
+                (0..=3, _) => 0,
+                (4..=5, _) => alpha % 6,
+                (6, _) => alpha,
+                _ => 255 - alpha % 20,
+            };
+            texel
+        });
+        let texels = Texels {
+            rgba,
+            mask: if case % 7 == 0 { 0x0777 } else { u16::MAX },
+        };
+        for weights in [[1; 4], [3, 5, 1, 2], [1, 1, 1, 0]] {
+            let [shown, least, plain] =
+                [&shown, &least, &plain].map(|tuning| encode(&texels, &weights, tuning));
+            if texels.opaque() || weights[3] == 0 {
+                assert!(shown.block == least.block, "case {case}, {weights:?}");
+                continue;
+            }
+            if shown.block == plain.block {
+                passed += usize::from(least.block != plain.block);
+                continue;
+            }
+            taken += 1;
+            let both = |fitted: &crate::bc7::encode::fit::Fitted| {
+                let decoded = crate::bc7::reference::texels(&fitted.block.bytes());
+                255 * fitted.error + texels.shown_error(&decoded, &weights)
+            };
+            assert!(shown.error < plain.error, "case {case}, {weights:?}");
+            assert!(both(&shown) < both(&plain), "case {case}, {weights:?}");
+        }
+    }
+    assert!(
+        taken > 0 && passed > 0,
+        "taken {taken}, passed over {passed}"
+    );
 }
 
 /// Half the stack of a Windows program's main thread.
@@ -1545,6 +1629,7 @@ fn bound_cases() -> (Vec<Tuning>, [[u32; 4]; 6]) {
             model_turns: 3,
             settle: 0.0,
             settle_three: 0.0,
+            settle_last: 0.0,
             ..Tuning::DEFAULT
         },
         Tuning {
@@ -1553,7 +1638,7 @@ fn bound_cases() -> (Vec<Tuning>, [[u32; 4]; 6]) {
             ..Tuning::DEFAULT
         },
         Tuning {
-            split: false,
+            split: true,
             settle: 0.0,
             ..Tuning::DEFAULT
         },
@@ -1578,8 +1663,9 @@ fn bound_cases() -> (Vec<Tuning>, [[u32; 4]; 6]) {
 /// How many choices a block whose every choice is predicted as `every`
 /// says, the least first, is fitted as under `tuning`, at most: four, or
 /// fewer under each of its [`Tuning::narrow`], and no more than are
-/// predicted within its [`Tuning::margin`] of the first.
-fn fitted(tuning: &Tuning, every: &[Candidate]) -> usize {
+/// predicted within its [`Tuning::margin`] of the first, or where the block
+/// is not `opaque` its [`Tuning::margin_alpha`].
+fn fitted(tuning: &Tuning, opaque: bool, every: &[Candidate]) -> usize {
     let best = every[0].predicted;
     let narrowed = match tuning.narrow {
         [_, _, one] if best < one => 1,
@@ -1587,10 +1673,11 @@ fn fitted(tuning: &Tuning, every: &[Candidate]) -> usize {
         [three, _, _] if best < three => 3,
         _ => usize::MAX,
     };
-    if tuning.margin <= 0.0 {
+    let margin = tuning.margin_for(opaque);
+    if margin <= 0.0 {
         return narrowed;
     }
-    let bar = tuning.margin * best;
+    let bar = margin * best;
     let within = 1 + every[1..]
         .iter()
         .take_while(|candidate| candidate.predicted <= bar)
@@ -1625,13 +1712,18 @@ fn a_block_predicted_near_exact_is_fitted_as_fewer_choices() {
             Tuning {
                 narrow: [0.0; 3],
                 margin: 1.5,
+                margin_alpha: 3.0,
                 ..Tuning::DEFAULT
             },
         ] {
             let every = predict::rank_in_order(&stats, opaque, &[1; 4], &tuning);
+            let every = offered(&tuning, &every, 4);
             let mut list = [Candidate::NONE; 4];
             let count = predict::rank(&stats, opaque, &[1; 4], &tuning, &mut list);
-            assert_eq!(count, every.len().min(4).min(fitted(&tuning, &every)));
+            assert_eq!(
+                count,
+                every.len().min(4).min(fitted(&tuning, opaque, &every))
+            );
             narrowed[count - 1] += 1;
             for (a, b) in list[..count].iter().zip(&every) {
                 assert_eq!(a.choice, b.choice);
@@ -1745,15 +1837,31 @@ fn no_partition_is_predicted_under_its_least() {
     }
 }
 
+/// What a list of `size` is offered of `every`, the whole list in order:
+/// all of it, or, where the list is full before the partitions into three
+/// and its last choice is predicted under [`Tuning::settle_last`], all but
+/// those.
+fn offered(tuning: &Tuning, every: &[Candidate], size: usize) -> Vec<Candidate> {
+    let three = |candidate: &&Candidate| matches!(candidate.choice.mode().number(), 0 | 2);
+    let others: Vec<Candidate> = every.iter().filter(|c| !three(c)).copied().collect();
+    if others.len() >= size && others[size - 1].predicted < tuning.settle_last {
+        others
+    } else {
+        every.to_vec()
+    }
+}
+
 /// A list that passes over the partitions it could not take, and scores
-/// some before others, holds what the first of the whole list does, every
-/// choice offered in the predictor's order and none passed over: the same
-/// choices in the same order, predicted to the bit, read of the same
-/// parts. Blocks laid out by a rule have many choices predicted alike.
+/// some before others, holds the first of the whole list it is
+/// [`offered`], every choice offered in the predictor's order and none
+/// passed over: the same choices in the same order, predicted to the bit,
+/// read of the same parts. Blocks laid out by a rule have many choices
+/// predicted alike.
 #[test]
 fn a_short_list_is_the_head_of_the_whole_list() {
     let mut random = Random(fresh(71));
     let (tunings, weights) = bound_cases();
+    let mut spared = 0;
     for kind in 0..340 {
         let texels = if kind < 300 {
             made(kind, &mut random)
@@ -1771,18 +1879,21 @@ fn a_short_list_is_the_head_of_the_whole_list() {
                     let mut whole = [Candidate::NONE; MOST];
                     let all = predict::rank_listed(&stats, opaque, weights, tuning, &mut whole);
                     assert_eq!(all, every.len(), "kind {kind}, {weights:?}");
-                    let fitted = if every.is_empty() {
+                    let head = offered(tuning, &every, size);
+                    spared += usize::from(head.len() < all);
+                    let fitted = if head.is_empty() {
                         0
                     } else {
-                        fitted(tuning, &every)
+                        fitted(tuning, opaque, &head)
                     };
-                    assert_eq!(count, size.min(all).min(fitted), "kind {kind}, {weights:?}");
+                    let most = size.min(head.len());
+                    assert_eq!(count, most.min(fitted), "kind {kind}, {weights:?}");
                     for (a, b) in whole[..all].iter().zip(&every) {
                         assert_eq!(a.choice, b.choice, "kind {kind}, {weights:?}");
                         assert_eq!(a.predicted.to_bits(), b.predicted.to_bits());
                         assert_eq!(a.parts, b.parts, "kind {kind}, {weights:?}");
                     }
-                    for (a, b) in short[..count].iter().zip(&every) {
+                    for (a, b) in short[..count].iter().zip(&head) {
                         assert_eq!(a.choice, b.choice, "kind {kind}, {weights:?}, {size}");
                         assert_eq!(a.predicted.to_bits(), b.predicted.to_bits());
                         if size > 1 {
@@ -1793,6 +1904,10 @@ fn a_short_list_is_the_head_of_the_whole_list() {
             }
         }
     }
+    assert!(
+        spared > 0,
+        "some lists are full before partitions into three"
+    );
 }
 
 /// A list keeps the same choices however they are offered: the least

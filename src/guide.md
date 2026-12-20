@@ -26,8 +26,8 @@ sets of textures, 86 images in all:
 |---|---|---|---|---|---|
 | [`Fastest`](crate::Effort::Fastest) | 76 ns | 53 ns | 5.0 ms | 50.6 dB | 91.4 |
 | [`Faster`](crate::Effort::Faster) | 117 ns | 82 ns | 7.7 ms | 51.0 dB | 92.1 |
-| [`Fast`](crate::Effort::Fast) | 159 ns | 103 ns | 10.4 ms | 51.4 dB | 92.2 |
-| [`Default`](crate::Effort::Default) | 438 ns | 252 ns | 28.7 ms | 52.1 dB | 92.8 |
+| [`Fast`](crate::Effort::Fast) | 166 ns | 107 ns | 10.9 ms | 51.4 dB | 92.2 |
+| [`Default`](crate::Effort::Default) | 467 ns | 272 ns | 30.6 ms | 52.1 dB | 92.8 |
 
 Each effort ran with its default settings (`Settings::new(effort)`). The
 1024×1024 column is the time per block times 65,536 blocks. The scores
@@ -88,8 +88,8 @@ pays to keep fewer of them. With
 and keeps each new block that has less error. On the 44 textures, with
 a threshold of 16, that's about 1.5% of the blocks, and the whole encode
 takes under a third of `Default`'s time. Across the 86 images, it left
-11 with more than 1% of their blocks over 16, against 15 with `Fastest`
-alone and 12 with `Default`.
+8 with more than 1% of their blocks over 16, against 15 with `Fastest`
+alone and 9 with `Default`.
 
 Here's that whole workflow, as a viewer might run it on each texture it
 loads:
@@ -147,7 +147,7 @@ Here's the size with RDO, as a fraction of the size without it:
 | `Fastest` | 0.902 / 0.912 | 0.956 / 0.957 | 0.910 / 0.914 |
 | `Faster` | 0.865 / 0.877 | 0.928 / 0.931 | 0.873 / 0.878 |
 | `Fast` | 0.861 / 0.871 | 0.928 / 0.930 | 0.872 / 0.877 |
-| `Default` | 0.870 / 0.879 | 0.932 / 0.935 | 0.881 / 0.886 |
+| `Default` | 0.871 / 0.879 | 0.932 / 0.935 | 0.881 / 0.886 |
 
 The first figure in each cell is under the uniform metric, and the second
 under the perceptual metric, with data maps kept uniform. Each
@@ -254,7 +254,7 @@ Most caches can skip this and simply keep the blocks with RDO.
 BC7 keeps alpha 0 and 255 exact in nearly every pixel. On the 18 of the
 44 textures with alpha, `Fastest` and `Faster` moved
 0.03% of all pixels off an exact 255, and under 0.01% off an exact 0.
-`Fast` and `Default` moved 0.07 to 0.10% off 255, and 0.06 to 0.08% off
+`Fast` and `Default` moved 0.06 to 0.10% off 255, and 0.04 to 0.07% off
 0.
 
 A threshold count tells you where a block's alpha moved further than a
@@ -277,7 +277,7 @@ blocks over 16 at `Fastest`, but only 4 without its clear pixels' colour.
 holds a pixel whose alpha is 0 to the threshold in alpha alone, both in
 [`Report::over`](crate::bc7::Report::over) and for escalation. Across
 the 86 images, it took the textures with more than 1% of
-their blocks over 16 from 15 to 14 at `Fastest`, and from 11 to 10 when
+their blocks over 16 from 15 to 14 at `Fastest`, and from 8 to 7 when
 escalating to `Default`.
 
 It suits a viewer that premultiplies alpha, or that doesn't filter

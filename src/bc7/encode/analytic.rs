@@ -141,7 +141,8 @@ pub struct Tuning {
     /// least and greatest of the places themselves.
     pub packed: bool,
     /// Whether the partitions into three are one a mode found by
-    /// splitting the block twice, in place of every one.
+    /// splitting the block twice, in place of every one. No effort's are:
+    /// it is for the repository's tools and tests.
     pub split: bool,
     /// How the model predicts.
     pub form: Form,
@@ -160,6 +161,11 @@ pub struct Tuning {
     /// The predicted error under which, for the best choice listed before
     /// them, partitions into three are not scored. 0 scores them always.
     pub settle_three: f32,
+    /// The predicted error under which, for the last choice of a full list,
+    /// partitions into three are not scored: every choice listed before
+    /// them is predicted as low already, and they would better such a block
+    /// by little. 0 scores them always.
+    pub settle_last: f32,
     /// The predicted errors of the best choice under which fewer of the
     /// choices listed are fitted: under the first, three at most; under the
     /// second, two; under the third, one. 0 for never.
@@ -167,6 +173,9 @@ pub struct Tuning {
     /// How many times the best choice's predicted error a later choice
     /// may be predicted at and still be fitted: 0 fits every one listed.
     pub margin: f32,
+    /// [`Tuning::margin`] for a block with alpha, where the model is less
+    /// sure of its order.
+    pub margin_alpha: f32,
     /// A factor on alpha's weight in a block with alpha, where alpha has
     /// some: the block is predicted, fitted and chosen as though alpha
     /// counted that many times more, and its error is then measured under
@@ -190,6 +199,18 @@ pub struct Tuning {
     /// selector clear as well as the choices fitted for it, where they do
     /// not include that choice.
     pub two_colors: bool,
+    /// How many choices more than the list's a block with alpha may be
+    /// fitted as under exact extremes ([`Extremes::Exact`]), the one of two
+    /// colours ([`Tuning::two_colors`]) among them.
+    pub exact_more: u8,
+    /// Whether a block with alpha takes a choice that an opaque block would
+    /// not be fitted as, past [`Tuning::checked`] or [`Tuning::margin`], only
+    /// where it lowers the block's error, and lowers the sum of that error
+    /// and the error of the block's colours as they show (`shows_better`).
+    /// The second of the two may grow by less than the first falls. It holds
+    /// where alpha has some weight. Off, every choice is taken by the
+    /// block's error alone.
+    pub shown: bool,
 }
 
 /// What a block with alpha of at most two colours is fitted as beside its
@@ -229,15 +250,13 @@ pub(crate) const EXACT_CHOICES: [Choice; 3] = {
 /// The choices of [`EXACT_CHOICES`] that `tuning` adds, in order, to the
 /// choices `listed` of a block whose extremes it keeps: those not listed,
 /// while the list holds fewer than the choices fitted for a block with
-/// alpha and three more, or one more where a block of two colours may
-/// have taken it ([`Tuning::two_colors`]): Fast's lanes hold three
-/// choices of a block with alpha, of two planes each. Nothing where the
-/// tuning does not keep extremes exactly.
+/// alpha and [`Tuning::exact_more`]. Nothing where the tuning does not keep
+/// extremes exactly.
 pub(crate) fn exact_offers(tuning: &Tuning, listed: &[u16]) -> ([Choice; 3], usize) {
     if tuning.extremes != Extremes::Exact {
         return (EXACT_CHOICES, 0);
     }
-    let room = tuning.checked_for(false) + if tuning.two_colors { 1 } else { 3 };
+    let room = tuning.checked_for(false) + usize::from(tuning.exact_more);
     offers_within(room, listed)
 }
 
@@ -330,6 +349,20 @@ impl Tuning {
         }
     }
 
+    /// Of the `listed` choices of a block with alpha, predicted at `costs`,
+    /// how many an opaque block would be fitted as: the rest are taken under
+    /// [`Tuning::shown`]'s condition.
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    pub(crate) fn plain_of(&self, costs: impl Fn(usize) -> f32, listed: usize) -> usize {
+        let most = self.checked_for(true).min(listed);
+        let bar = self.margin * costs(0);
+        let mut count = most.min(1);
+        while count < most && (self.margin <= 0.0 || costs(count) <= bar) {
+            count += 1;
+        }
+        count
+    }
+
     /// How many of the choices listed are fitted for a block whose every
     /// pixel is opaque or not: 1 to [`Tuning::MOST_CHECKED`].
     pub(crate) fn checked_for(&self, opaque: bool) -> usize {
@@ -339,6 +372,16 @@ impl Tuning {
             self.checked_alpha
         };
         usize::from(checked).clamp(1, Self::MOST_CHECKED)
+    }
+
+    /// [`Tuning::margin`] for a block whose every pixel is opaque, or
+    /// [`Tuning::margin_alpha`] for another.
+    pub(crate) const fn margin_for(&self, opaque: bool) -> f32 {
+        if opaque {
+            self.margin
+        } else {
+            self.margin_alpha
+        }
     }
 
     /// What [`Effort::Default`](super::Effort::Default) uses: the four
@@ -361,22 +404,38 @@ impl Tuning {
     /// The fit decodes nothing to choose: it starts from the span of the
     /// pixels along their axis, solves once, rounds the endpoints by the
     /// form and corrects each index by one level where that decodes
-    /// nearer. Modes 0 and 2 are scored, each with one partition found by
-    /// splitting the block twice, and no block is held to the plainest
-    /// mode 6 block. Against `Default` as it was, that took half the time,
-    /// for RGB PSNR of 52.1 / 39.2 against 52.6 / 39.0.
+    /// nearer. Modes 0 and 2 are scored, and no block is held to the
+    /// plainest mode 6 block. Against `Default` as it was, that took half
+    /// the time, for RGB PSNR of 52.1 / 39.2 against 52.6 / 39.0.
     ///
     /// The small planes' eigenvalues are found in closed form, with one
     /// turn of the model's power method and two of the fit's.
     ///
+    /// Every partition into three is predicted, not one a mode found by
+    /// splitting the block twice, which left `Default` under `Fast` on
+    /// opaque textures of fine detail, by up to 2.2 dB: where three subsets
+    /// would code a block best, the partition splitting found was seldom the
+    /// one. On 963 opaque textures, most of them hard ones, PSNR is at or
+    /// above `Fast`'s on every one. It rose by more than 0.01 dB on 688, by
+    /// up to 2.5 dB, and fell by as much on 58, one by 0.45. The encode took
+    /// 7% longer over the sample, and 1% at the median texture.
+    ///
+    /// A block whose four choices before them are all predicted under 300
+    /// is not offered partitions into three ([`Tuning::settle_last`]). None
+    /// is ever predicted under 120, so where the last is under that nothing
+    /// is lost. From there to 300 it moved PSNR by more than 0.01 dB on
+    /// three of those textures, up on two and down 0.018 on one; without
+    /// it, the encode took a quarter longer than before. At 500, PSNR fell
+    /// on 13.
+    ///
     /// Every block is fitted as its best four choices, by the curves
-    /// searched for the first choice alone, and every partition into three
-    /// is scored. Fitting fewer where the best is predicted under a set
-    /// error ([`Tuning::narrow`]), passing over partitions into three
-    /// likewise ([`Tuning::settle_three`]), or reading curves searched for
-    /// the cost of the choices fitted, took up to a quarter off the time,
-    /// but cost textures that score high, where nearly every block is
-    /// under such an error, up to 1.4 dB, and over 60 dB up to 13.
+    /// searched for the first choice alone. Fitting fewer where the best is
+    /// predicted under a set error ([`Tuning::narrow`]), passing over
+    /// partitions into three likewise ([`Tuning::settle_three`]), or
+    /// reading curves searched for the cost of the choices fitted, took up
+    /// to a quarter off the time, but cost textures that score high, where
+    /// nearly every block is under such an error, up to 1.4 dB, and over 60
+    /// dB up to 13.
     ///
     /// Alpha's ends are pinned to the 0 and 255 a subset holds and fitted
     /// free as well, and the free fit kept only where it is better by more
@@ -388,6 +447,12 @@ impl Tuning {
     /// exact 0s and 255s over the forty textures; at a price of 1, 61,269
     /// 0s against 103,778, with alpha PSNR 0.1 dB higher at the median and
     /// colour PSNR level.
+    ///
+    /// A block with alpha whose pixels take two colours at most is fitted
+    /// in mode 4 as well ([`Tuning::two_colors`]), as at `Fast`. On 444
+    /// textures with alpha, most of them hard ones, the error fell on 85,
+    /// by up to 3.6 dB, and rose on none; two of them had scored under
+    /// `Fast` for the want of it.
     pub const DEFAULT: Self = Self {
         model: model::FITTED,
         modes: 0b1111_1111,
@@ -407,23 +472,28 @@ impl Tuning {
         corrected: true,
         correlation: false,
         packed: false,
-        split: true,
+        split: false,
         form: Form::Curves,
         floor: false,
         extremes: Extremes::Ends,
         closed: true,
         settle_three: 0.0,
+        settle_last: 300.0,
         narrow: [0.0; 3],
         margin: 0.0,
+        margin_alpha: 0.0,
         alpha_weight: 1,
         pin_margin: 1,
         extreme_price: 1,
-        two_colors: false,
+        two_colors: true,
+        exact_more: 3,
+        shown: false,
     };
 
     /// What [`Effort::Fast`](super::Effort::Fast) uses: the two choices
-    /// predicted best, the second fitted only where it is predicted within
-    /// twice the first, and the better kept; one partition into two,
+    /// predicted best of an opaque block, the second fitted only where it is
+    /// predicted within twice the first, and the three of a block with
+    /// alpha, and the best kept; one partition into two,
     /// nearest the split of the block's places at their mean
     /// ([`Shortlist::Sign`]); none where mode 6 is predicted
     /// under an error of 64, and none into three where the best choice
@@ -468,6 +538,26 @@ impl Tuning {
     /// forty textures it changed 5, none for the worse. Such blocks are 2%
     /// of the sample's, and the encode took about 2% longer.
     ///
+    /// A block with alpha is fitted as the three choices predicted best,
+    /// however they are predicted: the model is less sure of their order.
+    /// Fitted as an opaque block's two, such blocks left `Fast` under
+    /// `Faster`, which fits three, on 112 of 444 textures with alpha, most
+    /// of them hard ones, by up to 5.1 dB. PSNR rose on 442 of them, by 0.11
+    /// dB at the median and by up to 7.1, and fell on none. Eight are left
+    /// under `Faster`, by 0.15 dB at most: on a few blocks of each, rotations
+    /// of modes 4 and 5 are predicted before the choice `Faster` fits, which
+    /// has none. The encode took a third longer on a texture with alpha, and
+    /// 3 to 6% over the sample.
+    ///
+    /// Of those three, the ones an opaque block would not be fitted as are
+    /// taken only where the sum of the block's error and of its colours' as
+    /// they show falls too ([`Tuning::shown`]). By the error alone, a few
+    /// nearly clear pixels outweighed the one that showed: the colours as
+    /// they show fell by more than 0.01 dB on 25 of those textures, one by
+    /// 13.9, where they now do on nine, by 0.5 at most. Were they never to
+    /// fall on any block, 19 textures would be left under `Faster`, not
+    /// eight, and one of them by 5.0 dB.
+    ///
     /// Partitions into three are offered in mode 0 as well as mode 2. On the
     /// forty textures RGB PSNR rose on 12 and fell on none; on a texture of
     /// fine detail it rose 0.18 dB, on a photograph's darkest 0.09; the
@@ -484,17 +574,19 @@ impl Tuning {
         model: model::FITTED,
         shortlist: Shortlist::Sign(1),
         checked: 2,
-        checked_alpha: 0,
+        checked_alpha: 3,
         margin: 2.0,
         model_turns: 0,
         fit_turns: 1,
         settle: 64.0,
         closed: true,
         settle_three: 1280.0,
-        split: false,
         pin_margin: 1,
         extreme_price: 16,
-        two_colors: true,
+        // Two, as the lean efforts add: with one, the third choice listed
+        // took the place of one that keeps alpha.
+        exact_more: 2,
+        shown: true,
         ..Self::DEFAULT
     };
 
@@ -1271,6 +1363,24 @@ fn heavier(stats: &Stats, weigh: &Weigh, tuning: &Tuning) -> Option<Weigh> {
     })
 }
 
+/// Whether a block of `texels` is better as `new` than as `old`, each its
+/// pixels as they decode and its error, by the sum of that error and the
+/// error of its colours as they show ([`Tuning::shown`]): a pixel nearly
+/// clear may move the first far and show nothing of it. The sum is what
+/// falls, so the second may grow by less than the first falls.
+#[cfg_attr(not(debug_assertions), inline(always))]
+pub(crate) fn shows_better(
+    texels: &Texels,
+    weights: &[u32; 4],
+    old: (&[[u8; 4]; 16], u64),
+    new: (&[[u8; 4]; 16], u64),
+) -> bool {
+    let of = |(decoded, error): (&[[u8; 4]; 16], u64)| {
+        255 * error + texels.shown_error(decoded, weights)
+    };
+    of(new) < of(old)
+}
+
 /// `fitted` with its error measured again under `weigh`: what the block
 /// decodes to against the pixels the image has.
 fn measured(texels: &Texels, weigh: &Weigh, fitted: Fitted) -> Fitted {
@@ -1325,6 +1435,13 @@ fn encode_filled(
         &mut out[..size],
         &mut axes,
     );
+    // The choices taken only where the sum of both errors falls too: of
+    // those listed.
+    let past = if tuning.shown && !opaque(stats) && weights[3] != 0 {
+        tuning.plain_of(|place| out[place].predicted, count)..count
+    } else {
+        0..0
+    };
     if also_two_colors(texels, stats, tuning, out[..count].iter().map(|c| c.choice)) {
         out[count].choice = TWO_COLORS;
         count += 1;
@@ -1359,13 +1476,19 @@ fn encode_filled(
     }
     let six = mode_6();
     let mut best: Option<Fitted> = None;
+    let mut other: Option<Fitted> = None;
     let mut has_six = false;
-    for candidate in &out[..count] {
+    for (place, candidate) in out[..count].iter().enumerate() {
         has_six |= candidate.choice == six;
         // A choice need only be fitted while it may still beat the best:
         // it is given up as soon as its error reaches that, the sooner for
         // its planes of most error first.
-        let (bound, order) = match best {
+        let past = past.contains(&place);
+        let least = match other {
+            Some(other) if past && best.is_none_or(|best| other.error < best.error) => Some(other),
+            _ => best,
+        };
+        let (bound, order) = match least {
             Some(best) => (best.error, order(candidate.choice, stats, weights)),
             None => (u64::MAX, IN_ORDER),
         };
@@ -1379,8 +1502,21 @@ fn encode_filled(
             &axes,
             order,
         );
-        if best.is_none_or(|best| fitted.error < best.error) {
+        if past {
+            if least.is_none_or(|least| fitted.error < least.error) {
+                other = Some(fitted);
+            }
+        } else if best.is_none_or(|best| fitted.error < best.error) {
             best = Some(fitted);
+        }
+    }
+    if let (Some(old), Some(new)) = (best, other)
+        && new.error < old.error
+    {
+        let [was, is] =
+            [old, new].map(|fitted| crate::bc7::reference::texels(&fitted.block.bytes()));
+        if shows_better(texels, weights, (&was, old.error), (&is, new.error)) {
+            best = Some(new);
         }
     }
     if !floor {

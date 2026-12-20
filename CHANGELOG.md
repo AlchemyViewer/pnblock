@@ -24,6 +24,29 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   Vulkan and OpenGL, and gives BC7's reserved mode their opaque black. It
   is `PNBLOCK_PROFILE_APPLE` in the C API and `"apple"` in JavaScript.
 
+### Changed
+
+- `Effort::Default` predicts every partition into three subsets for the
+  opaque blocks that need one, as `Effort::Fast` does. Until now it tried
+  one for each mode, and could score below `Effort::Fast` on opaque
+  textures of fine detail. Such textures gain up to 2.5 dB of PSNR, most
+  others score about the same, and an encode takes about 7% longer. The
+  blocks it writes differ from 0.1.0's, and so do those of an encode that
+  escalates to it.
+- `Effort::Default` also fits a block with alpha in mode 4 where its
+  pixels take at most two colours, as `Effort::Fast` does. Textures of
+  flat colours under soft alpha gain up to 3.6 dB of PSNR, and no block's
+  error grows.
+- `Effort::Faster` with exact extremes tries every way to code a block with
+  alpha that `Effort::Fastest` tries. It could leave one out, and score
+  below `Effort::Fastest` on some textures, one of them by 8.5 dB. No
+  block's error grows, and encodes without exact extremes are unchanged.
+- `Effort::Fast` fits a block with alpha the three ways it predicts best,
+  where it fitted two at most. It could score below `Effort::Faster` on
+  textures with alpha, by up to 5.1 dB. Now it does on few, by 0.15 dB at
+  most, or 0.4 dB with exact extremes. Textures with alpha gain 0.1 dB of
+  PSNR at the median, and take about a third longer to encode.
+
 ## [0.1.0] - 2026-12-18
 
 The first release.

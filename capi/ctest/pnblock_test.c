@@ -354,8 +354,8 @@ static void test_encode(void) {
     static const uint64_t digests[4] = {
         DIGEST(0xa0e13cc9, 0xcce3a94f),
         DIGEST(0x828a210e, 0x4c758856),
-        DIGEST(0x9b617f21, 0xd27af567),
-        DIGEST(0xa031e303, 0xe772c71d),
+        DIGEST(0x4673b4a7, 0xa874893e),
+        DIGEST(0xdbf48f86, 0xecd935e8),
     };
     static uint8_t image[PIXELS], turned[PIXELS];
     static uint8_t blocks[BLOCKS], whole[BLOCKS], bands[BLOCKS];

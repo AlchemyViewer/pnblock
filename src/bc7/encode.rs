@@ -136,10 +136,12 @@ pub enum Effort {
     ///
     /// # How it works (BC7)
     ///
-    /// It predicts each mode's error with one partition for each mode, and
-    /// fits the best by least squares directly, with no search. A block with
-    /// alpha whose pixels take two colours at most is also fitted in mode 4,
-    /// which often holds such a block exactly.
+    /// It predicts each mode's error, with one partition into two subsets,
+    /// and fits the best by least squares directly, with no search. A block
+    /// with alpha is fitted the three ways predicted best, whose order is less
+    /// sure there; a way that gains little over the rest isn't taken where it
+    /// makes the colours that show worse. One whose pixels take two colours at
+    /// most is also fitted in mode 4, which often holds such a block exactly.
     Fast = 2,
     /// The default: for build steps, where an asset is encoded once for
     /// everyone.
@@ -156,8 +158,11 @@ pub enum Effort {
     ///
     /// # How it works (BC7)
     ///
-    /// Its predictions cover every partition of every mode, where
-    /// [`Effort::Fast`]'s cover one partition for each mode.
+    /// Its predictions cover every partition into two subsets, where
+    /// [`Effort::Fast`]'s cover one. Both cover every partition into three,
+    /// for the opaque blocks that nothing else is predicted to code well. A
+    /// block with alpha of two colours at most is fitted in mode 4 as well, as
+    /// at [`Effort::Fast`].
     #[default]
     Default = 3,
     /// Tries every way to code each block. It takes milliseconds per block,
