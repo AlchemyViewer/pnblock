@@ -143,8 +143,8 @@ encode faster, threshold: 3f26b20c10b2ce81
 encode faster, escalation: c7b516a90732e5fa
 encode faster, clear colour ignored: 4117c8b8a18140e1
 encode faster, alpha counts: 4771f735a15bb014
-encode faster, exact extremes: e9208c484c66cec0
-encode faster, every option: a3fc400efa38c37b
+encode faster, exact extremes: 2847abbbbd099218
+encode faster, every option: d7694c57a3ce1bcf
 encode fast, plain: 0fbb1f5dfb23485f
 encode fast, perceptual: 73e5f3587ee48b52
 encode fast, light weights: b19db4a8f3374768

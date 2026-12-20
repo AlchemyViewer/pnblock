@@ -66,22 +66,34 @@ use super::super::kernel::{BATCH, F, LANES, M, Room, U, bit, channels, pick};
 use super::super::model::lanes::{CURVES, Reading, costs};
 use super::super::stats::{SECOND, Stats};
 use super::super::{UNLIMITED, grey_kept, offers_within};
-use super::{Best, Lean, choice, floats, threes};
+use super::{Best, FASTER_LEAN, FASTEST_LEAN, Lean, choice, floats, threes};
 
-/// Planes a batch's choices can have: eight a block, which a place is
-/// held within by a mask. A block is fitted as four choices at most (its
-/// best, the next where the effort asks, mode 6 where its colours tie,
-/// and under exact extremes those that keep them, [`offers_within`]).
+/// The choices a block is fitted as at once, at most: its best, the next
+/// where the effort asks, mode 6 where its colours tie, and under exact
+/// extremes those that keep them ([`offers_within`]). Where those are one
+/// more, the last is fitted after the rest, against the best of them.
+pub(super) const SLOTS: usize = 4;
+
+const _: () = assert!(
+    FASTEST_LEAN.exact_room() <= SLOTS + 1 && FASTER_LEAN.exact_room() <= SLOTS + 1,
+    "one choice past the slots at most"
+);
+
+/// Planes a batch's choices can have at once: eight a block, which a place
+/// is held within by a mask.
 const PLANES: usize = 8 * BATCH;
 
-const _: () = assert!(PLANES >= 8 * BATCH, "four choices of two planes a block");
+const _: () = assert!(
+    PLANES >= 2 * SLOTS * BATCH && PLANES.is_power_of_two(),
+    "four choices of two planes a block"
+);
 
 /// A block's estimates as kept between passes: the best choice and the
 /// next two, as their bits, and their estimates; and a fourth choice to
 /// fit where exact extremes offer one ([`offers_within`]).
 #[derive(Clone, Copy, Debug, Default)]
 struct Kept {
-    choice: [u16; 4],
+    choice: [u16; SLOTS],
     cost: [f32; 3],
 }
 
@@ -148,8 +160,8 @@ pub(crate) struct Work {
     /// fitted as them: the block's bits, its choice's header and each
     /// plane's fields put in as the plane is fitted, and its error, each
     /// plane's added; a slot of no choice at an error never the least.
-    bits: [[u128; 4]; BATCH],
-    error: [[u64; 4]; BATCH],
+    bits: [[u128; SLOTS]; BATCH],
+    error: [[u64; SLOTS]; BATCH],
     /// The planes of every block's choices, in the order of the blocks.
     jobs: [Job; PLANES],
     /// The kind of each plane.
@@ -303,10 +315,6 @@ pub(super) fn told_in<S: Simd>(
 
 /// [`told_in`]'s batch: the blocks `out` of the image at `place`, told the
 /// choices `told`.
-#[expect(
-    clippy::too_many_lines,
-    reason = "a batch's steps in their order: the rules, the planes, the fit and the blocks"
-)]
 #[cfg_attr(debug_assertions, inline(never))]
 #[cfg_attr(not(debug_assertions), inline(always))]
 fn told_batch<S: Simd>(
@@ -355,30 +363,7 @@ fn told_batch<S: Simd>(
         work.grey[at] = u64::MAX;
         work.ruled[at] = false;
         work.kept[at].choice[0] = choice.bits();
-        let plan = (choice.bits() & 511) << 1 | u16::from(work.held[at]);
-        let layout = &LAYOUTS[usize::from(plan)];
-        // Alpha held at 0 sets none of the block's bits: the header of the
-        // choice with alpha free, the same fields but alpha's.
-        work.bits[at][0] = if is_clear {
-            LAYOUTS[usize::from((choice.bits() & 511) << 1)].header
-        } else {
-            layout.header
-        };
-        work.error[at][0] = 0;
-        for index in 0..usize::from(layout.count) % 4 {
-            work.jobs[jobs & (PLANES - 1)] = Job {
-                block: at as u8,
-                slot: 0,
-                at: index as u8,
-                plan,
-                channels: layout.channels[index],
-                present: layout.masks[index] & mask,
-            };
-            let kind = layout.kinds[index];
-            work.kinds[jobs & (PLANES - 1)] = kind;
-            kinds[usize::from(kind) % KINDS + 1] += 1;
-            jobs += 1;
-        }
+        add_planes(work, at, 0, &mut jobs, &mut kinds);
     }
     debug_assert!(jobs <= PLANES, "at most six planes a block");
     // The planes in order of kind, each kind's fitted sixteen at a time.
@@ -541,6 +526,10 @@ fn batch<S: Simd>(
     // The planes of each choice to fit, counted by kind.
     let mut jobs = 0;
     let mut kinds = [0usize; KINDS + 1];
+    // The choice past the slots of each block that has one, fitted after
+    // the rest: its bits, and the blocks in order.
+    let mut late = [(0u8, 0u16); BATCH];
+    let mut lates = 0;
     for at in 0..count {
         if work.ruled[at] {
             continue;
@@ -577,79 +566,78 @@ fn batch<S: Simd>(
             choices += 1;
         }
         // Under exact extremes, a block with alpha at 0 or 255 offered modes
-        // 4 and 5 with alpha alone, as many as four choices hold, as the
+        // 4 and 5 with alpha alone, as many as there is room for, as the
         // block a time is.
         if lean.price == UNLIMITED && !block_held && weights[3] != 0 {
             let alpha = u8x16::from_slice(simd, &work.x[at][3]);
             let extreme =
                 alpha.simd_eq(u8x16::splat(simd, 0)) | alpha.simd_eq(u8x16::splat(simd, 255));
             if extreme.to_bitmask() as u16 & work.mask[at] != 0 {
-                let (offers, offered) = offers_within(4, &work.kept[at].choice[..choices]);
+                let listed = &work.kept[at].choice[..choices];
+                let (offers, offered) = offers_within(lean.exact_room(), listed);
                 for &offer in &offers[..offered] {
-                    work.kept[at].choice[choices] = offer.bits();
-                    choices += 1;
+                    if let Some(slot) = work.kept[at].choice.get_mut(choices) {
+                        *slot = offer.bits();
+                        choices += 1;
+                    } else {
+                        late[lates & (BATCH - 1)] = (at as u8, offer.bits());
+                        lates += 1;
+                    }
                 }
             }
         }
-        let kept = &work.kept[at];
-        let mask = work.mask[at];
-        let clear = work.clear[at];
-        work.error[at] = [u64::MAX; 4];
-        for (slot, &bits) in kept.choice[..choices].iter().enumerate() {
-            let plan = (bits & 511) << 1 | u16::from(block_held);
-            let layout = &LAYOUTS[usize::from(plan)];
-            // Alpha held at 0 sets none of the block's bits: the header of
-            // the choice with alpha free, the same fields but alpha's.
-            work.bits[at][slot & 3] = if clear {
-                LAYOUTS[usize::from((bits & 511) << 1)].header
-            } else {
-                layout.header
-            };
-            work.error[at][slot & 3] = 0;
-            for index in 0..usize::from(layout.count) % 4 {
-                work.jobs[jobs & (PLANES - 1)] = Job {
-                    block: at as u8,
-                    slot: slot as u8,
-                    at: index as u8,
-                    plan,
-                    channels: layout.channels[index],
-                    present: layout.masks[index] & mask,
-                };
-                let kind = layout.kinds[index];
-                work.kinds[jobs & (PLANES - 1)] = kind;
-                kinds[usize::from(kind) % KINDS + 1] += 1;
-                jobs += 1;
-            }
+        work.error[at] = [u64::MAX; SLOTS];
+        for slot in 0..choices {
+            add_planes(work, at, slot, &mut jobs, &mut kinds);
         }
     }
-    debug_assert!(jobs <= PLANES, "at most eight planes a block");
-    // The planes in order of kind: counted, then placed, and each kind's
-    // fitted sixteen at a time.
-    for kind in 0..KINDS {
-        kinds[kind + 1] += kinds[kind];
-    }
-    let starts = kinds;
-    for job in 0..jobs {
-        let kind = usize::from(work.kinds[job]) % KINDS;
-        work.order[kinds[kind] & (PLANES - 1)] = job as u16;
-        kinds[kind] += 1;
-    }
-    for (index, kind) in KIND_LIST.iter().enumerate() {
-        let (from, to) = (starts[index], starts[index + 1]);
-        let mut at = from;
-        while at < to {
-            let end = (at + LANES).min(to);
-            let mut group = [0u16; LANES];
-            group[..end - at].copy_from_slice(&work.order[at..end]);
-            let shape = kind.shape;
-            match kind.n {
-                1 => fit::<S, 1>(simd, (work, room), &group, end - at, shape, weigh, lean),
-                2 => fit::<S, 2>(simd, (work, room), &group, end - at, shape, weigh, lean),
-                3 => fit::<S, 3>(simd, (work, room), &group, end - at, shape, weigh, lean),
-                _ => fit::<S, 4>(simd, (work, room), &group, end - at, shape, weigh, lean),
-            }
-            at = end;
+    loop {
+        debug_assert!(jobs <= PLANES, "at most eight planes a block");
+        // The planes in order of kind: counted, then placed, and each kind's
+        // fitted sixteen at a time.
+        for kind in 0..KINDS {
+            kinds[kind + 1] += kinds[kind];
         }
+        let starts = kinds;
+        for job in 0..jobs {
+            let kind = usize::from(work.kinds[job]) % KINDS;
+            work.order[kinds[kind] & (PLANES - 1)] = job as u16;
+            kinds[kind] += 1;
+        }
+        for (index, kind) in KIND_LIST.iter().enumerate() {
+            let (from, to) = (starts[index], starts[index + 1]);
+            let mut at = from;
+            while at < to {
+                let end = (at + LANES).min(to);
+                let mut group = [0u16; LANES];
+                group[..end - at].copy_from_slice(&work.order[at..end]);
+                let shape = kind.shape;
+                match kind.n {
+                    1 => fit::<S, 1>(simd, (work, room), &group, end - at, shape, weigh, lean),
+                    2 => fit::<S, 2>(simd, (work, room), &group, end - at, shape, weigh, lean),
+                    3 => fit::<S, 3>(simd, (work, room), &group, end - at, shape, weigh, lean),
+                    _ => fit::<S, 4>(simd, (work, room), &group, end - at, shape, weigh, lean),
+                }
+                at = end;
+            }
+        }
+        if lates == 0 {
+            break;
+        }
+        // The choices past the slots, each in its block's second slot after
+        // the best of the rest in its first, which is kept of two alike.
+        (jobs, kinds) = (0, [0; KINDS + 1]);
+        for &(at, bits) in &late[..lates] {
+            let at = usize::from(at);
+            let (best, error) = least(&work.error[at]);
+            work.bits[at][0] = work.bits[at][best];
+            work.error[at] = [u64::MAX; SLOTS];
+            work.error[at][0] = error;
+            work.kept[at].choice[0] = work.kept[at].choice[best];
+            work.kept[at].choice[1] = bits;
+            add_planes(work, at, 1, &mut jobs, &mut kinds);
+        }
+        lates = 0;
     }
 
     // The blocks: of each one's choices, the first of the least error, its
@@ -659,13 +647,7 @@ fn batch<S: Simd>(
         if work.ruled[at] {
             continue;
         }
-        let errors = work.error[at];
-        let (mut best, mut best_error) = (0, errors[0]);
-        for (slot, &error) in errors.iter().enumerate().skip(1) {
-            let less = error < best_error;
-            best = select_unpredictable(less, slot, best);
-            best_error = select_unpredictable(less, error, best_error);
-        }
+        let (best, best_error) = least(&work.error[at]);
         let bits = work.kept[at].choice[best];
         let packed = work.bits[at][best].to_le_bytes();
         #[cfg(debug_assertions)]
@@ -686,6 +668,57 @@ fn batch<S: Simd>(
         };
         report.count(Mode::ALL[mode], mask.count_ones(), error);
     }
+}
+
+/// Adds the planes of the choice in the `slot`th slot of the `at`th block to
+/// the first `jobs` of `work`, each counted among its kind in `kinds`, one
+/// place on; and the slot's bits are the choice's header, its error none.
+#[cfg_attr(not(debug_assertions), inline(always))]
+fn add_planes(
+    work: &mut Work,
+    at: usize,
+    slot: usize,
+    jobs: &mut usize,
+    kinds: &mut [usize; KINDS + 1],
+) {
+    let slot = slot & (SLOTS - 1);
+    let bits = work.kept[at].choice[slot];
+    let plan = (bits & 511) << 1 | u16::from(work.held[at]);
+    let layout = &LAYOUTS[usize::from(plan)];
+    // Alpha held at 0 sets none of the block's bits: the header of the
+    // choice with alpha free, the same fields but alpha's.
+    work.bits[at][slot] = if work.clear[at] {
+        LAYOUTS[usize::from((bits & 511) << 1)].header
+    } else {
+        layout.header
+    };
+    work.error[at][slot] = 0;
+    for index in 0..usize::from(layout.count) % 4 {
+        work.jobs[*jobs & (PLANES - 1)] = Job {
+            block: at as u8,
+            slot: slot as u8,
+            at: index as u8,
+            plan,
+            channels: layout.channels[index],
+            present: layout.masks[index] & work.mask[at],
+        };
+        let kind = layout.kinds[index];
+        work.kinds[*jobs & (PLANES - 1)] = kind;
+        kinds[usize::from(kind) % KINDS + 1] += 1;
+        *jobs += 1;
+    }
+}
+
+/// The first of the least of a block's `errors`, and its place.
+#[cfg_attr(not(debug_assertions), inline(always))]
+fn least(errors: &[u64; SLOTS]) -> (usize, u64) {
+    let (mut best, mut best_error) = (0, errors[0]);
+    for (slot, &error) in errors.iter().enumerate().skip(1) {
+        let less = error < best_error;
+        best = select_unpredictable(less, slot, best);
+        best_error = select_unpredictable(less, error, best_error);
+    }
+    (best, best_error)
 }
 
 /// Whether the `at`th block's pixels are all opaque where alpha counts:

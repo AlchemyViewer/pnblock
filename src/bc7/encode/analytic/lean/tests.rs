@@ -1,4 +1,5 @@
 use super::*;
+use crate::testing::fresh;
 use std::vec;
 use std::vec::Vec;
 
@@ -88,7 +89,7 @@ fn every_level_alike() {
         let pixels = Pixels::rgba8(&rgba, width as u32, height as u32, 4 * width);
         let across = width.div_ceil(4);
         let count = across * height.div_ceil(4);
-        for lean in [&FASTEST, &FASTER] {
+        for lean in [&FASTEST, &FASTER, &FASTEST_EXACT, &FASTER_EXACT] {
             // Weights summing past 2^15 among them, whose errors the
             // lanes take a lane at a time, each read in its unit as an
             // encode reads it, and an opaque block's apart.
@@ -129,4 +130,42 @@ fn every_level_alike() {
             }
         }
     }
+}
+
+/// No block with alpha decodes further from its pixels at Faster than at
+/// Fastest, with exact extremes or without: Faster fits every choice that
+/// Fastest fits ([`Lean::exact_room`]), each as near or nearer.
+#[test]
+fn faster_is_no_worse_than_fastest_on_a_block_with_alpha() {
+    let mut random = fresh(101);
+    let (width, height) = (160, 160);
+    let across = width / 4;
+    let mut nearer = 0;
+    for round in 0..24 {
+        let rgba = image(width, height, next(&mut random), round % 2 == 0);
+        let pixels = Pixels::rgba8(&rgba, width as u32, height as u32, 4 * width);
+        for weights in [[1; 4], [3, 5, 1, 2]].map(Weigh::normalised) {
+            for (fastest, faster) in [(&FASTEST, &FASTER), (&FASTEST_EXACT, &FASTER_EXACT)] {
+                let [fastest, faster] = [fastest, faster].map(|lean| {
+                    let mut blocks = vec![[0u8; 16]; across * height / 4];
+                    let level = Level::baseline();
+                    encode_image(level, &pixels, &mut blocks, across, &weights, lean);
+                    blocks
+                });
+                for (n, (fastest, faster)) in fastest.iter().zip(&faster).enumerate() {
+                    let texels = Texels::cut(&pixels, 4 * (n % across), 4 * (n / across));
+                    if texels.opaque() {
+                        continue;
+                    }
+                    let error = |bytes| {
+                        texels.error(&crate::bc7::reference::texels(bytes), &weights.weights)
+                    };
+                    let (fastest, faster) = (error(fastest), error(faster));
+                    assert!(faster <= fastest, "{faster} over {fastest}: {texels:?}");
+                    nearer += usize::from(faster < fastest);
+                }
+            }
+        }
+    }
+    assert!(nearer > 0, "some blocks are nearer at Faster");
 }

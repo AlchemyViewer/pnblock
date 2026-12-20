@@ -33,6 +33,10 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   pixels take at most two colours, as `Effort::Fast` does. Textures of
   flat colours under soft alpha gain up to 3.6 dB of PSNR, and no block's
   error grows.
+- `Effort::Faster` with exact extremes tries every way to code a block with
+  alpha that `Effort::Fastest` tries. It could leave one out, and score
+  below `Effort::Fastest` on some textures, one of them by 8.5 dB. No
+  block's error grows, and encodes without exact extremes are unchanged.
 
 ## [0.1.0] - 2026-12-18
 

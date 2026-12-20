@@ -2277,8 +2277,8 @@ fn every_machine_makes_the_same_bytes_under_every_setting() {
         ("weights past 255", 0x30e4_c5e4_c7e9_7e10),
         ("weights far past 255, RDO", 0xf517_8aea_9a50_e5fe),
         ("weights without alpha", 0xd04d_bff4_0b92_ce52),
-        ("exact extremes", 0xbb4c_731b_7906_cb0a),
-        ("exact extremes, RDO", 0xb3f8_d474_9009_ad45),
+        ("exact extremes", 0x6b79_ccf4_8cfc_98e1),
+        ("exact extremes, RDO", 0xbd28_6a30_f7c5_b054),
         ("escalation", 0xb4b0_c7da_bc6e_36ae),
         (
             "escalation, clear colour ignored, RDO",
@@ -2417,7 +2417,7 @@ fn every_machine_makes_the_same_blocks_of_two_colors() {
     });
     let expected = [
         0xd86e_7744_559b_8a87,
-        0xd5a1_ad61_7ac9_c70f,
+        0x4c85_9d83_ba28_938c,
         0x89b5_6463_fa82_75d9,
         0x5c18_3d8f_6001_cdf4,
     ];
