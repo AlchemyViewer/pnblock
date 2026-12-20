@@ -382,36 +382,63 @@ cargo test --release --no-default-features --test encode every_machine
 Record the run in the release's annotated tag: the commit, the machine's
 processor, the levels printed, and that every test passed.
 
-Then publish, in this order:
+One release carries three packages, which share a version: `pnblock` and
+`pnblock-capi`, which go to crates.io, and `pnblock-wasm`, which is built
+from the repository at the tag and published nowhere. Release them in this
+order, with the new version in place of 0.2.0:
 
-1. Date the release in `CHANGELOG.md`. For 0.1.0, put the day in place of
-   `DD` in its heading. For a later release, move what `[Unreleased]`
-   holds under a new heading, such as `## [0.2.0] - 2027-03-01`, and
-   leave `[Unreleased]` empty above it. At the foot, compare
-   `[Unreleased]` from the new tag, and link the new version to its tag,
-   as the links for 0.1.0 do. Commit the change on `main`.
-2. Check the package without uploading it. The first command lists the
-   files it holds; the second builds it as crates.io would:
+1. Set the version in the root `Cargo.toml`, in two places: `version` under
+   `[workspace.package]`, and the `pnblock` line of
+   `[workspace.dependencies]`. The lockfiles record it too, the side
+   packages' among them, and CI fails on a stale one, so bring all five up
+   to date:
+
+   ```
+   cargo update --workspace
+   cargo update --workspace --manifest-path fuzz/Cargo.toml
+   cargo update --workspace --manifest-path fuzz/capi/Cargo.toml
+   cargo update --workspace --manifest-path gpu-check/Cargo.toml
+   cargo update --workspace --manifest-path tools/regret/Cargo.toml
+   ```
+
+2. Date the release in `CHANGELOG.md`: move what `[Unreleased]` holds under
+   a new heading, such as `## [0.2.0] - 2027-03-01`, and leave
+   `[Unreleased]` empty above it. At the foot, compare `[Unreleased]` from
+   the new tag, and link the new version to its tag, as the links for 0.1.0
+   do. Bring the README's "Status" up to date, and the version under
+   "Getting started" if it changed. Commit all of this on `main`.
+3. Check the crates' packages without uploading them. The first two
+   commands list the files each one holds. The third builds both as
+   crates.io would, the C API against this version of `pnblock`:
 
    ```
    cargo package --list
-   cargo publish --dry-run
+   cargo package --list --package pnblock-capi
+   cargo publish --dry-run --package pnblock --package pnblock-capi
    ```
 
-3. Tag the commit with an annotated tag named for the version, holding
-   the record above, and push both:
+4. Check the C library and the JavaScript package as a release builds them:
 
    ```
-   git tag -a v0.1.0
-   git push origin main v0.1.0
+   cargo xtask header --check
+   cargo xtask c-test
+   cargo xtask c-test --decoders
+   cargo xtask wasm --test
    ```
 
-4. Make the repository public before the first `cargo publish`, so that
-   the links from crates.io and the README work from the start. Then
-   publish:
+5. Tag the commit with an annotated tag named for the version, holding
+   the record above, and push both to GitHub:
 
    ```
-   cargo publish
+   git tag -a v0.2.0
+   git push <GitHub's remote> main v0.2.0
+   ```
+
+6. Publish both crates. Cargo uploads `pnblock` first, and waits until
+   `pnblock-capi` can depend on it:
+
+   ```
+   cargo publish --package pnblock --package pnblock-capi
    ```
 
 ## Fuzzing
