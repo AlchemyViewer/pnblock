@@ -1255,8 +1255,8 @@ mod encode {
 
     /// An encode on a pool gives the blocks and the report of one on the
     /// caller's thread alone: with each pixel format and padded rows,
-    /// flipped and not, with a scratch and without, and through bands
-    /// flipped that a pool makes taller.
+    /// flipped and not, with a scratch and without, and through the bands
+    /// that a pool's threads share.
     #[test]
     fn an_encode_on_a_pool_is_the_callers_alone() {
         let pool = Pool::new(3);
@@ -1269,9 +1269,9 @@ mod encode {
             (&[(5, 8)], &[rdo])
         } else {
             (
-                // Tall enough for two of the bands a pool flips, wide, small,
-                // and narrow.
-                &[(36, 530), (520, 40), (37, 21), (5, 270)],
+                // Enough blocks for two threads to share at the quickest
+                // effort, and at the slowest; small, and narrow.
+                &[(260, 270), (36, 530), (37, 21), (5, 270)],
                 &[
                     SETTINGS,
                     pnblock_bc7_settings {
@@ -1335,6 +1335,81 @@ mod encode {
                 }
             }
         }
+    }
+
+    /// A flipped encode with RDO on a pool gives the blocks and the report of
+    /// one on the caller's thread alone, where the image is taller than the
+    /// bands that are spread over the pool.
+    #[test]
+    #[cfg_attr(miri, ignore = "minutes under Miri")]
+    fn tall_flips_with_rdo_are_the_same_on_a_pool() {
+        let pool = Pool::new(3);
+        let size = (1028, 1030);
+        let data = picture(size, PixelFormat::Rgba8);
+        let image = source(&data, size, RGBA8);
+        let settings = pnblock_bc7_settings {
+            rdo: STANDARD,
+            ..SETTINGS
+        };
+        let encode = |pool: *const pnblock_pool| {
+            let params = pnblock_bc7_encode_params {
+                flags: PNBLOCK_FLIP_ROWS,
+                pool,
+                ..PARAMS
+            };
+            let mut blocks = vec![0; Format::Bc7.blocks_len(size.0, size.1).unwrap()];
+            let (status, report) = run(&settings, &image, &mut blocks, &params);
+            assert_eq!(status, PNBLOCK_OK);
+            (blocks, report)
+        };
+        let (want, alone) = encode(null());
+        let (got, pooled) = encode(pool.0);
+        assert!(got == want, "the blocks");
+        assert_eq!(pooled, alone);
+    }
+
+    /// An image too small to share is encoded without a pool's threads,
+    /// flipped or not, so it never waits for them.
+    #[test]
+    #[cfg(feature = "parallel")]
+    #[cfg_attr(miri, ignore = "gives up by the clock, which Miri runs fast")]
+    fn a_small_encode_waits_for_no_pool() {
+        use std::sync::{Arc, Barrier, mpsc};
+        use std::time::Duration;
+
+        let threads = pnblock_pool::new(2);
+        let lent = threads.lend();
+        // Every thread of the pool waits here until the encodes are done.
+        let gate = Arc::new(Barrier::new(3));
+        threads.occupy({
+            let gate = Arc::clone(&gate);
+            move || {
+                gate.wait();
+            }
+        });
+        let (done, wait) = mpsc::channel();
+        let size = (13, 9);
+        let data = picture(size, PixelFormat::Rgba8);
+        let returned = std::thread::scope(|scope| {
+            let (lent, data) = (&lent, &data);
+            scope.spawn(move || {
+                for flags in [0, PNBLOCK_FLIP_ROWS] {
+                    let params = pnblock_bc7_encode_params {
+                        flags,
+                        pool: lent,
+                        ..PARAMS
+                    };
+                    let image = source(data, size, RGBA8);
+                    let mut blocks = vec![0; Format::Bc7.blocks_len(size.0, size.1).unwrap()];
+                    let status = run(&SETTINGS, &image, &mut blocks, &params).0;
+                    done.send(status).unwrap();
+                }
+            });
+            let returned = [(); 2].map(|()| wait.recv_timeout(Duration::from_secs(20)));
+            gate.wait();
+            returned
+        });
+        assert_eq!(returned, [Ok(PNBLOCK_OK); 2]);
     }
 
     /// Bands each below the last, encoded on a pool, give the whole image's
@@ -1447,13 +1522,8 @@ mod encode {
     #[test]
     #[cfg(feature = "parallel")]
     fn a_shared_pool_encodes() {
-        use std::sync::Arc;
-
-        let threads = pnblock::rayon::ThreadPoolBuilder::new()
-            .num_threads(2)
-            .build()
-            .unwrap();
-        let pool = pnblock_pool::shared(Arc::new(threads));
+        let threads = pnblock_pool::new(2);
+        let pool = threads.lend();
         // SAFETY: a pool of this test's.
         assert_eq!(unsafe { pnblock_pool_threads(&raw const pool) }, 2);
         let size = if cfg!(miri) { (5, 8) } else { (132, 140) };

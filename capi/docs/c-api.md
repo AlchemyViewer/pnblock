@@ -605,15 +605,17 @@ static pnblock_status encode_on_pool(const pnblock_bc7_settings *settings,
   it made. Without the `parallel` feature, that is always 1.
 - **Make one pool** when your program starts, and share it between every
   encode. Free it with `pnblock_pool_free` once no encode is using it.
+  That waits for the pool's threads to end, so you can unload the library
+  straight after. On Windows, don't call it from a `DllMain`: threads can't
+  end while one runs, so the call can hang.
 - **Your thread works too.** It starts on the image at once, and the
   pool's threads join as they come free. The blocks and the report are the
   same as on one thread.
 - **Small images** mostly stay on your thread, where sharing them would
   gain little.
-- **`PNBLOCK_FLIP_ROWS`** works with a pool, but copies the image first, a
-  few megabytes at a time, so it gains less. On 12 threads, a flipped
-  2048×2048 image took 1.9 times as long as an unflipped one at `FASTEST`,
-  and 1.25 times at `DEFAULT`.
+- **`PNBLOCK_FLIP_ROWS`** works with a pool too, and each thread flips the
+  rows it encodes. On 12 threads, a flipped 2048×2048 image took 1.1 times
+  as long as an unflipped one at `FASTEST`, and no longer at `DEFAULT`.
 
 Don't start an encode on a pool where the pool's threads are waiting for
 your thread, such as while you hold a lock that they need, or in a
@@ -653,10 +655,10 @@ A pool's threads have room to spare, 2 MB each.
 Blocks themselves are never wrong: any bytes decode to something.
 
 The library allocates very little. An encode with `PNBLOCK_FLIP_ROWS`
-copies a few rows at a time, or 512 with a pool, and returns
-`PNBLOCK_TOO_LARGE` if the system has no memory for them. If there is none
-for a scratch or a pool, `pnblock_bc7_scratch_new` or `pnblock_pool_new`
-ends the program, as Rust programs do.
+copies a few rows at a time, or 512 and more with `rdo` on a pool. It
+returns `PNBLOCK_TOO_LARGE` if the system has no memory for them. If there
+is none for a scratch or a pool, `pnblock_bc7_scratch_new` or
+`pnblock_pool_new` ends the program, as Rust programs do.
 
 ## Beside another Rust library
 

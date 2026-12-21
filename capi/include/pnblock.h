@@ -1069,7 +1069,11 @@ uint32_t pnblock_pool_threads(const struct pnblock_pool *pool);
  * Frees a pool, on any thread, once no encode given it is running. NULL is
  * ignored.
  *
- * Its threads end on their own soon after.
+ * The call waits for the pool's threads to end, a fraction of a
+ * millisecond, so a program can unload the library straight after it. On
+ * Windows, don't call it from a DLL's `DllMain`, or from what runs there,
+ * such as the destructor of a DLL's global object: a thread can't end while
+ * that runs, so the call can hang.
  *
  * # Safety
  *
