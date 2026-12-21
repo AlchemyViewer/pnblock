@@ -15,8 +15,9 @@
 //!   arithmetic, and are checked against the image they describe before
 //!   anything is written.
 //!
-//! The library starts no threads, and keeps no pointer it is handed. Its
-//! one object is `pnblock_bc7_scratch`, which one call uses at a time.
+//! The library keeps no pointer it is handed, and starts no threads but a
+//! pool's. Its objects are `pnblock_bc7_scratch`, which one call uses at a
+//! time, and `pnblock_pool`, whose threads any number of encodes share.
 //! Every other call can run on any number of threads at once.
 //!
 //! [guide]: https://github.com/AlchemyViewer/pnblock/blob/main/capi/docs/c-api.md
@@ -36,6 +37,8 @@ mod decode;
 mod encode;
 mod ffi;
 mod format;
+#[cfg(feature = "encode")]
+mod pool;
 mod types;
 
 // The crate's root is the C header's one namespace: every public item of
@@ -47,6 +50,9 @@ pub use decode::*;
 pub use encode::*;
 #[doc(inline)]
 pub use format::*;
+#[cfg(feature = "encode")]
+#[doc(inline)]
+pub use pool::*;
 #[doc(inline)]
 pub use types::*;
 

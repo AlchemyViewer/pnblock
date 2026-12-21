@@ -22,12 +22,13 @@ the library as `pnblock`, with its header and a pkg-config file, use
 cargo cinstall --package pnblock-capi --release --prefix /usr/local
 ```
 
-The library builds for 64-bit little-endian targets. Two Cargo features
+The library builds for 64-bit little-endian targets. Three Cargo features
 change what it holds:
 
 | Feature | What it adds |
 |---|---|
-| `encode` (on by default) | The BC7 encoder: the `pnblock_bc7_` functions. |
+| `encode` (on by default) | The BC7 encoder: the `pnblock_bc7_` and `pnblock_pool_` functions. |
+| `parallel` | Threads for a `pnblock_pool`, so that one encode can run on several. Without it, a pool's encodes run on the calling thread. |
 | `unstable-rdo` | RDO in the encoder (`pnblock_rdo`). It's still being tuned, so it isn't covered by the API's promises: the blocks it writes may change, or RDO may go, in any release. Without it, an encode that asks for RDO fails with `PNBLOCK_UNSUPPORTED`. |
 
 If your program also links another Rust library's C API, build both into

@@ -9,7 +9,8 @@
  * `cargo xtask c-test` builds it as C and as C++ against the static library
  * and runs each. It exits 0 when every check passes. With
  * PNBLOCK_TEST_DECODERS defined it leaves out the encoder, for a library
- * built without one.
+ * built without one. Without PNBLOCK_TEST_PARALLEL it checks that a pool
+ * has no threads, as in a library built without `parallel`.
  */
 
 #include <pnblock.h>
@@ -191,7 +192,8 @@ static void test_layouts(void) {
     LAYOUT_FIELD(pnblock_bc7_encode_params, above_size, 24);
     LAYOUT_FIELD(pnblock_bc7_encode_params, flags, 32);
     LAYOUT_FIELD(pnblock_bc7_encode_params, reserved, 36);
-    LAYOUT_END(pnblock_bc7_encode_params, 40);
+    LAYOUT_FIELD(pnblock_bc7_encode_params, pool, 40);
+    LAYOUT_END(pnblock_bc7_encode_params, 48);
 
     LAYOUT_FIELD(pnblock_bc7_report, struct_size, 0);
     LAYOUT_FIELD(pnblock_bc7_report, error, 8);
@@ -484,6 +486,63 @@ static void test_encode(void) {
     pnblock_bc7_scratch_free(scratch);
     pnblock_bc7_scratch_free(NULL);
 }
+
+/* Encodes on a pool, with RDO and without, flipped and not, give the blocks
+ * and the report of the calling thread's alone. */
+static void test_pool(void) {
+    static uint8_t image[PIXELS], alone[BLOCKS], pooled[BLOCKS];
+    pnblock_pool *pool = pnblock_pool_new(3);
+    pnblock_pool *one = pnblock_pool_new(1);
+    pnblock_pool *all = pnblock_pool_new(0);
+    pnblock_bc7_settings settings;
+    pnblock_bc7_encode_params params;
+    pnblock_bc7_report want, got;
+    pnblock_pixels pixels;
+    uint32_t threads, rdo, flags;
+
+    CHECK(pool != NULL && one != NULL && all != NULL);
+    threads = pnblock_pool_threads(pool);
+    CHECK(threads >= 1 && threads <= 3 && threads <= pnblock_pool_threads(all));
+    CHECK(pnblock_pool_threads(one) == 1);
+    CHECK(pnblock_pool_threads(NULL) == 0);
+#ifndef PNBLOCK_TEST_PARALLEL
+    CHECK(pnblock_pool_threads(all) == 1);
+#endif
+
+    picture(image);
+    START(settings);
+    START(params);
+    START(pixels);
+    pixels.data = image;
+    pixels.size = sizeof image;
+    pixels.width = WIDTH;
+    pixels.height = HEIGHT;
+    pixels.format = PNBLOCK_PIXELS_RGBA8;
+    settings.effort = PNBLOCK_EFFORT_FASTEST;
+    settings.threshold = 8;
+    settings.flags = PNBLOCK_BC7_THRESHOLD | PNBLOCK_BC7_ALPHA_COUNTS;
+    for (rdo = PNBLOCK_RDO_NONE; rdo <= PNBLOCK_RDO_STANDARD; rdo++) {
+        for (flags = 0; flags <= PNBLOCK_FLIP_ROWS; flags += PNBLOCK_FLIP_ROWS) {
+            settings.rdo = rdo;
+            params.flags = flags;
+            params.pool = NULL;
+            START(want);
+            CHECK_STATUS(pnblock_bc7_encode(&settings, &pixels, alone, sizeof alone, &params, &want),
+                         PNBLOCK_OK);
+            params.pool = pool;
+            START(got);
+            CHECK_STATUS(pnblock_bc7_encode(&settings, &pixels, pooled, sizeof pooled, &params, &got),
+                         PNBLOCK_OK);
+            CHECK(memcmp(pooled, alone, sizeof alone) == 0);
+            CHECK(memcmp(&got, &want, sizeof want) == 0);
+        }
+    }
+
+    pnblock_pool_free(all);
+    pnblock_pool_free(one);
+    pnblock_pool_free(pool);
+    pnblock_pool_free(NULL);
+}
 #endif
 
 int main(void) {
@@ -499,6 +558,7 @@ int main(void) {
     test_decode();
 #ifndef PNBLOCK_TEST_DECODERS
     test_encode();
+    test_pool();
 #endif
     if (failures) {
         fprintf(stderr, "%d checks failed, compiled as " LANGUAGE "\n", failures);

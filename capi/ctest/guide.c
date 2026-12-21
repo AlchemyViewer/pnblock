@@ -229,6 +229,19 @@ static pnblock_status encode_in_bands(const pnblock_bc7_settings *settings,
     return status;
 }
 
+/* Encodes an image on the threads of `pool`, which any number of encodes
+ * can share. */
+static pnblock_status encode_on_pool(const pnblock_bc7_settings *settings,
+                                     const pnblock_pixels *pixels,
+                                     uint8_t *blocks, size_t blocks_size,
+                                     const pnblock_pool *pool) {
+    pnblock_bc7_encode_params params;
+    memset(&params, 0, sizeof params);
+    params.struct_size = sizeof params;
+    params.pool = pool;
+    return pnblock_bc7_encode(settings, pixels, blocks, blocks_size, &params, NULL);
+}
+
 /* What follows is the program's own: it runs each example and checks what
  * it gives. */
 
@@ -323,6 +336,7 @@ static void test_encodes(void) {
     pnblock_pixels pixels;
     pnblock_bc7_settings settings;
     pnblock_bc7_report whole, total;
+    pnblock_pool *pool;
     uint8_t *made;
     size_t size = 0;
     bool keep = false;
@@ -357,6 +371,13 @@ static void test_encodes(void) {
     CHECK(encode_in_bands(&settings, image, WIDTH, HEIGHT, bands, &total) == PNBLOCK_OK);
     CHECK(memcmp(bands, blocks, sizeof blocks) == 0);
     CHECK(memcmp(&total, &whole, sizeof whole) == 0);
+
+    pool = pnblock_pool_new(0);
+    CHECK(pool != NULL);
+    memset(bands, 0, sizeof bands);
+    CHECK(encode_on_pool(&settings, &pixels, bands, sizeof bands, pool) == PNBLOCK_OK);
+    CHECK(memcmp(bands, blocks, sizeof blocks) == 0);
+    pnblock_pool_free(pool);
 }
 
 int main(void) {

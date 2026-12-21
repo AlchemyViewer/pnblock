@@ -75,15 +75,15 @@ The crate shares a workspace with its C API, `pnblock-capi` in `capi/`,
 and with `xtask`, which holds the repository's development tasks (`cargo
 xtask help` lists them). A command run at the root is about the crate
 alone, unless it names another package. The C API builds with the
-encoder, with RDO too (its own `unstable-rdo` feature), and without the
-encoder:
+encoder, with threads for its pools and RDO too (its own `parallel` and
+`unstable-rdo` features), and without the encoder:
 
 ```
 cargo clippy --package pnblock-capi --all-targets -- -D warnings
-cargo clippy --package pnblock-capi --all-targets --features unstable-rdo -- -D warnings
+cargo clippy --package pnblock-capi --all-targets --features parallel,unstable-rdo -- -D warnings
 cargo clippy --package pnblock-capi --all-targets --no-default-features -- -D warnings
 cargo nextest run --package pnblock-capi --cargo-profile ci
-cargo nextest run --package pnblock-capi --cargo-profile ci --features unstable-rdo
+cargo nextest run --package pnblock-capi --cargo-profile ci --features parallel,unstable-rdo
 cargo nextest run --package pnblock-capi --cargo-profile ci --no-default-features
 cargo clippy --package xtask --all-targets -- -D warnings
 cargo test --package xtask
@@ -99,11 +99,13 @@ header`. A C program, `capi/ctest/pnblock_test.c`, calls every function in
 it and checks every struct's layout. `cargo xtask c-test` compiles it as C
 and as C++ with the platform's compiler, links it to a release build of
 the static library with RDO and runs it, and fails if the header declares a
-function it doesn't call:
+function it doesn't call. `--parallel` builds the library with threads for
+its pools too:
 
 ```
 cargo xtask header --check
 cargo xtask c-test
+cargo xtask c-test --parallel
 cargo xtask c-test --decoders
 ```
 
@@ -203,6 +205,10 @@ toolchain with the `miri` and `rust-src` components:
   baseline's code unless the build turns on more, so they run again on
   AVX2's. A test that takes minutes under Miri is marked
   `#[cfg_attr(miri, ignore = "minutes under Miri")]`.
+- **Miri on a pool** runs the tests with `pool` in their names on a pool's
+  threads, with flags that rayon needs: its threads end on their own after
+  a pool is freed, which Miri would call a leak, and its queues keep to
+  Miri's Tree Borrows rules but not to its default ones.
 - **AddressSanitizer** runs the same tests and the C programs, and stops at
   a read or write past what a caller gave the library, or past what the
   library allocated. On Linux it fails a leak too. The library and the
@@ -212,9 +218,10 @@ toolchain with the `miri` and `rust-src` components:
 
 ```
 cargo +nightly miri nextest run --package pnblock-capi --features unstable-rdo
+MIRIFLAGS='-Zmiri-ignore-leaks -Zmiri-num-cpus=4 -Zmiri-tree-borrows -Zmiri-permissive-provenance' cargo +nightly miri nextest run --package pnblock-capi --features parallel,unstable-rdo pool
 RUSTFLAGS='-C target-cpu=x86-64-v3' cargo +nightly miri nextest run --package pnblock-capi --features unstable-rdo fresh_memory
-RUSTFLAGS='-Z sanitizer=address' cargo +nightly test -Z build-std --target x86_64-unknown-linux-gnu --profile ci --package pnblock-capi --lib --features unstable-rdo
-cargo +nightly xtask c-test --asan
+RUSTFLAGS='-Z sanitizer=address' cargo +nightly test -Z build-std --target x86_64-unknown-linux-gnu --profile ci --package pnblock-capi --lib --features parallel,unstable-rdo
+cargo +nightly xtask c-test --asan --parallel
 ```
 
 On Windows, name `x86_64-pc-windows-msvc` as the target, and put
@@ -442,6 +449,7 @@ order, with the new version in place of 0.2.0:
    ```
    cargo xtask header --check
    cargo xtask c-test
+   cargo xtask c-test --parallel
    cargo xtask c-test --decoders
    cargo xtask wasm --test
    ```

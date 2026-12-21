@@ -167,8 +167,8 @@ fn the_structs_keep_their_layouts() {
             escalation 28, threshold 32, flags 36
         );
         layout!(
-            pnblock_bc7_encode_params, 40, struct_size 0, scratch 8, above 16, above_size 24,
-            flags 32, reserved 36
+            pnblock_bc7_encode_params, 48, struct_size 0, scratch 8, above 16, above_size 24,
+            flags 32, reserved 36, pool 40
         );
         layout!(
             pnblock_bc7_report, 144, struct_size 0, error 8, worst 16, pixels 24, modes 32,
@@ -740,6 +740,7 @@ mod encode {
         above_size: 0,
         flags: 0,
         reserved: 0,
+        pool: null(),
     };
 
     const REPORT: pnblock_bc7_report = pnblock_bc7_report {
@@ -1189,6 +1190,291 @@ mod encode {
             assert!(got == want, "flags {flags}: the blocks");
             assert_eq!(total, whole, "flags {flags}");
         }
+    }
+
+    /// A pool, freed with the test.
+    struct Pool(*mut pnblock_pool);
+
+    // SAFETY: any number of threads may encode on a pool at once.
+    unsafe impl Sync for Pool {}
+
+    impl Pool {
+        fn new(threads: u32) -> Self {
+            let pool = pnblock_pool_new(threads);
+            assert!(!pool.is_null());
+            Self(pool)
+        }
+    }
+
+    impl Drop for Pool {
+        fn drop(&mut self) {
+            // SAFETY: from `pnblock_pool_new`, used by no encode now, and
+            // freed once.
+            unsafe { pnblock_pool_free(self.0) };
+        }
+    }
+
+    /// A pool has the threads it is asked for, up to as many as the machine
+    /// runs at once, where the library has its `parallel` feature, and the
+    /// caller's alone where it hasn't.
+    #[test]
+    fn a_pool_has_the_threads_asked_for() {
+        let most = std::thread::available_parallelism().map_or(1, usize::from) as u32;
+        let threads = |asked| {
+            let pool = Pool::new(asked);
+            // SAFETY: a pool of this test's.
+            unsafe { pnblock_pool_threads(pool.0) }
+        };
+        let kept = |threads: u32| {
+            if cfg!(feature = "parallel") {
+                threads
+            } else {
+                1
+            }
+        };
+        assert_eq!(threads(0), kept(most));
+        assert_eq!(threads(1), 1);
+        assert_eq!(threads(2), kept(most.min(2)));
+        assert_eq!(threads(u32::MAX), kept(most));
+        // SAFETY: NULL has no threads, and is ignored.
+        unsafe {
+            assert_eq!(pnblock_pool_threads(null()), 0);
+            pnblock_pool_free(null_mut());
+        }
+    }
+
+    /// `data`, of rows `row` bytes long, with `pad` bytes after each.
+    fn padded(data: &[u8], row: usize, pad: usize) -> Vec<u8> {
+        let mut out = Vec::new();
+        for from in data.chunks_exact(row) {
+            out.extend_from_slice(from);
+            out.resize(out.len() + pad, 0xEE);
+        }
+        out
+    }
+
+    /// An encode on a pool gives the blocks and the report of one on the
+    /// caller's thread alone: with each pixel format and padded rows,
+    /// flipped and not, with a scratch and without, and through bands
+    /// flipped that a pool makes taller.
+    #[test]
+    fn an_encode_on_a_pool_is_the_callers_alone() {
+        let pool = Pool::new(3);
+        let rdo = pnblock_bc7_settings {
+            rdo: STANDARD,
+            ..SETTINGS
+        };
+        // Under Miri, an image of a few rows of blocks, which RDO spreads.
+        let (sizes, settings): (&[(u32, u32)], &[pnblock_bc7_settings]) = if cfg!(miri) {
+            (&[(5, 8)], &[rdo])
+        } else {
+            (
+                // Tall enough for two of the bands a pool flips, wide, small,
+                // and narrow.
+                &[(36, 530), (520, 40), (37, 21), (5, 270)],
+                &[
+                    SETTINGS,
+                    pnblock_bc7_settings {
+                        effort: 4,
+                        ..SETTINGS
+                    },
+                    pnblock_bc7_settings { effort: 4, ..rdo },
+                    pnblock_bc7_settings {
+                        effort: 2,
+                        escalation: 4,
+                        threshold: 20,
+                        flags: PNBLOCK_BC7_THRESHOLD | PNBLOCK_BC7_ALPHA_COUNTS,
+                        ..rdo
+                    },
+                ],
+            )
+        };
+        let formats = [
+            (RGBA8, PixelFormat::Rgba8, 0),
+            (5, PixelFormat::Bgra8, 5),
+            (3, PixelFormat::Rgb8, 12),
+        ];
+        let formats = if cfg!(miri) {
+            &formats[..1]
+        } else {
+            &formats[..]
+        };
+        let kept = Kept::new();
+        let mut case = 0;
+        for &size in sizes {
+            let len = Format::Bc7.blocks_len(size.0, size.1).unwrap();
+            for &(value, format, pad) in formats {
+                let row = format.row_bytes(size.0).unwrap();
+                let data = padded(&picture(size, format), row, pad);
+                let pixels = pnblock_pixels {
+                    stride: row + pad,
+                    ..source(&data, size, value)
+                };
+                for settings in settings {
+                    for flags in [0, PNBLOCK_FLIP_ROWS] {
+                        case += 1;
+                        let scratch = if case % 2 == 0 { kept.0 } else { null_mut() };
+                        let encode = |pool: *const pnblock_pool| {
+                            let params = pnblock_bc7_encode_params {
+                                scratch,
+                                flags,
+                                pool,
+                                ..PARAMS
+                            };
+                            let mut blocks = vec![0; len];
+                            let (status, report) = run(settings, &pixels, &mut blocks, &params);
+                            assert_eq!(status, PNBLOCK_OK);
+                            (blocks, report)
+                        };
+                        let (want, alone) = encode(null());
+                        let (got, pooled) = encode(pool.0);
+                        let what = format!("{size:?} {format:?} {settings:?} flags {flags}");
+                        assert!(got == want, "{what}: the blocks");
+                        assert_eq!(pooled, alone, "{what}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// Bands each below the last, encoded on a pool, give the whole image's
+    /// blocks.
+    #[test]
+    #[cfg_attr(miri, ignore = "minutes under Miri")]
+    fn bands_on_a_pool_make_the_whole_image() {
+        let pool = Pool::new(3);
+        let size = (132, 300);
+        let data = picture(size, PixelFormat::Rgba8);
+        let (row, across) = (size.0 as usize * 4, size.0.div_ceil(4) as usize * 16);
+        let settings = pnblock_bc7_settings {
+            effort: 4,
+            rdo: STANDARD,
+            ..SETTINGS
+        };
+        let mut want = vec![0; Format::Bc7.blocks_len(size.0, size.1).unwrap()];
+        let image = source(&data, size, RGBA8);
+        assert_eq!(run(&settings, &image, &mut want, &PARAMS).0, PNBLOCK_OK);
+        let mut got = vec![0; want.len()];
+        for top in (0..size.1 as usize).step_by(128) {
+            let count = 128.min(size.1 as usize - top);
+            let (before, rest) = got.split_at_mut(top / 4 * across);
+            let above = &before[before.len().saturating_sub(across)..];
+            let params = pnblock_bc7_encode_params {
+                above: above.as_ptr(),
+                above_size: above.len(),
+                pool: pool.0,
+                ..PARAMS
+            };
+            let band = source(
+                &data[top * row..][..count * row],
+                (size.0, count as u32),
+                RGBA8,
+            );
+            let blocks = &mut rest[..count.div_ceil(4) * across];
+            assert_eq!(run(&settings, &band, blocks, &params).0, PNBLOCK_OK);
+        }
+        assert!(got == want, "the blocks");
+    }
+
+    /// Encodes on several threads at once share a pool, each with the blocks
+    /// it makes alone.
+    #[test]
+    #[cfg_attr(miri, ignore = "minutes under Miri")]
+    fn encodes_on_several_threads_share_a_pool() {
+        let pool = Pool::new(3);
+        let size = (132, 140);
+        let data = picture(size, PixelFormat::Rgba8);
+        let len = Format::Bc7.blocks_len(size.0, size.1).unwrap();
+        let settings = pnblock_bc7_settings {
+            effort: 4,
+            rdo: STANDARD,
+            ..SETTINGS
+        };
+        let encode = |flags: u32, pool: *const pnblock_pool| {
+            let params = pnblock_bc7_encode_params {
+                flags,
+                pool,
+                ..PARAMS
+            };
+            let mut blocks = vec![0; len];
+            let image = source(&data, size, RGBA8);
+            assert_eq!(run(&settings, &image, &mut blocks, &params).0, PNBLOCK_OK);
+            blocks
+        };
+        let want = [encode(0, null()), encode(PNBLOCK_FLIP_ROWS, null())];
+        std::thread::scope(|scope| {
+            for caller in 0..4 {
+                let (pool, want, encode) = (&pool, &want, &encode);
+                scope.spawn(move || {
+                    for round in 0..3 {
+                        let flipped = (caller + round) % 2;
+                        let flags = [0, PNBLOCK_FLIP_ROWS][flipped];
+                        let got = encode(flags, pool.0);
+                        assert!(got == want[flipped], "caller {caller}, round {round}");
+                    }
+                });
+            }
+        });
+    }
+
+    /// A params struct of the size it had before `pool` encodes on the
+    /// caller's thread: what lies past it is not read. One of today's size
+    /// is refused a pool that is misaligned.
+    #[test]
+    fn params_of_the_first_size_have_no_pool() {
+        let size = (8, 8);
+        let data = picture(size, PixelFormat::Rgba8);
+        let image = source(&data, size, RGBA8);
+        let len = Format::Bc7.blocks_len(size.0, size.1).unwrap();
+        let (mut want, mut got) = (vec![0; len], vec![0; len]);
+        assert_eq!(run(&SETTINGS, &image, &mut want, &PARAMS).0, PNBLOCK_OK);
+        let misaligned = pnblock_bc7_encode_params {
+            pool: std::ptr::without_provenance(3),
+            ..PARAMS
+        };
+        let first = pnblock_bc7_encode_params {
+            struct_size: offset_of!(pnblock_bc7_encode_params, pool),
+            ..misaligned
+        };
+        assert_eq!(run(&SETTINGS, &image, &mut got, &first).0, PNBLOCK_OK);
+        assert!(got == want);
+        let status = run(&SETTINGS, &image, &mut got, &misaligned).0;
+        assert_eq!(status, PNBLOCK_INVALID_ARGUMENT);
+    }
+
+    /// A pool made from rayon's, as another library's C API lends its own,
+    /// spreads an encode over that pool's threads.
+    #[test]
+    #[cfg(feature = "parallel")]
+    fn a_shared_pool_encodes() {
+        use std::sync::Arc;
+
+        let threads = pnblock::rayon::ThreadPoolBuilder::new()
+            .num_threads(2)
+            .build()
+            .unwrap();
+        let pool = pnblock_pool::shared(Arc::new(threads));
+        // SAFETY: a pool of this test's.
+        assert_eq!(unsafe { pnblock_pool_threads(&raw const pool) }, 2);
+        let size = if cfg!(miri) { (5, 8) } else { (132, 140) };
+        let data = picture(size, PixelFormat::Rgba8);
+        let image = source(&data, size, RGBA8);
+        let len = Format::Bc7.blocks_len(size.0, size.1).unwrap();
+        let settings = pnblock_bc7_settings {
+            rdo: STANDARD,
+            ..SETTINGS
+        };
+        let (mut want, mut got) = (vec![0; len], vec![0; len]);
+        let params = pnblock_bc7_encode_params {
+            pool: &raw const pool,
+            ..PARAMS
+        };
+        let (status, alone) = run(&settings, &image, &mut want, &PARAMS);
+        assert_eq!(status, PNBLOCK_OK);
+        let (status, shared) = run(&settings, &image, &mut got, &params);
+        assert_eq!(status, PNBLOCK_OK);
+        assert!(got == want);
+        assert_eq!(shared, alone);
     }
 
     /// `pnblock_bc7_report_merge`, and what it makes of `a`.

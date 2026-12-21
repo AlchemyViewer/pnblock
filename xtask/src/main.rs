@@ -22,7 +22,8 @@ tasks:
   c-test            build the C API's static library, with RDO, and run the C
                     program that calls every function in its header, as C
                     and as C++; `--decoders` builds the library without its
-                    encoder, and `--asan`, on nightly, with AddressSanitizer
+                    encoder, `--parallel` with its threads for pools, and
+                    `--asan`, on nightly, with AddressSanitizer
   wasm              build the JavaScript package, in target/wasm/pkg or the
                     directory `--out` names; with `--unstable-rdo`, its
                     encoder has RDO; with `--test`, run its Node tests

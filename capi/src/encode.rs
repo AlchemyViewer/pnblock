@@ -11,6 +11,7 @@ use crate::ffi::{
     Out, Plain, Result, apart, bytes, bytes_mut, guard, read_in, read_optional, status, versioned,
 };
 use crate::format::{read_pixel_format, rows};
+use crate::pool::pnblock_pool;
 #[cfg(not(feature = "unstable-rdo"))]
 use crate::types::PNBLOCK_UNSUPPORTED;
 use crate::types::{
@@ -121,7 +122,9 @@ pub struct pnblock_bc7_encode_params {
     /// `sizeof(pnblock_bc7_encode_params)`.
     pub struct_size: usize,
     /// Working memory kept from one encode to the next, or NULL to set it up
-    /// on the stack, which takes up to about 230 KB.
+    /// on the stack, which takes up to about 230 KB. With a pool, the calling
+    /// thread uses it, and the pool's threads set up their own on their
+    /// stacks.
     pub scratch: *mut pnblock_bc7_scratch,
     /// Where the pixels are a band of a larger image, the last row of blocks
     /// of the band above, which `pnblock_rdo` chooses beside; NULL at the
@@ -133,6 +136,14 @@ pub struct pnblock_bc7_encode_params {
     pub flags: u32,
     /// Zero.
     pub reserved: u32,
+    /// A pool from `pnblock_pool_new` whose threads the encode spreads
+    /// over, or NULL to encode on the caller's thread alone.
+    ///
+    /// The call returns once the pool's threads have taken up all of its
+    /// work. So don't give it a pool whose threads are waiting for the
+    /// calling thread, on a lock or the like, as they can be in a callback
+    /// of other work on the same threads: neither would go on.
+    pub pool: *const pnblock_pool,
 }
 
 /// What an encode did.
@@ -341,6 +352,10 @@ pub unsafe extern "C" fn pnblock_bc7_scratch_free(scratch: *mut pnblock_bc7_scra
 /// With `PNBLOCK_FLIP_ROWS` the blocks are those of the image whose last row
 /// is the first in memory.
 ///
+/// With a pool in `params->pool`, the encode spreads over the pool's
+/// threads, and its blocks and report are the same as on the calling thread
+/// alone.
+///
 /// An image can be encoded a band of rows at a time, from its top: each band
 /// but the last is a multiple of 4 rows, and is given the last row of blocks
 /// of the band before it as `params->above`. The blocks are then those of
@@ -354,7 +369,8 @@ pub unsafe extern "C" fn pnblock_bc7_scratch_free(scratch: *mut pnblock_bc7_scra
 /// `blocks_size` writable bytes that nothing else uses during the call, which
 /// need not be initialised, and `params->above` NULL or `above_size` readable
 /// bytes. `params->scratch` is NULL, or from `pnblock_bc7_scratch_new` and
-/// used by no other call.
+/// used by no other call, and `params->pool` NULL or a pool from
+/// `pnblock_pool_new` not yet freed.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn pnblock_bc7_encode(
     settings: *const pnblock_bc7_settings,
@@ -381,11 +397,11 @@ pub unsafe extern "C" fn pnblock_bc7_encode(
         let pixels = unsafe { read_in(pixels) }?;
         // SAFETY: as this function's contract.
         let params = unsafe { read_optional(params) }?;
-        let (above, flags) = params.map_or(((ptr::null(), 0), 0), |p| {
+        let (above, flags, pool) = params.map_or(((ptr::null(), 0), 0, ptr::null()), |p| {
             used = p.scratch;
-            ((p.above, p.above_size), p.flags)
+            ((p.above, p.above_size), p.flags, p.pool)
         });
-        if flags & !PNBLOCK_FLIP_ROWS != 0 || !used.is_aligned() {
+        if flags & !PNBLOCK_FLIP_ROWS != 0 || !used.is_aligned() || !pool.is_aligned() {
             return Err(PNBLOCK_INVALID_ARGUMENT);
         }
         apart((pixels.data, pixels.size), (blocks, blocks_size))?;
@@ -408,6 +424,8 @@ pub unsafe extern "C" fn pnblock_bc7_encode(
         let blocks = unsafe { bytes_mut(blocks, blocks_size) }?;
         // SAFETY: as this function's contract.
         let scratch = unsafe { used.as_mut() }.map(|s| &mut *s.scratch);
+        // SAFETY: as this function's contract.
+        let pool = unsafe { pool.as_ref() };
         let encoder = Encoder::new(settings);
         let done = if flags & PNBLOCK_FLIP_ROWS == 0 || blocks.is_empty() {
             let pixels = Pixels::new(
@@ -417,9 +435,9 @@ pub unsafe extern "C" fn pnblock_bc7_encode(
                 image.stride,
                 image.format,
             );
-            encode(&encoder, pixels, blocks, above, scratch)?
+            encode(&encoder, pixels, blocks, above, scratch, pool)?
         } else {
-            encode_flipped(&encoder, &image, blocks, above, scratch)?
+            encode_flipped(&encoder, &image, blocks, above, scratch, pool)?
         };
         if let Some(out) = out {
             out.write(&report_value(&done));
@@ -459,19 +477,21 @@ struct Image<'a> {
     format: PixelFormat,
 }
 
-/// Encodes one image, or one band of it.
+/// Encodes one image, or one band of it, on the threads of `pool` where it
+/// is given.
 fn encode(
     encoder: &Encoder,
     pixels: Pixels<'_>,
     blocks: &mut [u8],
     above: &[u8],
     scratch: Option<&mut Scratch>,
+    pool: Option<&pnblock_pool>,
 ) -> Result<Report> {
     let mut job = encoder.job(pixels, blocks).below(above);
     if let Some(scratch) = scratch {
         job = job.scratch(scratch);
     }
-    job.encode().map_err(status)
+    pnblock_pool::spread(pool, job).encode().map_err(status)
 }
 
 /// Encodes `image` with its rows from the last to the first: a band at a
@@ -483,10 +503,20 @@ fn encode_flipped(
     blocks: &mut [u8],
     above: &[u8],
     mut scratch: Option<&mut Scratch>,
+    pool: Option<&pnblock_pool>,
 ) -> Result<Report> {
-    /// The rows of a band: enough blocks that what a call costs whatever its
-    /// size is little beside them, and few enough to stay in the cache.
+    /// The rows of a band on one thread: enough blocks that what a call
+    /// costs whatever its size is little beside them, and few enough to
+    /// stay in the cache.
     const BAND: usize = 16;
+    /// The rows of a band spread over a pool's threads: enough blocks to
+    /// keep them busy, in a copy of a few megabytes.
+    const POOLED_BAND: usize = 512;
+    let band_rows = if pnblock_pool::spreads(pool) {
+        POOLED_BAND
+    } else {
+        BAND
+    };
     let (row, stride, height) = (image.row, image.stride, image.height as usize);
     // Every size is checked before the first band is written.
     if stride < row {
@@ -502,18 +532,20 @@ fn encode_flipped(
     }
     let across = blocks.len() / height.div_ceil(4);
     let mut copy = Vec::new();
-    let size = row.checked_mul(BAND.min(height)).ok_or(PNBLOCK_TOO_LARGE)?;
+    let size = row
+        .checked_mul(band_rows.min(height))
+        .ok_or(PNBLOCK_TOO_LARGE)?;
     copy.try_reserve_exact(size)
         .map_err(|_| PNBLOCK_TOO_LARGE)?;
     copy.resize(size, 0u8);
 
     let mut total = Report::default();
-    for top in (0..height).step_by(BAND) {
-        let count = BAND.min(height - top);
-        for (k, to) in copy.chunks_exact_mut(row).take(count).enumerate() {
+    for top in (0..height).step_by(band_rows) {
+        let count = band_rows.min(height - top);
+        pnblock_pool::rows(pool, &mut copy[..count * row], row, |k, to| {
             let from = (height - 1 - top - k) * stride;
             to.copy_from_slice(&image.data[from..][..row]);
-        }
+        });
         let first = top / 4;
         let (before, rest) = blocks.split_at_mut(first * across);
         let above = if first == 0 {
@@ -529,6 +561,7 @@ fn encode_flipped(
             band,
             above,
             scratch.as_deref_mut(),
+            pool,
         )?);
     }
     Ok(total)
