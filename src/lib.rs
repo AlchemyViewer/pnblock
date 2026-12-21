@@ -25,8 +25,10 @@
 //! The formats are implemented from the S3TC, RGTC and BPTC chapters of
 //! the Khronos Data Format Specification and the OpenGL extensions that
 //! define them. The vendor profiles come from the values GPUs decode. The
-//! crate has no `unsafe` code, starts no threads, and allocates nothing
-//! except the box [`Scratch::boxed`](bc7::Scratch::boxed) makes.
+//! crate has no `unsafe` code and starts no threads. It allocates nothing
+//! except the box [`Scratch::boxed`](bc7::Scratch::boxed) makes, and the
+//! little an encode needs to share its work when you spread it over a
+//! thread pool.
 //!
 //! # Where to start
 //!
@@ -219,7 +221,8 @@
 //!   encode on a thread with a small stack.
 //!   [`Job::below`](bc7::Job::below) encodes a band of rows below the
 //!   blocks above it, and [`Job::choices`](bc7::Job::choices) codes each
-//!   block as you choose.
+//!   block as you choose. With the `parallel` feature, `Job::parallel`
+//!   and `Job::parallel_in` spread an encode over a rayon thread pool.
 //!
 //! A block of one colour is coded by rule, and decodes to exactly that
 //! colour at every effort:
@@ -273,6 +276,12 @@
 //!   crate is `no_std` and can't ask the CPU, so both use the instruction
 //!   sets the build's target enables: build for the instruction set you
 //!   want. The encoder writes the same bytes either way.
+//! - **`parallel`** adds `Job::parallel` and `Job::parallel_in`, which
+//!   spread a BC7 encode over a rayon thread pool, with the same blocks and
+//!   report as on one thread: the pool your thread is in, rayon's global
+//!   pool, or one you name. It needs `std`, and adds rayon to your
+//!   dependencies, re-exported as `pnblock::rayon` for building a pool.
+//!   Nothing is threaded unless you call one of them.
 //! - **`unstable-measure`** exposes hooks into the encoder for this
 //!   repository's own tools: the analytical efforts' predictions, fits and
 //!   constants, the RDO model, and encodes under other measures of error,
@@ -340,6 +349,12 @@ pub use level::Level;
 pub use pixels::{PixelFormat, Pixels, PixelsMut};
 #[doc(inline)]
 pub use profile::Profile;
+/// The rayon crate that [`Job::parallel_in`](bc7::Job::parallel_in) takes
+/// a pool from. Build your pool with it, and you need no rayon dependency
+/// of your own.
+#[cfg(feature = "parallel")]
+#[cfg_attr(docsrs, doc(cfg(feature = "parallel")))]
+pub use rayon;
 
 /// The examples in `README.md`, compiled and run with the doctests: those of
 /// a build with `std`, as the README's are.

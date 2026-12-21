@@ -20,11 +20,14 @@ nightly.
 
 ### Lints and tests
 
-The crate builds with and without `std`, and has measuring hooks behind
-the `unstable-measure` feature, so clippy runs four ways. The feature
-also needs `--cfg pnblock_unstable` in `RUSTFLAGS`, and the crate refuses
-to build without it. Tests build in the `ci` profile: lightly optimised,
-with debug assertions and overflow checks on.
+The crate builds with and without `std`, has measuring hooks behind the
+`unstable-measure` feature, and spreads an encode over a thread pool
+with the `parallel` feature, so clippy runs five ways. The measuring
+hooks also need `--cfg pnblock_unstable` in `RUSTFLAGS`, and the crate
+refuses to build without it. The tests run with `parallel` on, which
+adds the threaded encode and its tests and changes nothing else. Tests
+build in the `ci` profile: lightly optimised, with debug assertions and
+overflow checks on.
 
 Without `std`, the crate can only use the instruction sets the target
 enables (on x86-64, SSE2, which every x86-64 processor has), and the
@@ -35,12 +38,13 @@ tests run once more with the measuring hooks, which one of them checks.
 cargo fmt --all --check
 cargo clippy --all-targets -- -D warnings
 RUSTFLAGS='--cfg pnblock_unstable' cargo clippy --all-targets --features unstable-measure -- -D warnings
+cargo clippy --all-targets --features parallel -- -D warnings
 cargo clippy --lib --no-default-features -- -D warnings
 RUSTFLAGS='--cfg pnblock_unstable' cargo clippy --lib --no-default-features --features unstable-measure -- -D warnings
-cargo nextest run --cargo-profile ci
+cargo nextest run --cargo-profile ci --features parallel
 cargo nextest run --no-default-features --cargo-profile ci
 RUSTFLAGS='--cfg pnblock_unstable' cargo nextest run --cargo-profile ci --features unstable-measure --test encode
-cargo test --doc --profile ci
+cargo test --doc --profile ci --features parallel
 cargo test --doc --profile ci --no-default-features
 ```
 
@@ -228,10 +232,12 @@ RUSTFLAGS='--cfg pnblock_unstable' cargo clippy --manifest-path tools/regret/Car
 
 [cargo-deny] checks the dependencies against `deny.toml`: security
 advisories, licences, banned or duplicated crates, and where crates come
-from. The side packages ship nothing, so their licences are not checked:
+from. The crate is checked with its `parallel` feature, for the thread
+pool's dependencies. The side packages ship nothing, so their licences
+are not checked:
 
 ```
-cargo deny check
+cargo deny --features parallel check
 cargo deny --manifest-path fuzz/Cargo.toml check advisories bans sources
 cargo deny --manifest-path fuzz/capi/Cargo.toml check advisories bans sources
 cargo deny --manifest-path gpu-check/Cargo.toml check advisories bans sources

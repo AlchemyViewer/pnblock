@@ -24,6 +24,18 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   Max on every value of BC1 to BC5, floats bit for bit, through Metal,
   Vulkan and OpenGL, and gives BC7's reserved mode their opaque black. It
   is `PNBLOCK_PROFILE_APPLE` in the C API and `"apple"` in JavaScript.
+- `Job::parallel` and `Job::parallel_in`, with the new `parallel`
+  feature, spread a BC7 encode over a rayon thread pool: the pool your
+  thread is in (or rayon's global pool), or one you name. Your thread
+  works too. The blocks and the report are the same as on one thread,
+  with every setting, RDO included: RDO works through the rows of blocks
+  as a wavefront, each row a little behind the row above. On a 2048×2048
+  texture, 8 threads encode about 7.5 times as fast as one, with RDO and
+  without. pnblock still starts no threads of its own, and nothing is
+  threaded unless you call one of them. The feature re-exports rayon as
+  `pnblock::rayon`, for building a pool.
+- The `encode_threads` example times an encode on thread pools against
+  one thread.
 
 ### Changed
 

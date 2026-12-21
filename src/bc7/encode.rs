@@ -33,6 +33,8 @@ pub mod measure;
 #[cfg(any(feature = "unstable-measure", test))]
 #[cfg_attr(docsrs, doc(cfg(feature = "unstable-measure")))]
 pub mod metrics;
+#[cfg(feature = "parallel")]
+mod parallel;
 mod plane;
 mod rdo;
 mod scalar;
@@ -1061,11 +1063,16 @@ impl core::fmt::Debug for Scratch {
 ///
 /// The same pixels and settings make the same blocks on every machine, on every
 /// instruction set, with the same version of pnblock; a later release may write
-/// different, better blocks. An encode starts no threads and allocates nothing.
+/// different, better blocks. An encode starts no threads, and allocates nothing
+/// unless it is spread over a thread pool.
 ///
 /// # Threads and bands
 ///
-/// You can encode an image a band of rows at a time, and
+/// With the `parallel` feature, `Job::parallel` and `Job::parallel_in` spread
+/// an encode over a rayon thread pool, RDO included, and write the same blocks
+/// and report as on one thread.
+///
+/// You can also encode an image a band of rows at a time, and
 /// [merge](Report::merge) the bands' reports. Every band but the last must be
 /// a whole number of rows of blocks: a multiple of 4 rows of pixels
 /// ([`Format::block_size`](crate::Format::block_size)). A band of another
@@ -1332,21 +1339,36 @@ impl Encoder {
         above: &[[u8; 16]],
         report: &mut Report,
     ) {
-        let Some(rdo) = self.settings.rdo else {
+        let Some(pass) = self.pass() else {
             return;
         };
+        let level = self.level.unwrap_or_else(crate::decode::best);
+        let tally = rdo::rewrite_below(level, pixels, blocks, above, &self.weigh, &pass);
+        report.error = tally.error_after;
+        report.worst = tally.worst_after;
+        report.rewritten = Some(tally.rewritten);
+        report.modes = [0; 8];
+        for block in blocks.iter() {
+            report.modes[block[0].trailing_zeros() as usize] += 1;
+        }
+    }
+
+    /// The pass for size the settings' [`Rdo`] asks for, or none where
+    /// they ask for none or the effort has none.
+    fn pass(&self) -> Option<rdo::Rdo> {
+        let rdo = self.settings.rdo?;
         // Each effort's lambda: the higher of 0.15 and 0.25 at which its
         // scores on a set of textures held; for normal maps the lower at
         // every effort, which held more of their angles. The reference
         // effort has none.
         let lambda = match (rdo, self.settings.effort) {
-            (_, Effort::Reference) => return,
+            (_, Effort::Reference) => return None,
             (Rdo::NormalMap, _) | (Rdo::Standard, Effort::Fastest) => 0.15,
             (Rdo::Standard, Effort::Faster | Effort::Fast | Effort::Default) => 0.25,
         };
         // Each row starts afresh and its guard reads its own blocks, so a
         // band below the row above writes what the whole image does.
-        let pass = rdo::Rdo {
+        Some(rdo::Rdo {
             cap: self.settings.threshold,
             clear_color_ignored: self.settings.clear_color_ignored,
             guard: Some(rdo::Guard {
@@ -1359,16 +1381,7 @@ impl Encoder {
             #[cfg(any(feature = "unstable-measure", test))]
             mean_of: rdo::MeanOf::Row,
             ..rdo::Rdo::new(lambda)
-        };
-        let level = self.level.unwrap_or_else(crate::decode::best);
-        let tally = rdo::rewrite_below(level, pixels, blocks, above, &self.weigh, &pass);
-        report.error = tally.error_after;
-        report.worst = tally.worst_after;
-        report.rewritten = Some(tally.rewritten);
-        report.modes = [0; 8];
-        for block in blocks.iter() {
-            report.modes[block[0].trailing_zeros() as usize] += 1;
-        }
+        })
     }
 
     /// Encodes as [`run`](Self::run) does, but for the checks.

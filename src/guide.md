@@ -204,6 +204,9 @@ blocks of the band before, you still get the whole image's blocks. Do
 the bands in order from the top, and make every band but the last a
 multiple of 4 rows of pixels. Bands encoded apart, on separate threads
 for example, give other blocks, depending on where the image is split.
+To encode with RDO on several threads, use `Job::parallel` or
+`Job::parallel_in` with the `parallel` feature: they keep the whole
+image's blocks.
 
 RDO takes about 1.8 to 2.1 µs per block on one core, some 25 to 30
 times `Fastest`'s encode. Run it where the cache is written, not while

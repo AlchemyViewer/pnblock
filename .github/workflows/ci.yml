@@ -131,7 +131,8 @@ jobs:
         run: cargo clippy --lib --locked --no-default-features --target wasm32-unknown-unknown -- -D warnings
         env:
           RUSTFLAGS: -C target-feature=+simd128
-      - run: cargo doc --no-deps --locked --package pnblock --package pnblock-capi
+      # With the threaded encode, as docs.rs builds the crate's docs.
+      - run: cargo doc --no-deps --locked --package pnblock --package pnblock-capi --features pnblock/parallel
         env:
           RUSTDOCFLAGS: -D warnings
       # The measuring hooks' docs, which docs.rs leaves out, with the cfg
@@ -171,12 +172,14 @@ jobs:
       - uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # v2.91.2
         with:
           tool: cargo-deny
+      # With the threaded encode's dependencies, which only the `parallel`
+      # feature brings in. The packages below have no such feature.
       - name: Check the crate
         env:
           CHECKS: ${{ matrix.crate }}
         run: |
           read -ra checks <<< "$CHECKS"
-          cargo deny --locked check "${checks[@]}"
+          cargo deny --locked --features parallel check "${checks[@]}"
       # The fuzz targets, the GPU check and the regret tool are workspaces
       # of their own, with lockfiles the step above never reads. They ship
       # nothing, so their licences are not held to the policy
@@ -223,6 +226,8 @@ jobs:
       - run: cargo clippy --all-targets --locked -- -D warnings
       # The measuring hooks.
       - run: cargo clippy --all-targets --locked --features unstable-measure -- -D warnings
+      # The encode spread over a thread pool.
+      - run: cargo clippy --all-targets --locked --features parallel -- -D warnings
       # The C API, with the encoder and without.
       - run: cargo clippy --package pnblock-capi --all-targets --locked -- -D warnings
       - run: cargo clippy --package pnblock-capi --all-targets --locked --no-default-features -- -D warnings
@@ -233,14 +238,16 @@ jobs:
       # Every test runs, whichever fails first: nextest otherwise stops at
       # the first failure and leaves the rest of a step's tests unrun. The
       # tests build in the ci profile (Cargo.toml), optimised a little,
-      # with debug assertions and overflow checks on.
-      - run: cargo nextest run --locked --no-fail-fast --cargo-profile ci
+      # with debug assertions and overflow checks on, and with the encode
+      # spread over a thread pool, which adds its tests and changes nothing
+      # else.
+      - run: cargo nextest run --locked --no-fail-fast --cargo-profile ci --features parallel
       # The instruction set levels the runner has, which the tests above
       # held to the reference's bytes: a hosted x86-64 runner has AVX-512
       # or not by the machine it lands on, so a release is also tested by
       # hand on one that has it (CONTRIBUTING.md). Built after the tests,
       # it takes their build of the library.
-      - run: cargo run --locked --profile ci --example levels
+      - run: cargo run --locked --profile ci --features parallel --example levels
       # Without `std` the crate cannot ask the machine for its instruction
       # sets and takes the target's, on x86-64 SSE2 alone, none of
       # `Level`'s: the tests' digests hold its SSE2 code to the bytes every
@@ -259,9 +266,9 @@ jobs:
       # to one of the decoders alone.
       - run: cargo --locked xtask c-test
       - run: cargo --locked xtask c-test --decoders
-      # The examples in the docs, with `std` and, where the tests run without
-      # it, without.
-      - run: cargo test --doc --locked --profile ci
+      # The examples in the docs, with `std` and the threaded encode, and,
+      # where the tests run without `std`, without it.
+      - run: cargo test --doc --locked --profile ci --features parallel
       - if: matrix.os == 'ubuntu-latest'
         run: cargo test --doc --locked --profile ci --no-default-features
       # The tests that hold an unoptimised build's stack frames to a main
@@ -401,6 +408,7 @@ jobs:
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo check --all-targets --locked
+      - run: cargo check --all-targets --locked --features parallel
       - run: cargo check --all-targets --locked --no-default-features
       - run: cargo check --package pnblock-capi --all-targets --locked
       - run: cargo check --package pnblock-wasm --all-targets --locked
