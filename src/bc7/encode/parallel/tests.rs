@@ -12,8 +12,9 @@ use rayon::{ThreadPool, ThreadPoolBuilder};
 use super::{SEGMENT, Spread, Threads};
 use crate::bc7::block::Block;
 use crate::bc7::choice::Choice;
-use crate::bc7::encode::{Effort, Encoder, Metric, Rdo, Report, Scratch, Settings};
+use crate::bc7::encode::{Effort, Encoder, Metric, Report, Scratch, Settings};
 use crate::pixels::{PixelFormat, Pixels};
+use crate::testing::standard_rdo;
 
 /// An image `width` by `height`: gradients with noise, flat patches, a
 /// solid area and, where `alpha`, alpha that is clear, opaque and between,
@@ -52,36 +53,44 @@ fn image(width: u32, height: u32, alpha: bool) -> Vec<u8> {
     rgba
 }
 
-/// The settings held to: every effort but the reference's, RDO, a
-/// threshold, an escalation, alpha counts, the clear colour ignored, exact
-/// extremes and other metrics, in mixes.
+/// `settings` with RDO's trade for normal maps where the build has RDO,
+/// and as they are where it hasn't.
+const fn normal_map_rdo(settings: Settings) -> Settings {
+    #[cfg(feature = "unstable-rdo")]
+    return settings.with_rdo(crate::bc7::Rdo::NormalMap);
+    #[cfg(not(feature = "unstable-rdo"))]
+    settings
+}
+
+/// The settings held to: every effort but the reference's, RDO where the
+/// build has it, a threshold, an escalation, alpha counts, the clear colour
+/// ignored, exact extremes and other metrics, in mixes.
 fn settings() -> Vec<Settings> {
     vec![
         Settings::new(Effort::Fastest),
         Settings::new(Effort::Default),
-        Settings::new(Effort::Default).with_rdo(Rdo::Standard),
-        Settings::new(Effort::Fastest).with_rdo(Rdo::NormalMap),
-        Settings::new(Effort::Faster)
-            .with_rdo(Rdo::Standard)
-            .with_threshold(20)
-            .with_escalation(Effort::Default)
-            .with_clear_color_ignored(true)
-            .with_alpha_counts(true),
+        standard_rdo(Settings::new(Effort::Default)),
+        normal_map_rdo(Settings::new(Effort::Fastest)),
+        standard_rdo(
+            Settings::new(Effort::Faster)
+                .with_threshold(20)
+                .with_escalation(Effort::Default)
+                .with_clear_color_ignored(true)
+                .with_alpha_counts(true),
+        ),
         Settings::new(Effort::Fast)
             .with_threshold(12)
             .with_escalation(Effort::Default),
-        Settings::new(Effort::Fast)
-            .with_rdo(Rdo::Standard)
-            .with_exact_extremes(true),
+        standard_rdo(Settings::new(Effort::Fast).with_exact_extremes(true)),
         Settings::new(Effort::Default)
             .with_threshold(16)
             .with_alpha_counts(true)
             .with_metric(Metric::Perceptual),
         // Weights past what the pass's lanes hold: the pass keeps every
         // block.
-        Settings::new(Effort::Fastest)
-            .with_metric(Metric::Weights([299, 587, 114, 1000]))
-            .with_rdo(Rdo::Standard),
+        standard_rdo(
+            Settings::new(Effort::Fastest).with_metric(Metric::Weights([299, 587, 114, 1000])),
+        ),
     ]
 }
 
@@ -187,12 +196,12 @@ fn every_spread_writes_the_serial_encodes_blocks_and_report() {
     assert_eq!(runs, settings().len() * SHAPES.len() * SPREADS.len());
 }
 
-/// A band below the row above, with RDO: the threads' pass reads the row
-/// above as the serial pass does.
+/// A band below the row above, with RDO where the build has it: the
+/// threads' pass reads the row above as the serial pass does.
 #[test]
 fn a_band_below_the_row_above_writes_the_serial_bands_blocks() {
     let pools = pools();
-    let encoder = Encoder::new(Settings::new(Effort::Default).with_rdo(Rdo::Standard));
+    let encoder = Encoder::new(standard_rdo(Settings::new(Effort::Default)));
     let (width, height) = (52, 40);
     let rgba = image(width, height, false);
     let whole = Pixels::rgba8(&rgba, width, height, 4 * width as usize);
@@ -227,7 +236,7 @@ fn a_band_below_the_row_above_writes_the_serial_bands_blocks() {
 fn an_encode_told_its_choices_writes_the_serial_encodes_blocks() {
     let pools = pools();
     for effort in [Effort::Faster, Effort::Default] {
-        let encoder = Encoder::new(Settings::new(effort).with_rdo(Rdo::Standard));
+        let encoder = Encoder::new(standard_rdo(Settings::new(effort)));
         let (width, height) = (44, 30);
         let rgba = image(width, height, true);
         let pixels = Pixels::rgba8(&rgba, width, height, 4 * width as usize);
@@ -294,19 +303,21 @@ fn laid_out(rgba: &[u8], width: u32, format: PixelFormat, pad: usize) -> Vec<u8>
     data
 }
 
-/// RGB8 and BGRA8 pixels, and rows padded past their pixels, spread: the
-/// blocks and the report of the same pixels unpadded on one thread.
+/// RGB8 and BGRA8 pixels, and rows padded past their pixels, spread, with
+/// RDO where the build has it: the blocks and the report of the same
+/// pixels unpadded on one thread.
 #[test]
 fn other_pixel_formats_and_padded_rows_write_the_serial_encodes_blocks() {
     let pools = pools();
     let settings = [
         Settings::new(Effort::Fastest),
-        Settings::new(Effort::Default).with_rdo(Rdo::Standard),
-        Settings::new(Effort::Faster)
-            .with_rdo(Rdo::Standard)
-            .with_threshold(20)
-            .with_escalation(Effort::Default)
-            .with_alpha_counts(true),
+        standard_rdo(Settings::new(Effort::Default)),
+        standard_rdo(
+            Settings::new(Effort::Faster)
+                .with_threshold(20)
+                .with_escalation(Effort::Default)
+                .with_alpha_counts(true),
+        ),
     ];
     let formats = [PixelFormat::Rgb8, PixelFormat::Bgra8, PixelFormat::Rgba8];
     let mut runs = 0;
@@ -340,18 +351,14 @@ fn other_pixel_formats_and_padded_rows_write_the_serial_encodes_blocks() {
 }
 
 /// Images that make two bands or more at the efforts' own sizes, and
-/// RDO's pass on a small one.
+/// RDO's pass, where the build has it, on a small one.
 fn public_cases() -> [(Settings, u32, u32); 3] {
     [
         // 130 by 34 blocks: two bands of 32 rows and 2.
         (Settings::new(Effort::Fastest), 520, 136),
         // 75 by 18 blocks: two bands of 14 rows and 4.
         (Settings::new(Effort::Default), 300, 72),
-        (
-            Settings::new(Effort::Default).with_rdo(Rdo::Standard),
-            64,
-            24,
-        ),
+        (standard_rdo(Settings::new(Effort::Default)), 64, 24),
     ]
 }
 

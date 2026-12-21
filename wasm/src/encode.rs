@@ -1,7 +1,9 @@
 //! Pixels to BC7 blocks.
 
 use js_sys::{Array, Object, Uint8Array};
-use pnblock::bc7::{Encoder, Mode, Rdo, Report, Scratch, Settings};
+#[cfg(feature = "unstable-rdo")]
+use pnblock::bc7::Rdo;
+use pnblock::bc7::{Encoder, Mode, Report, Scratch, Settings};
 use pnblock::{Effort, Format, Metric, PixelFormat, Pixels};
 use wasm_bindgen::prelude::*;
 
@@ -33,6 +35,7 @@ const EFFORTS: &[(&str, Effort)] = &[
 ];
 
 /// The names of `Bc7Rdo`.
+#[cfg(feature = "unstable-rdo")]
 const RDOS: &[(&str, Rdo)] = &[("standard", Rdo::Standard), ("normalMap", Rdo::NormalMap)];
 
 /// The names of `Bc7PixelFormat`.
@@ -50,8 +53,16 @@ fn settings(options: &Options) -> Result<Settings, JsValue> {
         .with_clear_color_ignored(options.bool("ignoreClearColor")?)
         .with_alpha_counts(options.bool("alphaCounts")?)
         .with_exact_extremes(options.bool("exactExtremes")?);
+    #[cfg(feature = "unstable-rdo")]
     if let Some(rdo) = options.choice("rdo", RDOS)? {
         settings = settings.with_rdo(rdo);
+    }
+    #[cfg(not(feature = "unstable-rdo"))]
+    if options.value("rdo")?.is_some() {
+        return Err(js::error(
+            "unsupported",
+            "options.rdo needs a package built with the unstable-rdo feature",
+        ));
     }
     if let Some(most) = options.integer("threshold", u8::MAX.into())? {
         settings = settings.with_threshold(most as u8);
@@ -214,6 +225,7 @@ fn report(report: &Report) -> Object {
         js::set(&alpha, "partial", counts.partial() as f64);
         js::set(&o, "alpha", alpha);
     }
+    #[cfg(feature = "unstable-rdo")]
     if let Some(rewritten) = report.rewritten() {
         js::set(&o, "rewritten", rewritten as f64);
     }

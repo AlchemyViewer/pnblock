@@ -8,8 +8,8 @@
 //!   [`Encoder::job`] starts an encode with options, a [`Job`]: a scratch
 //!   to work in, the row of blocks above a band, or the choices to code
 //!   each block as.
-//! - [`Rdo`] says how an encode trades a little quality for a smaller size
-//!   after compression.
+//! - `Rdo`, with the `unstable-rdo` feature, says how an encode trades a
+//!   little quality for a smaller size after compression.
 //! - [`Scratch`] keeps an encoder's working memory from one encode to the
 //!   next.
 //! - [`Block`] holds one block's fields. [`Block::parse`] reads them from
@@ -39,7 +39,10 @@ pub(crate) mod tables;
 
 pub use block::{Block, Mode, PBits, PackError};
 pub use choice::Choice;
-pub use encode::{AlphaCounts, Encoder, Job, Rdo, Report, Scratch, Settings};
+#[cfg(feature = "unstable-rdo")]
+#[cfg_attr(docsrs, doc(cfg(feature = "unstable-rdo")))]
+pub use encode::Rdo;
+pub use encode::{AlphaCounts, Encoder, Job, Report, Scratch, Settings};
 
 use crate::pixels::PixelFormat;
 use crate::profile::Profile;

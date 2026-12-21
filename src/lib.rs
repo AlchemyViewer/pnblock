@@ -282,15 +282,24 @@
 //!   pool, or one you name. It needs `std`, and adds rayon to your
 //!   dependencies, re-exported as `pnblock::rayon` for building a pool.
 //!   Nothing is threaded unless you call one of them.
+//! - **`unstable-rdo`** adds RDO to the BC7 encoder: `Settings::with_rdo`,
+//!   `bc7::Rdo` and `Report::rewritten`. RDO chooses blocks that compress
+//!   smaller, for blocks kept in a compressed cache
+//!   ([a disk cache](#a-disk-cache)). It's still being tuned, so the
+//!   feature isn't covered by semantic versioning: the blocks RDO writes,
+//!   and its API, may change, or go, in any release.
 //! - **`unstable-measure`** exposes hooks into the encoder for this
 //!   repository's own tools: the analytical efforts' predictions, fits and
 //!   constants, the RDO model, and encodes under other measures of error,
-//!   in `measure` and `metrics`. The feature and its hooks aren't covered
-//!   by semantic versioning: they may change, or go, in any release. It
-//!   also needs `RUSTFLAGS="--cfg pnblock_unstable"`, which a crate that
-//!   depends on pnblock can't set for you. Without it, the build stops
-//!   with an error.
+//!   in `measure` and `metrics`. It turns on `unstable-rdo`. The feature
+//!   and its hooks aren't covered by semantic versioning: they may change,
+//!   or go, in any release. It also needs
+//!   `RUSTFLAGS="--cfg pnblock_unstable"`, which a crate that depends on
+//!   pnblock can't set for you. Without it, the build stops with an error.
 #![doc = include_str!("guide.md")]
+// The guide's figures for RDO, after its section on a disk cache, in the
+// docs of a build that has RDO, as docs.rs's does.
+#![cfg_attr(feature = "unstable-rdo", doc = include_str!("guide-rdo.md"))]
 #![no_std]
 #![forbid(unsafe_code)]
 #![cfg_attr(docsrs, feature(doc_cfg))]

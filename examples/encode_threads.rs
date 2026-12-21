@@ -12,18 +12,21 @@
 //!   say). Each round runs every encode once, so they all see the machine
 //!   alike.
 //!
-//! It times four settings: `Fastest` and `Default`, each with RDO and
-//! without. Each line gives the least and the median time in milliseconds,
-//! megapixels a second at the least time, and how many times faster than
-//! one thread that is. Pin the process to whole cores before believing the
-//! times: threads that share a core share its vector units.
+//! It times `Fastest` and `Default`, and each with RDO too where the build
+//! has it (`--features parallel,unstable-rdo`). Each line gives the least
+//! and the median time in milliseconds, megapixels a second at the least
+//! time, and how many times faster than one thread that is. Pin the process
+//! to whole cores before believing the times: threads that share a core
+//! share its vector units.
 
 use std::fs::File;
 use std::io::BufReader;
 use std::process::ExitCode;
 use std::time::Instant;
 
-use pnblock::bc7::{Encoder, Rdo, Settings};
+#[cfg(feature = "unstable-rdo")]
+use pnblock::bc7::Rdo;
+use pnblock::bc7::{Encoder, Settings};
 use pnblock::rayon::{ThreadPool, ThreadPoolBuilder};
 use pnblock::{Effort, Format, Pixels};
 
@@ -84,10 +87,12 @@ fn main() -> ExitCode {
     let settings = [
         ("fastest", Settings::new(Effort::Fastest)),
         ("default", Settings::new(Effort::Default)),
+        #[cfg(feature = "unstable-rdo")]
         (
             "fastest+rdo",
             Settings::new(Effort::Fastest).with_rdo(Rdo::Standard),
         ),
+        #[cfg(feature = "unstable-rdo")]
         (
             "default+rdo",
             Settings::new(Effort::Default).with_rdo(Rdo::Standard),

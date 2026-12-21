@@ -23,6 +23,10 @@ default = ["encode"]
 # The BC7 encoder: the `pnblock_bc7_` functions. A shared library of the
 # decoders alone is about a seventh of the size.
 encode = []
+# RDO in the encoder (`pnblock_rdo`), which is still being tuned: outside
+# the API's promises, as pnblock's own feature of the name is. Without it,
+# an encode that asks for RDO is refused with `PNBLOCK_UNSUPPORTED`.
+unstable-rdo = ["encode", "pnblock/unstable-rdo"]
 # Turned on by cargo-c's builds; the API is the same without it.
 capi = []
 

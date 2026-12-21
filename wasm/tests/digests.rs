@@ -5,8 +5,12 @@
 //! Each line is a case's name and the FNV-1a digest of what it gives. The
 //! blocks, the pixels and the names are made here as `common.mjs` makes
 //! them. A change to what the encoder writes moves the encodes' lines:
-//! `PNBLOCK_BLESS=1 cargo test --package pnblock-wasm` writes the file
-//! again.
+//! `PNBLOCK_BLESS=1 cargo test --package pnblock-wasm --features
+//! unstable-rdo` writes the file again.
+//!
+//! The file holds the cases of RDO too, so the test needs the package's
+//! `unstable-rdo` feature.
+#![cfg(feature = "unstable-rdo")]
 
 use std::env;
 use std::fmt::Write as _;

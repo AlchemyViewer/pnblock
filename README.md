@@ -191,11 +191,13 @@ coded, and is the yardstick the other efforts are measured against.
   at a slower effort.
 - **Exact alpha extremes** (`with_exact_extremes`). Every alpha of 0 or
   255 decodes exactly, for alpha testing and premultiplied edges.
-- **Rate-distortion optimisation** (`with_rdo`). Re-pick blocks so that
-  they compress better afterwards, for blocks kept in a compressed cache.
-  On the textures measured, the blocks came out 4 to 14% smaller in all
-  after Zstandard, for about 2 µs more per block. A few textures grew
-  instead, by up to 17%, and the guide shows how to keep the smaller.
+- **Rate-distortion optimisation** (`with_rdo`, with the `unstable-rdo`
+  feature). Re-pick blocks so that they compress better afterwards, for
+  blocks kept in a compressed cache. On the textures measured, the blocks
+  came out 4 to 14% smaller in all after Zstandard, for about 2 µs more
+  per block. A few textures grew instead, by up to 17%, and the guide
+  shows how to keep the smaller. RDO is still being tuned, so it isn't
+  covered by semantic versioning: it may change, or go, in any release.
 
 Whatever the settings, a block whose pixels are all opaque decodes
 opaque (unless the metric gives alpha no weight), and a block of a single
@@ -205,11 +207,11 @@ For special cases, `Encoder::job` starts an encode with options. Add
 any mix of them, then call `encode`:
 
 ```rust
-use pnblock::bc7::{Encoder, Rdo, Scratch, Settings};
+use pnblock::bc7::{Encoder, Scratch, Settings};
 use pnblock::{Effort, Pixels};
 
 fn main() -> Result<(), pnblock::Error> {
-    let encoder = Encoder::new(Settings::new(Effort::Fast).with_rdo(Rdo::Standard));
+    let encoder = Encoder::new(Settings::new(Effort::Fast));
     let mut scratch = Scratch::boxed();
 
     // A 16×16 image, encoded in two bands of 8 rows: 2 rows of 4 blocks each.
@@ -250,8 +252,8 @@ fn main() -> Result<(), pnblock::Error> {
   `Format::Bc7.blocks_len(width, 1)` bytes of its blocks), and the bands
   give the same blocks as encoding the image whole. Encode the bands in
   order from the top, and make every band but the last a multiple of 4
-  rows of pixels. Without RDO, bands are independent, and can be encoded
-  in any order, on separate threads.
+  rows of pixels. RDO needs this order. Without RDO, bands are
+  independent, and can be encoded in any order, on separate threads.
 - `choices` encodes each block the way a `bc7::Choice` you supply says.
   Its working memory is always on the stack: about 120 KB at `Fastest`
   and `Faster`, and up to 190 KB at `Fast` and `Default`.
@@ -455,10 +457,14 @@ identical output on all of them.
   thread pool: the one your thread is in, rayon's global pool, or one you
   name. It needs `std`, and adds rayon to your dependencies, re-exported
   as `pnblock::rayon`.
+- **`unstable-rdo`** adds rate-distortion optimisation to the BC7
+  encoder (`Settings::with_rdo`). It's still being tuned, so the feature
+  isn't covered by semantic versioning: the blocks RDO writes, and its
+  API, may change, or go, in any release.
 - **`unstable-measure`** exposes hooks into the encoder for this
-  repository's own tools. The feature and its hooks aren't covered by
-  semantic versioning: they may change, or go, in any release. It also
-  needs `RUSTFLAGS="--cfg pnblock_unstable"`.
+  repository's own tools, and turns on `unstable-rdo`. The feature and its
+  hooks aren't covered by semantic versioning: they may change, or go, in
+  any release. It also needs `RUSTFLAGS="--cfg pnblock_unstable"`.
 
 ## Examples
 

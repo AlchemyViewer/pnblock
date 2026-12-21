@@ -74,6 +74,20 @@ and everything else is the same:
 cargo build --package pnblock-capi --release --no-default-features
 ```
 
+### RDO
+
+RDO, the encoder's `rdo` setting, is still being tuned, so it needs the
+library's `unstable-rdo` feature. The API's promises don't cover it: the
+blocks RDO writes may change, or RDO may go, in any release. To use it,
+build with the feature:
+
+```sh
+cargo build --package pnblock-capi --release --features unstable-rdo
+```
+
+Without it, an encode that asks for RDO returns `PNBLOCK_UNSUPPORTED`.
+The header is the same either way.
+
 ### Debug builds
 
 The encoder is much slower in an unoptimised build, and needs more stack.
@@ -407,7 +421,8 @@ from `weights`.
 **`rdo`** picks blocks that pack smaller, for blocks you keep in a
 compressed cache: `PNBLOCK_RDO_STANDARD`, or `PNBLOCK_RDO_NORMAL_MAP` for
 normal maps. It takes about 2 µs more per block. Blocks that go straight
-to the GPU gain nothing from it.
+to the GPU gain nothing from it. It needs the library's
+[`unstable-rdo` feature](#rdo).
 
 **`flags`** can be any of these together:
 
@@ -572,6 +587,7 @@ small threads. These are for an optimised x86-64 build:
 | `PNBLOCK_BAD_ABOVE_SIZE` | `above` isn't one row of the image's blocks. |
 | `PNBLOCK_TOO_LARGE` | The image is larger than memory can hold. |
 | `PNBLOCK_INTERNAL` | A bug in the library. |
+| `PNBLOCK_UNSUPPORTED` | The library was built without what the call asks for: RDO needs its [`unstable-rdo` feature](#rdo). |
 
 Blocks themselves are never wrong: any bytes decode to something.
 
@@ -600,6 +616,9 @@ cargo new --lib codecs
 cd codecs
 cargo add pnblock-capi pnj2k-capi
 ```
+
+For [RDO](#rdo), turn on its feature as you add pnblock's library:
+`cargo add pnblock-capi --features unstable-rdo`.
 
 In its `Cargo.toml`, ask for the kind of library you link, `staticlib` or
 `cdylib`:

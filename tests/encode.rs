@@ -10,7 +10,9 @@
 //! default efforts take microseconds, and every promise is held for them
 //! on many more images.
 
-use pnblock::bc7::{AlphaCounts, Block, Choice, Encoder, Mode, Rdo, Report, Scratch, Settings};
+#[cfg(feature = "unstable-rdo")]
+use pnblock::bc7::Rdo;
+use pnblock::bc7::{AlphaCounts, Block, Choice, Encoder, Mode, Report, Scratch, Settings};
 use pnblock::{Decoder, Effort, Error, Format, Level, Metric, PixelFormat, Pixels, PixelsMut};
 use proptest::prelude::*;
 
@@ -22,6 +24,36 @@ mod input;
 /// The reference encoder with the uniform metric.
 fn reference() -> Encoder {
     Encoder::new(Settings::new(Effort::Reference))
+}
+
+/// `settings` with RDO's standard trade where the build has RDO
+/// (`unstable-rdo`), and as they are where it hasn't, so that a test of
+/// many settings runs in either build.
+const fn standard_rdo(settings: Settings) -> Settings {
+    #[cfg(feature = "unstable-rdo")]
+    return settings.with_rdo(Rdo::Standard);
+    #[cfg(not(feature = "unstable-rdo"))]
+    settings
+}
+
+/// As [`standard_rdo`], with the trade for normal maps.
+const fn normal_map_rdo(settings: Settings) -> Settings {
+    #[cfg(feature = "unstable-rdo")]
+    return settings.with_rdo(Rdo::NormalMap);
+    #[cfg(not(feature = "unstable-rdo"))]
+    settings
+}
+
+/// The blocks RDO changed, as `report` counts them: none in a build
+/// without RDO, as in one with it where the settings don't ask for it.
+fn rewritten(report: &Report) -> Option<u64> {
+    #[cfg(feature = "unstable-rdo")]
+    return report.rewritten();
+    #[cfg(not(feature = "unstable-rdo"))]
+    {
+        let _ = report;
+        None
+    }
 }
 
 /// Every effort.
@@ -760,7 +792,9 @@ fn exact_extremes_are_kept(image: &Image, effort: Effort) {
         // again for its size.
         let more = [
             settings.with_threshold(8).with_escalation(Effort::Default),
+            #[cfg(feature = "unstable-rdo")]
             settings.with_rdo(Rdo::Standard),
+            #[cfg(feature = "unstable-rdo")]
             settings.with_rdo(Rdo::NormalMap),
         ];
         for settings in more {
@@ -1613,7 +1647,8 @@ fn a_scratch_changes_no_block() {
 
 /// An encode with a scratch from `Scratch::boxed` makes the blocks and
 /// report an encode without one makes: each quick effort, plain and with
-/// an escalation and RDO, the scratch kept from encode to encode.
+/// an escalation and RDO (where the build has it), the scratch kept from
+/// encode to encode.
 #[cfg(feature = "std")]
 #[test]
 fn a_boxed_scratch_changes_no_block() {
@@ -1621,10 +1656,7 @@ fn a_boxed_scratch_changes_no_block() {
     for image in mixed_images() {
         for effort in QUICK {
             let plain = Settings::new(effort);
-            let more = plain
-                .with_threshold(6)
-                .with_escalation(Effort::Default)
-                .with_rdo(Rdo::Standard);
+            let more = standard_rdo(plain.with_threshold(6).with_escalation(Effort::Default));
             for settings in [plain, more] {
                 let encoder = Encoder::new(settings);
                 let mut alone = vec![0u8; 16 * image.blocks()];
@@ -1766,15 +1798,13 @@ fn checks_count_what_the_blocks_decode_to_and_change_nothing() {
 fn merged_reports_count_what_every_block_was_counted_for() {
     let image = Image::made(64, 64, 2, 4, 11);
     let plain = Settings::new(Effort::Fast);
-    let asked = plain
-        .with_threshold(0)
-        .with_alpha_counts(true)
-        .with_rdo(Rdo::Standard);
+    let asked = standard_rdo(plain.with_threshold(0).with_alpha_counts(true));
     let (_, counted) = encoded(&image, asked);
     let (_, uncounted) = encoded(&image, plain);
     assert!(counted.over().is_some_and(|n| n > 0));
+    #[cfg(feature = "unstable-rdo")]
     assert!(counted.rewritten().is_some_and(|n| n > 0));
-    let counts = |report: &Report| (report.over(), input::alpha_of(report), report.rewritten());
+    let counts = |report: &Report| (report.over(), input::alpha_of(report), rewritten(report));
     let mut merged = Report::default();
     assert_eq!(counts(&merged), (None, None, None));
     merged.merge(&counted);
@@ -1786,7 +1816,7 @@ fn merged_reports_count_what_every_block_was_counted_for() {
         (
             counted.over().map(twice),
             input::alpha_of(&counted).map(|alpha| alpha.map(twice)),
-            counted.rewritten().map(twice)
+            rewritten(&counted).map(twice)
         )
     );
     // An image of no pixels has no blocks to leave uncounted.
@@ -2084,7 +2114,7 @@ fn report_bytes(report: &Report) -> Vec<u8> {
         alpha.map(|alpha| alpha.clear()),
         alpha.map(|alpha| alpha.opaque()),
         alpha.map(|alpha| alpha.partial()),
-        report.rewritten(),
+        rewritten(report),
     ] {
         bytes.push(u8::from(count.is_some()));
         bytes.extend(count.unwrap_or(0).to_le_bytes());
@@ -2171,20 +2201,27 @@ fn written(encoder: &Encoder, image: &Image, call: Call) -> Vec<u8> {
 #[test]
 fn every_machine_makes_the_same_bytes_under_every_setting() {
     type Case = (&'static str, Call, fn(Settings) -> Settings);
-    let quick: [Case; 17] = [
+    // The cases of RDO run where the build has it (`unstable-rdo`). The
+    // others write the same bytes in either build, but for the two whose
+    // settings take RDO where it is there.
+    let quick: &[Case] = &[
+        #[cfg(feature = "unstable-rdo")]
         ("RDO", Call::Encode, |s| s.with_rdo(Rdo::Standard)),
+        #[cfg(feature = "unstable-rdo")]
         ("RDO for normal maps", Call::Encode, |s| {
             s.with_rdo(Rdo::NormalMap)
         }),
         ("perceptual", Call::Encode, |s| {
             s.with_metric(Metric::Perceptual)
         }),
+        #[cfg(feature = "unstable-rdo")]
         ("perceptual, RDO", Call::Encode, |s| {
             s.with_metric(Metric::Perceptual).with_rdo(Rdo::Standard)
         }),
         ("weights", Call::Encode, |s| {
             s.with_metric(Metric::Weights([3, 5, 1, 2]))
         }),
+        #[cfg(feature = "unstable-rdo")]
         ("weights, RDO", Call::Encode, |s| {
             s.with_metric(Metric::Weights([3, 5, 1, 2]))
                 .with_rdo(Rdo::Standard)
@@ -2193,6 +2230,7 @@ fn every_machine_makes_the_same_bytes_under_every_setting() {
         ("weights past 255", Call::Encode, |s| {
             s.with_metric(Metric::Weights([299, 587, 114, 1000]))
         }),
+        #[cfg(feature = "unstable-rdo")]
         ("weights far past 255, RDO", Call::Encode, |s| {
             s.with_metric(Metric::Weights([65535, 7, 4097, 300]))
                 .with_rdo(Rdo::Standard)
@@ -2203,12 +2241,14 @@ fn every_machine_makes_the_same_bytes_under_every_setting() {
         ("exact extremes", Call::Encode, |s| {
             s.with_exact_extremes(true)
         }),
+        #[cfg(feature = "unstable-rdo")]
         ("exact extremes, RDO", Call::Encode, |s| {
             s.with_exact_extremes(true).with_rdo(Rdo::NormalMap)
         }),
         ("escalation", Call::Encode, |s| {
             s.with_threshold(6).with_escalation(Effort::Default)
         }),
+        #[cfg(feature = "unstable-rdo")]
         ("escalation, clear colour ignored, RDO", Call::Encode, |s| {
             s.with_threshold(6)
                 .with_clear_color_ignored(true)
@@ -2225,20 +2265,24 @@ fn every_machine_makes_the_same_bytes_under_every_setting() {
             s.with_metric(Metric::Perceptual).with_exact_extremes(true)
         }),
         ("bands below one another", Call::Below, |s| {
-            s.with_metric(Metric::Perceptual)
-                .with_threshold(6)
-                .with_alpha_counts(true)
-                .with_rdo(Rdo::NormalMap)
+            normal_map_rdo(
+                s.with_metric(Metric::Perceptual)
+                    .with_threshold(6)
+                    .with_alpha_counts(true),
+            )
         }),
     ];
     let reference: [Case; 3] = [
         ("reference", Call::Encode, |s| s),
+        // The same blocks with RDO as without, which the reference effort
+        // has none of, but the blocks it changed counted, at 0.
         ("reference, every other setting", Call::Encode, |s| {
-            s.with_metric(Metric::Perceptual)
-                .with_exact_extremes(true)
-                .with_threshold(8)
-                .with_alpha_counts(true)
-                .with_rdo(Rdo::Standard)
+            standard_rdo(
+                s.with_metric(Metric::Perceptual)
+                    .with_exact_extremes(true)
+                    .with_threshold(8)
+                    .with_alpha_counts(true),
+            )
         }),
         ("reference told its choices", Call::As(208), |s| {
             s.with_metric(Metric::Weights([3, 5, 1, 2]))
@@ -2247,7 +2291,7 @@ fn every_machine_makes_the_same_bytes_under_every_setting() {
     let image = varied(38, 23, |n| [0, 1, 0, 0, 2, 0, 3, 4, 0][n % 9]);
     let small = varied(7, 7, |n| [1, 3, 2, 4][n]);
     let mut digests = Vec::new();
-    for (name, call, settings) in quick {
+    for &(name, call, settings) in quick {
         let mut all = Vec::new();
         for effort in QUICK {
             let settings = settings(Settings::new(effort));
@@ -2267,19 +2311,26 @@ fn every_machine_makes_the_same_bytes_under_every_setting() {
         let encoder = Encoder::new(settings(Settings::new(Effort::Reference)));
         digests.push((name, digest(&written(&encoder, &small, call))));
     }
-    let expected: [(&str, u64); 20] = [
+    let expected: &[(&str, u64)] = &[
+        #[cfg(feature = "unstable-rdo")]
         ("RDO", 0x8ef8_3af5_6182_134a),
+        #[cfg(feature = "unstable-rdo")]
         ("RDO for normal maps", 0x1a25_3ddc_1d15_8be1),
         ("perceptual", 0x60e6_b93b_dcf3_5621),
+        #[cfg(feature = "unstable-rdo")]
         ("perceptual, RDO", 0x6fb2_5ca8_7797_6774),
         ("weights", 0xb708_1dec_6040_c079),
+        #[cfg(feature = "unstable-rdo")]
         ("weights, RDO", 0xab3d_7599_0c4c_9b2a),
         ("weights past 255", 0x30e4_c5e4_c7e9_7e10),
+        #[cfg(feature = "unstable-rdo")]
         ("weights far past 255, RDO", 0xa241_b999_b080_4f33),
         ("weights without alpha", 0xd04d_bff4_0b92_ce52),
         ("exact extremes", 0xafcb_0ce4_89e0_3a2e),
+        #[cfg(feature = "unstable-rdo")]
         ("exact extremes, RDO", 0x0b4c_cbaf_e6a9_9252),
         ("escalation", 0xf5c4_8643_6e6a_5af6),
+        #[cfg(feature = "unstable-rdo")]
         (
             "escalation, clear colour ignored, RDO",
             0xebe3_a2ee_e3ec_92d9,
@@ -2287,9 +2338,15 @@ fn every_machine_makes_the_same_bytes_under_every_setting() {
         ("alpha counts", 0x240b_3aa7_af35_93db),
         ("told its choices", 0x007e_9988_40db_cdc6),
         ("told its choices, exact extremes", 0x5ad9_c335_dc5a_a0ae),
+        #[cfg(feature = "unstable-rdo")]
         ("bands below one another", 0xd6e2_f34a_4428_6d8e),
+        #[cfg(not(feature = "unstable-rdo"))]
+        ("bands below one another", 0x9660_ccb7_9da1_ae38),
         ("reference", 0x6525_8901_5471_9a1c),
+        #[cfg(feature = "unstable-rdo")]
         ("reference, every other setting", 0x6e78_520a_cb3f_2665),
+        #[cfg(not(feature = "unstable-rdo"))]
+        ("reference, every other setting", 0xdb0d_fcad_36a4_3052),
         ("reference told its choices", 0x056e_1aa8_fd16_a8ab),
     ];
     assert!(digests == expected, "{digests:#x?}");
@@ -2438,7 +2495,11 @@ fn quick_efforts_fit_half_a_main_threads_stack() {
             for image in mixed_images() {
                 for effort in QUICK {
                     let plain = Settings::new(effort);
-                    for settings in [plain, plain.with_rdo(Rdo::Standard)] {
+                    for settings in [
+                        plain,
+                        #[cfg(feature = "unstable-rdo")]
+                        plain.with_rdo(Rdo::Standard),
+                    ] {
                         for level in Level::available() {
                             let encoder =
                                 Encoder::at(settings, level).expect("a level the machine has");
@@ -2739,7 +2800,9 @@ fn an_image_of_no_pixels_takes_no_blocks_under_every_setting() {
             plain.with_alpha_counts(true),
             plain.with_exact_extremes(true),
             plain.with_metric(Metric::Perceptual),
+            #[cfg(feature = "unstable-rdo")]
             plain.with_rdo(Rdo::Standard),
+            #[cfg(feature = "unstable-rdo")]
             plain.with_rdo(Rdo::NormalMap).with_threshold(8),
         ] {
             let encoder = Encoder::new(settings);
@@ -2756,6 +2819,7 @@ fn an_image_of_no_pixels_takes_no_blocks_under_every_setting() {
                     input::alpha_of(&none),
                     settings.alpha_counts().then_some([0; 3])
                 );
+                #[cfg(feature = "unstable-rdo")]
                 assert_eq!(none.rewritten(), settings.rdo().map(|_| 0));
                 let none = Ok(none);
                 assert_eq!(
@@ -2887,6 +2951,7 @@ fn measured(report: &Report) -> (u64, u64, u64, [u64; 8]) {
 /// Blocks chosen again for their size are reported as they decode, under
 /// each metric, and the report counts those that differ from the effort's
 /// own; every level writes the same blocks and report.
+#[cfg(feature = "unstable-rdo")]
 #[test]
 fn a_pass_for_size_reports_the_blocks_it_writes() {
     for image in mixed_images() {
@@ -2953,6 +3018,7 @@ fn a_pass_for_size_reports_the_blocks_it_writes() {
 /// at the others it chooses apart from it, and at the reference effort,
 /// which chooses no block again, it writes the blocks it would without and
 /// counts none changed.
+#[cfg(feature = "unstable-rdo")]
 #[test]
 fn the_pass_for_normal_maps_takes_the_quickest_efforts_trade() {
     let mut apart = 0;
@@ -2979,6 +3045,7 @@ fn the_pass_for_normal_maps_takes_the_quickest_efforts_trade() {
 
 /// An image the encode makes exact keeps every block through the pass for
 /// size, under each metric.
+#[cfg(feature = "unstable-rdo")]
 #[test]
 fn a_pass_for_size_leaves_an_image_made_exact() {
     // Blocks of one colour, every other one with a pixel a code value
@@ -3039,6 +3106,7 @@ fn smooth(width: u32, height: u32, noise: u64) -> Image {
 /// The pass for size leaves a block of one colour as the effort made it,
 /// in rows whose other blocks it takes from their neighbours, under every
 /// metric and trade: it decodes to its colour exactly, as the same bytes.
+#[cfg(feature = "unstable-rdo")]
 #[test]
 fn a_pass_for_size_leaves_a_block_of_one_color_as_it_is() {
     for noise in [3, 8] {
@@ -3087,6 +3155,7 @@ fn a_pass_for_size_leaves_a_block_of_one_color_as_it_is() {
 /// The pass for size codes no block with alpha in a mode that stores
 /// none, which would decode its alpha at 255, though such blocks lie
 /// beside it, with exact extremes and without.
+#[cfg(feature = "unstable-rdo")]
 #[test]
 fn a_pass_for_size_codes_a_block_with_alpha_in_a_mode_with_alpha() {
     let mut beside = 0;
@@ -3132,6 +3201,7 @@ fn a_pass_for_size_codes_a_block_with_alpha_in_a_mode_with_alpha() {
 /// The furthest any pixel of block `n` of `image` decodes from it in a
 /// channel a threshold counts under the uniform metric, colour left out
 /// of a pixel whose alpha is 0 where `clear_color_ignored`.
+#[cfg(feature = "unstable-rdo")]
 fn furthest(image: &Image, decoded: &[u8], n: usize, clear_color_ignored: bool) -> u8 {
     let mut furthest = 0;
     for (_, at) in image.block(n) {
@@ -3146,6 +3216,7 @@ fn furthest(image: &Image, decoded: &[u8], n: usize, clear_color_ignored: bool) 
 /// With a threshold, the pass puts no block over it that the effort left
 /// within it, and takes none further past it; the blocks over are
 /// counted after the pass, an escalation's too.
+#[cfg(feature = "unstable-rdo")]
 #[test]
 fn a_threshold_caps_the_pass_for_size() {
     for image in mixed_images() {
@@ -3189,9 +3260,7 @@ fn an_encode_told_its_choices_chooses_none_again() {
         .with_alpha_counts(true);
     let (plain, counted) = encoded(&image, settings);
     assert!(counted.over().is_some_and(|n| n > 0));
-    let told = settings
-        .with_escalation(Effort::Default)
-        .with_rdo(Rdo::Standard);
+    let told = standard_rdo(settings.with_escalation(Effort::Default));
     let mut blocks = vec![0u8; plain.len()];
     let report = Encoder::new(told)
         .job(image.pixels(), &mut blocks)
@@ -3203,6 +3272,7 @@ fn an_encode_told_its_choices_chooses_none_again() {
         (report.over(), report.alpha()),
         (counted.over(), counted.alpha())
     );
+    #[cfg(feature = "unstable-rdo")]
     assert_eq!(report.rewritten(), Some(0));
 }
 
@@ -3256,15 +3326,14 @@ fn banded_by(
 
 /// Bands encoded each below the last, a block row or two at a time, write
 /// the blocks of an encode of the whole image and, merged, its report: with
-/// the pass for size, under each metric, with a threshold and without.
+/// the pass for size where the build has it, under each metric, with a
+/// threshold and without.
 #[test]
 fn bands_below_one_another_write_the_whole_images_blocks() {
     for effort in QUICK {
         for metric in [Metric::Uniform, Metric::Perceptual] {
             for threshold in [None, Some(6)] {
-                let mut settings = Settings::new(effort)
-                    .with_metric(metric)
-                    .with_rdo(Rdo::Standard);
+                let mut settings = standard_rdo(Settings::new(effort).with_metric(metric));
                 if let Some(threshold) = threshold {
                     settings = settings.with_threshold(threshold);
                 }
@@ -3273,13 +3342,16 @@ fn bands_below_one_another_write_the_whole_images_blocks() {
                 let mut changed = 0;
                 for image in mixed_images() {
                     let whole = encoded(&image, settings);
-                    changed += whole.1.rewritten().expect("counted under the pass");
+                    changed += rewritten(&whole.1).unwrap_or(0);
                     for rows in [1, 2] {
                         let bands = banded(&image, &Encoder::new(settings), rows);
                         assert!(bands == whole, "{effort:?} {metric:?} {threshold:?} {rows}");
                     }
                 }
+                #[cfg(feature = "unstable-rdo")]
                 assert!(changed > 0, "{effort:?} {metric:?} {threshold:?}");
+                #[cfg(not(feature = "unstable-rdo"))]
+                assert_eq!(changed, 0);
             }
         }
     }
@@ -3323,15 +3395,15 @@ fn settings_read_back_as_they_were_set() {
     assert_eq!(plain.escalation(), None);
     assert!(!plain.clear_color_ignored());
     assert!(!plain.alpha_counts());
+    #[cfg(feature = "unstable-rdo")]
     assert_eq!(plain.rdo(), None);
     assert!(!plain.exact_extremes());
-    let all = plain
+    let all = normal_map_rdo(plain)
         .with_metric(Metric::Perceptual)
         .with_threshold(16)
         .with_escalation(Effort::Default)
         .with_clear_color_ignored(true)
         .with_alpha_counts(true)
-        .with_rdo(Rdo::NormalMap)
         .with_exact_extremes(true);
     assert_eq!(all.effort(), Effort::Fast);
     assert_eq!(all.metric(), Metric::Perceptual);
@@ -3339,6 +3411,7 @@ fn settings_read_back_as_they_were_set() {
     assert_eq!(all.escalation(), Some(Effort::Default));
     assert!(all.clear_color_ignored());
     assert!(all.alpha_counts());
+    #[cfg(feature = "unstable-rdo")]
     assert_eq!(all.rdo(), Some(Rdo::NormalMap));
     assert!(all.exact_extremes());
     // Each switch turns off as it turns on, and the effort changes alone.
@@ -3361,45 +3434,54 @@ fn settings_read_back_as_they_were_set() {
     }
 }
 
-/// Each option clears as it is set, and leaves the others as they are; an
-/// encode with an option cleared counts and changes what it would without
-/// it ever set.
+/// RDO clears as it is set, and leaves the other options as they are.
+#[cfg(feature = "unstable-rdo")]
 #[test]
-fn each_option_clears_as_it_is_set() {
+fn rdo_clears_as_it_is_set() {
     let plain = Settings::new(Effort::Fast).with_metric(Metric::Perceptual);
     let all = plain
         .with_threshold(16)
         .with_escalation(Effort::Default)
         .with_rdo(Rdo::Standard);
-
-    let cleared = all.without_threshold();
-    assert_eq!(cleared.threshold(), None);
-    assert_eq!(
-        cleared,
-        plain
-            .with_escalation(Effort::Default)
-            .with_rdo(Rdo::Standard)
-    );
-    let cleared = all.without_escalation();
-    assert_eq!(cleared.escalation(), None);
-    assert_eq!(cleared, plain.with_threshold(16).with_rdo(Rdo::Standard));
     let cleared = all.without_rdo();
     assert_eq!(cleared.rdo(), None);
     assert_eq!(
         cleared,
         plain.with_threshold(16).with_escalation(Effort::Default)
     );
-    // Clearing what is not set changes nothing.
-    assert_eq!(
-        plain.without_threshold().without_escalation().without_rdo(),
-        plain
-    );
+    assert_eq!(plain.without_rdo(), plain);
+}
 
-    let none = all.without_threshold().without_escalation().without_rdo();
+/// Each option clears as it is set, and leaves the others as they are; an
+/// encode with an option cleared counts and changes what it would without
+/// it ever set.
+#[test]
+fn each_option_clears_as_it_is_set() {
+    let plain = Settings::new(Effort::Fast).with_metric(Metric::Perceptual);
+    let all = standard_rdo(plain.with_threshold(16).with_escalation(Effort::Default));
+
+    let cleared = all.without_threshold();
+    assert_eq!(cleared.threshold(), None);
+    assert_eq!(
+        cleared,
+        standard_rdo(plain.with_escalation(Effort::Default))
+    );
+    let cleared = all.without_escalation();
+    assert_eq!(cleared.escalation(), None);
+    assert_eq!(cleared, standard_rdo(plain.with_threshold(16)));
+    // Clearing what is not set changes nothing.
+    let unset = plain.without_threshold().without_escalation();
+    #[cfg(feature = "unstable-rdo")]
+    let unset = unset.without_rdo();
+    assert_eq!(unset, plain);
+
+    let none = all.without_threshold().without_escalation();
+    #[cfg(feature = "unstable-rdo")]
+    let none = none.without_rdo();
     assert_eq!(none, plain);
     let image = Image::made(20, 12, 2, 5, 16);
     let (blocks, report) = encoded(&image, none);
-    assert_eq!((report.over(), report.rewritten()), (None, None));
+    assert_eq!((report.over(), rewritten(&report)), (None, None));
     let (again, unset) = encoded(&image, plain);
     assert_eq!(report, unset);
     assert!(blocks == again, "the same blocks as with none set");
@@ -3470,7 +3552,7 @@ fn a_row_above_of_another_width_is_refused() {
     const NEW: Scratch = Scratch::new();
     let mut scratch = Box::new(NEW);
     let image = Image::made(10, 8, 0, 4, 13);
-    let encoder = Encoder::new(Settings::new(Effort::Fast).with_rdo(Rdo::Standard));
+    let encoder = Encoder::new(standard_rdo(Settings::new(Effort::Fast)));
     let told = vec![Choice::all().next().expect("a choice"); image.blocks()];
     let mut blocks = vec![7u8; 16 * image.blocks()];
     for mix in 0..3 {
@@ -3510,10 +3592,11 @@ fn a_jobs_options_make_the_same_blocks_in_any_mix() {
     let mut scratch = Box::new(NEW);
     let image = Image::made(20, 12, 2, 5, 16);
     for effort in QUICK {
-        let settings = Settings::new(effort)
-            .with_threshold(6)
-            .with_alpha_counts(true)
-            .with_rdo(Rdo::Standard);
+        let settings = standard_rdo(
+            Settings::new(effort)
+                .with_threshold(6)
+                .with_alpha_counts(true),
+        );
         let encoder = Encoder::new(settings);
         let whole = encoded(&image, settings);
         let mut blocks = vec![0u8; whole.0.len()];
@@ -3601,14 +3684,17 @@ fn without_a_pass_the_row_above_is_not_read() {
             .expect("sizes that agree");
         assert!(blocks == alone.0 && report == alone.1, "{effort:?}");
     }
-    let image = Image::made(8, 4, 2, 4, 15);
-    let plain = encoded(&image, Settings::new(Effort::Reference));
-    let rdo = encoded(
-        &image,
-        Settings::new(Effort::Reference).with_rdo(Rdo::Standard),
-    );
-    assert_eq!((plain.0, measured(&plain.1)), (rdo.0, measured(&rdo.1)));
-    assert_eq!(rdo.1.rewritten(), Some(0));
+    #[cfg(feature = "unstable-rdo")]
+    {
+        let image = Image::made(8, 4, 2, 4, 15);
+        let plain = encoded(&image, Settings::new(Effort::Reference));
+        let rdo = encoded(
+            &image,
+            Settings::new(Effort::Reference).with_rdo(Rdo::Standard),
+        );
+        assert_eq!((plain.0, measured(&plain.1)), (rdo.0, measured(&rdo.1)));
+        assert_eq!(rdo.1.rewritten(), Some(0));
+    }
 }
 
 /// The measuring hook, given an encode's blocks and the pass's own

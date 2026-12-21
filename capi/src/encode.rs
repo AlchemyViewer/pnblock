@@ -2,13 +2,17 @@
 
 use std::ptr;
 
-use pnblock::bc7::{Encoder, Mode, Rdo, Report, Scratch, Settings};
+#[cfg(feature = "unstable-rdo")]
+use pnblock::bc7::Rdo;
+use pnblock::bc7::{Encoder, Mode, Report, Scratch, Settings};
 use pnblock::{Effort, Format, Metric, PixelFormat, Pixels};
 
 use crate::ffi::{
     Out, Plain, Result, apart, bytes, bytes_mut, guard, read_in, read_optional, status, versioned,
 };
 use crate::format::{read_pixel_format, rows};
+#[cfg(not(feature = "unstable-rdo"))]
+use crate::types::PNBLOCK_UNSUPPORTED;
 use crate::types::{
     PNBLOCK_BAD_BLOCKS_SIZE, PNBLOCK_BAD_PIXELS_SIZE, PNBLOCK_BAD_STRIDE, PNBLOCK_FLIP_ROWS,
     PNBLOCK_INTERNAL, PNBLOCK_INVALID_ARGUMENT, PNBLOCK_TOO_LARGE, pnblock_pixels, pnblock_status,
@@ -45,6 +49,11 @@ pub enum pnblock_metric {
 
 /// Whether an encode chooses its blocks again for their size once a general
 /// compressor has packed them, for a disk cache, and at what trade.
+///
+/// RDO is still being tuned. It needs a library built with the `unstable-rdo`
+/// feature: without it, an encode that asks for it fails with
+/// `PNBLOCK_UNSUPPORTED`. The blocks it writes, and whether a library offers
+/// it at all, may change in any release.
 #[repr(u32)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum pnblock_rdo {
@@ -235,8 +244,12 @@ fn read_settings(from: &pnblock_bc7_settings) -> Result<Settings> {
         .with_exact_extremes(flag(PNBLOCK_BC7_EXACT_EXTREMES));
     settings = match from.rdo {
         NONE => settings,
+        #[cfg(feature = "unstable-rdo")]
         STANDARD => settings.with_rdo(Rdo::Standard),
+        #[cfg(feature = "unstable-rdo")]
         NORMAL_MAP => settings.with_rdo(Rdo::NormalMap),
+        #[cfg(not(feature = "unstable-rdo"))]
+        STANDARD | NORMAL_MAP => return Err(PNBLOCK_UNSUPPORTED),
         _ => return Err(PNBLOCK_INVALID_ARGUMENT),
     };
     if from.escalation != 0 {
@@ -251,11 +264,14 @@ fn read_settings(from: &pnblock_bc7_settings) -> Result<Settings> {
 
 /// `report` as the caller reads it.
 fn report_value(report: &Report) -> pnblock_bc7_report {
-    let (over, alpha, rewritten) = (report.over(), report.alpha(), report.rewritten());
+    let (over, alpha) = (report.over(), report.alpha());
+    #[cfg(feature = "unstable-rdo")]
+    let rewritten = report.rewritten();
     let mut counted = 0;
     for (made, flag) in [
         (over.is_some(), PNBLOCK_COUNTED_OVER),
         (alpha.is_some(), PNBLOCK_COUNTED_ALPHA),
+        #[cfg(feature = "unstable-rdo")]
         (rewritten.is_some(), PNBLOCK_COUNTED_REWRITTEN),
     ] {
         counted |= if made { flag } else { 0 };
@@ -272,7 +288,11 @@ fn report_value(report: &Report) -> pnblock_bc7_report {
         alpha_clear: alpha.clear(),
         alpha_opaque: alpha.opaque(),
         alpha_partial: alpha.partial(),
+        #[cfg(feature = "unstable-rdo")]
         rewritten: rewritten.unwrap_or(0),
+        // Never counted without RDO.
+        #[cfg(not(feature = "unstable-rdo"))]
+        rewritten: 0,
         counted,
         reserved: 0,
     }

@@ -9,7 +9,7 @@ use super::*;
 use crate::ffi::guard;
 
 /// Every status, in order.
-const STATUSES: [pnblock_status; 9] = [
+const STATUSES: [pnblock_status; 10] = [
     PNBLOCK_OK,
     PNBLOCK_INVALID_ARGUMENT,
     PNBLOCK_BAD_BLOCKS_SIZE,
@@ -19,6 +19,7 @@ const STATUSES: [pnblock_status; 9] = [
     PNBLOCK_BAD_ABOVE_SIZE,
     PNBLOCK_TOO_LARGE,
     PNBLOCK_INTERNAL,
+    PNBLOCK_UNSUPPORTED,
 ];
 
 /// Every block format by its value in C, less one.
@@ -659,10 +660,26 @@ fn structs_are_read_by_their_size() {
 
 #[cfg(feature = "encode")]
 mod encode {
-    use pnblock::bc7::{Encoder, Rdo, Report, Settings};
+    #[cfg(feature = "unstable-rdo")]
+    use pnblock::bc7::Rdo;
+    use pnblock::bc7::{Encoder, Report, Settings};
     use pnblock::{Effort, Metric, Pixels};
 
     use super::*;
+
+    /// `PNBLOCK_RDO_STANDARD` where the library has RDO (`unstable-rdo`),
+    /// and `PNBLOCK_RDO_NONE` where it hasn't, for the tests of many options
+    /// at once.
+    const STANDARD: u32 = if cfg!(feature = "unstable-rdo") { 1 } else { 0 };
+
+    /// `settings` with RDO's standard trade where the library has RDO, as
+    /// [`STANDARD`] asks for it.
+    const fn standard_rdo(settings: Settings) -> Settings {
+        #[cfg(feature = "unstable-rdo")]
+        return settings.with_rdo(Rdo::Standard);
+        #[cfg(not(feature = "unstable-rdo"))]
+        settings
+    }
 
     /// A picture of smooth and busy parts, its alpha clear, between and
     /// opaque, as `format`.
@@ -805,7 +822,10 @@ mod encode {
         let made = |flag: u32, value: u64| (got.counted & flag != 0).then_some(value);
         assert_eq!(made(PNBLOCK_COUNTED_OVER, got.over), want.over());
         let rewritten = made(PNBLOCK_COUNTED_REWRITTEN, got.rewritten);
+        #[cfg(feature = "unstable-rdo")]
         assert_eq!(rewritten, want.rewritten());
+        #[cfg(not(feature = "unstable-rdo"))]
+        assert_eq!(rewritten, None);
         let alpha = want.alpha().map(|a| (a.clear(), a.opaque(), a.partial()));
         let counts = (got.alpha_clear, got.alpha_opaque, got.alpha_partial);
         let counted = got.counted & PNBLOCK_COUNTED_ALPHA != 0;
@@ -850,10 +870,12 @@ mod encode {
             ),
             // Weights that no metric asks for are not read.
             (pnblock_bc7_settings { weights, ..c }, fastest),
+            #[cfg(feature = "unstable-rdo")]
             (
                 pnblock_bc7_settings { rdo: 1, ..c },
                 fastest.with_rdo(Rdo::Standard),
             ),
+            #[cfg(feature = "unstable-rdo")]
             (
                 pnblock_bc7_settings {
                     rdo: 2,
@@ -913,15 +935,14 @@ mod encode {
                 pnblock_bc7_settings {
                     effort: 3,
                     metric: 1,
-                    rdo: 1,
+                    rdo: STANDARD,
                     escalation: 4,
                     threshold: 9,
                     flags: 15,
                     ..c
                 },
-                Settings::new(Effort::Fast)
+                standard_rdo(Settings::new(Effort::Fast))
                     .with_metric(Metric::Perceptual)
-                    .with_rdo(Rdo::Standard)
                     .with_escalation(Effort::Default)
                     .with_threshold(9)
                     .with_clear_color_ignored(true)
@@ -1022,7 +1043,7 @@ mod encode {
     fn fresh_memory_is_written_and_never_read() {
         let every = pnblock_bc7_settings {
             effort: 3,
-            rdo: 1,
+            rdo: STANDARD,
             escalation: 4,
             threshold: 4,
             flags: 15,
@@ -1067,7 +1088,7 @@ mod encode {
     fn a_flipped_encode_is_the_flipped_images() {
         let kept = Kept::new();
         let settings = pnblock_bc7_settings {
-            rdo: 1,
+            rdo: STANDARD,
             threshold: 8,
             flags: PNBLOCK_BC7_THRESHOLD | PNBLOCK_BC7_ALPHA_COUNTS,
             ..SETTINGS
@@ -1128,7 +1149,7 @@ mod encode {
         let (row, across) = (size.0 as usize * 4, size.0.div_ceil(4) as usize * 16);
         let settings = pnblock_bc7_settings {
             effort,
-            rdo: 1,
+            rdo: STANDARD,
             threshold: 8,
             flags: PNBLOCK_BC7_THRESHOLD | PNBLOCK_BC7_ALPHA_COUNTS,
             ..SETTINGS
@@ -1244,6 +1265,25 @@ mod encode {
                 let (status, report) = run(&SETTINGS, &image, &mut [], &params);
                 assert_eq!((status, report), (PNBLOCK_OK, REPORT), "{size:?}");
             }
+        }
+    }
+
+    /// A library without RDO refuses it as such, with neither the blocks nor
+    /// the report touched.
+    #[cfg(not(feature = "unstable-rdo"))]
+    #[test]
+    fn an_encode_without_rdo_refuses_it() {
+        let size = (8, 8);
+        let data = picture(size, PixelFormat::Rgba8);
+        let image = source(&data, size, RGBA8);
+        let before = pnblock_bc7_report { error: 1, ..REPORT };
+        for rdo in [1, 2] {
+            let settings = pnblock_bc7_settings { rdo, ..SETTINGS };
+            let mut blocks = vec![7; 4 * 16];
+            let (status, after) = run_over(before, &settings, &image, &mut blocks, &PARAMS);
+            assert_eq!(status, PNBLOCK_UNSUPPORTED, "{rdo}");
+            assert!(blocks.iter().all(|&b| b == 7), "no block written");
+            assert_eq!(after, before, "no report written");
         }
     }
 

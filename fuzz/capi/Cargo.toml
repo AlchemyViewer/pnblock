@@ -11,9 +11,9 @@ cargo-fuzz = true
 
 [dependencies]
 libfuzzer-sys = "0.4.13"
-# What the C API's results are held to.
-pnblock = { path = "../.." }
-pnblock-capi = { path = "../../capi" }
+# What the C API's results are held to, RDO included.
+pnblock = { path = "../..", features = ["unstable-rdo"] }
+pnblock-capi = { path = "../../capi", features = ["unstable-rdo"] }
 
 # Apart from the other targets: the C API's crate builds a DLL beside its
 # library, which on MSVC links only without cargo fuzz's `/include:main`

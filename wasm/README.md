@@ -50,6 +50,10 @@ cargo xtask wasm            # writes target/wasm/pkg
 cargo xtask wasm --test     # and runs its Node tests
 ```
 
+`--unstable-rdo` builds the encoder with its `rdo` option, which is still
+being tuned: the blocks it writes may change, or the option may go, in any
+release.
+
 `--out <dir>` writes the package somewhere else. Either way it is an npm
 package of ES modules, which `npm install path/to/pkg` installs:
 
@@ -250,7 +254,7 @@ Bc7Encoder`:
 | `ignoreClearColor` | Holds a pixel whose alpha is 0 to the threshold in alpha alone. |
 | `exactExtremes` | Keeps every alpha of 0 and 255 exact, for alpha testing. |
 | `alphaCounts` | Counts the clear, opaque and partly clear pixels, in `report.alpha`. |
-| `rdo` | Chooses blocks that pack smaller, for blocks you keep in a compressed cache: `"standard"`, or `"normalMap"` for normal maps. |
+| `rdo` | Chooses blocks that pack smaller, for blocks you keep in a compressed cache: `"standard"`, or `"normalMap"` for normal maps. It needs a package built with `--unstable-rdo`; without that, it throws a `PnblockError` of code `"unsupported"`. |
 
 These say how an image's pixels are laid out. `encodeBc7` takes them
 beside the others, and `encoder.encode` after the height:
@@ -284,6 +288,7 @@ Where an image's sizes or formats don't go together, the call throws an
 | `"badStride"` | The stride is less than a row of pixels. |
 | `"badAboveSize"` | `above` is not one row of the image's blocks. |
 | `"tooLarge"` | The module has no room for the image. |
+| `"unsupported"` | The package was built without `rdo`, which an option asks for. |
 
 An argument or an option that is wrong by itself throws a `TypeError`
 where its type is wrong, or a `RangeError` where its value is. An unknown

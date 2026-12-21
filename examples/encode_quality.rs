@@ -19,7 +19,7 @@
 //!   headed `over`.
 //! - `--rdo R`: chooses the blocks again for their size after a
 //!   compressor, `standard` or `normal-map`, and counts those it changed
-//!   in a column headed `rewritten`.
+//!   in a column headed `rewritten`. It needs the `unstable-rdo` feature.
 //! - `--exact-extremes`: every pixel whose alpha is 0 or 255 decodes to
 //!   exactly that.
 //! - `--crop N`: takes the middle N by N pixels of a larger image, since
@@ -46,7 +46,9 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Instant;
 
-use pnblock::bc7::{Block, Choice, Encoder, Mode, Rdo, Report, Settings};
+#[cfg(feature = "unstable-rdo")]
+use pnblock::bc7::Rdo;
+use pnblock::bc7::{Block, Choice, Encoder, Mode, Report, Settings};
 use pnblock::{Decoder, Effort, Format, Metric, PixelFormat, Pixels, PixelsMut};
 
 /// What the example is run with, for its errors and `--help`.
@@ -241,6 +243,7 @@ fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Option<Options>, St
     let mut effort = Effort::default();
     let mut metric = None;
     let mut threshold = None;
+    #[cfg(feature = "unstable-rdo")]
     let mut rdo = None;
     let mut exact = false;
     let mut side = None;
@@ -280,6 +283,7 @@ fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Option<Options>, St
                 threshold = Some(value(&mut args, switch, takes, |n| n.parse().ok())?);
                 None
             }
+            #[cfg(feature = "unstable-rdo")]
             "--rdo" => {
                 let takes = "standard or normal-map";
                 rdo = Some(value(&mut args, switch, takes, |name| match name {
@@ -288,6 +292,12 @@ fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Option<Options>, St
                     _ => None,
                 })?);
                 None
+            }
+            #[cfg(not(feature = "unstable-rdo"))]
+            "--rdo" => {
+                return Err("--rdo needs the unstable-rdo feature: run with \
+                            --features unstable-rdo"
+                    .to_string());
             }
             "--exact-extremes" => {
                 exact = true;
@@ -321,6 +331,7 @@ fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Option<Options>, St
                     --metric perceptual does not count: leave one out"
             .to_string());
     }
+    #[cfg(feature = "unstable-rdo")]
     if mode.is_some() && rdo.is_some() {
         return Err("--rdo changes no block of those --mode chooses: leave one out".to_string());
     }
@@ -331,6 +342,7 @@ fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Option<Options>, St
     if let Some(threshold) = threshold {
         settings = settings.with_threshold(threshold);
     }
+    #[cfg(feature = "unstable-rdo")]
     if let Some(rdo) = rdo {
         settings = settings.with_rdo(rdo);
     }
@@ -353,19 +365,29 @@ fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Option<Options>, St
 /// threshold and those the pass for size rewrote, where the settings ask
 /// for them.
 fn headings(settings: &Settings) -> String {
-    let over = settings.threshold().map(|_| format!(" {:>6}", "over"));
-    let rewritten = settings.rdo().map(|_| format!(" {:>9}", "rewritten"));
-    over.unwrap_or_default() + &rewritten.unwrap_or_default()
+    [
+        settings.threshold().map(|_| format!(" {:>6}", "over")),
+        #[cfg(feature = "unstable-rdo")]
+        settings.rdo().map(|_| format!(" {:>9}", "rewritten")),
+    ]
+    .into_iter()
+    .flatten()
+    .collect()
 }
 
 /// Those columns of `report`, which counts what its settings ask for
 /// ([`headings`]).
 fn counts(report: &Report) -> String {
-    let over = report.over().map(|over| format!(" {over:>6}"));
-    let rewritten = report
-        .rewritten()
-        .map(|rewritten| format!(" {rewritten:>9}"));
-    over.unwrap_or_default() + &rewritten.unwrap_or_default()
+    [
+        report.over().map(|over| format!(" {over:>6}")),
+        #[cfg(feature = "unstable-rdo")]
+        report
+            .rewritten()
+            .map(|rewritten| format!(" {rewritten:>9}")),
+    ]
+    .into_iter()
+    .flatten()
+    .collect()
 }
 
 fn main() -> ExitCode {

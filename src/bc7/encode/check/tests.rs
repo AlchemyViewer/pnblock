@@ -7,8 +7,9 @@ use fearless_simd::Level;
 
 use super::{Limit, RUN, over};
 use crate::bc7::encode::weigh::Weigh;
-use crate::bc7::encode::{AlphaCounts, Effort, Encoder, Metric, Rdo, Settings};
+use crate::bc7::encode::{AlphaCounts, Effort, Encoder, Metric, Settings};
 use crate::pixels::{Order, PixelFormat, Pixels, PixelsMut};
+use crate::testing::standard_rdo;
 
 /// Each run's mask marks the blocks with a pixel off by more than the
 /// threshold in a weighed channel, the colour of clear pixels left out
@@ -291,7 +292,7 @@ fn rgba_bgra_and_rgb_pixels_check_alike() {
                     .with_clear_color_ignored(true)
                     .with_escalation(Effort::Default)
                     .with_alpha_counts(true),
-                plain.with_threshold(12).with_rdo(Rdo::Standard),
+                standard_rdo(plain.with_threshold(12)),
             ] {
                 for level in crate::level::every_level() {
                     let encoder = Encoder {

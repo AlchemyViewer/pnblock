@@ -53,7 +53,9 @@
 use std::collections::HashMap;
 use std::sync::{Mutex, PoisonError};
 
-use pnblock::bc7::{Block, Choice, Encoder, Mode, Rdo, Report, Scratch, Settings};
+#[cfg(feature = "unstable-rdo")]
+use pnblock::bc7::Rdo;
+use pnblock::bc7::{Block, Choice, Encoder, Mode, Report, Scratch, Settings};
 use pnblock::{Effort, Error, Format, Level, Metric, PixelFormat, Pixels, PixelsMut};
 
 const EFFORTS: [Effort; 5] = [
@@ -199,6 +201,18 @@ pub(crate) fn alpha_of(report: &Report) -> Option<[u64; 3]> {
         .map(|alpha| [alpha.clear(), alpha.opaque(), alpha.partial()])
 }
 
+/// Whether `settings` ask for RDO: never in a build without it
+/// (`unstable-rdo`).
+pub(crate) fn rdo_asked(settings: &Settings) -> bool {
+    #[cfg(feature = "unstable-rdo")]
+    return settings.rdo().is_some();
+    #[cfg(not(feature = "unstable-rdo"))]
+    {
+        let _ = settings;
+        false
+    }
+}
+
 /// `blocks` decoded as RGBA, a pixel each.
 fn decode(blocks: &[u8], width: u32, height: u32) -> Vec<[u8; 4]> {
     let (w, h) = (width as usize, height as usize);
@@ -309,6 +323,8 @@ pub(crate) fn check(data: &[u8]) {
         1 => Metric::Perceptual,
         _ => Metric::Weights(weights),
     };
+    // RDO where the build has it (`unstable-rdo`); none where it hasn't.
+    #[cfg(feature = "unstable-rdo")]
     let rdo = match how >> 5 & 3 {
         1 => Some(Rdo::Standard),
         2 => Some(Rdo::NormalMap),
@@ -327,7 +343,9 @@ pub(crate) fn check(data: &[u8]) {
         .with_clear_color_ignored(asks >> 6 & 1 == 1);
     // The settings without the pass for size, and with it where it is
     // asked for.
+    #[cfg(feature = "unstable-rdo")]
     let plain = settings;
+    #[cfg(feature = "unstable-rdo")]
     if let Some(rdo) = rdo {
         settings = settings.with_rdo(rdo);
     }
@@ -526,6 +544,7 @@ pub(crate) fn check(data: &[u8]) {
     assert_eq!(report.over(), over, "{settings:?}");
     let alpha = settings.alpha_counts().then_some(alpha);
     assert_eq!(alpha_of(&report), alpha, "{settings:?}");
+    #[cfg(feature = "unstable-rdo")]
     if settings.rdo().is_none() {
         assert_eq!(report.rewritten(), None, "{settings:?}");
     } else if effort == Effort::Reference {
@@ -636,7 +655,7 @@ pub(crate) fn check(data: &[u8]) {
         .expect("a choice for each block");
     obeyed(&blocks, &made, &report, &settings);
     let escalated = settings.escalation().is_some() && settings.threshold().is_some();
-    let rewritten = settings.rdo().is_some() && effort != Effort::Reference;
+    let rewritten = rdo_asked(&settings) && effort != Effort::Reference;
     if !escalated && !rewritten {
         assert!(
             (blocks, report) == whole,
@@ -667,9 +686,17 @@ pub(crate) fn check(data: &[u8]) {
     assert_eq!(report.error(), error, "told choices: {settings:?}");
     assert_eq!(report.worst(), worst, "told choices: {settings:?}");
     assert_eq!(report.over(), over, "told choices: {settings:?}");
-    let (alpha, rewritten) = (whole.1.alpha(), settings.rdo().map(|_| 0));
-    assert_eq!(report.alpha(), alpha, "told choices: {settings:?}");
-    assert_eq!(report.rewritten(), rewritten, "told choices: {settings:?}");
+    assert_eq!(
+        report.alpha(),
+        whole.1.alpha(),
+        "told choices: {settings:?}"
+    );
+    #[cfg(feature = "unstable-rdo")]
+    assert_eq!(
+        report.rewritten(),
+        settings.rdo().map(|_| 0),
+        "told choices: {settings:?}"
+    );
 
     // One choice too few, or for an image of no blocks one too many,
     // refused with nothing written.
