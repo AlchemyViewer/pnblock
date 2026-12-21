@@ -1379,14 +1379,18 @@ mod encode {
 
         let threads = pnblock_pool::new(2);
         let lent = threads.lend();
-        // Every thread of the pool waits here until the encodes are done.
+        // Every thread of the pool waits at the gate until the encodes are
+        // done, and none starts before both threads are held there.
+        let held = Arc::new(Barrier::new(3));
         let gate = Arc::new(Barrier::new(3));
         threads.occupy({
-            let gate = Arc::clone(&gate);
+            let (held, gate) = (Arc::clone(&held), Arc::clone(&gate));
             move || {
+                held.wait();
                 gate.wait();
             }
         });
+        held.wait();
         let (done, wait) = mpsc::channel();
         let size = (13, 9);
         let data = picture(size, PixelFormat::Rgba8);
