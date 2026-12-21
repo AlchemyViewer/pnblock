@@ -340,6 +340,12 @@ pub use level::Level;
 pub use pixels::{PixelFormat, Pixels, PixelsMut};
 #[doc(inline)]
 pub use profile::Profile;
+/// The rayon crate that [`Job::parallel_in`](bc7::Job::parallel_in) takes
+/// a pool from. Build your pool with it, and you need no rayon dependency
+/// of your own.
+#[cfg(feature = "parallel")]
+#[cfg_attr(docsrs, doc(cfg(feature = "parallel")))]
+pub use rayon;
 
 /// The examples in `README.md`, compiled and run with the doctests: those of
 /// a build with `std`, as the README's are.

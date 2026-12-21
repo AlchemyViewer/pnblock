@@ -1,6 +1,8 @@
 //! An encode with options: [`Job`] gathers what [`Encoder::run`] takes
 //! beside the pixels and the blocks.
 
+#[cfg(feature = "parallel")]
+use super::parallel::Threads;
 use super::{Encoder, Report, Scratch};
 use crate::bc7::choice::Choice;
 use crate::error::Error;
@@ -53,6 +55,12 @@ pub struct Job<'a> {
     /// job runs.
     above: Option<&'a [u8]>,
     choices: Option<&'a [Choice]>,
+    /// The threads the encode is spread over, where it is. A pool stays
+    /// sound when a job panics, which rayon hands on to the caller, so a
+    /// job holding one may be unwound across as one without it can: a
+    /// pool's handlers alone would take that from it.
+    #[cfg(feature = "parallel")]
+    threads: Option<core::panic::AssertUnwindSafe<Threads<'a>>>,
 }
 
 impl<'a> Job<'a> {
@@ -67,6 +75,8 @@ impl<'a> Job<'a> {
             scratch: None,
             above: None,
             choices: None,
+            #[cfg(feature = "parallel")]
+            threads: None,
         }
     }
 
@@ -222,6 +232,98 @@ impl<'a> Job<'a> {
         self
     }
 
+    /// Spreads the encode over the threads of the rayon pool this thread is
+    /// in, or over rayon's global pool if it is in none.
+    ///
+    /// Your thread works on the image too: it starts at once, and the
+    /// pool's threads join as they come free. The call returns once the
+    /// work is done and the pool has taken up every job the encode gave it.
+    /// The blocks and the report are the same as on one thread, at any
+    /// number of threads and with any other option.
+    ///
+    /// - To use a pool of your own, call this inside
+    ///   [`ThreadPool::install`](rayon::ThreadPool::install) or from one of
+    ///   the pool's threads, or name the pool with [`Job::parallel_in`].
+    /// - Called from no pool, it starts rayon's global pool the first time,
+    ///   with a thread for each CPU unless you set the pool up yourself.
+    /// - A small image, and an encode on a pool of one thread, stay on your
+    ///   thread.
+    /// - With RDO ([`Settings::with_rdo`](super::Settings::with_rdo)), each
+    ///   row of blocks follows the row above it across the image, so a
+    ///   narrow image keeps fewer threads busy: about one for every 64
+    ///   pixels of its width.
+    /// - The pool's threads set up their working memory on their own
+    ///   stacks, up to 230 KB in an optimised x86-64 build ([`Scratch`]
+    ///   gives the figures). A scratch given to the job ([`Job::scratch`])
+    ///   is used by your thread.
+    /// - Don't call this where the pool's threads are blocked waiting for
+    ///   your thread, on a lock or a condition variable: the encode waits
+    ///   for them to take up its jobs, so neither would go on. Threads busy
+    ///   with other rayon work are fine, as in an encode from inside a
+    ///   parallel iterator.
+    ///
+    /// Of this and [`Job::parallel_in`], the one called last counts. Needs
+    /// the `parallel` feature, which adds a dependency on rayon. pnblock
+    /// starts no threads unless you call one of them.
+    ///
+    /// ```
+    /// use pnblock::bc7::{Encoder, Settings};
+    /// use pnblock::{Effort, Format, Pixels};
+    ///
+    /// // 512×512 pixels make four bands of blocks at `Fastest`.
+    /// let pixels = [90u8, 160, 220, 255].repeat(512 * 512);
+    /// let mut blocks = vec![0u8; Format::Bc7.blocks_len(512, 512).unwrap()];
+    /// let encoder = Encoder::new(Settings::new(Effort::Fastest));
+    /// let report = encoder
+    ///     .job(Pixels::rgba8(&pixels, 512, 512, 512 * 4), &mut blocks)
+    ///     .parallel()
+    ///     .encode()?;
+    /// assert_eq!(report.blocks(), 128 * 128);
+    /// # Ok::<(), pnblock::Error>(())
+    /// ```
+    #[cfg(feature = "parallel")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "parallel")))]
+    #[inline]
+    pub fn parallel(mut self) -> Self {
+        self.threads = Some(core::panic::AssertUnwindSafe(Threads::Current));
+        self
+    }
+
+    /// Spreads the encode over the threads of `pool`, whatever thread you
+    /// call from.
+    ///
+    /// This is [`Job::parallel`] with the pool named, for a call from a
+    /// thread outside it. Your thread works on the image too, where
+    /// [`ThreadPool::install`](rayon::ThreadPool::install) would leave it
+    /// waiting for the pool. Everything else is as [`Job::parallel`] says.
+    ///
+    /// pnblock re-exports rayon as [`pnblock::rayon`](crate::rayon), so you
+    /// can build the pool without a rayon dependency of your own.
+    ///
+    /// ```
+    /// use pnblock::bc7::{Encoder, Settings};
+    /// use pnblock::rayon::ThreadPoolBuilder;
+    /// use pnblock::{Effort, Format, Pixels};
+    ///
+    /// let pool = ThreadPoolBuilder::new().num_threads(4).build().unwrap();
+    /// let pixels = [90u8, 160, 220, 255].repeat(512 * 512);
+    /// let mut blocks = vec![0u8; Format::Bc7.blocks_len(512, 512).unwrap()];
+    /// let encoder = Encoder::new(Settings::new(Effort::Fastest));
+    /// let report = encoder
+    ///     .job(Pixels::rgba8(&pixels, 512, 512, 512 * 4), &mut blocks)
+    ///     .parallel_in(&pool)
+    ///     .encode()?;
+    /// assert_eq!(report.blocks(), 128 * 128);
+    /// # Ok::<(), pnblock::Error>(())
+    /// ```
+    #[cfg(feature = "parallel")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "parallel")))]
+    #[inline]
+    pub fn parallel_in(mut self, pool: &'a rayon::ThreadPool) -> Self {
+        self.threads = Some(core::panic::AssertUnwindSafe(Threads::Pool(pool)));
+        self
+    }
+
     /// Runs the encode, and returns its report.
     ///
     /// # Errors
@@ -238,6 +340,17 @@ impl<'a> Job<'a> {
             Some(above) => rows_above(&self.pixels, above)?,
             None => &[],
         };
+        #[cfg(feature = "parallel")]
+        if let Some(core::panic::AssertUnwindSafe(threads)) = self.threads {
+            return self.encoder.run_on(
+                threads,
+                &self.pixels,
+                self.choices,
+                self.blocks,
+                self.scratch,
+                above,
+            );
+        }
         self.encoder
             .run(&self.pixels, self.choices, self.blocks, self.scratch, above)
     }
@@ -269,13 +382,20 @@ fn rows_above<'a>(pixels: &Pixels<'_>, above: &'a [u8]) -> Result<&'a [[u8; 16]]
 // rather than its bytes.
 impl core::fmt::Debug for Job<'_> {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        f.debug_struct("Job")
-            .field("encoder", self.encoder)
+        let mut job = f.debug_struct("Job");
+        job.field("encoder", self.encoder)
             .field("pixels", &self.pixels)
             .field("blocks_len", &self.blocks.len())
             .field("scratch", &self.scratch.is_some())
             .field("below_len", &self.above.map(<[u8]>::len))
-            .field("choices_len", &self.choices.map(<[Choice]>::len))
-            .finish()
+            .field("choices_len", &self.choices.map(<[Choice]>::len));
+        // Only where the encode is spread, so that turning the feature on,
+        // which Cargo does for every crate in a build, changes nothing
+        // printed.
+        #[cfg(feature = "parallel")]
+        if let Some(core::panic::AssertUnwindSafe(threads)) = &self.threads {
+            job.field("parallel", threads);
+        }
+        job.finish()
     }
 }

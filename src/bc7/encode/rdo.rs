@@ -213,8 +213,8 @@ pub struct Tally {
 impl Tally {
     /// Adds `other`'s counts to these.
     #[cfg_attr(
-        not(feature = "unstable-measure"),
-        expect(dead_code, reason = "for the measuring tool's bands")
+        not(any(feature = "unstable-measure", feature = "parallel")),
+        expect(dead_code, reason = "for the measuring tool's and the threads' bands")
     )]
     pub fn merge(&mut self, other: &Self) {
         self.blocks += other.blocks;
@@ -316,7 +316,7 @@ pub(crate) fn rewrite_below(
 
 /// `rdo`'s settings in the units of `weigh`'s weights, or none where the
 /// weights sum past [`LANE_WEIGHT`], which leave every block as it is.
-fn in_units(weigh: &Weigh, rdo: &Rdo) -> Option<Rdo> {
+pub(crate) fn in_units(weigh: &Weigh, rdo: &Rdo) -> Option<Rdo> {
     if weigh.sum() > LANE_WEIGHT {
         return None;
     }
@@ -335,7 +335,7 @@ fn in_units(weigh: &Weigh, rdo: &Rdo) -> Option<Rdo> {
 
 /// What a pass that leaves `blocks`, an encode of `pixels`, as they are
 /// comes to, each block's error counted by `weigh`'s weights.
-fn kept(pixels: &Pixels<'_>, blocks: &[[u8; 16]], weigh: &Weigh) -> Tally {
+pub(crate) fn kept(pixels: &Pixels<'_>, blocks: &[[u8; 16]], weigh: &Weigh) -> Tally {
     let across = (pixels.width as usize).div_ceil(4);
     let mut tally = Tally::default();
     for (n, block) in blocks.iter().enumerate() {
@@ -353,7 +353,7 @@ fn kept(pixels: &Pixels<'_>, blocks: &[[u8; 16]], weigh: &Weigh) -> Tally {
 
 /// `tally`, its errors counted in `weigh`'s weights, with its errors in
 /// the metric's own units.
-fn in_metric_units(mut tally: Tally, weigh: &Weigh) -> Tally {
+pub(crate) fn in_metric_units(mut tally: Tally, weigh: &Weigh) -> Tally {
     let factor = u64::from(weigh.factor);
     tally.error_before = tally.error_before.saturating_mul(factor);
     tally.error_after = tally.error_after.saturating_mul(factor);
@@ -361,8 +361,45 @@ fn in_metric_units(mut tally: Tally, weigh: &Weigh) -> Tally {
     tally
 }
 
+/// Row `r` of the image `pixels`, whose blocks as given are `blocks`, set
+/// up for [`rewrite_run`] with `level`'s instruction set, `rdo` in the
+/// weights' units ([`in_units`]).
+#[cfg(feature = "parallel")]
+pub(crate) fn start_row(
+    level: Level,
+    pixels: &Pixels<'_>,
+    weigh: &Weigh,
+    rdo: &Rdo,
+    r: usize,
+    blocks: &[[u8; 16]],
+) -> Row {
+    fearless_simd::dispatch!(level, simd => Row::start(simd, pixels, weigh, rdo, r, blocks, None))
+}
+
+/// Rewrites `blocks`, the next blocks of `row`, as [`Row::run`] does, with
+/// `level`'s instruction set.
+#[cfg(feature = "parallel")]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "a row's blocks, the row above, the settings and the working memory"
+)]
+pub(crate) fn rewrite_run(
+    level: Level,
+    pixels: &Pixels<'_>,
+    weigh: &Weigh,
+    rdo: &Rdo,
+    row: &mut Row,
+    blocks: &mut [[u8; 16]],
+    above: Option<&[[u8; 16]]>,
+    tables: &mut Tables,
+    tally: &mut Tally,
+) {
+    fearless_simd::dispatch!(level, simd => row.run(simd, pixels, weigh, rdo, blocks, above, tables, tally));
+}
+
 /// [`rewrite`] with `simd`'s instruction set, a row at a time as
-/// [`Row::run`] rewrites one.
+/// [`Row::run`] rewrites one: the code an encode spread over threads runs
+/// too.
 #[inline(always)]
 fn rewrite_in<S: Simd>(
     simd: S,
@@ -437,7 +474,7 @@ fn rewrite_in<S: Simd>(
 /// A row of blocks part way through the pass: where it is, and what its
 /// next block reads beside the blocks around it.
 #[derive(Clone, Copy, Debug)]
-struct Row {
+pub(crate) struct Row {
     /// The row's number among the image's rows of blocks.
     r: usize,
     /// The column of the row's next block.
@@ -984,7 +1021,7 @@ struct Table {
 /// The tables a block's search makes, kept from block to block and filled
 /// in place: a table is 2 KB, which a value of its own would set to zeros
 /// and copy for every block.
-struct Tables {
+pub(crate) struct Tables {
     /// The block's own head.
     own: Table,
     /// The block before's head.
@@ -998,7 +1035,7 @@ struct Tables {
 }
 
 impl Tables {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             own: Table::empty(),
             left: Table::empty(),
