@@ -35,11 +35,13 @@ SIMD code on every modern CPU, and gives the same bytes on every machine.
   version of pnblock and the same settings; a later release may write
   different, better blocks.
 - **Safe and lightweight.** No `unsafe` code, no allocations unless you
-  box a `Scratch`, no threads of its own, and `no_std` support.
+  box a `Scratch` or use a thread pool, no threads of its own, and
+  `no_std` support.
 - **Built for streaming and caching.** Spot blocks that came out too lossy
   and re-encode only those, keep alpha 0 and 255 exact for cutouts,
-  shrink blocks for a compressed disk cache, and encode large images a
-  band of rows at a time.
+  shrink blocks for a compressed disk cache, encode large images a band
+  of rows at a time, and spread one encode over a thread pool you
+  supply.
 
 ## Getting started
 
@@ -253,6 +255,48 @@ fn main() -> Result<(), pnblock::Error> {
 - `choices` encodes each block the way a `bc7::Choice` you supply says.
   Its working memory is always on the stack: about 120 KB at `Fastest`
   and `Faster`, and up to 190 KB at `Fast` and `Default`.
+- `parallel` and `parallel_in` spread the encode over a thread pool,
+  with the `parallel` feature. See below.
+
+### Encoding on several threads
+
+With the `parallel` feature, one encode can run on a
+[rayon](https://crates.io/crates/rayon) thread pool. The blocks and the
+report are the same as on one thread, with every setting, RDO included.
+
+- `encoder.job(pixels, &mut blocks).parallel().encode()` uses the pool
+  your thread is in, or rayon's global pool if it's in none. To use a
+  pool of your own, call it inside `pool.install(...)`, as with any rayon
+  code.
+- `encoder.job(pixels, &mut blocks).parallel_in(&pool).encode()` names
+  the pool, for a call from a thread outside it.
+
+pnblock re-exports rayon as `pnblock::rayon`, so you can build a pool
+with `pnblock::rayon::ThreadPoolBuilder` and need no rayon dependency of
+your own.
+
+Either way:
+
+- Your thread works too, and the pool's threads join as they come free.
+- pnblock starts no threads itself, and nothing is threaded unless you
+  call one of these. A small image stays on your thread.
+- Each of the pool's threads needs up to 230 KB of stack in an optimised
+  x86-64 build. Rayon gives its threads 2 MB unless you ask for less. A
+  `Scratch` given to the job is used by your thread.
+- RDO chooses each row of blocks after the row above, so on a narrow
+  image it keeps fewer threads busy: about one for every 64 pixels of
+  width.
+
+How many times as fast as one thread, on a 2048×2048 texture, with each
+thread on its own core of a Ryzen 9 9950X3D (AVX-512):
+
+| | 4 threads | 8 threads | 12 threads |
+|---|---|---|---|
+| `Fastest` | 3.8× | 6.5× | 9.3× |
+| `Default` | 3.9× | 7.6× | 10.9× |
+| `Default` with RDO | 3.9× | 7.6× | 11.0× |
+
+The `encode_threads` example times this on your own images.
 
 ## Decoding in detail
 
@@ -406,6 +450,11 @@ identical output on all of them.
   time, and provides `Scratch::boxed`. Without it, the crate is `no_std`
   and uses only the instruction sets the build's target enables, so build
   for the instruction set you want.
+- **`parallel`** adds `Job::parallel` and `Job::parallel_in`, which
+  spread a BC7 encode over a [rayon](https://crates.io/crates/rayon)
+  thread pool: the one your thread is in, rayon's global pool, or one you
+  name. It needs `std`, and adds rayon to your dependencies, re-exported
+  as `pnblock::rayon`.
 - **`unstable-measure`** exposes hooks into the encoder for this
   repository's own tools. The feature and its hooks aren't covered by
   semantic versioning: they may change, or go, in any release. It also
@@ -413,10 +462,12 @@ identical output on all of them.
 
 ## Examples
 
-The repository's `examples` folder has three programs:
+The repository's `examples` folder has four programs:
 
 - `encode_quality` encodes PNG files to BC7, and prints the time, PSNR
   and the blocks of each mode, with options for most settings.
+- `encode_threads` times a BC7 encode on thread pools of a few sizes
+  against one thread. It needs `--features parallel`.
 - `decode_speed` times the decoders on made-up blocks, at each
   instruction set the machine has.
 - `levels` prints the instruction sets pnblock finds on this machine.
@@ -429,8 +480,7 @@ Run one with, for example,
 pnblock 0.1.0 is the first release. Coming next:
 
 - encoders for BC4 and BC5, then for BC1 to BC3 and BC6H;
-- two slower BC7 efforts, for higher quality;
-- encoding one image across threads that you supply.
+- two slower BC7 efforts, for higher quality.
 
 See the [changelog](CHANGELOG.md) for what each release brings.
 

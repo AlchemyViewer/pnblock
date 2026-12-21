@@ -17,7 +17,9 @@ use crate::pixels::Pixels;
 /// - [`Job::scratch`] keeps the encoder's working memory in a [`Scratch`]
 ///   instead of on the stack;
 /// - [`Job::below`] encodes a band of rows below the row of blocks above it;
-/// - [`Job::choices`] codes each block the way you choose.
+/// - [`Job::choices`] codes each block the way you choose;
+/// - `Job::parallel` and `Job::parallel_in`, with the `parallel` feature,
+///   spread the encode over a rayon thread pool.
 ///
 /// With none of them, a job encodes just as [`Encoder::encode`] does.
 ///

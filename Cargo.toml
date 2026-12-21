@@ -50,9 +50,11 @@ include = [
     "/LICENSE-MIT",
 ]
 
-# The default features alone: the measuring hooks are the repository's own
-# tools', outside semantic versioning, and stay out of the published docs.
+# The default features and the threaded encode: the measuring hooks are
+# the repository's own tools', outside semantic versioning, and stay out
+# of the published docs.
 [package.metadata.docs.rs]
+features = ["parallel"]
 rustdoc-args = ["--cfg", "docsrs"]
 
 [features]

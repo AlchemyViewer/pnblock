@@ -1063,11 +1063,16 @@ impl core::fmt::Debug for Scratch {
 ///
 /// The same pixels and settings make the same blocks on every machine, on every
 /// instruction set, with the same version of pnblock; a later release may write
-/// different, better blocks. An encode starts no threads and allocates nothing.
+/// different, better blocks. An encode starts no threads, and allocates nothing
+/// unless it is spread over a thread pool.
 ///
 /// # Threads and bands
 ///
-/// You can encode an image a band of rows at a time, and
+/// With the `parallel` feature, `Job::parallel` and `Job::parallel_in` spread
+/// an encode over a rayon thread pool, RDO included, and write the same blocks
+/// and report as on one thread.
+///
+/// You can also encode an image a band of rows at a time, and
 /// [merge](Report::merge) the bands' reports. Every band but the last must be
 /// a whole number of rows of blocks: a multiple of 4 rows of pixels
 /// ([`Format::block_size`](crate::Format::block_size)). A band of another
