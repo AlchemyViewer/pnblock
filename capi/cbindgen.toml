@@ -37,16 +37,25 @@ header = '''
  *
  * Memory and threads
  *   The library keeps no pointer it is handed past the call, and starts no
- *   threads. Its one object is pnblock_bc7_scratch, freed with
- *   pnblock_bc7_scratch_free on any thread: one call uses it at a time, so
- *   a program makes one for each thread that encodes. Every other call may
+ *   threads but a pool's. Its objects are pnblock_bc7_scratch and
+ *   pnblock_pool, each freed with its _free function on any thread. One
+ *   call uses a scratch at a time, so a program makes one for each thread
+ *   that encodes; any number of encodes share a pool. Every other call may
  *   run on any number of threads at once. Memory a call is handed to read
  *   must not be written until it returns. Memory it is handed to write can
  *   be as malloc gives it: the library reads none of what it held.
  *
+ * Pools
+ *   An encode given a pool spreads over the pool's threads and the calling
+ *   thread, and returns once the pool's threads have taken up all of its
+ *   work. So it must not be called where the pool's threads are waiting for
+ *   the calling thread, on a lock or the like. A library built without its
+ *   `parallel` feature has the pool's functions too, but its pools encode
+ *   on the calling thread alone.
+ *
  * The encoder
  *   A library built without its `encode` feature has the decoders alone,
- *   and none of the functions named pnblock_bc7_.
+ *   and none of the functions named pnblock_bc7_ or pnblock_pool_.
  */'''
 autogen_warning = "/* Generated from capi/ by `cargo xtask header`; do not edit. */"
 include_guard = "PNBLOCK_H"

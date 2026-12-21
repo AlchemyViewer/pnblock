@@ -13,6 +13,11 @@
 //! feature, and the test program alone, with `PNBLOCK_TEST_DECODERS`
 //! defined, so that it leaves out what such a library lacks.
 //!
+//! `cargo xtask c-test --parallel` builds it with its `parallel` feature,
+//! which gives a `pnblock_pool` threads, and defines
+//! `PNBLOCK_TEST_PARALLEL`. Without it, the test program checks that a pool
+//! has none.
+//!
 //! `cargo +nightly xtask c-test --asan` builds the library, with the
 //! standard library, and the programs with AddressSanitizer, so that a bad
 //! read or write on either side of the boundary, and on Linux a leak, fails
@@ -35,13 +40,17 @@ enum Language {
 
 /// Runs `c-test`, with the options that follow it.
 pub(crate) fn run(options: &[&str], root: &Path) -> Result<(), String> {
-    let (mut decoders, mut asan) = (false, false);
+    let (mut decoders, mut parallel, mut asan) = (false, false, false);
     for option in options {
         match *option {
             "--decoders" => decoders = true,
+            "--parallel" => parallel = true,
             "--asan" => asan = true,
             unknown => return Err(format!("c-test has no option {unknown}")),
         }
+    }
+    if decoders && parallel {
+        return Err("c-test's --parallel needs the encoder, which --decoders leaves out".into());
     }
 
     let crate_dir = root.join("capi");
@@ -68,6 +77,8 @@ pub(crate) fn run(options: &[&str], root: &Path) -> Result<(), String> {
         .args(["--target", &host]);
     if decoders {
         command.arg("--no-default-features");
+    } else if parallel {
+        command.args(["--features", "unstable-rdo,parallel"]);
     } else {
         command.args(["--features", "unstable-rdo"]);
     }
@@ -101,7 +112,11 @@ pub(crate) fn run(options: &[&str], root: &Path) -> Result<(), String> {
         include: &crate_dir.join("include"),
         library: &library,
         native: &native,
-        decoders,
+        defines: match (decoders, parallel) {
+            (true, _) => &["PNBLOCK_TEST_DECODERS"],
+            (_, true) => &["PNBLOCK_TEST_PARALLEL"],
+            _ => &[],
+        },
         asan,
     };
     let runtime_path = if asan && msvc {
@@ -109,12 +124,17 @@ pub(crate) fn run(options: &[&str], root: &Path) -> Result<(), String> {
     } else {
         None
     };
-    let out = target.join(match (asan, decoders) {
-        (false, false) => "ctest",
-        (false, true) => "ctest-decoders",
-        (true, false) => "ctest-asan",
-        (true, true) => "ctest-asan-decoders",
-    });
+    let mut out = String::from("ctest");
+    for (on, name) in [
+        (asan, "-asan"),
+        (decoders, "-decoders"),
+        (parallel, "-parallel"),
+    ] {
+        if on {
+            out.push_str(name);
+        }
+    }
+    let out = target.join(out);
     // The guide's examples encode too.
     let programs: &[&Path] = if decoders {
         &[&test]
@@ -146,8 +166,8 @@ struct Build<'a> {
     library: &'a Path,
     /// The system libraries the static library needs.
     native: &'a [String],
-    /// Whether the library has the decoders alone.
-    decoders: bool,
+    /// The macros that tell a program what the library has.
+    defines: &'a [&'a str],
     /// Whether the library and the programs have AddressSanitizer.
     asan: bool,
 }
@@ -165,8 +185,8 @@ impl Build<'_> {
         let name = source.file_stem().ok_or("a program with no name")?;
         let exe = dir.join(name).with_extension(if msvc { "exe" } else { "" });
         let mut build = cc::Build::new();
-        if self.decoders {
-            build.define("PNBLOCK_TEST_DECODERS", None);
+        for define in self.defines {
+            build.define(define, None);
         }
         let compiler = build
             .cargo_metadata(false)

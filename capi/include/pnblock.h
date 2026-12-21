@@ -35,16 +35,25 @@
  *
  * Memory and threads
  *   The library keeps no pointer it is handed past the call, and starts no
- *   threads. Its one object is pnblock_bc7_scratch, freed with
- *   pnblock_bc7_scratch_free on any thread: one call uses it at a time, so
- *   a program makes one for each thread that encodes. Every other call may
+ *   threads but a pool's. Its objects are pnblock_bc7_scratch and
+ *   pnblock_pool, each freed with its _free function on any thread. One
+ *   call uses a scratch at a time, so a program makes one for each thread
+ *   that encodes; any number of encodes share a pool. Every other call may
  *   run on any number of threads at once. Memory a call is handed to read
  *   must not be written until it returns. Memory it is handed to write can
  *   be as malloc gives it: the library reads none of what it held.
  *
+ * Pools
+ *   An encode given a pool spreads over the pool's threads and the calling
+ *   thread, and returns once the pool's threads have taken up all of its
+ *   work. So it must not be called where the pool's threads are waiting for
+ *   the calling thread, on a lock or the like. A library built without its
+ *   `parallel` feature has the pool's functions too, but its pools encode
+ *   on the calling thread alone.
+ *
  * The encoder
  *   A library built without its `encode` feature has the decoders alone,
- *   and none of the functions named pnblock_bc7_.
+ *   and none of the functions named pnblock_bc7_ or pnblock_pool_.
  */
 
 #ifndef PNBLOCK_H
@@ -427,6 +436,14 @@ typedef uint32_t pnblock_rdo;
 typedef struct pnblock_bc7_scratch pnblock_bc7_scratch;
 
 /**
+ * Threads that encodes spread over, made by `pnblock_pool_new`.
+ *
+ * Any number of threads may encode on one pool at once, and share its
+ * threads. It is freed once, on any thread, with `pnblock_pool_free`.
+ */
+typedef struct pnblock_pool pnblock_pool;
+
+/**
  * What a call gives: `PNBLOCK_OK`, or what was wrong.
  *
  * Every failure but `PNBLOCK_INTERNAL` is found before anything is written.
@@ -588,7 +605,9 @@ typedef struct pnblock_bc7_encode_params {
   size_t struct_size;
   /**
    * Working memory kept from one encode to the next, or NULL to set it up
-   * on the stack, which takes up to about 230 KB.
+   * on the stack, which takes up to about 230 KB. With a pool, the calling
+   * thread uses it, and the pool's threads set up their own on their
+   * stacks.
    */
   struct pnblock_bc7_scratch *scratch;
   /**
@@ -609,6 +628,16 @@ typedef struct pnblock_bc7_encode_params {
    * Zero.
    */
   uint32_t reserved;
+  /**
+   * A pool from `pnblock_pool_new` whose threads the encode spreads
+   * over, or NULL to encode on the caller's thread alone.
+   *
+   * The call returns once the pool's threads have taken up all of its
+   * work. So don't give it a pool whose threads are waiting for the
+   * calling thread, on a lock or the like, as they can be in a callback
+   * of other work on the same threads: neither would go on.
+   */
+  const struct pnblock_pool *pool;
 } pnblock_bc7_encode_params;
 
 /**
@@ -859,6 +888,10 @@ void pnblock_bc7_scratch_free(struct pnblock_bc7_scratch *scratch);
  * With `PNBLOCK_FLIP_ROWS` the blocks are those of the image whose last row
  * is the first in memory.
  *
+ * With a pool in `params->pool`, the encode spreads over the pool's
+ * threads, and its blocks and report are the same as on the calling thread
+ * alone.
+ *
  * An image can be encoded a band of rows at a time, from its top: each band
  * but the last is a multiple of 4 rows, and is given the last row of blocks
  * of the band before it as `params->above`. The blocks are then those of
@@ -872,7 +905,8 @@ void pnblock_bc7_scratch_free(struct pnblock_bc7_scratch *scratch);
  * `blocks_size` writable bytes that nothing else uses during the call, which
  * need not be initialised, and `params->above` NULL or `above_size` readable
  * bytes. `params->scratch` is NULL, or from `pnblock_bc7_scratch_new` and
- * used by no other call.
+ * used by no other call, and `params->pool` NULL or a pool from
+ * `pnblock_pool_new` not yet freed.
  */
 pnblock_status pnblock_bc7_encode(const struct pnblock_bc7_settings *settings,
                                   const struct pnblock_pixels *pixels,
@@ -1001,6 +1035,48 @@ uint32_t pnblock_format_to_dxgi(uint32_t format, uint32_t transfer);
  * Its four bytes are those of a little-endian `uint32_t`.
  */
 uint32_t pnblock_format_to_four_cc(uint32_t format);
+
+/**
+ * Makes a pool of `threads` threads for encodes to share: as many as the
+ * machine runs at once for 0, and never more than that.
+ *
+ * An encode whose `pnblock_bc7_encode_params.pool` names the pool spreads
+ * over at most that many threads, the caller's among them: the caller's
+ * thread starts on the image at once, and the pool's threads join as they
+ * come free. The blocks and the report are the same as on one thread. Any
+ * number of threads may encode on one pool at once.
+ *
+ * A pool of one thread, a pool whose threads the system would not start,
+ * and every pool of a library built without its `parallel` feature encode
+ * on the caller's thread alone, and `pnblock_pool_threads` gives 1 for
+ * them.
+ *
+ * NULL only after an internal error. Free it with `pnblock_pool_free`.
+ */
+struct pnblock_pool *pnblock_pool_new(uint32_t threads);
+
+/**
+ * The most threads an encode on `pool` spreads over, the caller's among
+ * them: 1 where it encodes on the caller's thread alone, and 0 for NULL.
+ *
+ * # Safety
+ *
+ * `pool` is NULL, or a pool from `pnblock_pool_new` not yet freed.
+ */
+uint32_t pnblock_pool_threads(const struct pnblock_pool *pool);
+
+/**
+ * Frees a pool, on any thread, once no encode given it is running. NULL is
+ * ignored.
+ *
+ * Its threads end on their own soon after.
+ *
+ * # Safety
+ *
+ * `pool` is NULL, or from `pnblock_pool_new`, used by no call and not used
+ * again.
+ */
+void pnblock_pool_free(struct pnblock_pool *pool);
 
 #ifdef __cplusplus
 }  // extern "C"

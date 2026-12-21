@@ -27,6 +27,9 @@ encode = []
 # the API's promises, as pnblock's own feature of the name is. Without it,
 # an encode that asks for RDO is refused with `PNBLOCK_UNSUPPORTED`.
 unstable-rdo = ["encode", "pnblock/unstable-rdo"]
+# Threads for `pnblock_pool`, whose encodes spread over them. Without it, a
+# pool encodes on the caller's thread, and `pnblock_pool_threads` says 1.
+parallel = ["encode", "pnblock/parallel"]
 # Turned on by cargo-c's builds; the API is the same without it.
 capi = []
 

@@ -13,9 +13,10 @@
 //!
 //! A struct is now and then NULL, misaligned, of a `struct_size` no header
 //! has, or longer than this library's, with zeros past the fields it knows
-//! or without. A buffer is now and then NULL, of more bytes than any holds,
-//! or shares bytes with another. A run makes up to four calls, which may
-//! share a scratch.
+//! or without, or of an earlier header's, without the fields added since. A
+//! buffer is now and then NULL, of more bytes than any holds, or shares bytes
+//! with another. A run makes up to four calls, which may share a scratch and
+//! a pool.
 //!
 //! Twice the input's first byte is how many of the bytes after it choose the
 //! calls (`arbitrary`'s `Unstructured` reads them); where they run out, a
@@ -89,11 +90,12 @@ fuzz_target!(|data: &[u8]| {
     let (choices, content) = rest.split_at(rest.len().min(2 * usize::from(count)));
     let mut choices = Choices::new(choices, data);
     let mut scratch = Scratch(null_mut());
+    let mut pool = Pool(null_mut());
     for _ in 0..=choices.up_to(3) {
         choices.sound = choices.seldom(2);
         match choices.up_to(7) {
             0..=2 => decode(&mut choices, content),
-            3..=5 => encode(&mut choices, content, &mut scratch),
+            3..=5 => encode(&mut choices, content, &mut scratch, &mut pool),
             6 => merge(&mut choices),
             _ => ask(&mut choices),
         }
@@ -339,6 +341,31 @@ impl Drop for Memory {
     }
 }
 
+/// A struct of the API's.
+trait Struct: Copy {
+    /// Its size in the first ABI that had it, the least `struct_size` the
+    /// library takes.
+    const FIRST: usize;
+}
+
+macro_rules! structs {
+    ($($t:ty => $first:literal),* $(,)?) => {
+        $(impl Struct for $t {
+            const FIRST: usize = $first;
+        })*
+    };
+}
+
+structs!(
+    pnblock_pixels => 48,
+    pnblock_pixels_mut => 48,
+    pnblock_decode_params => 16,
+    pnblock_format_info => 32,
+    pnblock_bc7_settings => 40,
+    pnblock_bc7_encode_params => 40,
+    pnblock_bc7_report => 144,
+);
+
 /// A struct as a call is handed it.
 struct Given {
     memory: Memory,
@@ -349,12 +376,14 @@ struct Given {
     wrong: bool,
     /// It has a byte past the fields this library knows that is not zero.
     extra: bool,
+    /// It is of the first ABI that had it, without the fields added since.
+    earlier: bool,
 }
 
 impl Given {
     /// `value`, whose `struct_size` is its size, or now and then a struct a
     /// call may have to refuse.
-    fn new<T: Copy>(value: &T, choices: &mut Choices<'_>) -> Self {
+    fn new<T: Struct>(value: &T, choices: &mut Choices<'_>) -> Self {
         let known = size_of::<T>();
         // SAFETY: the API's structs have no padding, as its tests check.
         let bytes = unsafe { slice::from_raw_parts(ptr::from_ref(value).cast::<u8>(), known) };
@@ -364,6 +393,7 @@ impl Given {
             null: false,
             wrong: false,
             extra: false,
+            earlier: false,
         };
         let mut bytes = bytes.to_vec();
         let fault = choices.fault(8);
@@ -371,7 +401,7 @@ impl Given {
             0 if fault => given.null = true,
             // Of no header: nothing past its `struct_size` may be read.
             1 if fault => {
-                let sizes = [0, 8, known - 8, known + 4, 4104, 1 << 63, usize::MAX];
+                let sizes = [0, 8, T::FIRST - 8, known + 4, 4104, 1 << 63, usize::MAX];
                 let size = sizes[choices.up_to(sizes.len() - 1)];
                 bytes.truncate(8);
                 bytes.copy_from_slice(&size.to_ne_bytes());
@@ -393,6 +423,13 @@ impl Given {
                     bytes[known + choices.up_to(8 * words - 1)] = 1 + choices.up_to(254) as u8;
                 }
             }
+            // Of an earlier header: nothing past its `struct_size` may be
+            // read.
+            1 if T::FIRST < known && choices.seldom(4) => {
+                bytes.truncate(T::FIRST);
+                bytes[..8].copy_from_slice(&T::FIRST.to_ne_bytes());
+                given.earlier = true;
+            }
             _ => {}
         }
         given.memory = Memory::holding(bytes);
@@ -401,7 +438,7 @@ impl Given {
 
     /// The same for a struct that a call takes NULL in place of, for the
     /// defaults or for none.
-    fn optional<T: Copy>(value: &T, choices: &mut Choices<'_>) -> Self {
+    fn optional<T: Struct>(value: &T, choices: &mut Choices<'_>) -> Self {
         let mut given = Self::new(value, choices);
         given.null |= choices.seldom(4);
         given
@@ -661,6 +698,16 @@ impl Drop for Scratch {
     }
 }
 
+/// A run's pool, made when a call first takes it, and freed with the run.
+struct Pool(*mut pnblock_pool);
+
+impl Drop for Pool {
+    fn drop(&mut self) {
+        // SAFETY: NULL, or from `pnblock_pool_new` and freed once.
+        unsafe { pnblock_pool_free(self.0) };
+    }
+}
+
 /// The settings a struct asks for: none where a field asks for what the API
 /// does not have.
 fn settings(from: &pnblock_bc7_settings) -> Option<Settings> {
@@ -766,7 +813,7 @@ fn same(got: &pnblock_bc7_report, want: &Report) {
     assert_eq!(counts, alpha);
 }
 
-fn encode(choices: &mut Choices<'_>, content: &[u8], scratch: &mut Scratch) {
+fn encode(choices: &mut Choices<'_>, content: &[u8], scratch: &mut Scratch, pool: &mut Pool) {
     const READ: [PixelFormat; 3] = [PixelFormat::Rgba8, PixelFormat::Bgra8, PixelFormat::Rgb8];
     let asked = pnblock_bc7_settings {
         struct_size: size_of::<pnblock_bc7_settings>(),
@@ -844,6 +891,19 @@ fn encode(choices: &mut Choices<'_>, content: &[u8], scratch: &mut Scratch) {
             scratch.0
         }
     };
+    let pool_misaligned = choices.fault(24);
+    let pool = match choices.up_to(2) {
+        // Never to be read, unless the struct is an earlier header's.
+        _ if pool_misaligned => ptr::without_provenance(3),
+        0 | 1 => ptr::null(),
+        _ => {
+            if pool.0.is_null() {
+                pool.0 = pnblock_pool_new(2);
+                assert!(!pool.0.is_null());
+            }
+            pool.0.cast_const()
+        }
+    };
     let params = pnblock_bc7_encode_params {
         struct_size: size_of::<pnblock_bc7_encode_params>(),
         scratch,
@@ -851,6 +911,7 @@ fn encode(choices: &mut Choices<'_>, content: &[u8], scratch: &mut Scratch) {
         above_size: above.size,
         flags: choices.value(0, 1),
         reserved: choices.reserved(),
+        pool,
     };
 
     let settings_given = Given::optional(&asked, choices);
@@ -877,6 +938,7 @@ fn encode(choices: &mut Choices<'_>, content: &[u8], scratch: &mut Scratch) {
         (0, &[][..])
     } else {
         let wrong = misaligned
+            || (pool_misaligned && !params_given.earlier)
             || params.flags > PNBLOCK_FLIP_ROWS
             || params.reserved != 0
             || above.wrong()
@@ -903,8 +965,8 @@ fn encode(choices: &mut Choices<'_>, content: &[u8], scratch: &mut Scratch) {
         faults.besides.push(PNBLOCK_BAD_STRIDE);
     }
 
-    // SAFETY: as in `decode`; the scratch is NULL, this run's, or misaligned
-    // and refused.
+    // SAFETY: as in `decode`; the scratch and the pool are NULL, this run's,
+    // or misaligned and refused.
     let status = unsafe {
         pnblock_bc7_encode(
             settings_given.ptr(),

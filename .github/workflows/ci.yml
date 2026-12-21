@@ -230,9 +230,10 @@ jobs:
       # The encode spread over a thread pool, without RDO and with it.
       - run: cargo clippy --all-targets --locked --features parallel -- -D warnings
       - run: cargo clippy --all-targets --locked --features parallel,unstable-rdo -- -D warnings
-      # The C API, with the encoder, with RDO too, and without the encoder.
+      # The C API, with the encoder, with pools' threads and RDO too, and
+      # without the encoder.
       - run: cargo clippy --package pnblock-capi --all-targets --locked -- -D warnings
-      - run: cargo clippy --package pnblock-capi --all-targets --locked --features unstable-rdo -- -D warnings
+      - run: cargo clippy --package pnblock-capi --all-targets --locked --features parallel,unstable-rdo -- -D warnings
       - run: cargo clippy --package pnblock-capi --all-targets --locked --no-default-features -- -D warnings
       # Without `std`, as a program with no operating system builds it,
       # with the measuring hooks and without.
@@ -261,16 +262,18 @@ jobs:
       # The encoder's tests again with the measuring hooks, which one of
       # them holds to the pass for size's blocks.
       - run: cargo nextest run --locked --no-fail-fast --cargo-profile ci --features unstable-measure --test encode
-      # The C API, held to the Rust one, with the encoder, with RDO too, and
-      # without the encoder.
+      # The C API, held to the Rust one, with the encoder, with pools'
+      # threads and RDO too, and without the encoder.
       - run: cargo nextest run --package pnblock-capi --locked --no-fail-fast --cargo-profile ci
-      - run: cargo nextest run --package pnblock-capi --locked --no-fail-fast --cargo-profile ci --features unstable-rdo
+      - run: cargo nextest run --package pnblock-capi --locked --no-fail-fast --cargo-profile ci --features parallel,unstable-rdo
       - run: cargo nextest run --package pnblock-capi --locked --no-fail-fast --cargo-profile ci --no-default-features
       # A C program that calls every function of its header, and one of the
       # examples in its guide, compiled as C and as C++ and linked to the
-      # static library as a release builds it, with RDO, then the first
-      # alone linked to one of the decoders alone.
+      # static library as a release builds it, with RDO, then with pools'
+      # threads too, then the first alone linked to one of the decoders
+      # alone.
       - run: cargo --locked xtask c-test
+      - run: cargo --locked xtask c-test --parallel
       - run: cargo --locked xtask c-test --decoders
       # The examples in the docs: with `std`, the threaded encode and RDO;
       # without RDO, which the others must build without; and, where the
@@ -362,6 +365,13 @@ jobs:
       # more: here the baseline's. With RDO, which reads the blocks it has
       # written, and the row above.
       - run: cargo miri nextest run --package pnblock-capi --locked --no-fail-fast --features unstable-rdo
+      # The tests of pools, on a pool's threads. rayon leaves those to end
+      # on their own after the pool is freed, which Miri would call a leak.
+      # Its queues (crossbeam-epoch) cast integers to pointers, and keep to
+      # Miri's Tree Borrows rules but not to its default ones.
+      - run: cargo miri nextest run --package pnblock-capi --locked --no-fail-fast --features parallel,unstable-rdo pool
+        env:
+          MIRIFLAGS: -Zmiri-ignore-leaks -Zmiri-num-cpus=4 -Zmiri-tree-borrows -Zmiri-permissive-provenance
       # AVX2's code writes the caller's memory too, in wider stores.
       - run: cargo miri nextest run --package pnblock-capi --locked --no-fail-fast --features unstable-rdo fresh_memory
         env:
@@ -389,10 +399,10 @@ jobs:
       # rustc links no crate built with a sanitizer to one built without, so
       # the standard library is built with it too. Naming the target keeps
       # the flags off build scripts.
-      - run: cargo test -Z build-std --target x86_64-unknown-linux-gnu --profile ci --package pnblock-capi --lib --locked --features unstable-rdo
+      - run: cargo test -Z build-std --target x86_64-unknown-linux-gnu --profile ci --package pnblock-capi --lib --locked --features parallel,unstable-rdo
         env:
           RUSTFLAGS: -Zsanitizer=address -Cdebuginfo=line-tables-only
-      - run: cargo --locked xtask c-test --asan
+      - run: cargo --locked xtask c-test --asan --parallel
 
   msrv:
     name: MSRV
@@ -425,7 +435,7 @@ jobs:
       - run: cargo check --all-targets --locked --features parallel,unstable-rdo
       - run: cargo check --all-targets --locked --no-default-features
       - run: cargo check --package pnblock-capi --all-targets --locked
-      - run: cargo check --package pnblock-capi --all-targets --locked --features unstable-rdo
+      - run: cargo check --package pnblock-capi --all-targets --locked --features parallel,unstable-rdo
       - run: cargo check --package pnblock-wasm --all-targets --locked
       - run: cargo check --package pnblock-wasm --all-targets --locked --features unstable-rdo
 

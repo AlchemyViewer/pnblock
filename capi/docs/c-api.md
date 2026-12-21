@@ -9,7 +9,7 @@ own.
 The library can:
 
 - **decode** BC1 to BC7 into 8-bit, 16-bit or floating-point pixels;
-- **encode** BC7 from RGBA, BGRA or RGB pixels;
+- **encode** BC7 from RGBA, BGRA or RGB pixels, on one thread or several;
 - **size buffers**, and translate the codes that KTX2 and DDS files name
   formats by.
 
@@ -67,8 +67,8 @@ cc app.c $(pkg-config --cflags --libs --static pnblock)
 ### The decoders alone
 
 The encoder is most of the library. If you only decode, build without the
-`encode` feature. The library then has no functions named `pnblock_bc7_`,
-and everything else is the same:
+`encode` feature. The library then has no functions named `pnblock_bc7_`
+or `pnblock_pool_`, and everything else is the same:
 
 ```sh
 cargo build --package pnblock-capi --release --no-default-features
@@ -87,6 +87,19 @@ cargo build --package pnblock-capi --release --features unstable-rdo
 
 Without it, an encode that asks for RDO returns `PNBLOCK_UNSUPPORTED`.
 The header is the same either way.
+
+### Threads for encodes
+
+To spread one encode over several threads, build with the `parallel`
+feature, which is off by default. [Threads and stacks](#threads-and-stacks)
+shows how to use it:
+
+```sh
+cargo build --package pnblock-capi --release --features parallel
+```
+
+Without it, the functions named `pnblock_pool_` are still there, but a
+pool has no threads, and its encodes run on the calling thread alone.
 
 ### Debug builds
 
@@ -493,6 +506,8 @@ settings. Pass NULL if you need none of it.
   `pnblock_bc7_scratch_new` and free it with `pnblock_bc7_scratch_free`. It
   takes about 260 KB. It saves stack, and the few hundred nanoseconds it
   takes to set up, which matters when you encode many small images.
+- **`pool`** spreads the encode over a pool's threads. See
+  [Threads and stacks](#threads-and-stacks).
 - **`above`** and **`above_size`** let you encode an image in bands, from
   the top down. Give each band the last row of blocks of the band above,
   and you get the blocks of the whole image. Every band but the last must
@@ -559,10 +574,54 @@ other, so you can encode them in any order, or on several threads.
 
 ## Threads and stacks
 
-The library starts no threads of its own. Every function can run on any
-number of threads at once, with one rule: one call at a time uses a
-scratch. So make a scratch for each thread that encodes. You can free it
-on any thread.
+Every function can run on any number of threads at once, with one rule:
+one call at a time uses a scratch. So make a scratch for each thread that
+encodes. You can free it on any thread.
+
+### One encode on several threads
+
+The library starts no threads unless you ask it to. To spread one encode
+over several, build the library with its
+[`parallel` feature](#threads-for-encodes), make a pool with
+`pnblock_pool_new`, and give it to each encode:
+
+```c
+/* Encodes an image on the threads of `pool`, which any number of encodes
+ * can share. */
+static pnblock_status encode_on_pool(const pnblock_bc7_settings *settings,
+                                     const pnblock_pixels *pixels,
+                                     uint8_t *blocks, size_t blocks_size,
+                                     const pnblock_pool *pool) {
+    pnblock_bc7_encode_params params;
+    memset(&params, 0, sizeof params);
+    params.struct_size = sizeof params;
+    params.pool = pool;
+    return pnblock_bc7_encode(settings, pixels, blocks, blocks_size, &params, NULL);
+}
+```
+
+- **How many threads?** `pnblock_pool_new(0)` makes as many as the machine
+  runs at once, and never more. `pnblock_pool_threads` tells you how many
+  it made. Without the `parallel` feature, that is always 1.
+- **Make one pool** when your program starts, and share it between every
+  encode. Free it with `pnblock_pool_free` once no encode is using it.
+- **Your thread works too.** It starts on the image at once, and the
+  pool's threads join as they come free. The blocks and the report are the
+  same as on one thread.
+- **Small images** mostly stay on your thread, where sharing them would
+  gain little.
+- **`PNBLOCK_FLIP_ROWS`** works with a pool, but copies the image first, a
+  few megabytes at a time, so it gains less. On 12 threads, a flipped
+  2048×2048 image took 1.9 times as long as an unflipped one at `FASTEST`,
+  and 1.25 times at `DEFAULT`.
+
+Don't start an encode on a pool where the pool's threads are waiting for
+your thread, such as while you hold a lock that they need, or in a
+callback of other work on the same threads. The encode returns only once
+the pool's threads have taken up all of its work, so neither would go on.
+Give it no pool there, and it runs on your thread.
+
+### Stacks
 
 Encoding needs a fair amount of stack, which matters on a job system's
 small threads. These are for an optimised x86-64 build:
@@ -573,6 +632,8 @@ small threads. These are for an optimised x86-64 build:
 | Without, at `FASTEST` or `FASTER` | 120 KB | 192 KB |
 | Without, at `FAST` or `DEFAULT` | 220 KB | 256 KB |
 | Without, with an escalation | 230 KB | 320 KB |
+
+A pool's threads have room to spare, 2 MB each.
 
 ## Statuses
 
@@ -591,9 +652,10 @@ small threads. These are for an optimised x86-64 build:
 
 Blocks themselves are never wrong: any bytes decode to something.
 
-The library allocates very little. An encode with `PNBLOCK_FLIP_ROWS` copies
-a few rows at a time, and returns `PNBLOCK_TOO_LARGE` if the system has no
-memory for them. If there is none for a scratch, `pnblock_bc7_scratch_new`
+The library allocates very little. An encode with `PNBLOCK_FLIP_ROWS`
+copies a few rows at a time, or 512 with a pool, and returns
+`PNBLOCK_TOO_LARGE` if the system has no memory for them. If there is none
+for a scratch or a pool, `pnblock_bc7_scratch_new` or `pnblock_pool_new`
 ends the program, as Rust programs do.
 
 ## Beside another Rust library

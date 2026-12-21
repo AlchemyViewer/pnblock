@@ -15,7 +15,10 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   guide, with an example of each task, is `docs/c-api.md`. Its `encode`
   feature, on by default, can be turned off for a library of the decoders
   alone. RDO needs its `unstable-rdo` feature: without it, an encode that
-  asks for RDO fails with `PNBLOCK_UNSUPPORTED`.
+  asks for RDO fails with `PNBLOCK_UNSUPPORTED`. An encode given a
+  `pnblock_pool` spreads over the pool's threads, and makes the same
+  blocks and report as on one thread. A pool has threads where the
+  library is built with its `parallel` feature, which is off by default.
 - `pnblock-wasm`, a JavaScript package built for WebAssembly with
   `cargo xtask wasm`, with TypeScript types. It decodes every format,
   named as WebGPU names it, by every profile, and encodes BC7 with every
