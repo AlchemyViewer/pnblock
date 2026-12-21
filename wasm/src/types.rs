@@ -146,6 +146,11 @@ export type PnblockErrorCode =
   | "badAboveSize"
   /** The image is larger than the module can address, or has room for. */
   | "tooLarge"
+  /**
+   * The package was built without what the options ask for: `rdo` needs
+   * the `unstable-rdo` feature.
+   */
+  | "unsupported"
   /** None of these: a later version of pnblock's own. */
   | "other";
 
@@ -209,6 +214,11 @@ export interface Bc7Options {
    * as Zstandard or gzip, has packed them: for blocks kept in a compressed
    * cache. Blocks that go straight to the GPU gain nothing from it. Not
    * done by default.
+   *
+   * RDO is still being tuned, and needs a package built with the
+   * `unstable-rdo` feature: without it, an encode given `rdo` throws a
+   * `PnblockError` of code `"unsupported"`. The blocks it writes may change
+   * in any release.
    */
   rdo?: Bc7Rdo;
   /**

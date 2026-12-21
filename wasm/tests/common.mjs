@@ -9,6 +9,12 @@ export const pkg =
   process.env.PNBLOCK_WASM_PKG ??
   fileURLToPath(new URL("../../target/wasm/pkg", import.meta.url));
 
+/**
+ * Whether the package's encoder has RDO, which `cargo xtask wasm
+ * --unstable-rdo` builds it with and says in PNBLOCK_WASM_RDO.
+ */
+export const RDO = process.env.PNBLOCK_WASM_RDO === "1";
+
 /** Loads the package's module `name`: "pnblock" or "decode". */
 export async function load(name) {
   const module = await import(pathToFileURL(join(pkg, `${name}.js`)).href);
@@ -50,8 +56,11 @@ export const FORMATS = {
 export const PROFILES = ["exact", "amd", "intel", "nvidia", "apple"];
 export const EFFORTS = ["fastest", "faster", "fast", "default"];
 
-/** Every option an encode takes, by the name digests.rs gives the case. */
-export const OPTIONS = {
+/**
+ * Every option an encode takes, by the name digests.rs gives the case: the
+ * cases with `rdo` where the package has it.
+ */
+const EVERY_OPTION = {
   plain: {},
   perceptual: { metric: "perceptual" },
   "light weights": { metric: [30, 59, 11, 100] },
@@ -74,6 +83,9 @@ export const OPTIONS = {
     exactExtremes: true,
   },
 };
+export const OPTIONS = Object.fromEntries(
+  Object.entries(EVERY_OPTION).filter(([, options]) => RDO || !("rdo" in options)),
+);
 
 /** Marsaglia's xorshift of 32 bits, as an unsigned integer each time. */
 function random(seed) {

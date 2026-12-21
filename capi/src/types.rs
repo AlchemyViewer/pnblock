@@ -30,6 +30,9 @@ pub const PNBLOCK_BAD_ABOVE_SIZE: pnblock_status = 6;
 pub const PNBLOCK_TOO_LARGE: pnblock_status = 7;
 /// A bug in the library. Nothing the call wrote is to be used.
 pub const PNBLOCK_INTERNAL: pnblock_status = 8;
+/// The library was built without what the call asks for: RDO
+/// (`pnblock_rdo`) needs its `unstable-rdo` feature.
+pub const PNBLOCK_UNSUPPORTED: pnblock_status = 9;
 
 /// A block format.
 #[repr(u32)]

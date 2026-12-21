@@ -50,11 +50,11 @@ include = [
     "/LICENSE-MIT",
 ]
 
-# The default features and the threaded encode: the measuring hooks are
-# the repository's own tools', outside semantic versioning, and stay out
-# of the published docs.
+# The default features, the threaded encode and RDO, which the docs mark
+# as needing their features: the measuring hooks are the repository's own
+# tools', outside semantic versioning, and stay out of the published docs.
 [package.metadata.docs.rs]
-features = ["parallel"]
+features = ["parallel", "unstable-rdo"]
 rustdoc-args = ["--cfg", "docsrs"]
 
 [features]
@@ -63,13 +63,19 @@ default = ["std"]
 # Scratch. Without it the crate is `no_std` and decodes with what the
 # build's target has.
 std = ["fearless_simd/std"]
+# RDO for BC7 (`Settings::with_rdo`): blocks chosen again for their size
+# after a general compressor. It is still being tuned, so the feature and
+# what it adds are outside semantic versioning, and may change, or go, in
+# any release.
+unstable-rdo = []
 # Hooks into the encoder (the analytical efforts' predictions, fits and
 # constants, the pass for size's model, encodes under other measures of
 # error) for the repository's own tools. The feature and its hooks are
 # outside semantic versioning, and may change, or go, in any release. It
 # also needs `--cfg pnblock_unstable` in RUSTFLAGS, which no crate that
 # depends on pnblock can set: the build stops with an error without it.
-unstable-measure = []
+# The pass for size's hooks need RDO.
+unstable-measure = ["unstable-rdo"]
 # Spreads an encode over a rayon pool: the one the calling thread is in, or
 # one it names (`Job::parallel`, `Job::parallel_in`). Nothing is threaded
 # unless a job asks.

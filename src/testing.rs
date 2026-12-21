@@ -3,6 +3,20 @@
 use std::hash::{BuildHasher, RandomState};
 use std::sync::OnceLock;
 
+#[cfg(feature = "unstable-rdo")]
+use crate::bc7::Rdo;
+use crate::bc7::Settings;
+
+/// `settings` with RDO's standard trade where the build has RDO
+/// (`unstable-rdo`), and as they are where it hasn't, so that a test of
+/// many settings runs in either build.
+pub(crate) const fn standard_rdo(settings: Settings) -> Settings {
+    #[cfg(feature = "unstable-rdo")]
+    return settings.with_rdo(Rdo::Standard);
+    #[cfg(not(feature = "unstable-rdo"))]
+    settings
+}
+
 /// A seed for a test's random numbers, another every run, so that the runs
 /// together try ever more of what a test claims of any input: `own`, which
 /// tells a run's tests apart, and the run's.

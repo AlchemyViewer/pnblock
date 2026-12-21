@@ -10,9 +10,10 @@
 
 use std::panic::{RefUnwindSafe, UnwindSafe};
 
+#[cfg(feature = "unstable-rdo")]
+use pnblock::bc7::Rdo;
 use pnblock::bc7::{
-    AlphaCounts, Block, Choice, Encoder, Job, Mode, PBits, PackError, Rdo, Report, Scratch,
-    Settings,
+    AlphaCounts, Block, Choice, Encoder, Job, Mode, PBits, PackError, Report, Scratch, Settings,
 };
 use pnblock::{
     Decoder, Effort, Error, Format, Level, Metric, PixelFormat, Pixels, PixelsMut, Profile,
@@ -55,6 +56,7 @@ fn every_public_type_has_its_auto_traits() {
     threads::<Mode>();
     threads::<PBits>();
     threads::<PackError>();
+    #[cfg(feature = "unstable-rdo")]
     threads::<Rdo>();
     threads::<Report>();
     threads::<Scratch>();
@@ -77,6 +79,7 @@ fn every_public_type_has_its_auto_traits() {
     unwinds::<Mode>();
     unwinds::<PBits>();
     unwinds::<PackError>();
+    #[cfg(feature = "unstable-rdo")]
     unwinds::<Rdo>();
     unwinds::<Report>();
     unwinds::<Scratch>();

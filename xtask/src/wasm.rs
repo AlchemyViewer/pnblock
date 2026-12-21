@@ -12,8 +12,12 @@
 //! page fetches. The package's `package.json`, README and licences go
 //! beside them.
 //!
+//! `cargo xtask wasm --unstable-rdo` builds the whole module with RDO (the
+//! crate's `unstable-rdo` feature).
+//!
 //! `cargo xtask wasm --test` then runs the package's Node tests,
-//! `wasm/tests/*.test.mjs`, on it.
+//! `wasm/tests/*.test.mjs`, on it, telling them whether it has RDO
+//! (`PNBLOCK_WASM_RDO`).
 
 use std::env;
 use std::fs;
@@ -25,6 +29,7 @@ const TARGET: &str = "wasm32-unknown-unknown";
 pub(crate) fn run(args: &[&str], root: &Path) -> Result<(), String> {
     let mut out = None;
     let mut test = false;
+    let mut rdo = false;
     let mut args = args.iter();
     while let Some(&arg) = args.next() {
         match arg {
@@ -33,6 +38,7 @@ pub(crate) fn run(args: &[&str], root: &Path) -> Result<(), String> {
                 out = Some(absolute(Path::new(dir))?);
             }
             "--test" => test = true,
+            "--unstable-rdo" => rdo = true,
             _ => return Err(format!("wasm: unknown argument {arg}")),
         }
     }
@@ -47,7 +53,7 @@ pub(crate) fn run(args: &[&str], root: &Path) -> Result<(), String> {
     // next.
     let wasm = target.join(TARGET).join("wasm").join("pnblock_wasm.wasm");
     for (name, whole) in [("pnblock", true), ("decode", false)] {
-        build(root, &target, whole)?;
+        build(root, &target, whole, rdo)?;
         bindgen(&wasm, &out, name)?;
     }
 
@@ -66,7 +72,7 @@ pub(crate) fn run(args: &[&str], root: &Path) -> Result<(), String> {
     );
 
     if test {
-        node_tests(&crate_dir, &out)
+        node_tests(&crate_dir, &out, rdo)
     } else {
         Ok(())
     }
@@ -87,9 +93,9 @@ fn target_dir(root: &Path) -> Result<PathBuf, String> {
     )
 }
 
-/// Builds the crate for the web, with simd128 on: `whole`, or without its
-/// encoder.
-fn build(root: &Path, target: &Path, whole: bool) -> Result<(), String> {
+/// Builds the crate for the web, with simd128 on: `whole`, with RDO where
+/// `rdo`, or without its encoder.
+fn build(root: &Path, target: &Path, whole: bool, rdo: bool) -> Result<(), String> {
     let cargo = env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
     let mut command = Command::new(cargo);
     command
@@ -100,6 +106,8 @@ fn build(root: &Path, target: &Path, whole: bool) -> Result<(), String> {
         .arg(target);
     if !whole {
         command.arg("--no-default-features");
+    } else if rdo {
+        command.args(["--features", "unstable-rdo"]);
     }
     let simd = ["-C", "target-feature=+simd128"];
     if !crate::add_rustflags(&mut command, &simd)? {
@@ -223,8 +231,8 @@ fn package_json(version: &str) -> String {
     )
 }
 
-/// Runs the Node tests on the package at `pkg`.
-fn node_tests(crate_dir: &Path, pkg: &Path) -> Result<(), String> {
+/// Runs the Node tests on the package at `pkg`, which has RDO where `rdo`.
+fn node_tests(crate_dir: &Path, pkg: &Path, rdo: bool) -> Result<(), String> {
     let tests = crate_dir.join("tests");
     let mut files: Vec<PathBuf> = fs::read_dir(&tests)
         .map_err(|e| format!("{}: {e}", tests.display()))?
@@ -236,6 +244,7 @@ fn node_tests(crate_dir: &Path, pkg: &Path) -> Result<(), String> {
         .arg("--test")
         .args(&files)
         .env("PNBLOCK_WASM_PKG", pkg)
+        .env("PNBLOCK_WASM_RDO", if rdo { "1" } else { "0" })
         .status()
         .map_err(|e| format!("node: {e}"))?;
     if status.success() {

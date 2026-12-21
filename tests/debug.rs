@@ -1,7 +1,9 @@
 //! What the crate's types print with `{:?}`: short enough to read, and
 //! naming what they hold, however large the image.
 
-use pnblock::bc7::{Choice, Encoder, Rdo, Scratch, Settings};
+#[cfg(feature = "unstable-rdo")]
+use pnblock::bc7::Rdo;
+use pnblock::bc7::{Choice, Encoder, Scratch, Settings};
 use pnblock::{Effort, Level, Metric, PixelFormat, Pixels, PixelsMut};
 
 /// The most characters any of these prints: a few hundred, where the
@@ -66,8 +68,9 @@ fn an_encoder_prints_its_settings_and_its_level() {
             .with_escalation(Effort::Reference)
             .with_clear_color_ignored(true)
             .with_alpha_counts(true)
-            .with_rdo(Rdo::NormalMap)
             .with_exact_extremes(true);
+        #[cfg(feature = "unstable-rdo")]
+        let all = all.with_rdo(Rdo::NormalMap);
         for settings in [Settings::new(effort), all] {
             let mut encoders = vec![Encoder::new(settings)];
             encoders.extend(Level::available().filter_map(|level| Encoder::at(settings, level)));
@@ -107,7 +110,9 @@ fn a_report_prints_its_counts_by_name() {
     );
     let printed = format!("{report:?}");
     assert!(
-        printed.contains(", over: Some(0), alpha: Some(AlphaCounts { clear: 2, opaque: 13, partial: 1 }), rewritten: None }"),
+        printed.contains(
+            ", over: Some(0), alpha: Some(AlphaCounts { clear: 2, opaque: 13, partial: 1 }) }"
+        ),
         "{printed}"
     );
     assert!(printed.len() <= SHORT, "{printed}");
@@ -119,7 +124,10 @@ fn a_job_prints_its_encoder_its_pixels_and_the_lengths_it_holds() {
     let mut scratch = Box::new(NEW);
     let data = vec![7u8; 256 * 256 * 4];
     let pixels = Pixels::rgba8(&data, 256, 256, 1024);
-    let encoder = Encoder::new(Settings::new(Effort::Fast).with_rdo(Rdo::Standard));
+    let settings = Settings::new(Effort::Fast);
+    #[cfg(feature = "unstable-rdo")]
+    let settings = settings.with_rdo(Rdo::Standard);
+    let encoder = Encoder::new(settings);
     let mut blocks = vec![0u8; 64 * 64 * 16];
     let job = encoder.job(pixels, &mut blocks);
     let printed = format!("{job:?}");

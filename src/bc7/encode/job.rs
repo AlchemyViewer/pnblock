@@ -107,7 +107,7 @@ impl<'a> Job<'a> {
     /// [`Format::Bc7.blocks_len(width, 1)`](crate::Format::blocks_len) bytes of
     /// the band above's blocks. At the top of the image, it's empty.
     ///
-    /// With RDO ([`Settings::with_rdo`](super::Settings::with_rdo)), the
+    /// With RDO (`Settings::with_rdo`, with the `unstable-rdo` feature), the
     /// band's first row is chosen next to the row above, just as an encode of
     /// the whole image chooses it. So bands encoded in order from the top,
     /// each below the last, write the whole image's blocks, and their reports,
@@ -120,7 +120,7 @@ impl<'a> Job<'a> {
     /// its blocks differ from the whole image's.
     ///
     /// ```
-    /// use pnblock::bc7::{Encoder, Rdo, Scratch, Settings};
+    /// use pnblock::bc7::{Encoder, Scratch, Settings};
     /// use pnblock::{Effort, Format, Pixels};
     ///
     /// // A 16×16 gradient is 4 rows of 4 blocks. Encode it in two bands of
@@ -130,7 +130,11 @@ impl<'a> Job<'a> {
     ///     .collect();
     /// let (top, bottom) = rgba.split_at(16 * 8 * 4);
     /// let mut blocks = vec![0u8; Format::Bc7.blocks_len(16, 16).unwrap()];
-    /// let encoder = Encoder::new(Settings::new(Effort::Default).with_rdo(Rdo::Standard));
+    /// let settings = Settings::new(Effort::Default);
+    /// # // With RDO too, where the build has it.
+    /// # #[cfg(feature = "unstable-rdo")]
+    /// # let settings = settings.with_rdo(pnblock::bc7::Rdo::Standard);
+    /// let encoder = Encoder::new(settings);
     /// # #[cfg(feature = "std")]
     /// let mut scratch = Scratch::boxed();
     /// # #[cfg(not(feature = "std"))]
@@ -182,7 +186,7 @@ impl<'a> Job<'a> {
     /// given a mode without alpha decodes opaque, and the report counts the
     /// error. No block is encoded again
     /// ([`Settings::with_escalation`](super::Settings::with_escalation)) or
-    /// changed by RDO ([`Settings::with_rdo`](super::Settings::with_rdo)).
+    /// changed by RDO (`Settings::with_rdo`).
     ///
     /// The choices of the blocks an encode made make the same blocks again
     /// with the same settings. The exceptions are blocks an escalation or RDO
@@ -250,10 +254,9 @@ impl<'a> Job<'a> {
     ///   with a thread for each CPU unless you set the pool up yourself.
     /// - A small image, and an encode on a pool of one thread, stay on your
     ///   thread.
-    /// - With RDO ([`Settings::with_rdo`](super::Settings::with_rdo)), each
-    ///   row of blocks follows the row above it across the image, so a
-    ///   narrow image keeps fewer threads busy: about one for every 64
-    ///   pixels of its width.
+    /// - With RDO (`Settings::with_rdo`), each row of blocks follows the
+    ///   row above it across the image, so a narrow image keeps fewer
+    ///   threads busy: about one for every 64 pixels of its width.
     /// - The pool's threads set up their working memory on their own
     ///   stacks, up to 230 KB in an optimised x86-64 build ([`Scratch`]
     ///   gives the figures). A scratch given to the job ([`Job::scratch`])

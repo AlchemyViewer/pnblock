@@ -20,30 +20,35 @@ nightly.
 
 ### Lints and tests
 
-The crate builds with and without `std`, has measuring hooks behind the
-`unstable-measure` feature, and spreads an encode over a thread pool
-with the `parallel` feature, so clippy runs five ways. The measuring
-hooks also need `--cfg pnblock_unstable` in `RUSTFLAGS`, and the crate
-refuses to build without it. The tests run with `parallel` on, which
-adds the threaded encode and its tests and changes nothing else. Tests
-build in the `ci` profile: lightly optimised, with debug assertions and
-overflow checks on.
+The crate builds with and without `std`, has RDO behind the
+`unstable-rdo` feature and measuring hooks behind the `unstable-measure`
+feature, which turns RDO on too, and spreads an encode over a thread pool
+with the `parallel` feature, so clippy runs six ways. The measuring hooks
+also need `--cfg pnblock_unstable` in `RUSTFLAGS`, and the crate refuses
+to build without it. The tests run with `parallel` and `unstable-rdo` on,
+which add the threaded encode, RDO and their tests. Tests build in the
+`ci` profile: lightly optimised, with debug assertions and overflow checks
+on.
 
 Without `std`, the crate can only use the instruction sets the target
 enables (on x86-64, SSE2, which every x86-64 processor has), and the
-tests' digests check that it still gives the same bytes. The encoder's
-tests run once more with the measuring hooks, which one of them checks.
+tests' digests check that it still gives the same bytes. That run is
+without RDO, as is one of the doctest runs, so the code and docs that
+build without it are tested too. The encoder's tests run once more with
+the measuring hooks, which one of them checks.
 
 ```
 cargo fmt --all --check
 cargo clippy --all-targets -- -D warnings
 RUSTFLAGS='--cfg pnblock_unstable' cargo clippy --all-targets --features unstable-measure -- -D warnings
 cargo clippy --all-targets --features parallel -- -D warnings
+cargo clippy --all-targets --features parallel,unstable-rdo -- -D warnings
 cargo clippy --lib --no-default-features -- -D warnings
 RUSTFLAGS='--cfg pnblock_unstable' cargo clippy --lib --no-default-features --features unstable-measure -- -D warnings
-cargo nextest run --cargo-profile ci --features parallel
+cargo nextest run --cargo-profile ci --features parallel,unstable-rdo
 cargo nextest run --no-default-features --cargo-profile ci
 RUSTFLAGS='--cfg pnblock_unstable' cargo nextest run --cargo-profile ci --features unstable-measure --test encode
+cargo test --doc --profile ci --features parallel,unstable-rdo
 cargo test --doc --profile ci --features parallel
 cargo test --doc --profile ci --no-default-features
 ```
@@ -69,13 +74,16 @@ to repeat one:
 The crate shares a workspace with its C API, `pnblock-capi` in `capi/`,
 and with `xtask`, which holds the repository's development tasks (`cargo
 xtask help` lists them). A command run at the root is about the crate
-alone, unless it names another package. The C API builds with the encoder
-and without it:
+alone, unless it names another package. The C API builds with the
+encoder, with RDO too (its own `unstable-rdo` feature), and without the
+encoder:
 
 ```
 cargo clippy --package pnblock-capi --all-targets -- -D warnings
+cargo clippy --package pnblock-capi --all-targets --features unstable-rdo -- -D warnings
 cargo clippy --package pnblock-capi --all-targets --no-default-features -- -D warnings
 cargo nextest run --package pnblock-capi --cargo-profile ci
+cargo nextest run --package pnblock-capi --cargo-profile ci --features unstable-rdo
 cargo nextest run --package pnblock-capi --cargo-profile ci --no-default-features
 cargo clippy --package xtask --all-targets -- -D warnings
 cargo test --package xtask
@@ -90,7 +98,7 @@ source and committed: after a change to the C API, run `cargo xtask
 header`. A C program, `capi/ctest/pnblock_test.c`, calls every function in
 it and checks every struct's layout. `cargo xtask c-test` compiles it as C
 and as C++ with the platform's compiler, links it to a release build of
-the static library and runs it, and fails if the header declares a
+the static library with RDO and runs it, and fails if the header declares a
 function it doesn't call:
 
 ```
@@ -113,8 +121,8 @@ The JavaScript package, `pnblock-wasm` in `wasm/`, is built by `cargo xtask
 wasm`. It builds the crate for `wasm32-unknown-unknown` in the `wasm`
 profile, with 128-bit SIMD turned on, since WebAssembly can't choose at run
 time. It does so twice, with the encoder and without, then writes the
-package to `target/wasm/pkg` with wasm-bindgen. `--test` runs its Node
-tests. You need:
+package to `target/wasm/pkg` with wasm-bindgen. `--unstable-rdo` builds the
+encoder with RDO, and `--test` runs its Node tests. You need:
 
 - the target: `rustup target add wasm32-unknown-unknown`;
 - `wasm-bindgen-cli` at the version of `wasm-bindgen` that `Cargo.lock`
@@ -125,16 +133,19 @@ tests. You need:
 
 ```
 cargo clippy --package pnblock-wasm --all-targets --target wasm32-unknown-unknown -- -D warnings
+cargo clippy --package pnblock-wasm --all-targets --target wasm32-unknown-unknown --features unstable-rdo -- -D warnings
 cargo clippy --package pnblock-wasm --all-targets --target wasm32-unknown-unknown --no-default-features -- -D warnings
-cargo test --package pnblock-wasm --profile ci
+cargo test --package pnblock-wasm --profile ci --features unstable-rdo
 cargo xtask wasm --test
+cargo xtask wasm --test --unstable-rdo
 npx --package typescript@7.1.2 tsc --project wasm/tests/types/tsconfig.json
 ```
 
 The Node tests hold the package to the digests in `wasm/tests/digests.txt`,
-and the crate's Rust test holds those to the Rust API. After a change to
-what the encoder writes, `PNBLOCK_BLESS=1 cargo test --package
-pnblock-wasm` writes them again. Keep the names the package exports, types
+leaving out RDO's where the package has none, and the crate's Rust test
+holds those to the Rust API. After a change to what the encoder writes,
+`PNBLOCK_BLESS=1 cargo test --package pnblock-wasm --features
+unstable-rdo` writes them again. Keep the names the package exports, types
 included, apart from those of pnj2k's package: wasm-bindgen refuses to
 build one module of two crates that share one.
 
@@ -200,9 +211,9 @@ toolchain with the `miri` and `rust-src` components:
   ([Fuzzing](#fuzzing)).
 
 ```
-cargo +nightly miri nextest run --package pnblock-capi
-RUSTFLAGS='-C target-cpu=x86-64-v3' cargo +nightly miri nextest run --package pnblock-capi fresh_memory
-RUSTFLAGS='-Z sanitizer=address' cargo +nightly test -Z build-std --target x86_64-unknown-linux-gnu --profile ci --package pnblock-capi --lib
+cargo +nightly miri nextest run --package pnblock-capi --features unstable-rdo
+RUSTFLAGS='-C target-cpu=x86-64-v3' cargo +nightly miri nextest run --package pnblock-capi --features unstable-rdo fresh_memory
+RUSTFLAGS='-Z sanitizer=address' cargo +nightly test -Z build-std --target x86_64-unknown-linux-gnu --profile ci --package pnblock-capi --lib --features unstable-rdo
 cargo +nightly xtask c-test --asan
 ```
 
@@ -248,12 +259,13 @@ cargo deny --manifest-path tools/regret/Cargo.toml check advisories bans sources
 
 The minimum supported Rust version (MSRV) is the `rust-version` in
 `Cargo.toml`, currently 1.89. CI checks the crate with it, with `std` and
-without:
+without, and with RDO:
 
 ```
 cargo +1.89 check --all-targets
+cargo +1.89 check --all-targets --features parallel,unstable-rdo
 cargo +1.89 check --all-targets --no-default-features
-cargo +1.89 check --package pnblock-wasm --all-targets
+cargo +1.89 check --package pnblock-wasm --all-targets --features unstable-rdo
 ```
 
 ### The long sweeps
@@ -264,11 +276,12 @@ the reference encoder over made-up images of every kind; and the encoder
 with random settings and images. They also run the encoder's property
 tests at their full release case counts, and check how near the fits of a
 plane come to brute force. They take about a minute, and far too long
-unoptimised. CI runs them on x86-64 and on AArch64:
+unoptimised. CI runs them on x86-64 and on AArch64, the encoder's with
+RDO among its random settings:
 
 ```
 cargo test --release --test decode _at_length -- --ignored
-cargo test --release --test encode _at_length -- --ignored
+cargo test --release --features unstable-rdo --test encode _at_length -- --ignored
 RUSTFLAGS='--cfg pnblock_unstable' cargo test --profile ci --features unstable-measure --test measure _at_length -- --ignored
 ```
 
@@ -299,10 +312,10 @@ without much to spare, so the job still adds swap first.
 The same job runs the golden digests in a release build, with `std` and
 without. The `ci` profile has debug assertions on, so the tests there
 never see the optimised code a program ships, where every kernel is
-inlined. These runs hold that code to the same bytes:
+inlined. These runs hold that code to the same bytes, RDO's with `std`:
 
 ```
-cargo test --release --test encode every_machine
+cargo test --release --features unstable-rdo --test encode every_machine
 cargo test --release --no-default-features --test encode every_machine
 ```
 
@@ -378,11 +391,11 @@ levels:
 
 ```
 cargo run --example levels
-cargo nextest run --cargo-profile ci
+cargo nextest run --cargo-profile ci --features unstable-rdo
 cargo test --release --test decode _at_length -- --ignored
-cargo test --release --test encode _at_length -- --ignored
+cargo test --release --features unstable-rdo --test encode _at_length -- --ignored
 RUSTFLAGS='--cfg pnblock_unstable' cargo test --profile ci --features unstable-measure --test measure _at_length -- --ignored
-cargo test --release --test encode every_machine
+cargo test --release --features unstable-rdo --test encode every_machine
 cargo test --release --no-default-features --test encode every_machine
 ```
 
@@ -642,7 +655,7 @@ nothing. Otherwise its blocks must keep every promise an encode makes:
 | 1 | 7 | Block rows in each band, less 1 |
 | 2 | 0-2 | The effort, in `Effort`'s order, modulo 5 |
 | 2 | 3-4 | The metric: uniform, perceptual, weights or weights |
-| 2 | 5-6 | RDO (`Settings::with_rdo`): none, `Rdo::Standard`, `Rdo::NormalMap` or none |
+| 2 | 5-6 | RDO (`Settings::with_rdo`): none, `Rdo::Standard`, `Rdo::NormalMap` or none; always none in a build without `unstable-rdo`, which the fuzz package turns on |
 | 2 | 7 | Exact extremes |
 | 3 | 0 | A threshold |
 | 3 | 1 | An escalation |

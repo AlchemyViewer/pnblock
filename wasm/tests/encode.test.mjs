@@ -7,6 +7,7 @@ import {
   EFFORTS,
   HEIGHT,
   OPTIONS,
+  RDO,
   WIDTH,
   digest,
   digests,
@@ -42,7 +43,10 @@ test("every effort and option makes the Rust API's blocks and report", () => {
       cases++;
     }
   }
-  const held = [...digests.keys()].filter((key) => key.startsWith("encode"));
+  // Every case the file holds, but those of options the package lacks.
+  const held = [...digests.keys()].filter(
+    (key) => key.startsWith("encode") && key.slice(key.indexOf(", ") + 2) in OPTIONS,
+  );
   assert.equal(cases, held.length);
 });
 
@@ -83,7 +87,9 @@ test("a count is there only where it was asked for", () => {
   assert.deepEqual(counts({ escalation: "default" }), []);
   assert.deepEqual(counts({ threshold: 255 }), ["over"]);
   assert.deepEqual(counts({ alphaCounts: true }), ["alpha"]);
-  assert.deepEqual(counts({ rdo: "standard" }), ["rewritten"]);
+  if (RDO) {
+    assert.deepEqual(counts({ rdo: "standard" }), ["rewritten"]);
+  }
   const { alpha } = encodeBc7(pixels, WIDTH, HEIGHT, { alphaCounts: true }).report;
   assert.equal(alpha.clear + alpha.opaque + alpha.partial, WIDTH * HEIGHT);
   let clear = 0;
@@ -134,7 +140,7 @@ test("an encode leaves the caller's pixels as they were", () => {
 });
 
 test("bands below one another make the whole image's blocks", () => {
-  const options = { effort: "fast", rdo: "standard" };
+  const options = { effort: "fast", ...(RDO && { rdo: "standard" }) };
   const whole = encodeBc7(pixels, WIDTH, HEIGHT, options);
   const row = blocksLength("bc7-rgba-unorm", WIDTH, 1);
   const encoder = new Bc7Encoder(options);
@@ -163,7 +169,7 @@ test("an image of no pixels encodes to no blocks", () => {
   for (const [width, height] of [[0, 0], [0, 9], [9, 0]]) {
     const { blocks, report } = encodeBc7(new Uint8Array(0), width, height, {
       flipRows: true,
-      rdo: "standard",
+      ...(RDO && { rdo: "standard" }),
       threshold: 1,
     });
     assert.equal(blocks.length, 0);

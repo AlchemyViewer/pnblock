@@ -385,6 +385,11 @@ typedef uint32_t pnblock_metric;
 /**
  * Whether an encode chooses its blocks again for their size once a general
  * compressor has packed them, for a disk cache, and at what trade.
+ *
+ * RDO is still being tuned. It needs a library built with the `unstable-rdo`
+ * feature: without it, an encode that asks for it fails with
+ * `PNBLOCK_UNSUPPORTED`. The blocks it writes, and whether a library offers
+ * it at all, may change in any release.
  */
 enum pnblock_rdo
 #if defined(__cplusplus) || __STDC_VERSION__ >= 202311L
@@ -761,6 +766,12 @@ typedef struct pnblock_format_info {
  * A bug in the library. Nothing the call wrote is to be used.
  */
 #define PNBLOCK_INTERNAL 8
+
+/**
+ * The library was built without what the call asks for: RDO
+ * (`pnblock_rdo`) needs its `unstable-rdo` feature.
+ */
+#define PNBLOCK_UNSUPPORTED 9
 
 #ifdef __cplusplus
 extern "C" {

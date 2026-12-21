@@ -126,10 +126,10 @@ static void test_library(void) {
     uint32_t i, j;
     CHECK(strlen(pnblock_version()) >= 5);
     CHECK(strlen(pnblock_instruction_set()) > 0);
-    for (i = PNBLOCK_OK; i <= PNBLOCK_INTERNAL; i++) {
+    for (i = PNBLOCK_OK; i <= PNBLOCK_UNSUPPORTED; i++) {
         const char *message = pnblock_status_message(i);
         CHECK(strlen(message) > 0);
-        for (j = i + 1; j <= PNBLOCK_INTERNAL + 1; j++) {
+        for (j = i + 1; j <= PNBLOCK_UNSUPPORTED + 1; j++) {
             CHECK(strcmp(message, pnblock_status_message(j)) != 0);
         }
     }

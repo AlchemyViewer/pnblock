@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { load } from "./common.mjs";
+import { RDO, load } from "./common.mjs";
 
 const pnblock = await load("pnblock");
 const {
@@ -176,6 +176,14 @@ test("options the package does not have", () => {
   throws(TypeError, /^options has no "effort"/, () => encodeKept({ effort: "fast" }));
 });
 
+test("rdo in a package built without it", { skip: RDO }, () => {
+  const message = /^options.rdo needs a package built with the unstable-rdo feature$/;
+  for (const rdo of ["standard", "normalMap", "none", 1]) {
+    refuses("unsupported", message, () => construct({ rdo }));
+    refuses("unsupported", message, () => encodeBc7(pixels, 4, 4, { rdo }));
+  }
+});
+
 test("options that are not an object", () => {
   for (const call of [decode, encodeOnce, construct, encodeKept]) {
     for (const wrong of ["fast", 1, true, [], () => {}]) {
@@ -206,7 +214,7 @@ test("options of the wrong type", () => {
     [encodeOnce, "pixelFormat"],
     [construct, "effort"],
     [construct, "escalation"],
-    [construct, "rdo"],
+    ...(RDO ? [[construct, "rdo"]] : []),
   ]) {
     const message = new RegExp(`^options.${key} must be a string$`);
     throws(TypeError, message, () => call({ [key]: 1 }));
@@ -228,7 +236,7 @@ test("options out of their range", () => {
     [encodeOnce, "pixelFormat", "r8", /"r8", not one of rgba8, bgra8, rgb8$/],
     [construct, "effort", "reference", /not one of fastest, faster, fast, default$/],
     [construct, "escalation", "best", /not one of fastest, faster, fast, default$/],
-    [construct, "rdo", "none", /not one of standard, normalMap$/],
+    ...(RDO ? [[construct, "rdo", "none", /not one of standard, normalMap$/]] : []),
     [construct, "metric", "weights", /not one of uniform, perceptual$/],
     [construct, "metric", [1, 1, 1], /holds 3 weights/],
     [construct, "metric", [1, 1, 1, 65536], /\[3\] is 65536, not an integer from 0 to 65535$/],

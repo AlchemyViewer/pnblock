@@ -1,6 +1,7 @@
-//! `cargo xtask c-test`: builds the C API's static library in release,
-//! compiles two programs against it with the platform's compiler, as C and
-//! again as C++, warnings as errors, and runs each:
+//! `cargo xtask c-test`: builds the C API's static library in release, with
+//! RDO (its `unstable-rdo` feature), compiles two programs against it with
+//! the platform's compiler, as C and again as C++, warnings as errors, and
+//! runs each:
 //!
 //! - `capi/ctest/pnblock_test.c`, which tests the API. The task checks that
 //!   it calls every function the header declares.
@@ -67,6 +68,8 @@ pub(crate) fn run(options: &[&str], root: &Path) -> Result<(), String> {
         .args(["--target", &host]);
     if decoders {
         command.arg("--no-default-features");
+    } else {
+        command.args(["--features", "unstable-rdo"]);
     }
     // A sanitized release build takes many times as long, to check the same
     // unsafe code.

@@ -14,12 +14,16 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   in a decode and in an encode. Its header is `include/pnblock.h`, and its
   guide, with an example of each task, is `docs/c-api.md`. Its `encode`
   feature, on by default, can be turned off for a library of the decoders
-  alone.
+  alone. RDO needs its `unstable-rdo` feature: without it, an encode that
+  asks for RDO fails with `PNBLOCK_UNSUPPORTED`.
 - `pnblock-wasm`, a JavaScript package built for WebAssembly with
   `cargo xtask wasm`, with TypeScript types. It decodes every format,
   named as WebGPU names it, by every profile, and encodes BC7 with every
   setting but `Effort::Reference`, to the native library's bytes. It holds
   two modules: the whole, and the decoders alone, a tenth of its size.
+  The `rdo` option needs a package built with `--unstable-rdo`: without
+  it, an encode given `rdo` throws a `PnblockError` of code
+  `"unsupported"`.
 - `Profile::Apple` decodes as Apple's GPUs do. It matches an M1 and an M2
   Max on every value of BC1 to BC5, floats bit for bit, through Metal,
   Vulkan and OpenGL, and gives BC7's reserved mode their opaque black. It
@@ -59,6 +63,16 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   textures with alpha, by up to 5.1 dB. Now it does on few, by 0.15 dB at
   most, or 0.4 dB with exact extremes. Textures with alpha gain 0.1 dB of
   PSNR at the median, and take about a third longer to encode.
+- RDO is now behind the `unstable-rdo` feature, because it's still being
+  tuned: `Settings::with_rdo`, `Settings::without_rdo`, `Settings::rdo`,
+  `bc7::Rdo` and `Report::rewritten` need it. The feature isn't covered by
+  semantic versioning, so RDO's blocks and API may change, or go, in any
+  release. Turn the feature on to keep using RDO, which writes the same
+  blocks as before. Without it, the library leaves RDO's code out.
+  `unstable-measure` turns it on.
+- `Settings` and `Report` print `rdo` and `rewritten` with `{:?}` only
+  where they are set, so turning `unstable-rdo` on changes nothing
+  printed.
 
 ## [0.1.0] - 2026-12-18
 

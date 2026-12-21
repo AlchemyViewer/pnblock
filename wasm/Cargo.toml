@@ -21,6 +21,11 @@ default = ["encode"]
 # encodeBc7 and Bc7Encoder. The decoders alone are about a tenth of the
 # size.
 encode = []
+# The encoder's `rdo` option, which is still being tuned: outside the
+# package's promises, as pnblock's own feature of the name is. Without it,
+# an encode given `rdo` throws a `PnblockError` of code `unsupported`.
+# `cargo xtask wasm --unstable-rdo` builds the package with it.
+unstable-rdo = ["encode", "pnblock/unstable-rdo"]
 
 [dependencies]
 js-sys.workspace = true

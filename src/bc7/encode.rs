@@ -36,6 +36,7 @@ pub mod metrics;
 #[cfg(feature = "parallel")]
 mod parallel;
 mod plane;
+#[cfg(feature = "unstable-rdo")]
 mod rdo;
 mod scalar;
 mod solid;
@@ -224,36 +225,13 @@ pub enum Metric {
     ///   weights, such as `[0, 1, 1, 1]` or `[299, 587, 114, 1000]`, send them
     ///   to code that encodes one block at a time: the same blocks, more
     ///   slowly. Alpha may be 0, as in `[1, 1, 1, 0]`.
-    /// - RDO ([`Settings::with_rdo`]) needs a sum of 255 or less. With more,
-    ///   it leaves every block as the effort made it, and
-    ///   [`Report::rewritten`] gives `Some(0)`.
+    /// - RDO (`Settings::with_rdo`, with the `unstable-rdo` feature) needs a
+    ///   sum of 255 or less. With more, it leaves every block as the effort
+    ///   made it.
     ///
-    /// To keep both, scale the weights down until they sum to 255 or less. The
-    /// blocks change a little, since the ratios round:
-    ///
-    /// ```
-    /// use pnblock::bc7::{Encoder, Rdo, Settings};
-    /// use pnblock::{Effort, Format, Metric, Pixels};
-    ///
-    /// // A 16×16 gradient, to give RDO something to do.
-    /// let rgba: Vec<u8> = (0..16 * 16u32)
-    ///     .flat_map(|i| [i as u8, 128, 255 - i as u8, 255])
-    ///     .collect();
-    /// let pixels = Pixels::rgba8(&rgba, 16, 16, 16 * 4);
-    /// let mut blocks = vec![0u8; Format::Bc7.blocks_len(16, 16).unwrap()];
-    /// let rdo = Settings::new(Effort::Fast).with_rdo(Rdo::Standard);
-    ///
-    /// // These sum to 2,000, so RDO leaves every block as it is.
-    /// let heavy = rdo.with_metric(Metric::Weights([299, 587, 114, 1000]));
-    /// let report = Encoder::new(heavy).encode(pixels, &mut blocks)?;
-    /// assert_eq!(report.rewritten(), Some(0));
-    ///
-    /// // About the same ratios, summing to 200.
-    /// let light = rdo.with_metric(Metric::Weights([30, 59, 11, 100]));
-    /// let report = Encoder::new(light).encode(pixels, &mut blocks)?;
-    /// assert!(report.rewritten().unwrap() > 0);
-    /// # Ok::<(), pnblock::Error>(())
-    /// ```
+    /// To keep both, scale the weights down until they sum to 255 or less, as
+    /// `[30, 59, 11, 100]` does for `[299, 587, 114, 1000]`. The blocks change
+    /// a little, since the ratios round.
     Weights([u16; 4]),
     /// Squared error weighted for colour as the eye sees it. Use it for colour
     /// textures: base colour, albedo, diffuse and emission.
@@ -285,8 +263,13 @@ pub enum Metric {
 
 /// How RDO trades error for a smaller size once the blocks are compressed
 /// ([`Settings::with_rdo`]).
+///
+/// Needs the `unstable-rdo` feature. RDO is still being tuned, so it isn't
+/// covered by semantic versioning: it may change, or go, in any release.
 // `Eq` and `Hash` are promises once published: every variant, now and
 // later, carries integer or fixed-point values, never floats.
+#[cfg(feature = "unstable-rdo")]
+#[cfg_attr(docsrs, doc(cfg(feature = "unstable-rdo")))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum Rdo {
@@ -328,7 +311,7 @@ pub enum Rdo {
 // later, holds integer or fixed-point values, never floats. So are `Copy`
 // and `Settings::new` being a `const fn`: settings hold nothing that is not
 // `Copy`, and every effort and metric must set up in `const`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub struct Settings {
     /// How much work an encode does for its quality.
@@ -349,6 +332,7 @@ pub struct Settings {
     alpha_counts: bool,
     /// Where set, an encode chooses its blocks again for their size after
     /// a compressor ([`Settings::with_rdo`]).
+    #[cfg(feature = "unstable-rdo")]
     rdo: Option<Rdo>,
     /// Whether every pixel whose alpha is 0 or 255 decodes to exactly that
     /// ([`Settings::with_exact_extremes`]).
@@ -367,6 +351,7 @@ impl Settings {
             escalation: None,
             clear_color_ignored: false,
             alpha_counts: false,
+            #[cfg(feature = "unstable-rdo")]
             rdo: None,
             exact_extremes: false,
         }
@@ -396,7 +381,8 @@ impl Settings {
     ///
     /// It doesn't change any block itself. An escalation
     /// ([`Settings::with_escalation`]) encodes the blocks over it again, and
-    /// RDO ([`Settings::with_rdo`]) is held to it.
+    /// RDO (`Settings::with_rdo`, with the `unstable-rdo` feature) is held to
+    /// it.
     ///
     /// Every channel the metric counts is compared, alpha too. Under
     /// [`Metric::Uniform`], an RGB image is taken as having alpha 255, so an
@@ -411,7 +397,7 @@ impl Settings {
     /// [`Settings::with_threshold`] sets it: no block is counted over.
     ///
     /// An escalation ([`Settings::with_escalation`]) then changes nothing, and
-    /// RDO ([`Settings::with_rdo`]) is held to no threshold.
+    /// RDO (`Settings::with_rdo`) is held to no threshold.
     #[must_use]
     pub const fn without_threshold(mut self) -> Self {
         self.threshold = None;
@@ -469,7 +455,7 @@ impl Settings {
     ///
     /// The error the report sums still counts every channel. The only blocks
     /// that change are those an escalation encodes again, and those RDO
-    /// ([`Settings::with_rdo`]) changes: the threshold holds RDO in the same
+    /// (`Settings::with_rdo`) changes: the threshold holds RDO in the same
     /// way, with the colour of clear pixels left out.
     ///
     /// It suits a viewer that premultiplies alpha, or that doesn't filter
@@ -527,7 +513,7 @@ impl Settings {
     ///   of a mode that stores no alpha decodes every pixel's alpha to 255,
     ///   which an encode's own choices never do for a block with alpha.
     /// - An escalation ([`Settings::with_escalation`]) and RDO
-    ///   ([`Settings::with_rdo`]) keep every such pixel exact.
+    ///   (`Settings::with_rdo`) keep every such pixel exact.
     /// - Every [`Level`] writes the same blocks.
     ///
     /// It is off by default.
@@ -602,8 +588,43 @@ impl Settings {
     ///   setting as without.
     /// - Under [`Metric::Weights`], weights that sum past 255 after dividing by
     ///   their greatest common divisor leave the blocks as the effort made
-    ///   them. That variant shows how to scale them down.
+    ///   them, and [`Report::rewritten`] gives `Some(0)`.
     /// - Every [`Level`] writes the same blocks.
+    ///
+    /// To use RDO with heavy weights, scale them down until they sum to 255 or
+    /// less. The blocks change a little, since the ratios round:
+    ///
+    /// ```
+    /// use pnblock::bc7::{Encoder, Rdo, Settings};
+    /// use pnblock::{Effort, Format, Metric, Pixels};
+    ///
+    /// // A 16×16 gradient, to give RDO something to do.
+    /// let rgba: Vec<u8> = (0..16 * 16u32)
+    ///     .flat_map(|i| [i as u8, 128, 255 - i as u8, 255])
+    ///     .collect();
+    /// let pixels = Pixels::rgba8(&rgba, 16, 16, 16 * 4);
+    /// let mut blocks = vec![0u8; Format::Bc7.blocks_len(16, 16).unwrap()];
+    /// let rdo = Settings::new(Effort::Fast).with_rdo(Rdo::Standard);
+    ///
+    /// // These sum to 2,000, so RDO leaves every block as it is.
+    /// let heavy = rdo.with_metric(Metric::Weights([299, 587, 114, 1000]));
+    /// let report = Encoder::new(heavy).encode(pixels, &mut blocks)?;
+    /// assert_eq!(report.rewritten(), Some(0));
+    ///
+    /// // About the same ratios, summing to 200.
+    /// let light = rdo.with_metric(Metric::Weights([30, 59, 11, 100]));
+    /// let report = Encoder::new(light).encode(pixels, &mut blocks)?;
+    /// assert!(report.rewritten().unwrap() > 0);
+    /// # Ok::<(), pnblock::Error>(())
+    /// ```
+    ///
+    /// # Stability
+    ///
+    /// Needs the `unstable-rdo` feature. RDO is still being tuned, so it
+    /// isn't covered by semantic versioning: the blocks it writes, its
+    /// trade at each effort, and its API may change, or go, in any release.
+    #[cfg(feature = "unstable-rdo")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "unstable-rdo")))]
     #[must_use]
     pub const fn with_rdo(mut self, rdo: Rdo) -> Self {
         self.rdo = Some(rdo);
@@ -612,6 +633,10 @@ impl Settings {
 
     /// Returns these settings without RDO, as [`Settings::with_rdo`] sets it:
     /// the blocks are written as the effort makes them.
+    ///
+    /// Needs the `unstable-rdo` feature, as [`Settings::with_rdo`] does.
+    #[cfg(feature = "unstable-rdo")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "unstable-rdo")))]
     #[must_use]
     pub const fn without_rdo(mut self) -> Self {
         self.rdo = None;
@@ -660,6 +685,10 @@ impl Settings {
 
     /// Returns how RDO trades error for size ([`Settings::with_rdo`]), or
     /// `None` without RDO.
+    ///
+    /// Needs the `unstable-rdo` feature, as [`Settings::with_rdo`] does.
+    #[cfg(feature = "unstable-rdo")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "unstable-rdo")))]
     #[must_use]
     pub const fn rdo(&self) -> Option<Rdo> {
         self.rdo
@@ -677,6 +706,29 @@ impl Default for Settings {
     /// The settings of [`Effort::Default`], as [`Settings::new`] makes them.
     fn default() -> Self {
         Self::new(Effort::Default)
+    }
+}
+
+// As derived, but for RDO, printed only where it is set: so turning the
+// `unstable-rdo` feature on, which Cargo does for every crate in a build,
+// changes nothing printed.
+impl core::fmt::Debug for Settings {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        let mut settings = f.debug_struct("Settings");
+        settings
+            .field("effort", &self.effort)
+            .field("metric", &self.metric)
+            .field("threshold", &self.threshold)
+            .field("escalation", &self.escalation)
+            .field("clear_color_ignored", &self.clear_color_ignored)
+            .field("alpha_counts", &self.alpha_counts);
+        #[cfg(feature = "unstable-rdo")]
+        if self.rdo.is_some() {
+            settings.field("rdo", &self.rdo);
+        }
+        settings
+            .field("exact_extremes", &self.exact_extremes)
+            .finish()
     }
 }
 
@@ -705,7 +757,7 @@ impl Default for Settings {
 /// Reports of separate bands of an image add up with [`Report::merge`]. The
 /// default report is that of no blocks: it counts nothing, and merges into any
 /// other as nothing.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub struct Report {
     error: u64,
     worst: u64,
@@ -717,6 +769,7 @@ pub struct Report {
     /// do not ask for them.
     alpha: Option<AlphaCounts>,
     /// The blocks the settings' pass for size changed; none without one.
+    #[cfg(feature = "unstable-rdo")]
     rewritten: Option<u64>,
 }
 
@@ -782,8 +835,12 @@ impl Report {
     /// - in an encode given its choices ([`Job::choices`]), which changes no
     ///   block for size;
     /// - under [`Metric::Weights`] that sum past 255 after dividing by their
-    ///   greatest common divisor, where RDO leaves every block as it is (that
-    ///   variant shows how to scale them down).
+    ///   greatest common divisor, where RDO leaves every block as it is
+    ///   ([`Settings::with_rdo`] shows how to scale them down).
+    ///
+    /// Needs the `unstable-rdo` feature, as [`Settings::with_rdo`] does.
+    #[cfg(feature = "unstable-rdo")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "unstable-rdo")))]
     #[must_use]
     pub const fn rewritten(&self) -> Option<u64> {
         self.rewritten
@@ -802,12 +859,12 @@ impl Report {
     /// under the same metric and weights and, under [`Metric::Perceptual`], at
     /// the same effort (see [`Report`]). Nothing checks that they are.
     ///
-    /// A count ([`Report::over`], [`Report::alpha`] or [`Report::rewritten`])
-    /// is the sum of the two reports' where both made it. It is `None` where
-    /// either report has blocks it didn't count, because the count for those
-    /// blocks isn't known. A report of no blocks, like the default one, has no
-    /// uncounted blocks, so reports merged one by one into a default one count
-    /// just what they would together.
+    /// A count ([`Report::over`], [`Report::alpha`] or, with RDO,
+    /// `Report::rewritten`) is the sum of the two reports' where both made it.
+    /// It is `None` where either report has blocks it didn't count, because
+    /// the count for those blocks isn't known. A report of no blocks, like the
+    /// default one, has no uncounted blocks, so reports merged one by one into
+    /// a default one count just what they would together.
     pub fn merge(&mut self, other: &Self) {
         let empty = [self.blocks() == 0, other.blocks() == 0];
         self.error = self.error.saturating_add(other.error);
@@ -816,9 +873,13 @@ impl Report {
         for (count, other) in self.modes.iter_mut().zip(other.modes) {
             *count += other;
         }
-        self.over = sum([self.over, other.over], empty, |a, b| a + b);
-        self.alpha = sum([self.alpha, other.alpha], empty, AlphaCounts::plus);
-        self.rewritten = sum([self.rewritten, other.rewritten], empty, |a, b| a + b);
+        *self = Self {
+            over: sum([self.over, other.over], empty, |a, b| a + b),
+            alpha: sum([self.alpha, other.alpha], empty, AlphaCounts::plus),
+            #[cfg(feature = "unstable-rdo")]
+            rewritten: sum([self.rewritten, other.rewritten], empty, |a, b| a + b),
+            ..*self
+        };
     }
 
     /// Counts one block of `mode` with `pixels` of the image's pixels and
@@ -834,11 +895,35 @@ impl Report {
 
     /// This report, set to count what `settings` ask counted, each from 0,
     /// and nothing else.
-    fn counting(mut self, settings: &Settings) -> Self {
-        self.over = settings.threshold.map(|_| 0);
-        self.alpha = settings.alpha_counts.then_some(AlphaCounts::NONE);
-        self.rewritten = settings.rdo.map(|_| 0);
-        self
+    fn counting(self, settings: &Settings) -> Self {
+        Self {
+            over: settings.threshold.map(|_| 0),
+            alpha: settings.alpha_counts.then_some(AlphaCounts::NONE),
+            #[cfg(feature = "unstable-rdo")]
+            rewritten: settings.rdo.map(|_| 0),
+            ..self
+        }
+    }
+}
+
+// As derived, but for the blocks RDO changed, printed only where they were
+// counted: so turning the `unstable-rdo` feature on, which Cargo does for
+// every crate in a build, changes nothing printed.
+impl core::fmt::Debug for Report {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        let mut report = f.debug_struct("Report");
+        report
+            .field("error", &self.error)
+            .field("worst", &self.worst)
+            .field("pixels", &self.pixels)
+            .field("modes", &self.modes)
+            .field("over", &self.over)
+            .field("alpha", &self.alpha);
+        #[cfg(feature = "unstable-rdo")]
+        if self.rewritten.is_some() {
+            report.field("rewritten", &self.rewritten);
+        }
+        report.finish()
     }
 }
 
@@ -1080,7 +1165,7 @@ impl core::fmt::Debug for Scratch {
 ///
 /// - **Without RDO,** bands are independent: encode them in any order, on as
 ///   many threads as you like, and they write the whole image's blocks.
-/// - **With RDO** ([`Settings::with_rdo`]), each row of blocks is chosen with
+/// - **With RDO** (`Settings::with_rdo`), each row of blocks is chosen with
 ///   the row above it in view. Encode the bands in order from the top, giving
 ///   each the last row of blocks of the band above ([`Job::below`]). Bands
 ///   encoded apart write other blocks, depending on where the image is split.
@@ -1276,6 +1361,10 @@ impl Encoder {
         choices: Option<&[Choice]>,
         blocks: &mut [u8],
         mut scratch: Option<&mut Scratch>,
+        #[cfg_attr(
+            not(feature = "unstable-rdo"),
+            expect(unused_variables, reason = "only RDO reads the row above")
+        )]
         above: &[[u8; 16]],
     ) -> Result<Report, Error> {
         let mut report = self
@@ -1299,14 +1388,18 @@ impl Encoder {
         }
         // The blocks kept, chosen again for their size; those over are
         // counted again after.
+        #[cfg(feature = "unstable-rdo")]
         let rewrite = choices.is_none()
             && self.settings.rdo.is_some()
             && self.settings.effort != Effort::Reference;
+        #[cfg(feature = "unstable-rdo")]
         if rewrite {
             let (blocks, _) = blocks.as_chunks_mut::<16>();
             self.rewrite(pixels, blocks, above, &mut report);
             report.over = report.over.map(|_| 0);
         }
+        #[cfg(not(feature = "unstable-rdo"))]
+        let rewrite = false;
         let checks = check::Checks {
             limit: limit.filter(|_| !again || rewrite),
             alpha: self.settings.alpha_counts,
@@ -1332,6 +1425,7 @@ impl Encoder {
     /// `above`, again for their size after a compressor as the settings'
     /// [`Rdo`] says, and makes `report` of the blocks written but for those
     /// over the threshold.
+    #[cfg(feature = "unstable-rdo")]
     fn rewrite(
         &self,
         pixels: &Pixels<'_>,
@@ -1355,6 +1449,7 @@ impl Encoder {
 
     /// The pass for size the settings' [`Rdo`] asks for, or none where
     /// they ask for none or the effort has none.
+    #[cfg(feature = "unstable-rdo")]
     fn pass(&self) -> Option<rdo::Rdo> {
         let rdo = self.settings.rdo?;
         // Each effort's lambda: the higher of 0.15 and 0.25 at which its

@@ -11,7 +11,8 @@ use pnblock::Error;
 use crate::types::{
     PNBLOCK_BAD_ABOVE_SIZE, PNBLOCK_BAD_BLOCKS_SIZE, PNBLOCK_BAD_PIXEL_FORMAT,
     PNBLOCK_BAD_PIXELS_SIZE, PNBLOCK_BAD_STRIDE, PNBLOCK_INTERNAL, PNBLOCK_INVALID_ARGUMENT,
-    PNBLOCK_OK, PNBLOCK_TOO_LARGE, pnblock_pixels, pnblock_pixels_mut, pnblock_status,
+    PNBLOCK_OK, PNBLOCK_TOO_LARGE, PNBLOCK_UNSUPPORTED, pnblock_pixels, pnblock_pixels_mut,
+    pnblock_status,
 };
 
 /// What a call's body gives: a status other than `PNBLOCK_OK` where it
@@ -49,6 +50,9 @@ pub(crate) fn message(status: pnblock_status) -> &'static CStr {
         PNBLOCK_BAD_ABOVE_SIZE => c"the row above is not one row of the image's blocks",
         PNBLOCK_TOO_LARGE => c"the image is larger than memory can hold",
         PNBLOCK_INTERNAL => c"internal error (please report it)",
+        PNBLOCK_UNSUPPORTED => {
+            c"the library was built without what the call asks for (RDO needs its unstable-rdo feature)"
+        }
         _ => c"unknown status",
     }
 }
