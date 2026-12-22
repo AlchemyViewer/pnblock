@@ -9,8 +9,8 @@ use crate::bc7::choice::Choice;
 use crate::bc7::encode::fit::Fitted;
 use crate::bc7::encode::grey::{self, Grey};
 use crate::bc7::encode::solid;
-use crate::bc7::encode::texels::Texels;
-use crate::bc7::encode::weigh::Weigh;
+use crate::encode::color::texels::Texels;
+use crate::encode::color::weigh::Weigh;
 
 /// The block a rule makes of `texels` told `choice`, where the choice is
 /// the rule's: a block of one colour told the solid block's choice; and

@@ -1,4 +1,6 @@
 use super::*;
+use crate::bc7::encode::perceptual;
+use crate::encode::Metric;
 use crate::testing::fresh;
 use std::vec;
 use std::vec::Vec;
@@ -106,8 +108,8 @@ fn every_level_alike() {
             .map(Weigh::normalised)
             .into_iter()
             .chain([
-                Weigh::perceptual(crate::Effort::Fastest),
-                Weigh::perceptual(crate::Effort::Faster),
+                perceptual::weigh(Metric::Perceptual, crate::Effort::Fastest),
+                perceptual::weigh(Metric::Perceptual, crate::Effort::Faster),
             ]) {
                 let mut first = vec![[0u8; 16]; count];
                 let baseline = Level::baseline();

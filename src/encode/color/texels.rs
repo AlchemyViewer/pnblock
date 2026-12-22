@@ -1,10 +1,10 @@
-//! One block's pixels as the encoder holds them: [`Texels`], cut from a
+//! One block's pixels as an encoder holds them: [`Texels`], cut from a
 //! caller's image, with the pixels the image lacks marked absent.
 
 use fearless_simd::prelude::*;
 use fearless_simd::u8x16;
 
-use crate::bc7::encode::source::Order;
+use crate::encode::color::source::Order;
 use crate::pixels::Pixels;
 
 /// The four rows of the whole block whose top left pixel is `left` across

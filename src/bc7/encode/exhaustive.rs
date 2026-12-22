@@ -16,7 +16,7 @@ use crate::bc7::block::Mode;
 use crate::bc7::choice::Choice;
 use crate::bc7::encode::fit::{self, Fitted};
 use crate::bc7::encode::solid;
-use crate::bc7::encode::texels::Texels;
+use crate::encode::color::texels::Texels;
 
 /// The order the modes are searched in. Of two choices as good, the one
 /// whose mode is earlier here is kept.

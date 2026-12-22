@@ -18,7 +18,7 @@
 //! A block of pixels that all show in full, `s = a = 32`, is the base
 //! metric's block, its error 32 times.
 
-use crate::bc7::encode::source::Order;
+use crate::encode::color::source::Order;
 use crate::pixels::Pixels;
 
 /// How a pixel's colour and alpha are scaled by how much of it shows.

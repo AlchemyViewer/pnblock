@@ -51,9 +51,9 @@ use crate::bc7::choice::Choice;
 use crate::bc7::encode::fit::Fitted;
 use crate::bc7::encode::grey::{self, Grey};
 use crate::bc7::encode::solid;
-use crate::bc7::encode::texels::Texels;
-use crate::bc7::encode::weigh::Weigh;
 use crate::bptc;
+use crate::encode::color::texels::Texels;
+use crate::encode::color::weigh::Weigh;
 
 use model::{Curve, KINDS};
 use predict::{Axes, Candidate, Form, Shortlist};

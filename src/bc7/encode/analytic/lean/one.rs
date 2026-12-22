@@ -14,8 +14,8 @@ use crate::bc7::block::{Block, PBits};
 use crate::bc7::choice::Choice;
 use crate::bc7::encode::fit::Fitted;
 use crate::bc7::encode::scalar::interpolate;
-use crate::bc7::encode::weigh::Weigh;
 use crate::bptc;
+use crate::encode::color::weigh::Weigh;
 
 use super::super::kernel::layout::{ROUND, Shape};
 #[cfg(debug_assertions)]

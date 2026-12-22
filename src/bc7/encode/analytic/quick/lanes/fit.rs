@@ -57,7 +57,7 @@ use super::super::super::quick::{Fitted, Keep, Plane};
 use super::super::super::stats::Stats;
 use super::super::super::{Extremes, Tuning};
 use super::{F, LANES, M, U, Work, bit, lanes_in, turn};
-use crate::bc7::encode::weigh::Weigh;
+use crate::encode::color::weigh::Weigh;
 
 type I<S> = i32x16<S>;
 

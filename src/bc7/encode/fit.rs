@@ -49,10 +49,10 @@ use crate::bc7::encode::Report;
 #[cfg(any(feature = "unstable-measure", test))]
 use crate::bc7::encode::plane::weighed::Weighed;
 use crate::bc7::encode::plane::{Fit, Keep, Plane};
-use crate::bc7::encode::texels::Texels;
-use crate::bc7::encode::weigh::Weigh;
 use crate::bc7::reference;
 use crate::bptc;
+use crate::encode::color::texels::Texels;
+use crate::encode::color::weigh::Weigh;
 use crate::pixels::Pixels;
 
 /// A block as fitted to a choice.

@@ -16,8 +16,8 @@ use fearless_simd::prelude::*;
 use crate::bc7::block::PBits;
 use crate::bc7::encode::scalar::{interpolate, widen};
 use crate::bc7::encode::visible::Scales as Block;
-use crate::bc7::encode::weigh::Weigh;
 use crate::bptc;
+use crate::encode::color::weigh::Weigh;
 
 use super::super::super::Tuning;
 use super::super::super::kernel::LANES;

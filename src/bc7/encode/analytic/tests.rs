@@ -14,9 +14,9 @@ use crate::bc7::block::{Block, Mode};
 use crate::bc7::choice::Choice;
 use crate::bc7::encode::fit::pack;
 use crate::bc7::encode::grey::{self, Grey};
-use crate::bc7::encode::texels::Texels;
-use crate::bc7::encode::weigh::Weigh;
 use crate::bptc;
+use crate::encode::color::texels::Texels;
+use crate::encode::color::weigh::Weigh;
 
 /// Numbers that look random.
 struct Random(u64);

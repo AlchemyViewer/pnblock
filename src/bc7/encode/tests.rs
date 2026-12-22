@@ -7,8 +7,9 @@ use std::vec::Vec;
 
 use crate::bc7::block::Mode;
 use crate::bc7::choice::Choice;
-use crate::bc7::encode::weigh::Weigh;
+use crate::bc7::encode::perceptual;
 use crate::bc7::encode::{Effort, Encoder, Settings};
+use crate::encode::color::weigh::Weigh;
 use crate::pixels::Pixels;
 
 /// Half the stack of a Windows program's main thread.
@@ -118,7 +119,7 @@ fn lean_encodes_fit_a_main_threads_stack() {
                         &pixels,
                         chunks,
                         width.div_ceil(4),
-                        &Weigh::of(crate::Metric::Uniform, Effort::Default),
+                        &perceptual::weigh(crate::Metric::Uniform, Effort::Default),
                         crate::bc7::encode::visible::Visible::Root,
                         false,
                     );

@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::bc7::block::{Block, Mode};
-use crate::bc7::encode::texels::Texels;
+use crate::encode::color::texels::Texels;
 use crate::testing::fresh;
 
 /// Numbers that look random.

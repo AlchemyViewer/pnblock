@@ -62,8 +62,8 @@ use crate::bc7::encode::fit::Fitted;
 #[cfg(test)]
 use crate::bc7::encode::solid;
 #[cfg(test)]
-use crate::bc7::encode::texels::Texels;
-use crate::bc7::encode::weigh::Weigh;
+use crate::encode::color::texels::Texels;
+use crate::encode::color::weigh::Weigh;
 use crate::pixels::Pixels;
 
 use super::kernel::layout::Shape;

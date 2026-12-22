@@ -1,6 +1,8 @@
 use super::super::super::FAST_EXACT;
 use super::*;
-use crate::bc7::encode::texels::Texels;
+use crate::bc7::encode::perceptual;
+use crate::encode::Metric;
+use crate::encode::color::texels::Texels;
 use std::vec;
 use std::vec::Vec;
 
@@ -173,7 +175,7 @@ fn every_level_alike() {
         ]
         .map(Weigh::normalised)
         .into_iter()
-        .chain([Weigh::perceptual(crate::Effort::Fast)])
+        .chain([perceptual::weigh(Metric::Perceptual, crate::Effort::Fast)])
         {
             for (exact, tuning) in [(false, &FAST), (true, &FAST_EXACT)] {
                 let mut first = vec![[0u8; 16]; count];

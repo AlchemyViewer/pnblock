@@ -72,10 +72,10 @@ use fearless_simd::{Level, mask16x16, mask32x16, u8x16, u16x16, u32x8, u32x16};
 
 use crate::bc7::block::Block;
 use crate::bc7::encode::scalar;
-use crate::bc7::encode::texels::Texels;
-use crate::bc7::encode::weigh::Weigh;
 use crate::bc7::tables;
 use crate::bptc;
+use crate::encode::color::texels::Texels;
+use crate::encode::color::weigh::Weigh;
 use crate::pixels::Pixels;
 
 /// How [`rdo`](super::measure::rdo) weighs error against size.

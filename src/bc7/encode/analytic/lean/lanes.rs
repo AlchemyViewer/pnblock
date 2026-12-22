@@ -49,9 +49,9 @@ use crate::bc7::block::Mode;
 use crate::bc7::choice::Choice;
 use crate::bc7::encode::Report;
 use crate::bc7::encode::solid;
-use crate::bc7::encode::texels::Texels;
 use crate::bc7::encode::told;
-use crate::bc7::encode::weigh::Weigh;
+use crate::encode::color::texels::Texels;
+use crate::encode::color::weigh::Weigh;
 use crate::pixels::Pixels;
 
 use super::super::bins::{self, Bin, Bins, Estimates};

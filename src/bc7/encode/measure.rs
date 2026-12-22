@@ -17,8 +17,9 @@ use crate::bc7::choice::Choice;
 use crate::bc7::encode::analytic::predict::{Candidate, MOST};
 use crate::bc7::encode::analytic::stats::Stats;
 use crate::bc7::encode::analytic::{self, predict};
-use crate::bc7::encode::texels::Texels;
+use crate::bc7::encode::perceptual;
 use crate::bc7::encode::{Effort, Encoder, Metric, Report, Settings, fit};
+use crate::encode::color::texels::Texels;
 use crate::encode::size::{Size, readable};
 use crate::error::Error;
 use crate::format::Format;
@@ -295,7 +296,7 @@ pub fn encode_at(
 /// [`Effort::Default`] counts them, which the hooks on a block read as they
 /// are: each a unit of the uniform metric's error.
 fn weights_of(metric: Metric, texels: &Texels) -> [u32; 4] {
-    crate::bc7::encode::weigh::Weigh::of(metric, Effort::Default)
+    perceptual::weigh(metric, Effort::Default)
         .at(texels.opaque())
         .weights
 }
@@ -369,7 +370,7 @@ fn rewrite(
         level,
         &pixels,
         blocks,
-        &crate::bc7::encode::weigh::Weigh::of(metric, Effort::Default),
+        &perceptual::weigh(metric, Effort::Default),
         rdo,
     ))
 }

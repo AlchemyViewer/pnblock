@@ -11,9 +11,9 @@
 #[cfg(feature = "unstable-rdo")]
 mod wavefront;
 
-use super::check::{self, Checks};
 use super::{Effort, Encoder, Report, Scratch};
 use crate::bc7::choice::Choice;
+use crate::encode::color::check::{Checks, Limit};
 use crate::encode::threads::{Merge, Spread, Threads, bands};
 use crate::error::Error;
 use crate::pixels::Pixels;
@@ -113,7 +113,7 @@ impl Encoder {
         }
         let level = self.level.unwrap_or_else(crate::decode::best);
         let again = choices.is_none() && self.settings.escalation.is_some();
-        let limit = self.settings.threshold.map(|threshold| check::Limit {
+        let limit = self.settings.threshold.map(|threshold| Limit {
             threshold,
             clear_color_ignored: self.settings.clear_color_ignored,
         });
@@ -136,15 +136,7 @@ impl Encoder {
                 self.escalate(pixels, blocks, limit, scratch, &mut report);
             }
             if !rewrite && checking {
-                check::check(
-                    level,
-                    pixels,
-                    blocks,
-                    across,
-                    &self.counted,
-                    checks,
-                    &mut report,
-                );
+                self.check(level, pixels, blocks, across, checks, &mut report);
             }
             report
         };
