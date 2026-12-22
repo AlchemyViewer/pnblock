@@ -445,6 +445,40 @@ fn an_image_of_no_pixels_has_no_blocks() {
     }
 }
 
+/// Packed pixels of an image with none are held to its length too, which is
+/// 0: more are the sign of a wrong size, as they are for any other image.
+#[test]
+fn packed_pixels_of_an_image_of_none_are_an_error() {
+    let one = [0u8; 4];
+    for (width, height) in [(0, 0), (0, 9), (9, 0)] {
+        for format in [Format::Bc4Unorm, Format::Bc5Unorm, Format::Bc7] {
+            let packed = Pixels::packed(&one, width, height, PixelFormat::Rgba8);
+            let result = pnblock::encode(format, Effort::Fastest, packed, &mut []);
+            assert!(
+                matches!(
+                    result,
+                    Err(Error::Pixels {
+                        expected: 0,
+                        found: 4,
+                        ..
+                    })
+                ),
+                "{format:?} of {width} by {height}: {result:?}"
+            );
+            #[cfg(feature = "std")]
+            assert_eq!(
+                pnblock::encode_to_vec(format, Effort::Fastest, packed),
+                Err(result.expect_err("an error"))
+            );
+            // A buffer that isn't said to be packed can be longer.
+            let stride = 4 * width as usize;
+            let rows = Pixels::new(&one, width, height, stride, PixelFormat::Rgba8);
+            let result = pnblock::encode(format, Effort::Fastest, rows, &mut []);
+            assert_eq!(result, Ok(()), "{format:?} of {width} by {height}");
+        }
+    }
+}
+
 #[test]
 fn settings_and_encoders_say_what_they_were_given() {
     let settings = Settings::bc4_snorm(Effort::Fast)

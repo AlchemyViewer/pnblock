@@ -16,7 +16,7 @@ use crate::pool::pnblock_pool;
 use crate::types::PNBLOCK_UNSUPPORTED;
 use crate::types::{
     PNBLOCK_BAD_ABOVE_SIZE, PNBLOCK_FLIP_ROWS, PNBLOCK_INTERNAL, PNBLOCK_INVALID_ARGUMENT,
-    pnblock_pixels, pnblock_status,
+    PNBLOCK_TOO_LARGE, pnblock_pixels, pnblock_status,
 };
 
 /// How an encode counts error.
@@ -507,11 +507,16 @@ fn encode_flipped<'b>(
     mut scratch: Option<&mut Scratch>,
     pool: Option<&pnblock_pool>,
 ) -> Result<Report> {
-    // Every size is checked before the first band is written.
-    let across = image.across(Format::Bc7, blocks.len())?;
-    if !above.is_empty() && above.len() != across {
+    // Every size is checked before the first band is written, and in the
+    // order that an upright image's are: the row above comes first.
+    let row = usize::try_from(image.width.div_ceil(4))
+        .ok()
+        .and_then(|across| across.checked_mul(Format::Bc7.block_bytes()))
+        .ok_or(PNBLOCK_TOO_LARGE)?;
+    if !above.is_empty() && above.len() != row {
         return Err(PNBLOCK_BAD_ABOVE_SIZE);
     }
+    let across = image.across(Format::Bc7, blocks.len())?;
     if !chooses_beside_above(encoder) {
         let share = Share {
             format: Format::Bc7,

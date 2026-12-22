@@ -2021,6 +2021,47 @@ mod encode {
         }
     }
 
+    /// An image with several things wrong is refused for the same one
+    /// whichever way its rows go: the row above first, as it is the encode's
+    /// own, and then the image.
+    #[test]
+    fn a_flipped_image_is_refused_as_an_upright_one() {
+        let size = (16, 24);
+        let data = picture(size, PixelFormat::Rgba8);
+        let short = pnblock_pixels {
+            size: 1,
+            ..source(&data, size, RGBA8)
+        };
+        let narrow = pnblock_pixels { stride: 1, ..short };
+        let grey = pnblock_pixels {
+            format: 1,
+            ..narrow
+        };
+        let (len, row) = (4 * 6 * 16, 4 * 16);
+        let above = [0; 4 * 16];
+        for (want, pixels, len, above_size) in [
+            (PNBLOCK_BAD_ABOVE_SIZE, grey, 16, row - 1),
+            (PNBLOCK_BAD_ABOVE_SIZE, short, len, 1),
+            (PNBLOCK_BAD_PIXEL_FORMAT, grey, 16, row),
+            (PNBLOCK_BAD_BLOCKS_SIZE, narrow, 16, row),
+            (PNBLOCK_BAD_STRIDE, narrow, len, row),
+            (PNBLOCK_BAD_PIXELS_SIZE, short, len, row),
+        ] {
+            for flags in [0, PNBLOCK_FLIP_ROWS] {
+                let params = pnblock_bc7_encode_params {
+                    above: above.as_ptr(),
+                    above_size,
+                    flags,
+                    ..PARAMS
+                };
+                let mut blocks = vec![7; len];
+                let status = run(&SETTINGS, &pixels, &mut blocks, &params).0;
+                assert_eq!(status, want, "{pixels:?} {len} {above_size} {flags}");
+                assert!(blocks.iter().all(|&b| b == 7), "no block written");
+            }
+        }
+    }
+
     /// Each refusal, flipped and not, with neither the blocks nor the report
     /// touched.
     #[test]

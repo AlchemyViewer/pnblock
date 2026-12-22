@@ -11,7 +11,7 @@ use pnblock::measure::{
     self, Cluster, Guard, MOST_BITS, Polish, Rdo, Shape, Shortlist, SubsetPlane, Tuning,
 };
 use pnblock::metrics::{self, ALPHA, Color, LUMA, MOST_ROW, Measure};
-use pnblock::{Effort, Format, Level, Metric, PixelFormat, Pixels, PixelsMut};
+use pnblock::{Effort, Error, Format, Level, Metric, PixelFormat, Pixels, PixelsMut};
 
 /// An image of `width` by `height` RGBA pixels as hard on the arithmetic as
 /// can be: channels at 0 or 255 or noise, and alpha at 0, 255 or between.
@@ -197,6 +197,34 @@ fn rows_at_their_bound_encode_and_measure_without_overflow() {
         visible: true,
     };
     assert_eq!(metrics::error(pixels, &far, &measure), u64::MAX);
+}
+
+/// Packed pixels are held to the image's length here as in any encode, for
+/// some of its rows as for all of them.
+#[test]
+fn an_encode_refuses_packed_pixels_of_another_length() {
+    let measure = Measure {
+        color: Color::Weights([1; 4]),
+        visible: false,
+    };
+    let rgba = photo(8, 8);
+    for rows in [0..8, 4..8, 0..0] {
+        let mut blocks = blocks_of(8, rows.end - rows.start);
+        let packed = Pixels::packed(&rgba, 8, 8, PixelFormat::Rgba8);
+        let result = metrics::encode(packed, rows.clone(), &mut blocks, &measure);
+        assert!(result.is_ok(), "{rows:?}: {result:?}");
+        for wrong in [Pixels::packed(&rgba, 8, 4, PixelFormat::Rgba8), {
+            Pixels::packed(&rgba[..252], 8, 8, PixelFormat::Rgba8)
+        }] {
+            let rows = rows.start.min(wrong.height())..rows.end.min(wrong.height());
+            let mut blocks = blocks_of(8, rows.end - rows.start);
+            let result = metrics::encode(wrong, rows.clone(), &mut blocks, &measure);
+            assert!(
+                matches!(result, Err(Error::Pixels { .. })),
+                "{rows:?}: {result:?}"
+            );
+        }
+    }
 }
 
 #[test]

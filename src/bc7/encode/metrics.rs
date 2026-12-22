@@ -297,6 +297,16 @@ fn check(pixels: &Pixels<'_>, rows: &Range<u32>, blocks: &[u8]) -> Result<usize,
             row,
         });
     }
+    if pixels.packed {
+        let expected = pixels.format.len(width, height, pixels.stride);
+        let expected = expected.ok_or(too_large)?;
+        if pixels.data.len() != expected {
+            return Err(Error::Pixels {
+                expected,
+                found: pixels.data.len(),
+            });
+        }
+    }
     if h != 0 {
         let expected = pixels
             .stride

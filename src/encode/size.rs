@@ -51,10 +51,15 @@ impl Size {
     }
 
     /// The blocks of a row, where the image `pixels`, whose size this is,
-    /// has a stride no less than its rows and a buffer that holds them;
-    /// none where it has no blocks.
+    /// has a stride no less than its rows and a buffer that holds them, of
+    /// exactly their length where they are packed; none where it has no
+    /// blocks.
     pub(crate) fn across(self, pixels: &Pixels<'_>) -> Result<Option<usize>, Error> {
         if self.count == 0 {
+            let found = pixels.data.len();
+            if pixels.packed && found != 0 {
+                return Err(Error::Pixels { expected: 0, found });
+            }
             return Ok(None);
         }
         let (width, height) = (pixels.width, pixels.height);
