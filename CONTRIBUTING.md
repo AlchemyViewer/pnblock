@@ -206,8 +206,8 @@ toolchain with the `miri` and `rust-src` components:
   AVX2's. A test that takes minutes under Miri is marked
   `#[cfg_attr(miri, ignore = "minutes under Miri")]`.
 - **Miri on a pool** runs the tests with `pool` in their names on a pool's
-  threads, with flags that rayon needs: its threads end on their own after
-  a pool is freed, which Miri would call a leak, and its queues keep to
+  threads, with flags that rayon needs: its queues still hold a little
+  memory as a test ends, which Miri would call a leak, and they keep to
   Miri's Tree Borrows rules but not to its default ones.
 - **AddressSanitizer** runs the same tests and the C programs, and stops at
   a read or write past what a caller gave the library, or past what the

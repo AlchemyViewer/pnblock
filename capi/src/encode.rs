@@ -1,6 +1,7 @@
 //! Pixels to BC7 blocks.
 
 use std::ptr;
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 #[cfg(feature = "unstable-rdo")]
 use pnblock::bc7::Rdo;
@@ -15,8 +16,9 @@ use crate::pool::pnblock_pool;
 #[cfg(not(feature = "unstable-rdo"))]
 use crate::types::PNBLOCK_UNSUPPORTED;
 use crate::types::{
-    PNBLOCK_BAD_BLOCKS_SIZE, PNBLOCK_BAD_PIXELS_SIZE, PNBLOCK_BAD_STRIDE, PNBLOCK_FLIP_ROWS,
-    PNBLOCK_INTERNAL, PNBLOCK_INVALID_ARGUMENT, PNBLOCK_TOO_LARGE, pnblock_pixels, pnblock_status,
+    PNBLOCK_BAD_ABOVE_SIZE, PNBLOCK_BAD_BLOCKS_SIZE, PNBLOCK_BAD_PIXELS_SIZE, PNBLOCK_BAD_STRIDE,
+    PNBLOCK_FLIP_ROWS, PNBLOCK_INTERNAL, PNBLOCK_INVALID_ARGUMENT, PNBLOCK_TOO_LARGE,
+    pnblock_pixels, pnblock_status,
 };
 
 /// How much work an encode does for its quality, the least first.
@@ -495,31 +497,24 @@ fn encode(
 }
 
 /// Encodes `image` with its rows from the last to the first: a band at a
-/// time, from a copy of the band's rows in that order, each below the band
-/// before it, which gives the blocks of the flipped image whole.
-fn encode_flipped(
+/// time, from a copy of the band's rows in that order, which gives the
+/// blocks of the flipped image whole.
+///
+/// On a pool, each thread copies and encodes the next band until none is
+/// left. With RDO, which chooses each row of blocks beside the one above,
+/// the bands are encoded one after another, each below the last, and each
+/// is spread over the pool.
+fn encode_flipped<'b>(
     encoder: &Encoder,
     image: &Image<'_>,
-    blocks: &mut [u8],
-    above: &[u8],
+    blocks: &'b mut [u8],
+    mut above: &'b [u8],
     mut scratch: Option<&mut Scratch>,
     pool: Option<&pnblock_pool>,
 ) -> Result<Report> {
-    /// The rows of a band on one thread: enough blocks that what a call
-    /// costs whatever its size is little beside them, and few enough to
-    /// stay in the cache.
-    const BAND: usize = 16;
-    /// The rows of a band spread over a pool's threads: enough blocks to
-    /// keep them busy, in a copy of a few megabytes.
-    const POOLED_BAND: usize = 512;
-    let band_rows = if pnblock_pool::spreads(pool) {
-        POOLED_BAND
-    } else {
-        BAND
-    };
-    let (row, stride, height) = (image.row, image.stride, image.height as usize);
+    let (stride, height) = (image.stride, image.height as usize);
     // Every size is checked before the first band is written.
-    if stride < row {
+    if stride < image.row {
         return Err(PNBLOCK_BAD_STRIDE);
     }
     let needed = image.format.len(image.width, image.height, stride);
@@ -530,41 +525,146 @@ fn encode_flipped(
     if blocks.len() != expected.ok_or(PNBLOCK_TOO_LARGE)? {
         return Err(PNBLOCK_BAD_BLOCKS_SIZE);
     }
+    // The bytes of a row of blocks.
     let across = blocks.len() / height.div_ceil(4);
-    let mut copy = Vec::new();
-    let size = row
-        .checked_mul(band_rows.min(height))
-        .ok_or(PNBLOCK_TOO_LARGE)?;
-    copy.try_reserve_exact(size)
-        .map_err(|_| PNBLOCK_TOO_LARGE)?;
-    copy.resize(size, 0u8);
+    if !above.is_empty() && above.len() != across {
+        return Err(PNBLOCK_BAD_ABOVE_SIZE);
+    }
 
+    let beside = chooses_beside_above(encoder);
+    let threads = pnblock_pool::threads(pool);
+    // The threads that share the bands. An image too small to share stays on
+    // the caller's.
+    let sharing = threads.min((blocks.len() / 16).div_ceil(least_shared(encoder)));
+    let rows_of = |count: usize| (16 * count).div_ceil(across);
+    // The rows of blocks in a band. One thread takes few enough to stay in
+    // the cache, and enough that what a call costs whatever its size is
+    // little beside them. Where threads share the bands, each has enough
+    // blocks that taking it costs little. A band that is itself spread has
+    // more, at least 4 MB of RGBA pixels, as threads run out of work at its
+    // end.
+    let rows = match (beside, threads, sharing) {
+        (true, 2.., _) => rows_of(65536).max(128),
+        (false, _, 2..) => rows_of(1024).max(4),
+        _ => 4,
+    };
+    let flip = Flip {
+        encoder,
+        image,
+        rows: 4 * rows,
+    };
+    let mut copy = flip.room()?;
+    let bands = blocks.chunks_mut(rows * across).enumerate();
     let mut total = Report::default();
-    for top in (0..height).step_by(band_rows) {
-        let count = band_rows.min(height - top);
-        pnblock_pool::rows(pool, &mut copy[..count * row], row, |k, to| {
-            let from = (height - 1 - top - k) * stride;
-            to.copy_from_slice(&image.data[from..][..row]);
-        });
-        let first = top / 4;
-        let (before, rest) = blocks.split_at_mut(first * across);
-        let above = if first == 0 {
-            above
-        } else {
-            &before[before.len() - across..]
-        };
-        let band = &mut rest[..count.div_ceil(4) * across];
-        let pixels = Pixels::new(&copy, image.width, count as u32, row, image.format);
-        total.merge(&encode(
-            encoder,
-            pixels,
-            band,
-            above,
-            scratch.as_deref_mut(),
-            pool,
-        )?);
+
+    if beside || sharing < 2 {
+        let pool = pool.filter(|_| beside);
+        for (b, band) in bands {
+            let scratch = scratch.as_deref_mut();
+            total.merge(&flip.encode(&mut copy, b, band, above, scratch, pool)?);
+            above = &band[band.len() - across..];
+        }
+        return Ok(total);
+    }
+
+    let bands = Mutex::new(bands);
+    let done = Mutex::new(Vec::new());
+    let work = |mut copy: Vec<u8>, mut scratch: Option<&mut Scratch>| {
+        loop {
+            let Some((b, band)) = lock(&bands).next() else {
+                break;
+            };
+            let report = flip.encode(&mut copy, b, band, &[], scratch.as_deref_mut(), None);
+            lock(&done).push(report);
+        }
+    };
+    pnblock_pool::share(
+        pool,
+        sharing - 1,
+        || work(copy, scratch),
+        // A thread with no memory for a copy leaves the bands to the rest.
+        || {
+            if let Ok(copy) = flip.room() {
+                work(copy, None);
+            }
+        },
+    );
+    for report in done.into_inner().unwrap_or_else(PoisonError::into_inner) {
+        total.merge(&report?);
     }
     Ok(total)
+}
+
+/// A flipped image's encode, in bands.
+struct Flip<'a> {
+    encoder: &'a Encoder,
+    image: &'a Image<'a>,
+    /// The rows of pixels in a band, a multiple of 4.
+    rows: usize,
+}
+
+impl Flip<'_> {
+    /// Room for a copy of a band's rows.
+    fn room(&self) -> Result<Vec<u8>> {
+        let rows = self.rows.min(self.image.height as usize);
+        let size = self.image.row.checked_mul(rows).ok_or(PNBLOCK_TOO_LARGE)?;
+        let mut copy = Vec::new();
+        copy.try_reserve_exact(size)
+            .map_err(|_| PNBLOCK_TOO_LARGE)?;
+        copy.resize(size, 0u8);
+        Ok(copy)
+    }
+
+    /// Encodes the band `b` from the top of the flipped image into `blocks`,
+    /// from its rows in `copy`.
+    fn encode(
+        &self,
+        copy: &mut [u8],
+        b: usize,
+        blocks: &mut [u8],
+        above: &[u8],
+        scratch: Option<&mut Scratch>,
+        pool: Option<&pnblock_pool>,
+    ) -> Result<Report> {
+        let image = self.image;
+        let below = image.height as usize - b * self.rows;
+        let count = self.rows.min(below);
+        for (k, to) in copy.chunks_exact_mut(image.row).take(count).enumerate() {
+            let from = (below - 1 - k) * image.stride;
+            to.copy_from_slice(&image.data[from..][..image.row]);
+        }
+        let pixels = Pixels::new(copy, image.width, count as u32, image.row, image.format);
+        encode(self.encoder, pixels, blocks, above, scratch, pool)
+    }
+}
+
+/// Whether `encoder` chooses a row of blocks beside the row above it, as RDO
+/// does, so that the rows are encoded in order.
+#[cfg_attr(
+    not(feature = "unstable-rdo"),
+    expect(unused_variables, reason = "only RDO reads the row above")
+)]
+fn chooses_beside_above(encoder: &Encoder) -> bool {
+    #[cfg(feature = "unstable-rdo")]
+    return encoder.settings().rdo().is_some();
+    #[cfg(not(feature = "unstable-rdo"))]
+    false
+}
+
+/// The blocks an image has for each thread that shares it, at least: about
+/// a quarter of a millisecond of work, as `Job::parallel_in` spreads one.
+fn least_shared(encoder: &Encoder) -> usize {
+    match encoder.settings().effort() {
+        Effort::Fastest => 4096,
+        Effort::Faster | Effort::Fast => 2048,
+        _ => 1024,
+    }
+}
+
+/// `mutex`'s value, whether or not a thread panicked while it held it: the
+/// panic ends the encode all the same.
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// Adds `band`, the report of another band of the same image, to `into`.

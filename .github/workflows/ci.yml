@@ -202,7 +202,9 @@ jobs:
       matrix:
         os: [windows-latest, ubuntu-latest, ubuntu-24.04-arm, macos-latest]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 60
+    # Windows takes 30 to 60, by the runner it lands on: c-test alone builds
+    # the C API's static library three times, as a release does.
+    timeout-minutes: 90
     permissions:
       contents: read
     # The cfg the measuring hooks' feature needs (Cargo.toml), for the whole
@@ -365,9 +367,9 @@ jobs:
       # more: here the baseline's. With RDO, which reads the blocks it has
       # written, and the row above.
       - run: cargo miri nextest run --package pnblock-capi --locked --no-fail-fast --features unstable-rdo
-      # The tests of pools, on a pool's threads. rayon leaves those to end
-      # on their own after the pool is freed, which Miri would call a leak.
-      # Its queues (crossbeam-epoch) cast integers to pointers, and keep to
+      # The tests of pools, on a pool's threads. rayon's queues
+      # (crossbeam-epoch) still hold a little memory as a test ends, which
+      # Miri would call a leak. They cast integers to pointers, and keep to
       # Miri's Tree Borrows rules but not to its default ones.
       - run: cargo miri nextest run --package pnblock-capi --locked --no-fail-fast --features parallel,unstable-rdo pool
         env:
