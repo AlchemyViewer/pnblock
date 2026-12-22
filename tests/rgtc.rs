@@ -1,8 +1,11 @@
 //! BC4 and BC5 encoded as a caller encodes them, and what they decode to;
 //! and the calls that encode any format.
 
-use pnblock::rgtc::{Channel, Encoder, Mode, Report, Settings};
-use pnblock::{Effort, Error, Format, Level, PixelFormat, Pixels, PixelsMut, bc7};
+#[path = "rgtc/input.rs"]
+mod input;
+
+use pnblock::rgtc::{Channel, Encoder, Report, Settings};
+use pnblock::{Effort, Error, Format, Level, PixelFormat, Pixels, bc7};
 use proptest::prelude::*;
 
 const EFFORTS: [Effort; 5] = [
@@ -109,112 +112,30 @@ fn encode_to_vec(format: Format, effort: Effort, pixels: Pixels<'_>) -> Result<V
     }
 }
 
-/// The floats `blocks` of `format` decode to, one a channel, with the rows
-/// packed.
-fn decode(format: Format, blocks: &[u8], width: u32, height: u32) -> Vec<f32> {
-    let pixels = match format.channels() {
-        1 => PixelFormat::R32f,
-        _ => PixelFormat::Rg32f,
-    };
-    let stride = pixels.row_bytes(width).expect("a size");
-    let mut out = vec![0; pixels.len(width, height, stride).expect("a size")];
-    let target = PixelsMut::new(&mut out, width, height, stride, pixels);
-    pnblock::decode(format, blocks, target).expect("the encoder's own blocks");
-    let floats = out.as_chunks::<4>().0.iter();
-    floats.map(|&bytes| f32::from_le_bytes(bytes)).collect()
-}
-
-/// The values of `bytes`, `bits` each, as fractions of the range of a format
-/// `signed` or not.
-fn fractions(bytes: &[u8], bits: u32, signed: bool) -> Vec<f64> {
-    let whole = |bytes: &[u8]| match (bits, signed) {
-        (8, false) => f64::from(bytes[0]) / 255.0,
-        (8, true) => (f64::from(bytes[0] as i8) / 127.0).max(-1.0),
-        (_, false) => f64::from(u16::from_le_bytes([bytes[0], bytes[1]])) / 65_535.0,
-        (_, true) => (f64::from(i16::from_le_bytes([bytes[0], bytes[1]])) / 32_767.0).max(-1.0),
-    };
-    bytes.chunks_exact(bits as usize / 8).map(whole).collect()
-}
-
-/// Holds an encode of `bytes`, an image of the format's own channels of
-/// `bits` each, to what it says of itself and to what every encode promises.
-fn check(settings: Settings, bytes: &[u8], bits: u32, width: u32, height: u32) {
-    let format = settings.format();
-    let signed = format.is_signed();
-    let two = format.channels() == 2;
-    let pixels = match (bits, two) {
-        (8, false) => PixelFormat::R8,
-        (8, true) => PixelFormat::Rg8,
-        (_, false) => PixelFormat::R16,
-        (_, true) => PixelFormat::Rg16,
-    };
-    let (blocks, report) = encode(settings, Pixels::packed(bytes, width, height, pixels));
-    let decoded = decode(format, &blocks, width, height);
-    let own = fractions(bytes, bits, signed);
-    let what = format!("{settings:?}, {bits} bits, {width} by {height}");
-    assert_eq!(decoded.len(), own.len(), "{what}");
-
-    let mut error = 0.0;
-    for (&decoded, &own) in decoded.iter().zip(&own) {
-        error += (f64::from(decoded) - own).powi(2);
-        let extreme = if signed { [-1.0, 1.0] } else { [0.0, 1.0] };
-        if settings.exact_extremes() && extreme.contains(&own) {
-            assert_eq!(f64::from(decoded), own, "an extreme: {what}");
-        }
-    }
-    // The report counts in steps of the image's own values.
-    let step = match (bits, signed) {
-        (8, false) => 255.0,
-        (8, true) => 127.0,
-        (_, false) => 65_535.0,
-        (_, true) => 32_767.0f64,
-    };
-    let told = report.error() / (step * step);
-    let slack = 1e-9 * own.len() as f64 + 1e-4 * error;
-    assert!((told - error).abs() <= slack, "{told} for {error}: {what}");
-    let count = u64::from(width) * u64::from(height);
-    assert_eq!(report.pixels(), count, "{what}");
-    assert_eq!(
-        report.blocks() as usize * format.block_bytes(),
-        blocks.len()
-    );
-    let modes = report.blocks_of(Mode::Eight) + report.blocks_of(Mode::Six);
-    assert_eq!(modes, report.blocks() * u64::from(format.channels()));
-    assert!(report.worst() <= report.error());
-    if report.error() > 0.0 {
-        let range = if signed { 4.0 } else { 1.0 };
-        let psnr = 10.0 * (range * own.len() as f64 / told).log10();
-        assert!((report.psnr() - psnr).abs() < 1e-6, "{what}");
-    } else {
-        assert_eq!(report.psnr(), f64::INFINITY);
-    }
-}
-
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(if cfg!(debug_assertions) { 60 } else { 600 }))]
 
+    /// The bytes of an image chosen by any header: of any values, and of
+    /// kinds that come out differently.
     #[test]
     fn every_encode_keeps_its_promises(
-        (width, height) in (1u32..90, 1u32..14),
-        format in 0usize..4,
-        effort in 0usize..4,
-        wide in any::<bool>(),
-        exact in any::<bool>(),
+        header in any::<[u8; input::HEADER]>(),
+        noise in any::<bool>(),
         seed in any::<u64>(),
     ) {
-        let format = FORMATS[4 + format];
-        let settings = Settings::for_format(format, EFFORTS[effort])
-            .expect("BC4 or BC5")
-            .with_exact_extremes(exact);
-        let bits = if wide { 16 } else { 8 };
-        let channels = usize::from(format.channels());
-        let values = (width * height) as usize * channels;
-        let bytes = image(values, width as usize * channels, bits, seed);
-        check(settings, &bytes, bits, width, height);
+        let bits = if header[0] & 16 == 0 { 8 } else { 16 };
+        let mut data = header.to_vec();
+        if noise {
+            let mut random = Random(seed);
+            data.extend((0..600).flat_map(|_| random.next().to_le_bytes()));
+        } else {
+            data.extend(image(9_000, usize::from(header[2]) + 1, bits, seed));
+        }
+        input::check(&data);
     }
 
     #[test]
-    fn the_best_blocks_keep_them_and_no_effort_betters_them(
+    fn no_effort_betters_the_best_blocks(
         (width, height) in (1u32..10, 1u32..10),
         format in 0usize..4,
         wide in any::<bool>(),
@@ -236,7 +157,6 @@ proptest! {
         let settings = |effort| Settings::for_format(format, effort)
             .expect("BC4 or BC5")
             .with_exact_extremes(exact);
-        check(settings(Effort::Reference), &bytes, bits, width, height);
         let (_, best) = encode(settings(Effort::Reference), pixels);
         for effort in &EFFORTS[..4] {
             let (_, report) = encode(settings(*effort), pixels);
