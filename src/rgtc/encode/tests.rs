@@ -5,7 +5,8 @@ use crate::testing::fresh;
 use std::vec;
 use std::vec::Vec;
 
-use super::fit::{Batch, Plan, fit};
+use super::fit::Plan;
+use super::fit::tests::fit;
 use super::{Channel, Encoder, Report, Settings, exhaustive, read};
 use crate::bc7::block::tests::Random;
 use crate::encode::Effort;
@@ -84,7 +85,7 @@ fn alone(pixels: &Pixels<'_>, settings: Settings) -> (Vec<u8>, Report) {
                 let values = slot.block(pixels, left, top);
                 let keep = settings.exact_extremes();
                 let block = match Plan::of(settings.effort()) {
-                    Some(plan) => fit(best(), &Batch::of(&[values]), &plan, keep)[0],
+                    Some(plan) => fit(best(), &[values], &plan, keep)[0],
                     None => exhaustive::best(&values, keep).block.pack(),
                 };
                 bytes.extend_from_slice(&block);

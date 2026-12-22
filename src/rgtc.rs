@@ -55,10 +55,12 @@
 //! between them. In 8-bit material maps, that is about half of all blocks.
 //!
 //! - [`Fastest`] takes the block's least and greatest values, each drawn in
-//!   by a 32nd of the way between them, and checks nothing.
+//!   by a 32nd of the way between them, unless it is the least or greatest the
+//!   format has. A block that holds one of those is tried in the second mode
+//!   too.
 //! - [`Faster`] also solves for the endpoints that best fit the choices those
-//!   made, by least squares, and keeps the better pair. Where a block comes
-//!   near the format's least or greatest value, it tries the second mode too.
+//!   made, by least squares, and keeps the better pair. It tries the second
+//!   mode where a block only comes near the format's least or greatest value.
 //! - [`Fast`] then tries the four pairs with one endpoint a step away.
 //! - [`Default`] starts from four pairs, and tries all eight pairs a step
 //!   away from the best.
@@ -67,7 +69,7 @@
 //!
 //! Against [`Reference`], over the maps of 17 materials, [`Default`] loses
 //! 0.12 to 0.24 dB of PSNR in the mean of each kind of map, [`Fast`] 0.3 to
-//! 0.5, [`Faster`] 0.8 to 0.9 and [`Fastest`] 1.3 to 2.4.
+//! 0.5, [`Faster`] 0.8 to 0.9 and [`Fastest`] 1.2 to 1.5.
 //!
 //! [`Fastest`]: crate::Effort::Fastest
 //! [`Faster`]: crate::Effort::Faster

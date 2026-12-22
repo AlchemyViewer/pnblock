@@ -221,10 +221,10 @@ coded, and is the yardstick the other efforts are measured against.
 
 | `Effort` | BC4, AVX2 | BC4, AVX-512 | BC4 PSNR | BC5, AVX2 | BC5, AVX-512 | BC5 PSNR |
 |---|---|---|---|---|---|---|
-| `Fastest` | 7.2 ns | 6.4 ns | 51.4 dB | 13.5 ns | 11.6 ns | 54.8 dB |
-| `Faster` | 13.6 ns | 11.1 ns | 51.7 dB | 21.5 ns | 16.9 ns | 55.3 dB |
-| `Fast` | 18.8 ns | 14.2 ns | 52.3 dB | 29.0 ns | 21.6 ns | 55.7 dB |
-| `Default` | 36.0 ns | 24.9 ns | 52.5 dB | 52.3 ns | 36.3 ns | 55.9 dB |
+| `Fastest` | 3.1 ns | 2.0 ns | 51.4 dB | 6.3 ns | 3.9 ns | 54.8 dB |
+| `Faster` | 6.8 ns | 4.4 ns | 51.8 dB | 11.3 ns | 7.0 ns | 55.3 dB |
+| `Fast` | 10.1 ns | 6.5 ns | 52.3 dB | 16.0 ns | 10.1 ns | 55.7 dB |
+| `Default` | 20.9 ns | 13.4 ns | 52.5 dB | 30.9 ns | 19.5 ns | 55.9 dB |
 | `Reference` | up to 0.3 ms | | | up to 0.6 ms | | |
 
 Times are per block, on one thread of the same machine and build as above.

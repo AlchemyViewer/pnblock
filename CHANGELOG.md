@@ -41,8 +41,8 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   the pool's threads, and makes the same blocks and report as on one
   thread. A pool has threads where the library is built with its
   `parallel` feature, which is off by default.
-- `pnblock-wasm`, a JavaScript package built for WebAssembly with `cargo
-  xtask wasm`, with TypeScript types. It decodes every format, named as
+- `pnblock-wasm`, a JavaScript package built for WebAssembly with
+  `cargo xtask wasm`, with TypeScript types. It decodes every format, named as
   WebGPU names it, by every profile, and encodes BC4, BC5 and BC7 with
   every setting but `Effort::Reference`, to the native library's bytes.
   `encodeBlocks` encodes to any of the three. It holds two modules: the

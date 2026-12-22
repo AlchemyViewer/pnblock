@@ -259,8 +259,8 @@ fn encode(
 }
 
 /// The blocks an image has for each thread that shares it, at least: from a
-/// tenth of a millisecond of work to a third, as `Job::parallel_in` spreads
-/// one.
+/// twentieth of a millisecond of work to a third, as `Job::parallel_in`
+/// spreads one.
 fn least_shared(encoder: &Encoder) -> usize {
     match encoder.settings().effort() {
         Effort::Fastest => 32_768,

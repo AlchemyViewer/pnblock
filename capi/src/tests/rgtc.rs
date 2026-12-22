@@ -208,10 +208,10 @@ fn the_c_programs_blocks_are_the_rust_apis() {
     ]
     .map(|effort| [blocks(Settings::bc4(effort)), blocks(Settings::bc5(effort))]);
     let expected = [
-        [0xee62_bdf2_fde4_fd29, 0x219c_1b57_0bb1_a7ed],
-        [0x43d1_5af6_33f1_da64, 0xf85b_e468_6a5a_29ec],
-        [0x5fc2_71a4_f675_43d4, 0x8d59_8f78_668b_f21b],
-        [0xca21_c38f_7b7d_8b9b, 0xc78f_2f11_a25a_d6bc],
+        [0xde39_8bf3_47aa_473d, 0x020f_576b_88d2_227d],
+        [0x2343_164b_b022_0516, 0xa755_73b0_d1ca_34aa],
+        [0x0517_6dd8_da11_7026, 0xb581_0691_11b6_f223],
+        [0x73cc_eb0b_fc04_ea2e, 0xfe48_b915_a0b7_2641],
     ];
     assert_eq!(digests, expected, "{digests:#018x?}");
 }

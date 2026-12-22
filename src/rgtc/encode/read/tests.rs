@@ -6,10 +6,12 @@ use std::vec::Vec;
 
 use fearless_simd::dispatch;
 
-use super::{Slot, slots, whole};
+use super::{Slot, slots};
 use crate::bc7::block::tests::Random;
 use crate::level::every_level;
 use crate::pixels::{PixelFormat, Pixels};
+use crate::rgtc::encode::fit::bytes::ByteBatch;
+use crate::rgtc::encode::fit::floats::FloatBatch;
 use crate::rgtc::encode::fit::{Batch, LANES};
 use crate::rgtc::encode::values::Source;
 
@@ -24,33 +26,56 @@ const FORMATS: [PixelFormat; 7] = [
 ];
 
 /// Holds the blocks of `slots` read sixteen at a time from `pixels`, at every
-/// place their first can have, to those read alone.
-fn holds<const CHANNELS: usize>(pixels: &Pixels<'_>, slots: &[Slot; CHANNELS]) {
+/// place their first can have, to those read alone. `spoil` leaves a batch as
+/// one of an edge's blocks does, and `same` compares two.
+fn holds<B: Batch, const CHANNELS: usize>(
+    pixels: &Pixels<'_>,
+    slots: &[Slot; CHANNELS],
+    spoil: fn(&mut B),
+    same: fn(&B, &B) -> bool,
+) {
     let whole_width = 4 * LANES;
     for top in [0, pixels.height as usize - 4] {
         for left in [0, 1, pixels.width as usize - whole_width] {
             let expected = slots.map(|slot| {
-                let blocks: Vec<_> = (0..LANES)
-                    .map(|n| slot.block(pixels, left + 4 * n, top))
-                    .collect();
-                Batch::of(&blocks)
+                let mut batch = B::new(slot.source);
+                batch.put((0..LANES).map(|n| slot.block(pixels, left + 4 * n, top)));
+                batch
             });
             for level in every_level() {
-                let mut found = slots.map(|slot| Batch::new(slot.source));
-                // As a batch of an edge's blocks leaves it.
-                found[0].weights[3][5] = 0.0;
-                found[0].weighted = true;
-                dispatch!(level, simd => whole(simd, pixels, slots, [left, top], &mut found));
+                let mut found = slots.map(|slot| B::new(slot.source));
+                spoil(&mut found[0]);
+                dispatch!(level, simd => B::read(simd, pixels, slots, [left, top], &mut found));
                 for (found, expected) in found.iter().zip(&expected) {
-                    assert_eq!(
-                        found.steps, expected.steps,
-                        "{level:?}, {slots:?}: {pixels:?}"
-                    );
-                    assert_eq!(found.weights, expected.weights);
-                    assert!(!found.weighted);
+                    assert!(same(found, expected), "{level:?}, {slots:?}: {pixels:?}");
                 }
             }
         }
+    }
+}
+
+/// [`holds`] for whichever kind of batch the values of `slots` go in.
+fn read_as_alone<const CHANNELS: usize>(pixels: &Pixels<'_>, slots: &[Slot; CHANNELS]) {
+    if slots[0].source.whole() {
+        holds::<ByteBatch, CHANNELS>(
+            pixels,
+            slots,
+            |batch| {
+                batch.counts[2][7] = 0;
+                batch.weighted = true;
+            },
+            |a, b| (a.rows, a.counts, a.weighted) == (b.rows, b.counts, b.weighted),
+        );
+    } else {
+        holds::<FloatBatch, CHANNELS>(
+            pixels,
+            slots,
+            |batch| {
+                batch.weights[3][5] = 0.0;
+                batch.weighted = true;
+            },
+            |a, b| (a.steps, a.weights, a.weighted) == (b.steps, b.weights, b.weighted),
+        );
     }
 }
 
@@ -70,11 +95,11 @@ fn sixteen_blocks_at_once_read_as_each_alone() {
             for signed in [false, true] {
                 for first in 0..4 {
                     if let Some(slots) = slots::<1>(format, signed, first) {
-                        holds(&pixels, &slots);
+                        read_as_alone(&pixels, &slots);
                     }
                 }
                 if let Some(slots) = slots::<2>(format, signed, 0) {
-                    holds(&pixels, &slots);
+                    read_as_alone(&pixels, &slots);
                 }
             }
         }

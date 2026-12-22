@@ -130,11 +130,16 @@ impl Report {
 
     /// Counts the first of `errors`, one a block, `halves` of each in
     /// [`Mode::Six`] or [`Mode::Eight`], for blocks of `source`.
+    #[inline(always)]
     pub(super) fn count(&mut self, source: Source, errors: &[u64], halves: [u32; 2]) {
+        // A run's errors are far from too many for 64 bits.
+        let (mut sum, mut worst) = (0, 0);
         for &error in errors {
-            self.error += u128::from(error);
-            self.worst = self.worst.max(error);
+            sum += error;
+            worst = worst.max(error);
         }
+        self.error += u128::from(sum);
+        self.worst = self.worst.max(worst);
         self.blocks += errors.len() as u64;
         self.modes[Mode::Eight as usize] += u64::from(halves[Mode::Eight as usize]);
         self.modes[Mode::Six as usize] += u64::from(halves[Mode::Six as usize]);

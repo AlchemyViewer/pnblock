@@ -516,10 +516,10 @@ static void test_rgtc(void) {
     /* By effort, from PNBLOCK_EFFORT_FASTEST: BC4's, then BC5's. The crate's
      * test holds them too. */
     static const uint64_t digests[4][2] = {
-        {DIGEST(0xee62bdf2, 0xfde4fd29), DIGEST(0x219c1b57, 0x0bb1a7ed)},
-        {DIGEST(0x43d15af6, 0x33f1da64), DIGEST(0xf85be468, 0x6a5a29ec)},
-        {DIGEST(0x5fc271a4, 0xf67543d4), DIGEST(0x8d598f78, 0x668bf21b)},
-        {DIGEST(0xca21c38f, 0x7b7d8b9b), DIGEST(0xc78f2f11, 0xa25ad6bc)},
+        {DIGEST(0xde398bf3, 0x47aa473d), DIGEST(0x020f576b, 0x88d2227d)},
+        {DIGEST(0x2343164b, 0xb0220516), DIGEST(0xa75573b0, 0xd1ca34aa)},
+        {DIGEST(0x05176dd8, 0xda117026), DIGEST(0xb5810691, 0x11b6f223)},
+        {DIGEST(0x73cceb0b, 0xfc04ea2e), DIGEST(0xfe48b915, 0xa0b72641)},
     };
     static uint8_t image[PIXELS], turned[PIXELS];
     static uint8_t blocks[BLOCKS], other[BLOCKS];

@@ -164,7 +164,7 @@ test("BC5 is a BC4 block of red and one of green", () => {
 });
 
 test("exact extremes keep every 0 and 255", () => {
-  const options = { channel: "alpha", effort: "fastest" };
+  const options = { channel: "alpha", effort: "fast" };
   const wrong = (exactExtremes) => {
     const given = { ...options, exactExtremes };
     const { blocks } = encodeBlocks("bc4-r-unorm", rgba, WIDTH, HEIGHT, given);

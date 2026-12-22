@@ -3,7 +3,7 @@
 //! own.
 //!
 //! Reading and fitting are apart. A fit takes sixteen values of one channel
-//! and a weight for each ([`values::Values`], or sixteen blocks of them in
+//! and a weight for each ([`values::Values`], or sixteen blocks of them in a
 //! [`fit::Batch`]) and never an image, so that the one encoder of a channel
 //! serves BC4, each half of BC5's block and BC3's alpha. The error of a
 //! block is exact, in whole numbers, against what the reference decoder
@@ -32,7 +32,9 @@ use crate::error::Error;
 use crate::format::Format;
 use crate::level::Level;
 use crate::pixels::Pixels;
-use fit::{Batch, Fits, LANES, NEVER, Plan};
+use fit::bytes::ByteBatch;
+use fit::floats::FloatBatch;
+use fit::{Batch, Fits, How, LANES, NEVER, Plan};
 #[cfg(feature = "parallel")]
 pub use job::Job;
 use read::Slot;
@@ -398,8 +400,16 @@ impl Encoder {
     ) -> Report {
         let keep = self.settings.exact_extremes;
         let report = if let Some(plan) = Plan::of(self.settings.effort) {
-            let how = (&plan, (keep, measured));
-            dispatch!(self.vectors(), simd => fitted(simd, pixels, slots, across, blocks, how))
+            let how = How { keep, measured };
+            if slots[0].source.whole() {
+                dispatch!(self.vectors(), simd => {
+                    fitted::<_, ByteBatch, _, _>(simd, pixels, slots, across, blocks, (&plan, how))
+                })
+            } else {
+                dispatch!(self.vectors(), simd => {
+                    fitted::<_, FloatBatch, _, _>(simd, pixels, slots, across, blocks, (&plan, how))
+                })
+            }
         } else {
             searched(pixels, slots, across, blocks, keep)
         };
@@ -427,18 +437,18 @@ const RUN: usize = 16 * LANES;
 /// those, the others are gathered with other batches', so that a search has a
 /// block in every lane.
 #[inline(always)]
-fn fitted<S: Simd, const CHANNELS: usize, const BYTES: usize>(
+fn fitted<S: Simd, B: Batch, const CHANNELS: usize, const BYTES: usize>(
     simd: S,
     pixels: &Pixels<'_>,
     slots: &[Slot; CHANNELS],
     across: usize,
     blocks: &mut [[u8; BYTES]],
-    (plan, how): (&Plan, (bool, bool)),
+    (plan, how): (&Plan, How),
 ) -> Report {
     let mut report = Report::default();
     let source = slots[0].source;
-    let mut batches = slots.map(|slot| Batch::new(slot.source));
-    let mut gathered = slots.map(|slot| Gathered::new(slot.source));
+    let mut batches = slots.map(|slot| B::new(slot.source));
+    let mut gathered = slots.map(|slot| Gathered::<B>::new(slot.source));
     let least = plan.worth_gathering();
     let (width, height) = (pixels.width as usize, pixels.height as usize);
     for (row, blocks) in blocks.chunks_mut(across).enumerate() {
@@ -450,29 +460,36 @@ fn fitted<S: Simd, const CHANNELS: usize, const BYTES: usize>(
                 let count = LANES.min(run.len() - first);
                 let left = 4 * (RUN * r + first);
                 if left + 4 * LANES <= width && top + 4 <= height {
-                    read::whole(simd, pixels, slots, [left, top], &mut batches);
+                    B::read(simd, pixels, slots, [left, top], &mut batches);
                 } else {
                     for (batch, slot) in batches.iter_mut().zip(slots) {
                         batch.put((0..count).map(|n| slot.block(pixels, left + 4 * n, top)));
                     }
                 }
-                for (channel, batch) in batches.iter().enumerate() {
+                for channel in 0..CHANNELS {
+                    let batch = &batches[channel];
                     let mut written = Written {
                         run: &mut *run,
                         errors: &mut errors,
                         six: &mut six,
                         channel,
+                        measured: how.measured,
                     };
                     let all = u16::MAX >> (LANES - count);
-                    let fits = fit::blocks(simd, batch, plan, how, least);
-                    written.put(&fits, all & fits.done, |lane| first + lane);
-                    let mut rest = all & !fits.done;
+                    let fits = batch.blocks(simd, plan, how, least);
+                    let done = all & fits.done;
+                    if done == u16::MAX {
+                        written.put_all(&fits, first);
+                        continue;
+                    }
+                    written.put(&fits, done, |lane| first + lane);
+                    let mut rest = all & !done;
                     while rest != 0 {
                         let lane = rest.trailing_zeros() as usize;
                         rest &= rest - 1;
                         let gathered = &mut gathered[channel];
                         if gathered.add(batch, lane, first + lane) {
-                            let fits = fit::blocks(simd, &gathered.batch, plan, how, NEVER);
+                            let fits = gathered.batch.blocks(simd, plan, how, NEVER);
                             gathered.write(&fits, &mut written);
                         }
                     }
@@ -481,7 +498,7 @@ fn fitted<S: Simd, const CHANNELS: usize, const BYTES: usize>(
             for (channel, gathered) in gathered.iter_mut().enumerate() {
                 if gathered.count != 0 {
                     gathered.batch.fill(gathered.count);
-                    let fits = fit::blocks(simd, &gathered.batch, plan, how, NEVER);
+                    let fits = gathered.batch.blocks(simd, plan, how, NEVER);
                     gathered.write(
                         &fits,
                         &mut Written {
@@ -489,12 +506,15 @@ fn fitted<S: Simd, const CHANNELS: usize, const BYTES: usize>(
                             errors: &mut errors,
                             six: &mut six,
                             channel,
+                            measured: how.measured,
                         },
                     );
                 }
             }
-            let halves = (run.len() * CHANNELS) as u32;
-            report.count(source, &errors[..run.len()], by_mode(halves - six, six));
+            if how.measured {
+                let halves = (run.len() * CHANNELS) as u32;
+                report.count(source, &errors[..run.len()], by_mode(halves - six, six));
+            }
         }
     }
     report
@@ -502,17 +522,17 @@ fn fitted<S: Simd, const CHANNELS: usize, const BYTES: usize>(
 
 /// Blocks of a channel gathered from several batches, and where in a run
 /// each came from.
-struct Gathered {
-    batch: Batch,
+struct Gathered<B> {
+    batch: B,
     places: [usize; LANES],
     count: usize,
 }
 
-impl Gathered {
+impl<B: Batch> Gathered<B> {
     /// None yet, of `source`.
-    const fn new(source: values::Source) -> Self {
+    fn new(source: values::Source) -> Self {
         Self {
-            batch: Batch::new(source),
+            batch: B::new(source),
             places: [0; LANES],
             count: 0,
         }
@@ -521,7 +541,7 @@ impl Gathered {
     /// Adds the block in `lane` of `batch`, the run's at `place`, and says
     /// whether every lane has a block now.
     #[inline(always)]
-    fn add(&mut self, batch: &Batch, lane: usize, place: usize) -> bool {
+    fn add(&mut self, batch: &B, lane: usize, place: usize) -> bool {
         self.batch.take(self.count, batch, lane);
         self.places[self.count] = place;
         self.count += 1;
@@ -534,7 +554,7 @@ impl Gathered {
         let lanes = u16::MAX >> (LANES - self.count);
         written.put(fits, lanes, |lane| self.places[lane]);
         self.count = 0;
-        self.batch.weighted = false;
+        self.batch.clear();
     }
 }
 
@@ -546,6 +566,8 @@ struct Written<'a, const BYTES: usize> {
     /// The channels' blocks in [`Mode::Six`].
     six: &'a mut u32,
     channel: usize,
+    /// Whether the errors were measured, or are left at none.
+    measured: bool,
 }
 
 impl<const BYTES: usize> Written<'_, BYTES> {
@@ -556,11 +578,28 @@ impl<const BYTES: usize> Written<'_, BYTES> {
         for lane in 0..LANES {
             if lanes >> lane & 1 != 0 {
                 let place = place(lane);
-                self.run[place][8 * self.channel..][..8].copy_from_slice(&fits.bytes[lane]);
+                self.run[place].as_chunks_mut::<8>().0[self.channel] = *fits.block(lane);
                 self.errors[place] += fits.errors[lane];
             }
         }
         *self.six += (fits.six & lanes).count_ones();
+    }
+
+    /// Writes all sixteen blocks of `fits`, side by side in the run from its
+    /// `first` on.
+    #[inline(always)]
+    fn put_all(&mut self, fits: &Fits, first: usize) {
+        let blocks = &mut self.run[first..first + LANES];
+        for (lane, block) in blocks.iter_mut().enumerate() {
+            block.as_chunks_mut::<8>().0[self.channel] = *fits.block(lane);
+        }
+        if self.measured {
+            let sums = &mut self.errors[first..first + LANES];
+            for (sum, error) in sums.iter_mut().zip(&fits.errors) {
+                *sum += error;
+            }
+        }
+        *self.six += fits.six.count_ones();
     }
 }
 

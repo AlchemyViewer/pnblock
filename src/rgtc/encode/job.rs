@@ -103,8 +103,9 @@ impl<'a> Job<'a> {
     }
 }
 
-/// The fewest blocks a band holds at `effort`: from a tenth of a millisecond
-/// of work to a third, against a few hundred nanoseconds to set a band up.
+/// The fewest blocks a band holds at `effort`: from a twentieth of a
+/// millisecond of work, of 8-bit pixels, to a third, of 16-bit ones, against a
+/// few hundred nanoseconds to set a band up.
 const fn band_blocks(effort: Effort) -> usize {
     match effort {
         Effort::Fastest => 32_768,

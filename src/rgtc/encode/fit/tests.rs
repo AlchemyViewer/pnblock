@@ -4,9 +4,12 @@
 use crate::testing::fresh;
 use std::vec::Vec;
 
-use fearless_simd::dispatch;
+use fearless_simd::prelude::*;
+use fearless_simd::{Level, dispatch, f32x16, i16x32};
 
-use super::{Batch, LANES, NEVER, Plan, fit};
+use super::bytes::{ByteBatch, factor, place};
+use super::floats::FloatBatch;
+use super::{Batch, Fits, How, LANES, NEVER, Plan};
 use crate::bc7::block::tests::Random;
 use crate::level::{best as best_level, every_level};
 use crate::rgtc::block::{Block, Mode};
@@ -18,6 +21,17 @@ use crate::rgtc::palette::signed_end;
 
 const PLANS: [Plan; 4] = [Plan::FASTEST, Plan::FASTER, Plan::FAST, Plan::DEFAULT];
 
+/// Random weights for values of `source`: only whether each counts, for those
+/// of 8 bits, which are all that an image gives any.
+fn weights_for(random: &mut Random, source: Source) -> [u8; 16] {
+    let weights = weights(random);
+    if source.whole() {
+        weights.map(|weight| weight.min(1))
+    } else {
+        weights
+    }
+}
+
 /// `count` random blocks of `source`, of every kind the search is tested
 /// on, a third of them with weights.
 fn some(random: &mut Random, source: Source, count: usize) -> Vec<Values> {
@@ -25,7 +39,7 @@ fn some(random: &mut Random, source: Source, count: usize) -> Vec<Values> {
     while some.len() < count {
         for raw in blocks(random, source) {
             let weights = match random.below(3) {
-                0 => weights(random),
+                0 => weights_for(random, source),
                 _ => [1; 16],
             };
             some.push(Values::new(source, raw, weights));
@@ -35,10 +49,35 @@ fn some(random: &mut Random, source: Source, count: usize) -> Vec<Values> {
     some
 }
 
+/// Up to sixteen blocks of `values` fitted to `plan`, as an encode fits them:
+/// those of 8 bits as bytes, and those of 16 as floats.
+fn fits(level: Level, values: &[Values], plan: &Plan, how: How, least: u32) -> Fits {
+    fn of<B: Batch>(level: Level, values: &[Values], plan: &Plan, how: How, least: u32) -> Fits {
+        let mut batch = B::new(values[0].source());
+        batch.put(values.iter().copied());
+        dispatch!(level, simd => batch.blocks(simd, plan, how, least))
+    }
+    if values[0].source().whole() {
+        of::<ByteBatch>(level, values, plan, how, least)
+    } else {
+        of::<FloatBatch>(level, values, plan, how, least)
+    }
+}
+
+/// The bytes of [`fits`].
+pub(crate) fn fit(level: Level, values: &[Values], plan: &Plan, keep: bool) -> [[u8; 8]; LANES] {
+    let how = How {
+        keep,
+        measured: false,
+    };
+    let fits = fits(level, values, plan, how, NEVER);
+    core::array::from_fn(|lane| *fits.block(lane))
+}
+
 /// The blocks `plan` fits to `values`, sixteen at a time.
 fn fitted(values: &[Values], plan: &Plan, keep: bool) -> Vec<Block> {
     let batches = values.chunks(LANES).flat_map(|values| {
-        let bytes = fit(best_level(), &Batch::of(values), plan, keep);
+        let bytes = fit(best_level(), values, plan, keep);
         bytes.into_iter().take(values.len())
     });
     batches.map(|bytes| Block::parse(&bytes)).collect()
@@ -69,12 +108,11 @@ fn every_level_makes_the_same_bytes() {
     let mut random = Random(fresh(530));
     for source in SOURCES {
         for batch in some(&mut random, source, 8 * LANES).chunks(LANES) {
-            let batch = Batch::of(batch);
             for plan in &PLANS {
                 for keep in [false, true] {
-                    let expected = fit(best_level(), &batch, plan, keep);
+                    let expected = fit(best_level(), batch, plan, keep);
                     for level in every_level() {
-                        let found = fit(level, &batch, plan, keep);
+                        let found = fit(level, batch, plan, keep);
                         assert_eq!(found, expected, "{level:?}, {plan:?}, {keep}: {batch:?}");
                     }
                 }
@@ -96,15 +134,17 @@ fn the_errors_and_modes_reported_are_those_of_the_blocks() {
                     one.weighed(weights)
                 })
                 .collect();
-            let batch = Batch::of(blocks);
             for plan in &PLANS {
                 for keep in [false, true] {
+                    let how = How {
+                        keep,
+                        measured: true,
+                    };
                     for level in every_level() {
-                        let fits = dispatch!(level, simd => {
-                            super::blocks(simd, &batch, plan, (keep, true), NEVER)
-                        });
+                        let fits = fits(level, blocks, plan, how, NEVER);
+                        assert_eq!(fits.done, u16::MAX);
                         for (lane, values) in once.iter().enumerate() {
-                            let block = Block::parse(&fits.bytes[lane]);
+                            let block = Block::parse(fits.block(lane));
                             let what = (level, plan, keep, values, block);
                             assert_eq!(fits.errors[lane], values.error(&block), "{what:?}");
                             let six = block.mode(source.signed()) == Mode::Six;
@@ -174,7 +214,7 @@ fn the_least_and_the_greatest_are_kept_where_asked() {
                 1 => source.top(),
                 _ => between(&mut random, source, near),
             });
-            Values::new(source, raw, weights(&mut random))
+            Values::new(source, raw, weights_for(&mut random, source))
         }));
         for plan in &PLANS {
             for (values, block) in values.iter().zip(fitted(&values, plan, true)) {
@@ -198,12 +238,15 @@ fn every_value_takes_the_nearest_the_block_has() {
                     block.ends.map(i32::from)
                 };
                 let palette = source.scale().palette(block.mode(signed), ends);
-                // Two as near, to a float's precision, may go either way.
+                // Two as near may go either way: to a float's precision, or
+                // among bytes to a 64th of a part, whose squares are then at
+                // most (33 / 31)^2 apart.
+                let near = if source.whole() { 1.134 } else { 1.0001 };
                 let least = values.nearest(&palette, false, u64::MAX);
                 let least = least.expect("an error") as f64;
                 let found = values.error(&block) as f64;
                 assert!(
-                    found <= least * 1.0001,
+                    found <= least * near,
                     "{found} for {least}, {plan:?}: {values:?} as {block:?}"
                 );
             }
@@ -258,7 +301,7 @@ fn a_value_that_does_not_count_changes_no_endpoint() {
         let (mut one, mut two) = (Vec::new(), Vec::new());
         for _ in 0..8 {
             for raw in blocks(&mut random, source) {
-                let weights = weights(&mut random);
+                let weights = weights_for(&mut random, source);
                 let other = core::array::from_fn(|pixel| match weights[pixel] {
                     0 => between(&mut random, source, [0, 256]),
                     _ => raw[pixel],
@@ -282,9 +325,10 @@ fn a_value_that_does_not_count_changes_no_endpoint() {
 }
 
 #[test]
-fn weights_of_one_are_no_weights() {
+fn weights_all_alike_are_no_weights() {
     let mut random = Random(fresh(537));
-    for source in SOURCES {
+    // An image's own values of 8 bits have no weights but these.
+    for source in SOURCES.into_iter().filter(|source| !source.whole()) {
         let raw: Vec<_> = (0..2).flat_map(|_| blocks(&mut random, source)).collect();
         // Eight times each weight is the same say, and another path.
         let [plain, heavy] = [1, 8].map(|weight| {
@@ -314,7 +358,7 @@ fn a_cut_out_uses_the_mode_with_both_extremes() {
             _ => between(&mut random, source, [110, 150]),
         });
         let values = Values::new(source, raw, [1; 16]);
-        for plan in &PLANS[1..] {
+        for plan in &PLANS {
             let block = fitted(&[values], plan, false)[0];
             assert_eq!(
                 block.mode(source.signed()),
@@ -322,6 +366,80 @@ fn a_cut_out_uses_the_mode_with_both_extremes() {
                 "{plan:?}: {block:?}"
             );
             keeps(&values, &block);
+        }
+    }
+}
+
+/// A batch told to leave the blocks that aren't exact by rule leaves just
+/// those, and makes of the others what a fit of the whole batch does.
+#[test]
+fn a_batch_leaves_only_what_the_rule_does_not_settle() {
+    let mut random = Random(fresh(541));
+    let how = How {
+        keep: true,
+        measured: true,
+    };
+    for source in SOURCES {
+        for _ in 0..40 {
+            let spread = 1 + random.below(14) as i32;
+            let values: Vec<Values> = (0..LANES)
+                .map(|_| {
+                    let low = least(source) + random.below(100) as i32;
+                    let raw = [(); 16].map(|()| low + random.below(spread as u64 + 1) as i32);
+                    Values::new(source, raw, [1; 16])
+                })
+                .collect();
+            let whole = fits(best_level(), &values, &Plan::DEFAULT, how, NEVER);
+            for level in every_level() {
+                let some = fits(level, &values, &Plan::DEFAULT, how, 1);
+                for (lane, values) in values.iter().enumerate() {
+                    let steps = (0..16).map(|pixel| values.steps(pixel));
+                    let (low, high) = steps.fold((f32::MAX, f32::MIN), |(low, high), step| {
+                        (low.min(step), high.max(step))
+                    });
+                    let settled = source.whole() && high - low <= 7.0;
+                    let done = some.done >> lane & 1 == 1;
+                    if source.whole() && some.done != u16::MAX {
+                        assert_eq!(done, settled, "{values:?}");
+                    }
+                    if done {
+                        assert_eq!(some.block(lane), whole.block(lane), "{values:?}");
+                        assert_eq!(some.errors[lane], whole.errors[lane], "{values:?}");
+                        assert_eq!(some.six >> lane & 1, whole.six >> lane & 1);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Every value between every two endpoints takes its nearest place, or one of
+/// two that it is half way between to within a 64th of a part.
+#[test]
+fn every_byte_between_every_two_endpoints_takes_the_nearest_place() {
+    fn places<S: Simd>(simd: S, over: [i16; 32], parts: f32, span: f32) -> [i16; 32] {
+        let factor = factor(simd, f32x16::splat(simd, parts), f32x16::splat(simd, span));
+        *place(simd, i16x32::load_array(simd, over), factor).as_array()
+    }
+    for (parts, least) in [(5, 0), (7, 1)] {
+        for span in least..=255_i32 {
+            for first in (0..=span).step_by(32) {
+                let over = core::array::from_fn(|n| (first + n as i32).min(span));
+                let found = over.map(|over: i32| over as i16);
+                let found = dispatch!(best_level(), simd => {
+                    places(simd, found, parts as f32, span as f32)
+                });
+                for (over, found) in over.into_iter().zip(found) {
+                    let what = (parts, span, over, found);
+                    assert!((0..=parts).contains(&i32::from(found)), "{what:?}");
+                    // Twice how far it is from there, in shares of a part.
+                    let apart = 2 * (over * parts - i32::from(found) * span).abs();
+                    assert!(32 * apart <= 33 * span, "{what:?}");
+                    if over == span && span != 0 {
+                        assert_eq!(i32::from(found), parts, "{what:?}");
+                    }
+                }
+            }
         }
     }
 }
