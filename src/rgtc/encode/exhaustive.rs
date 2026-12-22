@@ -15,7 +15,7 @@
 //! much as the best block so far, the pair is no better.
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 use super::Fitted;
 use super::values::{Values, squared};

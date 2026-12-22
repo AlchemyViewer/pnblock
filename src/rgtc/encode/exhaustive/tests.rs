@@ -14,13 +14,13 @@ use crate::rgtc::palette;
 use crate::rgtc::reference;
 
 /// The least value of `source`, not counting the one that means another.
-fn least(source: Source) -> i32 {
+pub(crate) fn least(source: Source) -> i32 {
     if source.signed() { -source.top() } else { 0 }
 }
 
 /// A random value of `source`, from `low` to `high` parts in 256 of the
 /// way up its range.
-fn between(random: &mut Random, source: Source, [low, high]: [u64; 2]) -> i32 {
+pub(crate) fn between(random: &mut Random, source: Source, [low, high]: [u64; 2]) -> i32 {
     let range = (source.top() - least(source)) as u64;
     let [low, high] = [low, high].map(|part| range * part / 256);
     least(source) + (low + random.below(high - low + 1)) as i32
@@ -29,7 +29,7 @@ fn between(random: &mut Random, source: Source, [low, high]: [u64; 2]) -> i32 {
 /// Blocks of `source` of the kinds that end differently: noise over the
 /// whole range, over a part of it and over a sliver, two clusters, and any
 /// of these with the least and the greatest value among them.
-fn blocks(random: &mut Random, source: Source) -> Vec<[i32; 16]> {
+pub(crate) fn blocks(random: &mut Random, source: Source) -> Vec<[i32; 16]> {
     let mut blocks = Vec::new();
     for ranges in [
         [[0, 256], [0, 256]],
@@ -49,7 +49,7 @@ fn blocks(random: &mut Random, source: Source) -> Vec<[i32; 16]> {
 }
 
 /// Sixteen random weights, a quarter of them 0.
-fn weights(random: &mut Random) -> [u8; 16] {
+pub(crate) fn weights(random: &mut Random) -> [u8; 16] {
     core::array::from_fn(|_| match random.below(4) {
         0 => 0,
         _ => random.next() as u8,

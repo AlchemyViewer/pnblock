@@ -148,6 +148,17 @@ impl Values {
         self.source
     }
 
+    /// The value of `pixel` in steps of an endpoint, the nearest float.
+    pub(crate) fn steps(&self, pixel: usize) -> f32 {
+        let end = f64::from(self.source.scale().end);
+        (f64::from(self.scaled[pixel]) / end) as f32
+    }
+
+    /// The weight of `pixel`.
+    pub(crate) fn weight(&self, pixel: usize) -> u8 {
+        self.weights[pixel]
+    }
+
     /// The values that count, on the source's scale, and their weights.
     pub(crate) fn counted(&self) -> impl Iterator<Item = (i32, u8)> {
         let pixels = self.scaled.into_iter().zip(self.weights);
