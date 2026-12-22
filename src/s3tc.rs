@@ -2,6 +2,11 @@
 //! and without, BC2 with four bits of alpha a pixel, and BC3 with an RGTC
 //! channel of alpha.
 
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "for the encoders: only the tests use it yet")
+)]
+pub(crate) mod block;
 pub(crate) mod fast;
 pub(crate) mod palette;
 pub(crate) mod reference;
