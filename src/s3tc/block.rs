@@ -4,7 +4,7 @@
 //!
 //! BC1's block is a colour block. BC2's and BC3's are sixteen bytes, their
 //! alpha first and then a colour block; BC3's alpha is an RGTC
-//! [`Channel`](crate::rgtc::block::Channel), unsigned.
+//! [`Block`](crate::rgtc::block::Block), unsigned.
 //!
 //! Each is a little-endian number of 64 bits, and every number is a block,
 //! so neither way can fail.

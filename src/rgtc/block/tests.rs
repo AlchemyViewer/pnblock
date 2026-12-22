@@ -4,7 +4,7 @@
 use crate::testing::fresh;
 use std::vec::Vec;
 
-use super::{Channel, Mode};
+use super::{Block, Mode};
 use crate::bc7::block::tests::Random;
 use crate::format::Format;
 use crate::pixels::{PixelFormat, PixelsMut};
@@ -48,7 +48,7 @@ fn meant(mode: Mode, signed: bool, ends: [u8; 2], code: u8) -> (i64, i64) {
 
 /// Holds every pixel of `block`, as the reference decoder decodes it by the
 /// exact profile, to what `codes` mean between `ends` in `mode`.
-fn decodes_to(block: &Channel, mode: Mode, signed: bool, ends: [u8; 2], codes: &[u8; 16]) {
+fn decodes_to(block: &Block, mode: Mode, signed: bool, ends: [u8; 2], codes: &[u8; 16]) {
     let found = reference::channel(Profile::Exact, signed, &block.pack());
     for (value, &code) in found.iter().zip(codes) {
         let (num, den) = meant(mode, signed, ends, code);
@@ -63,7 +63,7 @@ fn decodes_to(block: &Channel, mode: Mode, signed: bool, ends: [u8; 2], codes: &
 #[test]
 fn every_bit_is_one_bit_of_one_field() {
     for bit in 0..64 {
-        let mut expected = Channel {
+        let mut expected = Block {
             ends: [0; 2],
             codes: [0; 16],
         };
@@ -73,7 +73,7 @@ fn every_bit_is_one_bit_of_one_field() {
             expected.codes[(bit - 16) / 3] = 1 << ((bit - 16) % 3);
         }
         let bytes = (1u64 << bit).to_le_bytes();
-        assert_eq!(Channel::parse(&bytes), expected, "bit {bit}");
+        assert_eq!(Block::parse(&bytes), expected, "bit {bit}");
         assert_eq!(expected.pack(), bytes, "bit {bit}");
     }
 }
@@ -83,11 +83,11 @@ fn a_block_made_by_hand_has_its_fields() {
     // The codes 0 to 7 from the lowest bit up are the 24 bits
     // 111 110 101 100 011 010 001 000, or FA C6 88.
     let bytes = [0x12, 0xF4, 0x88, 0xC6, 0xFA, 0x88, 0xC6, 0xFA];
-    let block = Channel {
+    let block = Block {
         ends: [0x12, 0xF4],
         codes: EVERY_CODE,
     };
-    assert_eq!(Channel::parse(&bytes), block);
+    assert_eq!(Block::parse(&bytes), block);
     assert_eq!(block.pack(), bytes);
     // 0xF4 is 244, or -12 signed: the greater endpoint, and the less.
     assert_eq!(block.mode(false), Mode::Six);
@@ -98,13 +98,13 @@ fn a_block_made_by_hand_has_its_fields() {
 fn fields_and_bytes_pack_and_parse_to_themselves() {
     let mut random = Random(fresh(501));
     for ends in every_pair() {
-        let block = Channel {
+        let block = Block {
             ends,
             codes: random_codes(&mut random),
         };
-        assert_eq!(Channel::parse(&block.pack()), block);
+        assert_eq!(Block::parse(&block.pack()), block);
         let bytes = random.next().to_le_bytes();
-        assert_eq!(Channel::parse(&bytes).pack(), bytes);
+        assert_eq!(Block::parse(&bytes).pack(), bytes);
     }
 }
 
@@ -113,7 +113,7 @@ fn a_block_decodes_to_what_its_fields_say() {
     let mut random = Random(fresh(502));
     for ends in every_pair() {
         let codes = random_codes(&mut random);
-        let block = Channel { ends, codes };
+        let block = Block { ends, codes };
         assert_eq!(
             reference::codes(&block.pack()),
             codes.map(usize::from),
@@ -130,7 +130,7 @@ fn a_pair_in_either_order_makes_a_block_of_the_mode_asked_for() {
     for ends in every_pair() {
         for signed in [false, true] {
             for mode in [Mode::Eight, Mode::Six] {
-                let block = Channel::in_mode(mode, signed, ends, EVERY_CODE);
+                let block = Block::in_mode(mode, signed, ends, EVERY_CODE);
                 decodes_to(&block, mode, signed, ends, &EVERY_CODE);
                 let first = meant(mode, signed, ends, 0);
                 if mode == Mode::Eight && first == meant(mode, signed, ends, 1) {
@@ -152,13 +152,10 @@ fn a_block_already_in_its_mode_is_left_as_it_is() {
     let mut random = Random(fresh(503));
     for ends in every_pair() {
         let codes = random_codes(&mut random);
-        let block = Channel { ends, codes };
-        assert_eq!(
-            Channel::in_mode(block.mode(false), false, ends, codes),
-            block
-        );
+        let block = Block { ends, codes };
+        assert_eq!(Block::in_mode(block.mode(false), false, ends, codes), block);
         if !ends.contains(&0x80) {
-            assert_eq!(Channel::in_mode(block.mode(true), true, ends, codes), block);
+            assert_eq!(Block::in_mode(block.mode(true), true, ends, codes), block);
         }
     }
 }
@@ -168,7 +165,7 @@ fn two_channels_side_by_side_are_a_block_of_bc5() {
     let mut random = Random(fresh(504));
     for (format, signed) in [(Format::Bc5Unorm, false), (Format::Bc5Snorm, true)] {
         for _ in 0..2_000 {
-            let [red, green] = [(); 2].map(|()| Channel {
+            let [red, green] = [(); 2].map(|()| Block {
                 ends: (random.next() as u16).to_le_bytes(),
                 codes: random_codes(&mut random),
             });

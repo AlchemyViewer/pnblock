@@ -6,7 +6,7 @@ use crate::testing::fresh;
 use super::{Source, Values};
 use crate::bc7::block::tests::Random;
 use crate::profile::Profile;
-use crate::rgtc::block::Channel;
+use crate::rgtc::block::Block;
 use crate::rgtc::palette;
 use crate::rgtc::reference;
 
@@ -36,7 +36,7 @@ fn every_palette_is_the_reference_decoders() {
             } else {
                 palette::unsigned(Profile::Exact, ends[0], ends[1])
             };
-            let mode = Channel {
+            let mode = Block {
                 ends,
                 codes: [0; 16],
             }
@@ -75,6 +75,29 @@ fn every_value_of_a_source_is_its_fraction_of_the_scale() {
 }
 
 #[test]
+fn steps_are_exact_where_whole_and_give_every_value_back() {
+    for source in SOURCES {
+        let ends = source.scale().ends[1];
+        for value in -source.top()..=source.top() {
+            if value < 0 && !source.signed() {
+                continue;
+            }
+            let step = source.step(value);
+            if value * ends % source.top() == 0 {
+                let whole = value * ends / source.top();
+                assert_eq!(
+                    step.to_bits(),
+                    (whole as f32).to_bits(),
+                    "{value} of {source:?}"
+                );
+            }
+            let back = (step * (1.0 / source.per_step())).round();
+            assert_eq!(back as i32, value, "{value} of {source:?}");
+        }
+    }
+}
+
+#[test]
 fn an_error_is_the_sum_over_the_pixels_of_what_the_decoder_reads() {
     let mut random = Random(fresh(510));
     for source in SOURCES {
@@ -106,7 +129,7 @@ fn an_error_is_the_sum_over_the_pixels_of_what_the_decoder_reads() {
                 })
                 .sum();
             let values = Values::new(source, raw, weights);
-            let found = values.error(&Channel::parse(&bytes));
+            let found = values.error(&Block::parse(&bytes));
             assert_eq!(i128::from(found), expected, "{values:?} as {bytes:?}");
         }
     }
@@ -117,7 +140,7 @@ fn the_greatest_error_there_is_fits() {
     // Every value the greatest, and every pixel decoded to the least.
     for source in SOURCES {
         let end = if source.signed() { -127_i8 as u8 } else { 0 };
-        let block = Channel {
+        let block = Block {
             ends: [end; 2],
             codes: [0; 16],
         };

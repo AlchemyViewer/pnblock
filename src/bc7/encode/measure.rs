@@ -17,10 +17,9 @@ use crate::bc7::choice::Choice;
 use crate::bc7::encode::analytic::predict::{Candidate, MOST};
 use crate::bc7::encode::analytic::stats::Stats;
 use crate::bc7::encode::analytic::{self, predict};
-use crate::bc7::encode::source::readable;
 use crate::bc7::encode::texels::Texels;
 use crate::bc7::encode::{Effort, Encoder, Metric, Report, Settings, fit};
-use crate::encode::size::Size;
+use crate::encode::size::{Size, readable};
 use crate::error::Error;
 use crate::format::Format;
 use crate::pixels::Pixels;
@@ -360,7 +359,7 @@ fn rewrite(
         rdo.literal_bits <= MOST_BITS && rdo.match_bits <= MOST_BITS,
         "a byte and a stretch priced at {MOST_BITS} bits at most"
     );
-    readable(&pixels)?;
+    readable(Format::Bc7, &pixels)?;
     let size = Size::of(Format::Bc7, &pixels, blocks)?;
     if size.across(&pixels)?.is_none() {
         return Ok(Tally::default());

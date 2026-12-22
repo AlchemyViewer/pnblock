@@ -9,9 +9,9 @@ use core::fmt;
 ///
 /// Values wider than a byte are little-endian, and buffers need no
 /// particular alignment. A decode writes the pixel formats its block format
-/// decodes to ([`Format::pixel_formats`](crate::Format::pixel_formats)).
-/// BC7's encoder reads [`PixelFormat::Rgba8`], [`PixelFormat::Bgra8`] and
-/// [`PixelFormat::Rgb8`].
+/// decodes to ([`Format::pixel_formats`](crate::Format::pixel_formats)), and
+/// an encode reads those its block format is encoded from
+/// ([`Format::encodes_from`](crate::Format::encodes_from)).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum PixelFormat {
@@ -164,10 +164,13 @@ impl fmt::Debug for PixelsMut<'_> {
 /// blocks at the right and bottom edges are fitted to the pixels there
 /// are.
 ///
-/// BC7's encoder reads [`PixelFormat::Rgba8`], [`PixelFormat::Bgra8`] and
-/// [`PixelFormat::Rgb8`], which [`Pixels::rgba8`], [`Pixels::bgra8`] and
-/// [`Pixels::rgb8`] create. It rejects any other pixel format with
-/// [`Error::Source`](crate::Error::Source).
+/// [`Format::encodes_from`](crate::Format::encodes_from) says which pixel
+/// formats each block format is encoded from. An encode rejects any other
+/// with [`Error::Source`](crate::Error::Source).
+///
+/// [`Pixels::packed`] wraps rows with nothing between them, and
+/// [`Pixels::new`] rows a stride apart, as do [`Pixels::rgba8`],
+/// [`Pixels::bgra8`] and [`Pixels::rgb8`].
 #[derive(Clone, Copy)]
 pub struct Pixels<'a> {
     pub(crate) data: &'a [u8],
@@ -175,6 +178,9 @@ pub struct Pixels<'a> {
     pub(crate) height: u32,
     pub(crate) stride: usize,
     pub(crate) format: PixelFormat,
+    /// Whether the buffer must be the image's length exactly
+    /// ([`Pixels::packed`]).
+    pub(crate) packed: bool,
 }
 
 impl<'a> Pixels<'a> {
@@ -197,6 +203,38 @@ impl<'a> Pixels<'a> {
             height,
             stride,
             format,
+            packed: false,
+        }
+    }
+
+    /// Wraps `data` as a `width` by `height` image laid out as `format`, with
+    /// its rows packed: each starts right after the one before.
+    ///
+    /// `data` must be exactly the image's length, and an encode returns
+    /// [`Error::Pixels`](crate::Error::Pixels) if it's longer or shorter. So
+    /// an image given the wrong pixel format is caught, where
+    /// [`Pixels::new`] allows a buffer longer than its image.
+    ///
+    /// Values wider than a byte are little-endian.
+    ///
+    /// ```
+    /// use pnblock::{Effort, Error, Format, PixelFormat, Pixels};
+    ///
+    /// // 8×8 pixels of RGBA8, said to be of one byte each.
+    /// let rgba = [90u8, 160, 220, 255].repeat(8 * 8);
+    /// let wrong = Pixels::packed(&rgba, 8, 8, PixelFormat::R8);
+    /// let mut blocks = [0; 4 * 8];
+    /// let result = pnblock::encode(Format::Bc4Unorm, Effort::Fast, wrong, &mut blocks);
+    /// assert!(matches!(result, Err(Error::Pixels { .. })));
+    /// ```
+    #[must_use]
+    pub fn packed(data: &'a [u8], width: u32, height: u32, format: PixelFormat) -> Self {
+        // A row too long to address is refused by the encode, which works
+        // its length out again.
+        let stride = format.row_bytes(width).unwrap_or(usize::MAX);
+        Self {
+            packed: true,
+            ..Self::new(data, width, height, stride, format)
         }
     }
 

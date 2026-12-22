@@ -44,9 +44,12 @@
 mod tests;
 
 use fearless_simd::prelude::*;
-use fearless_simd::{Level, dispatch, f32x16, i32x16, mask32x16, u32x16};
+#[cfg(test)]
+use fearless_simd::{Level, dispatch};
+use fearless_simd::{f32x16, i32x16, i64x8, mask32x16, u32x16};
 
 use super::values::{Source, Values};
+use crate::encode::Effort;
 
 /// The blocks fitted at once.
 pub(crate) const LANES: usize = 16;
@@ -75,6 +78,18 @@ pub(crate) struct Plan {
 }
 
 impl Plan {
+    /// The search `effort` makes, or none for the reference, which tries
+    /// every pair.
+    pub(crate) const fn of(effort: Effort) -> Option<Self> {
+        match effort {
+            Effort::Fastest => Some(Self::FASTEST),
+            Effort::Faster => Some(Self::FASTER),
+            Effort::Fast => Some(Self::FAST),
+            Effort::Default => Some(Self::DEFAULT),
+            Effort::Reference => None,
+        }
+    }
+
     /// One start, taken as it is, in the mode with six values between the
     /// endpoints.
     pub(crate) const FASTEST: Self = Self {
@@ -120,49 +135,98 @@ const BESIDE: [[f32; 2]; 8] = [
 #[repr(align(64))]
 pub(crate) struct Batch {
     /// For each pixel, every block's value in steps of an endpoint.
-    steps: [[f32; LANES]; 16],
+    pub(super) steps: [[f32; LANES]; 16],
     /// For each pixel, every block's weight.
-    weights: [[f32; LANES]; 16],
+    pub(super) weights: [[f32; LANES]; 16],
     /// Whether any weight is not 1.
-    weighted: bool,
-    source: Source,
+    pub(super) weighted: bool,
+    pub(super) source: Source,
+}
+
+/// Sixteen blocks as fitted.
+pub(crate) struct Fits {
+    /// Each block's eight bytes.
+    pub(crate) bytes: [[u8; 8]; LANES],
+    /// Each block's squared error, on the scale of its values' source, with
+    /// every value that counts counted once whatever its weight; or 0 where
+    /// it was not asked for.
+    pub(crate) errors: [u64; LANES],
+    /// A bit a block, the lowest the first: set where it is in
+    /// [`Mode::Six`](crate::rgtc::block::Mode).
+    pub(crate) six: u16,
 }
 
 impl Batch {
-    /// The values of up to sixteen `blocks` of one source, the first
-    /// standing in for those there are too few of.
-    pub(crate) fn of(blocks: &[Values]) -> Self {
-        let block = |lane: usize| blocks.get(lane).unwrap_or(&blocks[0]);
-        debug_assert!(blocks.iter().all(|one| one.source() == blocks[0].source()));
-        let steps =
-            core::array::from_fn(|pixel| core::array::from_fn(|lane| block(lane).steps(pixel)));
-        let weights = core::array::from_fn(|pixel| {
-            core::array::from_fn(|lane| f32::from(block(lane).weight(pixel)))
-        });
+    /// Sixteen blocks of nothing, their values to be of `source`.
+    pub(crate) const fn new(source: Source) -> Self {
         Self {
-            steps,
-            weights,
-            weighted: blocks
-                .iter()
-                .any(|block| (0..16).any(|pixel| block.weight(pixel) != 1)),
-            source: blocks[0].source(),
+            steps: [[0.0; LANES]; 16],
+            weights: [[1.0; LANES]; 16],
+            weighted: false,
+            source,
         }
+    }
+
+    /// Puts up to sixteen `blocks` in the lanes, the first of them standing
+    /// in for those there are too few of.
+    pub(crate) fn put(&mut self, blocks: impl IntoIterator<Item = Values>) {
+        let mut count = 0;
+        self.weighted = false;
+        for (lane, block) in blocks.into_iter().take(LANES).enumerate() {
+            debug_assert_eq!(block.source(), self.source);
+            for pixel in 0..16 {
+                self.steps[pixel][lane] = block.steps(pixel);
+                self.weights[pixel][lane] = f32::from(block.weight(pixel));
+                self.weighted |= block.weight(pixel) != 1;
+            }
+            count = lane + 1;
+        }
+        for lane in count..LANES {
+            for pixel in 0..16 {
+                self.steps[pixel][lane] = self.steps[pixel][0];
+                self.weights[pixel][lane] = self.weights[pixel][0];
+            }
+        }
+    }
+
+    /// Up to sixteen `blocks` of one source.
+    #[cfg(test)]
+    pub(crate) fn of(blocks: &[Values]) -> Self {
+        let mut batch = Self::new(blocks[0].source());
+        batch.put(blocks.iter().copied());
+        batch
     }
 }
 
-/// The eight bytes of each block of `batch`, fitted to `plan`. With `keep`,
-/// every value that counts and is the channel's least or greatest decodes to
-/// exactly that.
+/// The eight bytes of each block of `batch`, fitted to `plan`.
+#[cfg(test)]
+pub(crate) fn fit(level: Level, batch: &Batch, plan: &Plan, keep: bool) -> [[u8; 8]; LANES] {
+    dispatch!(level, simd => blocks(simd, batch, plan, keep, false)).bytes
+}
+
+/// Each block of `batch` fitted to `plan`, and with `measured`, its error.
+/// With `keep`, every value that counts and is the channel's least or
+/// greatest decodes to exactly that.
 ///
 /// A value that doesn't count takes the nearest of what the others gave the
 /// block, but where those are all one value: then every code is 0.
-pub(crate) fn fit(level: Level, batch: &Batch, plan: &Plan, keep: bool) -> [[u8; 8]; LANES] {
-    dispatch!(level, simd => match (batch.weighted, keep) {
-        (false, false) => fitted::<_, false, false>(simd, batch, plan),
-        (false, true) => fitted::<_, false, true>(simd, batch, plan),
-        (true, false) => fitted::<_, true, false>(simd, batch, plan),
-        (true, true) => fitted::<_, true, true>(simd, batch, plan),
-    })
+#[inline(never)]
+pub(crate) fn blocks<S: Simd>(
+    simd: S,
+    batch: &Batch,
+    plan: &Plan,
+    keep: bool,
+    measured: bool,
+) -> Fits {
+    simd.vectorize(
+        #[inline(always)]
+        || match (batch.weighted, keep) {
+            (false, false) => fitted::<_, false, false>(simd, batch, plan, measured),
+            (false, true) => fitted::<_, false, true>(simd, batch, plan, measured),
+            (true, false) => fitted::<_, true, false>(simd, batch, plan, measured),
+            (true, true) => fitted::<_, true, true>(simd, batch, plan, measured),
+        },
+    )
 }
 
 type F<S> = f32x16<S>;
@@ -436,14 +500,19 @@ impl<'a, S: Simd> Lanes<'a, S> {
         best
     }
 
-    /// Each block's bytes between `low` and `high`, equal only where a
-    /// block is one value `alone`, and otherwise in the mode with seven
-    /// parts between them.
+    /// Each block between `low` and `high`, equal only where a block is one
+    /// value `alone`, and otherwise in the mode with seven parts between
+    /// them.
     ///
     /// The places are gathered three bits each into two words a block, and
     /// made codes there, eight at a time.
     #[cfg_attr(not(debug_assertions), inline(always))]
-    fn eights(&self, simd: S, [low, high]: [F<S>; 2], alone: M<S>) -> [[u8; 8]; LANES] {
+    fn eights<const WEIGHTED: bool, const MEASURED: bool>(
+        &self,
+        simd: S,
+        [low, high]: [F<S>; 2],
+        alone: M<S>,
+    ) -> Fits {
         // What `ROUND`'s own bits come to in a word of eight places.
         const UNITS: u32 = {
             let (mut units, mut place) = (0_u32, 0);
@@ -456,13 +525,24 @@ impl<'a, S: Simd> Lanes<'a, S> {
         let zero = F::splat(simd, 0.0);
         let parts = F::splat(simd, 7.0);
         let unit = F::splat(simd, ROUND);
-        let scale = parts / (high - low).max(F::splat(simd, 1.0));
+        let span = high - low;
+        let scale = parts / span.max(F::splat(simd, 1.0));
         let mut words = [u32x16::splat(simd, 0); 2];
+        let mut tally = Tally::new(simd, self.batch.source, parts);
         for pixel in (0..16).rev() {
-            let v = (self.x(simd, pixel) - low) * scale;
-            let k = v.max(zero).min(parts) + unit;
+            let x = self.x(simd, pixel);
+            let over = x - low;
+            let k = (over * scale).max(zero).min(parts) + unit;
             let word = &mut words[pixel / 8];
             *word = (*word << 3) + k.bitcast::<u32x16<S>>();
+            if MEASURED {
+                let step = (k - unit) * span;
+                let mut counts = M::splat(simd, true);
+                if WEIGHTED {
+                    counts = self.w(simd, pixel).simd_gt(zero);
+                }
+                tally.add(simd, x, low * parts + step, counts);
+            }
         }
         let ones = u32x16::splat(simd, 0o11_111_111);
         for word in &mut words {
@@ -479,7 +559,15 @@ impl<'a, S: Simd> Lanes<'a, S> {
             let codes = low | (middle << 1) | (upper << 2);
             *word = alone.select(u32x16::splat(simd, 0), codes);
         }
-        Self::packed(simd, [high, low], words)
+        Fits {
+            bytes: Self::packed(simd, [high, low], words),
+            errors: if MEASURED {
+                tally.errors(simd)
+            } else {
+                [0; LANES]
+            },
+            six: alone.to_bitmask() as u16,
+        }
     }
 
     /// The bytes of blocks whose endpoints are `ends`, in their order, and
@@ -497,12 +585,18 @@ impl<'a, S: Simd> Lanes<'a, S> {
         })
     }
 
-    /// Each block's bytes between `low` and `high`, in the mode with the
-    /// channel's least and greatest where `six`. A block of one value
-    /// `alone` has code 0 throughout, as [`Lanes::eights`] gives it, and
-    /// every other block not `six` comes out as it does there.
+    /// Each block between `low` and `high`, in the mode with the channel's
+    /// least and greatest where `six`. A block of one value `alone` has code
+    /// 0 throughout, as [`Lanes::eights`] gives it, and every other block
+    /// not `six` comes out as it does there.
     #[cfg_attr(not(debug_assertions), inline(always))]
-    fn coded(&self, simd: S, [low, high]: [F<S>; 2], six: M<S>, alone: M<S>) -> [[u8; 8]; LANES] {
+    fn coded<const WEIGHTED: bool, const MEASURED: bool>(
+        &self,
+        simd: S,
+        [low, high]: [F<S>; 2],
+        six: M<S>,
+        alone: M<S>,
+    ) -> Fits {
         let zero = F::splat(simd, 0.0);
         let one = F::splat(simd, 1.0);
         let parts = six.select(F::splat(simd, 5.0), F::splat(simd, 7.0));
@@ -510,6 +604,7 @@ impl<'a, S: Simd> Lanes<'a, S> {
         let scale = parts / span.max(one);
         let last = span.min(one) * parts;
         let mut words = [u32x16::splat(simd, 0); 2];
+        let mut tally = Tally::new(simd, self.batch.source, parts);
         for pixel in (0..16).rev() {
             let x = self.x(simd, pixel);
             let v = (x - low) * scale;
@@ -523,16 +618,98 @@ impl<'a, S: Simd> Lanes<'a, S> {
             let mut code = place + one;
             code = place.simd_eq(zero).select(zero, code);
             code = place.simd_eq(parts).select(one, code);
-            let least = six & under.simd_lt(between) & under.simd_le(over);
-            let most = six & over.simd_lt(between) & over.simd_lt(under);
+            let least = six & !alone & under.simd_lt(between) & under.simd_le(over);
+            let most = six & !alone & over.simd_lt(between) & over.simd_lt(under);
             code = least.select(F::splat(simd, 6.0), code);
             code = most.select(F::splat(simd, 7.0), code);
             code = alone.select(zero, code);
             let word = &mut words[pixel / 8];
             *word = (*word << 3) | code.to_int::<u32x16<S>>();
+            if MEASURED {
+                let mut value = low * parts + k * span;
+                value = least.select(self.least * parts, value);
+                value = most.select(self.most * parts, value);
+                let mut counts = M::splat(simd, true);
+                if WEIGHTED {
+                    counts = self.w(simd, pixel).simd_gt(zero);
+                }
+                tally.add(simd, x, value, counts);
+            }
         }
         let ends = [six.select(low, high), six.select(high, low)];
-        Self::packed(simd, ends, words)
+        Fits {
+            bytes: Self::packed(simd, ends, words),
+            errors: if MEASURED {
+                tally.errors(simd)
+            } else {
+                [0; LANES]
+            },
+            six: six.to_bitmask() as u16,
+        }
+    }
+}
+
+/// The squared errors of sixteen blocks, added up a pixel at a time in whole
+/// numbers on the scale of their values' source.
+struct Tally<S: Simd> {
+    /// The sums where a source is of 8 bits: at most 16 times the square of
+    /// 35 times 255, which an `i32` holds.
+    narrow: i32x16<S>,
+    /// The sums where it is of 16, the first eight blocks and the rest.
+    wide: [i64x8<S>; 2],
+    /// A part of an endpoint's step, on the scale.
+    part: i32x16<S>,
+    source: Source,
+}
+
+impl<S: Simd> Tally<S> {
+    /// No error, of blocks with `parts` between their endpoints.
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    fn new(simd: S, source: Source, parts: F<S>) -> Self {
+        let end = source.scale().end;
+        let six = parts.simd_lt(F::splat(simd, 6.0));
+        Self {
+            narrow: i32x16::splat(simd, 0),
+            wide: [i64x8::splat(simd, 0); 2],
+            part: six.select(i32x16::splat(simd, end / 5), i32x16::splat(simd, end / 7)),
+            source,
+        }
+    }
+
+    /// Adds the error of the values `x`, in steps of an endpoint, decoded to
+    /// `value`, in parts of a step, in the lanes where one `counts`.
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    fn add(&mut self, simd: S, x: F<S>, value: F<S>, counts: M<S>) {
+        let zero = i32x16::splat(simd, 0);
+        let decoded = value.to_int::<i32x16<S>>() * self.part;
+        let own = i32x16::splat(simd, self.source.scale().value);
+        if self.source.whole() {
+            let apart = x.to_int::<i32x16<S>>() * own - decoded;
+            let apart = counts.select(apart, zero);
+            self.narrow += apart * apart;
+        } else {
+            // The image's own number, which rounding gives back exactly.
+            let back = F::splat(simd, 1.0 / self.source.per_step());
+            let x = round(simd, x * back).to_int::<i32x16<S>>();
+            let apart = counts.select(x * own - decoded, zero);
+            let (first, rest) = apart.widening_mul(apart);
+            self.wide[0] += first;
+            self.wide[1] += rest;
+        }
+    }
+
+    /// Each block's error.
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    fn errors(&self, _simd: S) -> [u64; LANES] {
+        if self.source.whole() {
+            self.narrow.as_array().map(|error| error as u64)
+        } else {
+            let (first, rest) = (self.wide[0].as_array(), self.wide[1].as_array());
+            core::array::from_fn(|lane| {
+                let half = if lane < LANES / 2 { first } else { rest };
+                half[lane % (LANES / 2)] as u64
+            })
+        }
     }
 }
 
@@ -547,13 +724,14 @@ impl<S: Simd> Pair<S> {
     }
 }
 
-/// [`fit`] at one level.
+/// [`blocks`] of a batch `WEIGHTED` or not, with `KEEP` or not.
 #[cfg_attr(not(debug_assertions), inline(always))]
 fn fitted<S: Simd, const WEIGHTED: bool, const KEEP: bool>(
     simd: S,
     batch: &Batch,
     plan: &Plan,
-) -> [[u8; 8]; LANES] {
+    measured: bool,
+) -> Fits {
     let lanes = Lanes::of(simd, batch, !plan.starts.is_empty());
     let zero = F::splat(simd, 0.0);
     let one = F::splat(simd, 1.0);
@@ -567,14 +745,21 @@ fn fitted<S: Simd, const WEIGHTED: bool, const KEEP: bool>(
     // alone as both endpoints, two neighbours as one each, and the rest
     // between endpoints seven steps apart.
     let seven = F::splat(simd, 7.0);
-    let whole = matches!(batch.source, Source::Unorm8 | Source::Snorm8);
-    let ruled = if whole { span.simd_le(seven) } else { none };
+    let ruled = if batch.source.whole() {
+        span.simd_le(seven)
+    } else {
+        none
+    };
     let width = span.simd_le(one).select(span, seven);
     let low = bounds[0].min(lanes.most - width);
     let rule = [low, low + width];
     let alone = ruled & span.simd_le(zero);
     if ruled.all_true() {
-        return lanes.eights(simd, rule, alone);
+        return if measured {
+            lanes.eights::<WEIGHTED, true>(simd, rule, alone)
+        } else {
+            lanes.eights::<WEIGHTED, false>(simd, rule, alone)
+        };
     }
 
     let margin = F::splat(simd, MARGIN);
@@ -617,9 +802,10 @@ fn fitted<S: Simd, const WEIGHTED: bool, const KEEP: bool>(
     best.high = ruled.select(rule[1], best.high);
     let six = six & !ruled;
     let pair = [best.low, best.high];
-    if six.any_true() {
-        lanes.coded(simd, pair, six | alone, alone)
-    } else {
-        lanes.eights(simd, pair, alone)
+    match (six.any_true(), measured) {
+        (true, true) => lanes.coded::<WEIGHTED, true>(simd, pair, six | alone, alone),
+        (true, false) => lanes.coded::<WEIGHTED, false>(simd, pair, six | alone, alone),
+        (false, true) => lanes.eights::<WEIGHTED, true>(simd, pair, alone),
+        (false, false) => lanes.eights::<WEIGHTED, false>(simd, pair, alone),
     }
 }

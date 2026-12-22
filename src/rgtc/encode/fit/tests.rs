@@ -4,10 +4,12 @@
 use crate::testing::fresh;
 use std::vec::Vec;
 
+use fearless_simd::dispatch;
+
 use super::{Batch, LANES, Plan, fit};
 use crate::bc7::block::tests::Random;
 use crate::level::{best as best_level, every_level};
-use crate::rgtc::block::{Channel, Mode};
+use crate::rgtc::block::{Block, Mode};
 use crate::rgtc::encode::exhaustive::best;
 use crate::rgtc::encode::exhaustive::tests::{between, blocks, least, weights};
 use crate::rgtc::encode::values::tests::SOURCES;
@@ -34,17 +36,17 @@ fn some(random: &mut Random, source: Source, count: usize) -> Vec<Values> {
 }
 
 /// The blocks `plan` fits to `values`, sixteen at a time.
-fn fitted(values: &[Values], plan: &Plan, keep: bool) -> Vec<Channel> {
+fn fitted(values: &[Values], plan: &Plan, keep: bool) -> Vec<Block> {
     let batches = values.chunks(LANES).flat_map(|values| {
         let bytes = fit(best_level(), &Batch::of(values), plan, keep);
         bytes.into_iter().take(values.len())
     });
-    batches.map(|bytes| Channel::parse(&bytes)).collect()
+    batches.map(|bytes| Block::parse(&bytes)).collect()
 }
 
 /// Holds every value of `values` that counts and is the channel's least or
 /// greatest to decoding from `block` as it is.
-fn keeps(values: &Values, block: &Channel) {
+fn keeps(values: &Values, block: &Block) {
     let scale = values.source().scale();
     let signed = values.source().signed();
     let ends = if signed {
@@ -74,6 +76,40 @@ fn every_level_makes_the_same_bytes() {
                     for level in every_level() {
                         let found = fit(level, &batch, plan, keep);
                         assert_eq!(found, expected, "{level:?}, {plan:?}, {keep}: {batch:?}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn the_errors_and_modes_reported_are_those_of_the_blocks() {
+    let mut random = Random(fresh(539));
+    for source in SOURCES {
+        for blocks in some(&mut random, source, 16 * LANES).chunks(LANES) {
+            // Each value that counts is counted once, whatever its weight.
+            let once: Vec<Values> = blocks
+                .iter()
+                .map(|one| {
+                    let weights = core::array::from_fn(|pixel| u8::from(one.weight(pixel) != 0));
+                    one.weighed(weights)
+                })
+                .collect();
+            let batch = Batch::of(blocks);
+            for plan in &PLANS {
+                for keep in [false, true] {
+                    for level in every_level() {
+                        let fits = dispatch!(level, simd => {
+                            super::blocks(simd, &batch, plan, keep, true)
+                        });
+                        for (lane, values) in once.iter().enumerate() {
+                            let block = Block::parse(&fits.bytes[lane]);
+                            let what = (level, plan, keep, values, block);
+                            assert_eq!(fits.errors[lane], values.error(&block), "{what:?}");
+                            let six = block.mode(source.signed()) == Mode::Six;
+                            assert_eq!(fits.six >> lane & 1 == 1, six, "{what:?}");
+                        }
                     }
                 }
             }

@@ -19,7 +19,7 @@ pub(crate) mod tests;
 
 use super::Fitted;
 use super::values::{Values, squared};
-use crate::rgtc::block::{Channel, Mode};
+use crate::rgtc::block::{Block, Mode};
 
 /// The modes, in the order they are tried between the same endpoints.
 const MODES: [Mode; 2] = [Mode::Eight, Mode::Six];
@@ -61,7 +61,7 @@ pub(crate) fn best(values: &Values, exact: bool) -> Fitted {
     }
     let (mode, pair) = best;
     let ends = stored(mode, pair);
-    let block = Channel {
+    let block = Block {
         ends: ends.map(|end| end as u8),
         codes: values.codes(&scale.palette(mode, ends)),
     };

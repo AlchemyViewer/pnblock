@@ -6,7 +6,7 @@ use std::vec::Vec;
 
 use super::*;
 use crate::bc7::encode::{Encoder, Settings};
-use crate::{Decoder, Format, PixelFormat, PixelsMut};
+use crate::{Decoder, PixelFormat, PixelsMut};
 
 /// An image of `width` by `height` RGBA pixels: a disc of colour on clear
 /// pixels whose own colour is noise, with a soft edge, so that some blocks

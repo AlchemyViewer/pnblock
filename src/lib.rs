@@ -334,7 +334,7 @@ mod format;
 mod level;
 mod pixels;
 mod profile;
-mod rgtc;
+pub mod rgtc;
 mod s3tc;
 #[cfg(test)]
 mod testing;
@@ -347,8 +347,12 @@ pub use bc7::encode::measure;
 pub use bc7::encode::metrics;
 #[doc(inline)]
 pub use decode::{Decoder, decode};
+#[cfg(feature = "std")]
+#[cfg_attr(docsrs, doc(cfg(feature = "std")))]
 #[doc(inline)]
-pub use encode::{Effort, Metric};
+pub use encode::encode_to_vec;
+#[doc(inline)]
+pub use encode::{Effort, Metric, encode};
 #[doc(inline)]
 pub use error::Error;
 #[doc(inline)]

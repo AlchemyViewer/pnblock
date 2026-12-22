@@ -8,7 +8,7 @@ use super::{Color, Explicit, Mode, endpoint};
 use crate::bc7::block::tests::Random;
 use crate::format::Format;
 use crate::profile::Profile;
-use crate::rgtc::block::Channel;
+use crate::rgtc::block::Block;
 use crate::rgtc::palette::alpha;
 use crate::s3tc::palette::{colors, fields};
 use crate::s3tc::reference::texels;
@@ -190,7 +190,7 @@ fn an_alpha_block_before_a_color_block_is_a_block_of_bc2_or_bc3() {
         assert_eq!(found.map(|pixel| pixel[3]), explicit.0.map(|a| 17 * a));
 
         let bits = random.next();
-        let channel = Channel {
+        let channel = Block {
             ends: (random.next() as u16).to_le_bytes(),
             codes: core::array::from_fn(|pixel| (bits >> (3 * pixel)) as u8 & 7),
         };

@@ -64,12 +64,14 @@ use core::ops::Range;
 
 use crate::bc7::encode::fit::{self, Measure as Form};
 use crate::bc7::encode::plane::weighed::float;
-use crate::bc7::encode::source::{Order, readable};
+use crate::bc7::encode::source::Order;
 use crate::bc7::encode::texels::Texels;
 use crate::bc7::encode::visible::Visible;
 use crate::bc7::encode::weigh::Weigh;
 use crate::bc7::encode::{Effort, Metric, Report, analytic, exhaustive};
+use crate::encode::size::readable;
 use crate::error::Error;
+use crate::format::Format;
 use crate::level::Level;
 use crate::pixels::Pixels;
 
@@ -264,7 +266,7 @@ fn band<'a>(pixels: &Pixels<'a>, rows: &Range<u32>) -> Pixels<'a> {
 /// takes, as [`Encoder::encode`](crate::bc7::Encoder::encode) checks them, and
 /// gives the blocks across.
 fn check(pixels: &Pixels<'_>, rows: &Range<u32>, blocks: &[u8]) -> Result<usize, Error> {
-    readable(pixels)?;
+    readable(Format::Bc7, pixels)?;
     let (width, height) = (pixels.width, pixels.height);
     assert!(
         rows.start <= rows.end && rows.end <= height,

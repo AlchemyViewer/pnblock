@@ -15,24 +15,39 @@ pub(crate) struct Size {
 }
 
 impl Size {
-    /// The blocks of `format` that the image `pixels` has, where `blocks`
-    /// is of their length.
-    pub(crate) fn of(format: Format, pixels: &Pixels<'_>, blocks: &[u8]) -> Result<Self, Error> {
+    /// The blocks that the image `pixels` has.
+    fn image(pixels: &Pixels<'_>) -> Result<Self, Error> {
         let (width, height) = (pixels.width, pixels.height);
         let too_large = Error::TooLarge { width, height };
         let across = usize::try_from(width).map_err(|_| too_large)?.div_ceil(4);
         let down = usize::try_from(height).map_err(|_| too_large)?.div_ceil(4);
         let count = across.checked_mul(down).ok_or(too_large)?;
-        let expected = count.checked_mul(format.block_bytes()).ok_or(too_large)?;
+        Ok(Self { across, count })
+    }
+
+    /// The length of these blocks in `format`, of the image `pixels`.
+    fn bytes(self, format: Format, pixels: &Pixels<'_>) -> Result<usize, Error> {
+        let len = self.count.checked_mul(format.block_bytes());
+        len.ok_or(Error::TooLarge {
+            width: pixels.width,
+            height: pixels.height,
+        })
+    }
+
+    /// The blocks of `format` that the image `pixels` has, where `blocks`
+    /// is of their length.
+    pub(crate) fn of(format: Format, pixels: &Pixels<'_>, blocks: &[u8]) -> Result<Self, Error> {
+        let size = Self::image(pixels)?;
+        let expected = size.bytes(format, pixels)?;
         if blocks.len() != expected {
             return Err(Error::Blocks {
-                width,
-                height,
+                width: pixels.width,
+                height: pixels.height,
                 expected,
                 found: blocks.len(),
             });
         }
-        Ok(Self { across, count })
+        Ok(size)
     }
 
     /// The blocks of a row, where the image `pixels`, whose size this is,
@@ -56,14 +71,35 @@ impl Size {
             .format
             .len(width, height, pixels.stride)
             .ok_or(too_large)?;
-        if pixels.data.len() < expected {
-            return Err(Error::Pixels {
-                expected,
-                found: pixels.data.len(),
-            });
+        let found = pixels.data.len();
+        if found < expected || (pixels.packed && found != expected) {
+            return Err(Error::Pixels { expected, found });
         }
         Ok(Some(self.across))
     }
+}
+
+/// Refuses pixels that `format` is not encoded from.
+pub(crate) const fn readable(format: Format, pixels: &Pixels<'_>) -> Result<(), Error> {
+    let pixels = pixels.format;
+    if format.encodes_from(pixels) {
+        Ok(())
+    } else if format.has_encoder() {
+        Err(Error::Source { format, pixels })
+    } else {
+        Err(Error::NoEncoder { format })
+    }
+}
+
+/// A buffer of the length of the blocks of `format` that the image `pixels`
+/// has, once nothing about the image is wrong: a width that is far too great
+/// is an error then, and not an allocation.
+#[cfg(feature = "std")]
+pub(crate) fn buffer(format: Format, pixels: &Pixels<'_>) -> Result<std::vec::Vec<u8>, Error> {
+    readable(format, pixels)?;
+    let size = Size::image(pixels)?;
+    size.across(pixels)?;
+    Ok(std::vec![0; size.bytes(format, pixels)?])
 }
 
 /// The row of blocks `above` a band of the image `pixels`, `BYTES` to a

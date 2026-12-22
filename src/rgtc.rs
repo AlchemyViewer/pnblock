@@ -1,25 +1,92 @@
-//! RGTC, the chapter's formats of one and two channels: BC4 and BC5,
-//! unsigned and signed, and the channel BC3's alpha shares. Each channel
-//! is a block of two 8-bit endpoints and sixteen 3-bit codes.
+//! BC4 and BC5: the encoder of both.
+//!
+//! BC4 holds one channel in blocks of 8 bytes, and BC5 two channels in blocks
+//! of 16, each block 4×4 pixels. Both come unsigned, from 0 to 1, and signed,
+//! from -1 to 1. BC4 suits roughness, occlusion, masks and heights, and BC5
+//! the X and Y of a normal map. The two are also known as ATI1 and ATI2, as
+//! 3Dc, and as RGTC, the name this module takes: they share one encoder,
+//! since a block of BC5 is two blocks of BC4 side by side.
+//!
+//! To encode an image and choose nothing but an effort, use
+//! [`pnblock::encode`](crate::encode) or
+//! [`pnblock::encode_to_vec`](crate::encode_to_vec). This module is for the
+//! rest:
+//!
+//! - [`Settings`] picks the format, the effort, which channel BC4 reads from
+//!   a colour image, and whether the format's least and greatest values are
+//!   kept exact.
+//! - [`Encoder`] encodes with them, and each encode returns a [`Report`] of
+//!   how closely the blocks match the pixels.
+//! - `Job`, with the `parallel` feature, spreads an encode over a thread
+//!   pool.
+//!
+//! ```
+//! use pnblock::rgtc::{Channel, Encoder, Settings};
+//! use pnblock::{Effort, Error, PixelFormat, Pixels};
+//!
+//! /// Compresses the roughness of a glTF map, which is its green channel.
+//! fn compress_roughness(orm: &[u8], width: u32, height: u32) -> Result<Vec<u8>, Error> {
+//!     let pixels = Pixels::packed(orm, width, height, PixelFormat::Rgba8);
+//!
+//!     let settings = Settings::bc4(Effort::Default).with_channel(Channel::Green);
+//!     let (blocks, report) = Encoder::new(settings).encode_to_vec(pixels)?;
+//!     println!("{:.1} dB", report.psnr());
+//!     Ok(blocks)
+//! }
+//! # let blocks = compress_roughness(&[255, 90, 0, 255].repeat(8 * 8), 8, 8)?;
+//! # assert_eq!(blocks.len(), 4 * 8);
+//! # Ok::<(), Error>(())
+//! ```
+//!
+//! To decode images of BC4 and BC5, use [`decode`](crate::decode).
+//!
+//! # How each effort works
+//!
+//! A block of one channel is two endpoints and a choice for each pixel among
+//! eight values: the endpoints and six values between them, or the endpoints,
+//! four values between them, and the least and greatest value the format has
+//! ([`Mode`]). Every effort gives each pixel the nearest value its block has,
+//! so what an effort decides is the endpoints.
+//!
+//! Every effort but [`Reference`] codes 16 blocks at a time, in SIMD code. At
+//! every effort, a block of 8-bit values within seven steps of each other is
+//! exact, by a rule: endpoints seven steps apart have every whole number
+//! between them. In 8-bit material maps, that is about half of all blocks.
+//!
+//! - [`Fastest`] takes the block's least and greatest values, each drawn in
+//!   by a 32nd of the way between them, and checks nothing.
+//! - [`Faster`] also solves for the endpoints that best fit the choices those
+//!   made, by least squares, and keeps the better pair. Where a block comes
+//!   near the format's least or greatest value, it tries the second mode too.
+//! - [`Fast`] then tries the four pairs with one endpoint a step away.
+//! - [`Default`] starts from four pairs, and tries all eight pairs a step
+//!   away from the best.
+//! - [`Reference`] tries every pair of endpoints in both modes, so its blocks
+//!   are the best there are. It takes up to about 0.3 ms per block.
+//!
+//! Against [`Reference`], over the maps of 17 materials, [`Default`] loses
+//! 0.12 to 0.24 dB of PSNR in the mean of each kind of map, [`Fast`] 0.3 to
+//! 0.5, [`Faster`] 0.8 to 0.9 and [`Fastest`] 1.3 to 2.4.
+//!
+//! [`Fastest`]: crate::Effort::Fastest
+//! [`Faster`]: crate::Effort::Faster
+//! [`Fast`]: crate::Effort::Fast
+//! [`Default`]: crate::Effort::Default
+//! [`Reference`]: crate::Effort::Reference
 
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "for the encoders: only the tests use it yet")
-)]
 pub(crate) mod block;
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "no format has its encoder yet: only the tests use it"
-    )
-)]
 pub(crate) mod encode;
 pub(crate) mod fast;
 pub(crate) mod palette;
 pub(crate) mod reference;
 
 use crate::decode::Profiled;
+
+pub use block::Mode;
+#[cfg(feature = "parallel")]
+#[cfg_attr(docsrs, doc(cfg(feature = "parallel")))]
+pub use encode::Job;
+pub use encode::{Channel, Encoder, Report, Settings};
 
 /// The family's decoders, which [`Profiled::image`] chooses between.
 pub(crate) const DECODERS: Profiled = Profiled {

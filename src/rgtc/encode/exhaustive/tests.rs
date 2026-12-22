@@ -7,7 +7,7 @@ use std::vec::Vec;
 use super::best;
 use crate::bc7::block::tests::Random;
 use crate::profile::Profile;
-use crate::rgtc::block::Channel;
+use crate::rgtc::block::Block;
 use crate::rgtc::encode::values::tests::{SOURCES, on_scale};
 use crate::rgtc::encode::values::{Source, Values};
 use crate::rgtc::palette;
@@ -95,7 +95,7 @@ fn brute(source: Source, raw: &[i32; 16], weights: &[u8; 16]) -> [(u64, u32); 2]
 }
 
 /// The distance between the endpoints of `block`.
-fn width(source: Source, block: &Channel) -> u32 {
+fn width(source: Source, block: &Block) -> u32 {
     if source.signed() {
         let [a, b] = block.ends.map(palette::signed_end);
         a.abs_diff(b)

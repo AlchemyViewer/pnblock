@@ -1,5 +1,5 @@
-//! The fields of an RGTC channel's block: [`Channel`], read from eight
-//! bytes by [`Channel::parse`] and written back by [`Channel::pack`].
+//! The fields of an RGTC channel's block: [`Block`], read from eight
+//! bytes by [`Block::parse`] and written back by [`Block::pack`].
 //!
 //! One channel is a whole block of BC4, half of one of BC5 (red, then
 //! green) and the first half of one of BC3, its alpha, which is unsigned.
@@ -9,27 +9,32 @@
 //! neither way can fail.
 //!
 //! No field says which [`Mode`] a block is in: the order of its endpoints
-//! does. [`Channel::in_mode`] puts them in the order a mode needs.
+//! does. [`Block::in_mode`] puts them in the order a mode needs.
 
 #[cfg(test)]
 mod tests;
 
 use super::palette::signed_end;
 
-/// What a block's codes pick from.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Mode {
-    /// The endpoints and six values between them, where the first endpoint
-    /// is the greater.
+/// The two ways a block of BC4, or a half of one of BC5, holds its values.
+///
+/// Each pixel picks one of eight values. The order of the block's two
+/// endpoints says which eight they are.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Mode {
+    /// The two endpoints and six values evenly between them. The first
+    /// endpoint is the greater.
     Eight,
-    /// The endpoints, four values between them, and the least and the
-    /// greatest value of the channel, where it is not.
+    /// The two endpoints, four values evenly between them, and the least and
+    /// the greatest value the format has. It suits a mask, whose blocks mix
+    /// those two with values in between. The first endpoint is not the
+    /// greater.
     Six,
 }
 
 /// A channel's block, as it is stored.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct Channel {
+pub(crate) struct Block {
     /// The two endpoints: a byte each, two's complement in a signed
     /// format.
     pub(crate) ends: [u8; 2],
@@ -37,8 +42,10 @@ pub(crate) struct Channel {
     pub(crate) codes: [u8; 16],
 }
 
-impl Channel {
-    /// Reads the fields of the block `bytes`.
+impl Block {
+    /// Reads the fields of the block `bytes`. Only the tests read blocks
+    /// back so: the decoders read a block their own way, and check this.
+    #[cfg(test)]
     pub(crate) fn parse(bytes: &[u8; 8]) -> Self {
         let bits = u64::from_le_bytes(*bytes);
         Self {
@@ -88,6 +95,10 @@ impl Channel {
     ///
     /// A signed endpoint of -128 means -127, and hardware differs on it, so
     /// it is written as -127.
+    ///
+    /// The fits put their endpoints in order themselves; only the tests make
+    /// blocks so.
+    #[cfg(test)]
     pub(crate) fn in_mode(mode: Mode, signed: bool, ends: [u8; 2], codes: [u8; 16]) -> Self {
         let ends = if signed {
             ends.map(|end| signed_end(end) as u8)

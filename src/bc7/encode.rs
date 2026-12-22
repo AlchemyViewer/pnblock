@@ -52,7 +52,7 @@ mod weigh;
 use crate::bc7::block::Mode;
 use crate::bc7::choice::Choice;
 use crate::decode::Level;
-use crate::encode::size::Size;
+use crate::encode::size::{Size, readable};
 use crate::encode::{Effort, Metric};
 use crate::error::Error;
 use crate::format::Format;
@@ -1117,6 +1117,36 @@ impl Encoder {
         self.run(&pixels, None, blocks, None, &[])
     }
 
+    /// Encodes the image `pixels` into a new buffer, and returns the blocks
+    /// and a report of them.
+    ///
+    /// It writes what [`Encoder::encode`] writes, and sizes the buffer for
+    /// you. Needs the `std` feature, which is on by default.
+    ///
+    /// ```
+    /// use pnblock::bc7::{Encoder, Settings};
+    /// use pnblock::{Effort, PixelFormat, Pixels};
+    ///
+    /// let rgba = [90u8, 160, 220, 255].repeat(8 * 8);
+    /// let pixels = Pixels::packed(&rgba, 8, 8, PixelFormat::Rgba8);
+    /// let encoder = Encoder::new(Settings::new(Effort::Fast));
+    /// let (blocks, report) = encoder.encode_to_vec(pixels)?;
+    /// assert_eq!(blocks.len(), 4 * 16);
+    /// assert_eq!(report.error(), 0);
+    /// # Ok::<(), pnblock::Error>(())
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Encoder::encode`], but for [`Error::Blocks`].
+    #[cfg(feature = "std")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "std")))]
+    pub fn encode_to_vec(&self, pixels: Pixels<'_>) -> Result<(std::vec::Vec<u8>, Report), Error> {
+        let mut blocks = crate::encode::size::buffer(Format::Bc7, &pixels)?;
+        let report = self.encode(pixels, &mut blocks)?;
+        Ok((blocks, report))
+    }
+
     /// Starts an encode of the image `pixels` into `blocks`, with options.
     ///
     /// The [`Job`] it returns takes a [`Scratch`] to work in
@@ -1313,7 +1343,7 @@ impl Encoder {
         choices: Option<&[Choice]>,
         blocks: &[u8],
     ) -> Result<Option<usize>, Error> {
-        source::readable(pixels)?;
+        readable(Format::Bc7, pixels)?;
         let size = Size::of(Format::Bc7, pixels, blocks)?;
         if let Some(choices) = choices
             && choices.len() != size.count

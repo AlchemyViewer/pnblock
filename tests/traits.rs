@@ -15,6 +15,7 @@ use pnblock::bc7::Rdo;
 use pnblock::bc7::{
     AlphaCounts, Block, Choice, Encoder, Job, Mode, PBits, PackError, Report, Scratch, Settings,
 };
+use pnblock::rgtc;
 use pnblock::{
     Decoder, Effort, Error, Format, Level, Metric, PixelFormat, Pixels, PixelsMut, Profile,
     Transfer,
@@ -61,6 +62,13 @@ fn every_public_type_has_its_auto_traits() {
     threads::<Report>();
     threads::<Scratch>();
     threads::<Settings>();
+    threads::<rgtc::Channel>();
+    threads::<rgtc::Encoder>();
+    #[cfg(feature = "parallel")]
+    threads::<rgtc::Job<'static>>();
+    threads::<rgtc::Mode>();
+    threads::<rgtc::Report>();
+    threads::<rgtc::Settings>();
 
     unwinds::<Decoder>();
     unwinds::<Effort>();
@@ -84,10 +92,17 @@ fn every_public_type_has_its_auto_traits() {
     unwinds::<Report>();
     unwinds::<Scratch>();
     unwinds::<Settings>();
+    unwinds::<rgtc::Channel>();
+    unwinds::<rgtc::Encoder>();
+    unwinds::<rgtc::Mode>();
+    unwinds::<rgtc::Report>();
+    unwinds::<rgtc::Settings>();
 
     // A mutable borrow isn't `UnwindSafe`, but is `RefUnwindSafe`.
     unwinds_shared::<PixelsMut<'static>>();
     unwinds_shared::<Job<'static>>();
+    #[cfg(feature = "parallel")]
+    unwinds_shared::<rgtc::Job<'static>>();
 
     iterates(&Choice::all());
     iterates(&Choice::of_mode(Mode::new(6).expect("a mode")));

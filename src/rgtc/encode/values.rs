@@ -24,8 +24,12 @@
 #[cfg(test)]
 pub(crate) mod tests;
 
-use crate::rgtc::block::{Channel, Mode};
-use crate::rgtc::palette::{Place, place, signed_end};
+#[cfg(test)]
+use crate::rgtc::block::Block;
+use crate::rgtc::block::Mode;
+#[cfg(test)]
+use crate::rgtc::palette::signed_end;
+use crate::rgtc::palette::{Place, place};
 
 /// What the values of a block were in the image. A signed source is coded
 /// in a signed format, and an unsigned one in an unsigned format.
@@ -57,6 +61,31 @@ impl Source {
         }
     }
 
+    /// What a value is multiplied by to be in steps of an endpoint. One
+    /// multiplication by it, rounded, is exact at every whole step.
+    pub(crate) const fn per_step(self) -> f32 {
+        match self {
+            Self::Unorm8 | Self::Snorm8 => 1.0,
+            Self::Unorm16 => 1.0 / 257.0,
+            Self::Snorm16 => 127.0 / 32_767.0,
+        }
+    }
+
+    /// The image's own `value` in steps of an endpoint.
+    pub(crate) fn step(self, value: i32) -> f32 {
+        let value = if self.signed() {
+            value.max(-self.top())
+        } else {
+            value
+        };
+        value as f32 * self.per_step()
+    }
+
+    /// Whether every value is a whole number of steps of an endpoint.
+    pub(crate) const fn whole(self) -> bool {
+        matches!(self, Self::Unorm8 | Self::Snorm8)
+    }
+
     /// The scale the values and a block's palette are whole numbers on.
     pub(crate) const fn scale(self) -> &'static Scale {
         match self {
@@ -81,7 +110,7 @@ pub(crate) struct Scale {
     /// A step of an endpoint.
     pub(crate) end: i32,
     /// A step of a value.
-    value: i32,
+    pub(crate) value: i32,
 }
 
 impl Scale {
@@ -148,10 +177,16 @@ impl Values {
         self.source
     }
 
-    /// The value of `pixel` in steps of an endpoint, the nearest float.
+    /// The value of `pixel` in steps of an endpoint.
     pub(crate) fn steps(&self, pixel: usize) -> f32 {
-        let end = f64::from(self.source.scale().end);
-        (f64::from(self.scaled[pixel]) / end) as f32
+        self.source
+            .step(self.scaled[pixel] / self.source.scale().value)
+    }
+
+    /// These values, their errors counting by `weights` instead.
+    #[cfg(test)]
+    pub(crate) fn weighed(self, weights: [u8; 16]) -> Self {
+        Self { weights, ..self }
     }
 
     /// The weight of `pixel`.
@@ -165,8 +200,10 @@ impl Values {
         pixels.filter(|&(_, weight)| weight != 0)
     }
 
-    /// The error of `block` as it decodes.
-    pub(crate) fn error(&self, block: &Channel) -> u64 {
+    /// The error of `block` as it decodes, by which the tests check the
+    /// fits' own accounts.
+    #[cfg(test)]
+    pub(crate) fn error(&self, block: &Block) -> u64 {
         let signed = self.source.signed();
         let ends = if signed {
             block.ends.map(signed_end)
