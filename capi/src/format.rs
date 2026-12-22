@@ -178,6 +178,20 @@ pub extern "C" fn pnblock_decodes_to(format: u32, pixel_format: u32) -> bool {
     }
 }
 
+/// Returns whether blocks of `format`, a `pnblock_format`, are encoded from
+/// `pixel_format`, a `pnblock_pixel_format`.
+///
+/// False for every pixel format where the library has no encoder for
+/// `format`, and where either is a value that names none.
+#[cfg(feature = "encode")]
+#[unsafe(no_mangle)]
+pub extern "C" fn pnblock_encodes_from(format: u32, pixel_format: u32) -> bool {
+    match (read_format(format), read_pixel_format(pixel_format)) {
+        (Ok(format), Ok(pixels)) => format.encodes_from(pixels),
+        _ => false,
+    }
+}
+
 /// Writes into `size` the bytes that a `width` by `height` image takes in
 /// blocks of `format`, a `pnblock_format`.
 ///

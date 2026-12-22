@@ -3,7 +3,7 @@ header = '''
 /* SPDX-License-Identifier: MIT OR Apache-2.0 */
 
 /*
- * pnblock: decoders for BC1 to BC7, and an encoder for BC7.
+ * pnblock: decoders for BC1 to BC7, and encoders for BC4, BC5 and BC7.
  *
  * ABI
  *   Check pnblock_abi_version() == PNBLOCK_ABI_VERSION once, before any
@@ -53,9 +53,10 @@ header = '''
  *   `parallel` feature has the pool's functions too, but its pools encode
  *   on the calling thread alone.
  *
- * The encoder
- *   A library built without its `encode` feature has the decoders alone,
- *   and none of the functions named pnblock_bc7_ or pnblock_pool_.
+ * The encoders
+ *   A library built without its `encode` feature has the decoders alone. It
+ *   has no pnblock_encode and no pnblock_encodes_from, and none of the
+ *   functions named pnblock_bc7_, pnblock_rgtc_ or pnblock_pool_.
  */'''
 autogen_warning = "/* Generated from capi/ by `cargo xtask header`; do not edit. */"
 include_guard = "PNBLOCK_H"
@@ -73,6 +74,7 @@ include = [
     "pnblock_transfer",
     "pnblock_profile",
     "pnblock_effort",
+    "pnblock_channel",
     "pnblock_metric",
     "pnblock_rdo",
 ]

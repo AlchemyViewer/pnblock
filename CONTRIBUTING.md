@@ -200,10 +200,10 @@ toolchain with the `miri` and `rust-src` components:
   pointer used past the bytes it may reach, a write through a borrow that
   has ended, or a read of memory nobody has written. That last one holds a
   promise the header makes, that the memory a call writes can be as
-  `malloc` gives it, and the two tests named
-  `fresh_memory_is_written_and_never_read` are there for it. Miri takes the
-  baseline's code unless the build turns on more, so they run again on
-  AVX2's. A test that takes minutes under Miri is marked
+  `malloc` gives it, and the tests with `fresh_memory` in their names are
+  there for it. Miri takes the baseline's code unless the build turns on
+  more, so they run again on AVX2's. A test that takes minutes under Miri
+  is marked
   `#[cfg_attr(miri, ignore = "minutes under Miri")]`.
 - **Miri on a pool** runs the tests with `pool` in their names on a pool's
   threads, with flags that rayon needs: its queues still hold a little

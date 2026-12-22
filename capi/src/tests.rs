@@ -9,7 +9,7 @@ use super::*;
 use crate::ffi::guard;
 
 /// Every status, in order.
-const STATUSES: [pnblock_status; 10] = [
+const STATUSES: [pnblock_status; 11] = [
     PNBLOCK_OK,
     PNBLOCK_INVALID_ARGUMENT,
     PNBLOCK_BAD_BLOCKS_SIZE,
@@ -20,6 +20,7 @@ const STATUSES: [pnblock_status; 10] = [
     PNBLOCK_TOO_LARGE,
     PNBLOCK_INTERNAL,
     PNBLOCK_UNSUPPORTED,
+    PNBLOCK_NO_ENCODER,
 ];
 
 /// Every block format by its value in C, less one.
@@ -175,6 +176,16 @@ fn the_structs_keep_their_layouts() {
             over 96, alpha_clear 104, alpha_opaque 112, alpha_partial 120, rewritten 128,
             counted 136, reserved 140
         );
+        layout!(
+            pnblock_rgtc_settings, 24, struct_size 0, format 8, effort 12, channel 16, flags 20
+        );
+        layout!(
+            pnblock_encode_params, 24, struct_size 0, pool 8, flags 16, reserved 20
+        );
+        layout!(
+            pnblock_rgtc_report, 64, struct_size 0, error 8, worst 16, psnr 24, pixels 32,
+            blocks 40, blocks_eight 48, blocks_six 56
+        );
     }
 }
 
@@ -219,14 +230,24 @@ fn formats_are_described_as_the_rust_api_does() {
                 format.decodes_to(pixel_format),
                 "{format:?} to {pixel_format:?}"
             );
+            #[cfg(feature = "encode")]
+            assert_eq!(
+                pnblock_encodes_from(value, pixels),
+                format.encodes_from(pixel_format),
+                "{format:?} from {pixel_format:?}"
+            );
         }
         assert!(!pnblock_decodes_to(value, 0) && !pnblock_decodes_to(value, 12));
+        #[cfg(feature = "encode")]
+        assert!(!pnblock_encodes_from(value, 0) && !pnblock_encodes_from(value, 12));
         // SAFETY: NULL is refused.
         let status = unsafe { pnblock_describe_format(value, null_mut()) };
         assert_eq!(status, PNBLOCK_INVALID_ARGUMENT);
     }
     for value in [0, 12, u32::MAX] {
         assert!(!pnblock_decodes_to(value, RGBA8));
+        #[cfg(feature = "encode")]
+        assert!(!pnblock_encodes_from(value, RGBA8));
         let mut size = 7;
         // SAFETY: a `usize` of this function's.
         let status = unsafe { pnblock_blocks_size(value, 4, 4, &raw mut size) };
@@ -401,6 +422,25 @@ fn digest(data: &[u8]) -> u64 {
 
 /// The C program's image, `ctest/pnblock_test.c`'s: 70 by 45 pixels.
 const C_SIZE: (u32, u32) = (70, 45);
+
+/// The picture the C program encodes: its `picture`, RGBA8.
+#[cfg(feature = "encode")]
+fn c_picture() -> Vec<u8> {
+    let (w, h) = C_SIZE;
+    let mut picture = Vec::new();
+    for y in 0..h {
+        for x in 0..w {
+            let alpha = match x {
+                0..20 => 0,
+                51.. => 255,
+                _ => x * 5,
+            };
+            let pixel = [x * 3 + y, y * 5 + x * y / 9, (x ^ y) * 4, alpha];
+            picture.extend(pixel.map(|value| value as u8));
+        }
+    }
+    picture
+}
 
 /// The digests the C program holds its decodes to, of the Rust API's.
 #[test]
@@ -659,6 +699,9 @@ fn structs_are_read_by_their_size() {
 }
 
 #[cfg(feature = "encode")]
+mod rgtc;
+
+#[cfg(feature = "encode")]
 mod encode {
     #[cfg(feature = "unstable-rdo")]
     use pnblock::bc7::Rdo;
@@ -682,8 +725,9 @@ mod encode {
     }
 
     /// A picture of smooth and busy parts, its alpha clear, between and
-    /// opaque, as `format`.
-    fn picture((w, h): (u32, u32), format: PixelFormat) -> Vec<u8> {
+    /// opaque, as `format`. Values of 16 bits are two of its bytes, and
+    /// pixels of floats, which no encode reads, are as RGB8.
+    pub(super) fn picture((w, h): (u32, u32), format: PixelFormat) -> Vec<u8> {
         let mut out = Vec::new();
         for y in 0..h {
             for x in 0..w {
@@ -702,6 +746,10 @@ mod encode {
                 match format {
                     PixelFormat::Rgba8 => out.extend([r, g, b, alpha]),
                     PixelFormat::Bgra8 => out.extend([b, g, r, alpha]),
+                    PixelFormat::R8 => out.push(r),
+                    PixelFormat::Rg8 => out.extend([r, g]),
+                    PixelFormat::R16 => out.extend([b, r]),
+                    PixelFormat::Rg16 => out.extend([b, r, r, g]),
                     _ => out.extend(rgb),
                 }
             }
@@ -709,7 +757,7 @@ mod encode {
         out
     }
 
-    fn source(data: &[u8], (width, height): (u32, u32), format: u32) -> pnblock_pixels {
+    pub(super) fn source(data: &[u8], (width, height): (u32, u32), format: u32) -> pnblock_pixels {
         pnblock_pixels {
             struct_size: size_of::<pnblock_pixels>(),
             data: data.as_ptr(),
@@ -1057,23 +1105,279 @@ mod encode {
         assert!(got == want, "the defaults' blocks");
     }
 
+    /// `pnblock_encode`, of slices.
+    fn simple(
+        format: u32,
+        effort: u32,
+        pixels: &pnblock_pixels,
+        blocks: &mut [u8],
+        params: Option<&pnblock_encode_params>,
+    ) -> pnblock_status {
+        // SAFETY: `pixels` describes a live buffer, or is refused before the
+        // call uses it, and so are the params.
+        unsafe {
+            pnblock_encode(
+                format,
+                effort,
+                pixels,
+                blocks.as_mut_ptr(),
+                blocks.len(),
+                params.map_or(null(), |p| p),
+            )
+        }
+    }
+
+    /// The simple encode gives the Rust API's blocks of every format, at
+    /// every effort, from each pixel format it is encoded from, flipped and
+    /// not. It refuses the rest: a format with no encoder as such, whatever
+    /// its pixels.
+    #[test]
+    #[cfg_attr(miri, ignore = "minutes under Miri")]
+    fn an_encode_to_any_format_is_the_rust_apis() {
+        let size = (30, 21);
+        let flipped = pnblock_encode_params {
+            flags: PNBLOCK_FLIP_ROWS,
+            ..rgtc::PARAMS
+        };
+        let all = [None, Some(&rgtc::PARAMS), Some(&flipped)];
+        for (value, format) in (1..).zip(FORMATS) {
+            let len = format.blocks_len(size.0, size.1).unwrap();
+            let encoder = PIXELS.iter().any(|&pixels| format.encodes_from(pixels));
+            for (from, pixel_format) in (1..).zip(PIXELS) {
+                let data = picture(size, pixel_format);
+                let image = source(&data, size, from);
+                if !format.encodes_from(pixel_format) {
+                    let mut blocks = vec![7; len];
+                    let want = if encoder {
+                        PNBLOCK_BAD_PIXEL_FORMAT
+                    } else {
+                        PNBLOCK_NO_ENCODER
+                    };
+                    for params in all {
+                        let status = simple(value, 1, &image, &mut blocks, params);
+                        assert_eq!(status, want, "{format:?} from {pixel_format:?}");
+                        assert!(blocks.iter().all(|&b| b == 7), "no block written");
+                    }
+                    continue;
+                }
+                let row = pixel_format.row_bytes(size.0).unwrap();
+                let turned: Vec<u8> = data.rchunks_exact(row).flatten().copied().collect();
+                for (effort, rust) in [
+                    (0, Effort::Default),
+                    (1, Effort::Fastest),
+                    (2, Effort::Faster),
+                    (3, Effort::Fast),
+                    (4, Effort::Default),
+                ] {
+                    let [upright, turned] = [&data, &turned].map(|data| {
+                        let pixels = Pixels::packed(data, size.0, size.1, pixel_format);
+                        pnblock::encode_to_vec(format, rust, pixels).unwrap()
+                    });
+                    for (params, want) in all.into_iter().zip([&upright, &upright, &turned]) {
+                        let mut got = vec![0; len];
+                        let status = simple(value, effort, &image, &mut got, params);
+                        assert_eq!(status, PNBLOCK_OK);
+                        assert!(got == *want, "{format:?} from {pixel_format:?} at {rust:?}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// The simple encode on a pool gives every format's blocks as on the
+    /// caller's thread alone, flipped and not, of an image that the pool's
+    /// threads share.
+    #[test]
+    #[cfg_attr(miri, ignore = "minutes under Miri")]
+    fn a_simple_encode_on_a_pool_is_the_callers_alone() {
+        let pool = Pool::new(3);
+        // 4,420 blocks, which BC7 shares at its quickest, and BC4 and BC5 at
+        // their slowest.
+        let size = (260, 270);
+        for (value, format) in (1..).zip(FORMATS) {
+            let Some(at) = PIXELS.iter().position(|&p| format.encodes_from(p)) else {
+                continue;
+            };
+            let effort = if format == Format::Bc7 { 1 } else { 4 };
+            let data = picture(size, PIXELS[at]);
+            let image = source(&data, size, at as u32 + 1);
+            for flags in [0, PNBLOCK_FLIP_ROWS] {
+                let [alone, pooled] = [null(), pool.0.cast_const()].map(|pool| {
+                    let params = pnblock_encode_params {
+                        pool,
+                        flags,
+                        ..rgtc::PARAMS
+                    };
+                    let mut blocks = vec![0; format.blocks_len(size.0, size.1).unwrap()];
+                    let status = simple(value, effort, &image, &mut blocks, Some(&params));
+                    assert_eq!(status, PNBLOCK_OK);
+                    blocks
+                });
+                assert!(pooled == alone, "{format:?}, flags {flags}");
+            }
+        }
+    }
+
+    /// The simple encode writes every block into memory nobody has written,
+    /// and reads none of it first.
+    #[test]
+    fn a_simple_encode_writes_fresh_memory_and_never_reads_it() {
+        let size = (5, 3);
+        let data = picture(size, PixelFormat::Rgba8);
+        let image = source(&data, size, RGBA8);
+        let bc5 = pnblock_format::PNBLOCK_FORMAT_BC5_UNORM as u32;
+        for (format, flags) in [(BC7, 0), (bc5, 0), (bc5, PNBLOCK_FLIP_ROWS)] {
+            let (fresh, mut cleared) = (Fresh::new(2 * 16), vec![0; 2 * 16]);
+            let params = pnblock_encode_params {
+                flags,
+                ..rgtc::PARAMS
+            };
+            // SAFETY: the pixels are live, and the blocks 32 writable bytes.
+            let status = unsafe {
+                pnblock_encode(
+                    format,
+                    1,
+                    &raw const image,
+                    fresh.0.as_ptr(),
+                    2 * 16,
+                    &raw const params,
+                )
+            };
+            assert_eq!(status, PNBLOCK_OK);
+            let got = fresh.read(0, 2 * 16);
+            if !cfg!(miri) {
+                let status = simple(format, 1, &image, &mut cleared, Some(&params));
+                assert_eq!(status, PNBLOCK_OK);
+                assert_eq!(got, cleared);
+            }
+        }
+    }
+
+    /// Each refusal of the simple encode, flipped and not, with no block
+    /// written.
+    #[test]
+    fn a_simple_encode_refuses_what_is_wrong() {
+        let size = (16, 24);
+        let data = picture(size, PixelFormat::Rgba8);
+        let good = source(&data, size, RGBA8);
+        let bad = PNBLOCK_INVALID_ARGUMENT;
+        let len = 4 * 6 * 16;
+        let refused = |want, format, effort, pixels: pnblock_pixels, len: usize| {
+            for flags in [0, PNBLOCK_FLIP_ROWS] {
+                let params = pnblock_encode_params {
+                    flags,
+                    ..rgtc::PARAMS
+                };
+                let mut blocks = vec![7; len];
+                let status = simple(format, effort, &pixels, &mut blocks, Some(&params));
+                assert_eq!(status, want, "{format} {effort} {pixels:?} {len} {flags}");
+                assert!(blocks.iter().all(|&b| b == 7), "no block written");
+            }
+        };
+        refused(bad, 0, 1, good, len);
+        refused(bad, 12, 1, good, len);
+        refused(bad, BC7, 5, good, len);
+        refused(PNBLOCK_NO_ENCODER, 1, 1, good, len / 2);
+        for len in [0, len - 16, len + 16] {
+            refused(PNBLOCK_BAD_BLOCKS_SIZE, BC7, 1, good, len);
+        }
+        for (want, pixels) in [
+            (bad, pnblock_pixels { format: 0, ..good }),
+            (
+                bad,
+                pnblock_pixels {
+                    reserved: 1,
+                    ..good
+                },
+            ),
+            (
+                bad,
+                pnblock_pixels {
+                    data: null(),
+                    ..good
+                },
+            ),
+            (
+                bad,
+                pnblock_pixels {
+                    struct_size: 8,
+                    ..good
+                },
+            ),
+            (PNBLOCK_BAD_STRIDE, pnblock_pixels { stride: 63, ..good }),
+            (
+                PNBLOCK_BAD_PIXELS_SIZE,
+                pnblock_pixels {
+                    size: data.len() - 1,
+                    ..good
+                },
+            ),
+            (
+                PNBLOCK_TOO_LARGE,
+                pnblock_pixels {
+                    stride: 1 << 62,
+                    ..good
+                },
+            ),
+        ] {
+            refused(want, BC7, 1, pixels, len);
+        }
+        for params in [
+            pnblock_encode_params {
+                flags: 2,
+                ..rgtc::PARAMS
+            },
+            pnblock_encode_params {
+                reserved: 1,
+                ..rgtc::PARAMS
+            },
+            pnblock_encode_params {
+                struct_size: 16,
+                ..rgtc::PARAMS
+            },
+            pnblock_encode_params {
+                pool: std::ptr::without_provenance(3),
+                ..rgtc::PARAMS
+            },
+        ] {
+            let mut blocks = vec![7; len];
+            let status = simple(BC7, 1, &good, &mut blocks, Some(&params));
+            assert_eq!(status, bad, "{params:?}");
+            assert!(blocks.iter().all(|&b| b == 7), "no block written");
+        }
+        let mut shared = data.clone();
+        let blocks = shared.as_mut_ptr();
+        let pixels = pnblock_pixels {
+            data: blocks,
+            ..good
+        };
+        for (pixels, blocks) in [
+            (null(), blocks),
+            (&raw const pixels, null_mut()),
+            // Blocks that lie in the pixels.
+            (&raw const pixels, blocks),
+        ] {
+            // SAFETY: refused before either buffer is read or written.
+            let status = unsafe { pnblock_encode(BC7, 1, pixels, blocks, len, null()) };
+            assert_eq!(status, bad);
+        }
+        assert!(shared == data, "nothing written");
+        let none = source(&[], (0, 5), RGBA8);
+        for flags in [0, PNBLOCK_FLIP_ROWS] {
+            let params = pnblock_encode_params {
+                flags,
+                ..rgtc::PARAMS
+            };
+            let status = simple(BC7, 1, &none, &mut [], Some(&params));
+            assert_eq!(status, PNBLOCK_OK);
+        }
+    }
+
     /// The digests the C program holds its encodes to, of the Rust API's.
     #[test]
     #[cfg_attr(miri, ignore = "minutes under Miri")]
     fn the_c_programs_blocks_are_the_rust_apis() {
-        let (w, h) = C_SIZE;
-        let mut picture = Vec::new();
-        for y in 0..h {
-            for x in 0..w {
-                let alpha = match x {
-                    0..20 => 0,
-                    51.. => 255,
-                    _ => x * 5,
-                };
-                let pixel = [x * 3 + y, y * 5 + x * y / 9, (x ^ y) * 4, alpha];
-                picture.extend(pixel.map(|value| value as u8));
-            }
-        }
+        let ((w, h), picture) = (C_SIZE, c_picture());
         let image = Pixels::rgba8(&picture, w, h, w as usize * 4);
         let digests = [
             Effort::Fastest,
@@ -1252,13 +1556,13 @@ mod encode {
     }
 
     /// A pool, freed with the test.
-    struct Pool(*mut pnblock_pool);
+    pub(super) struct Pool(pub(super) *mut pnblock_pool);
 
     // SAFETY: any number of threads may encode on a pool at once.
     unsafe impl Sync for Pool {}
 
     impl Pool {
-        fn new(threads: u32) -> Self {
+        pub(super) fn new(threads: u32) -> Self {
             let pool = pnblock_pool_new(threads);
             assert!(!pool.is_null());
             Self(pool)
@@ -1303,7 +1607,7 @@ mod encode {
     }
 
     /// `data`, of rows `row` bytes long, with `pad` bytes after each.
-    fn padded(data: &[u8], row: usize, pad: usize) -> Vec<u8> {
+    pub(super) fn padded(data: &[u8], row: usize, pad: usize) -> Vec<u8> {
         let mut out = Vec::new();
         for from in data.chunks_exact(row) {
             out.extend_from_slice(from);
@@ -1466,13 +1770,24 @@ mod encode {
                     let mut blocks = vec![0; Format::Bc7.blocks_len(size.0, size.1).unwrap()];
                     let status = run(&SETTINGS, &image, &mut blocks, &params).0;
                     done.send(status).unwrap();
+                    let params = pnblock_encode_params {
+                        flags,
+                        pool: lent,
+                        ..rgtc::PARAMS
+                    };
+                    let status = simple(BC7, 1, &image, &mut blocks, Some(&params));
+                    done.send(status).unwrap();
+                    // BC4's blocks are half the size.
+                    let blocks = &mut blocks[..4 * 3 * 8];
+                    let status = rgtc::run(&rgtc::SETTINGS, &image, blocks, &params).0;
+                    done.send(status).unwrap();
                 }
             });
-            let returned = [(); 2].map(|()| wait.recv_timeout(Duration::from_secs(20)));
+            let returned = [(); 6].map(|()| wait.recv_timeout(Duration::from_secs(20)));
             gate.wait();
             returned
         });
-        assert_eq!(returned, [Ok(PNBLOCK_OK); 2]);
+        assert_eq!(returned, [Ok(PNBLOCK_OK); 6]);
     }
 
     /// Bands each below the last, encoded on a pool, give the whole image's

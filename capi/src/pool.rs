@@ -169,11 +169,12 @@ impl pnblock_pool {
 /// Makes a pool of `threads` threads for encodes to share: as many as the
 /// machine runs at once for 0, and never more than that.
 ///
-/// An encode whose `pnblock_bc7_encode_params.pool` names the pool spreads
-/// over at most that many threads, the caller's among them: the caller's
-/// thread starts on the image at once, and the pool's threads join as they
-/// come free. The blocks and the report are the same as on one thread. Any
-/// number of threads may encode on one pool at once.
+/// An encode given the pool, as `pnblock_encode_params.pool` or
+/// `pnblock_bc7_encode_params.pool`, spreads over at most that many threads,
+/// the caller's among them: the caller's thread starts on the image at once,
+/// and the pool's threads join as they come free. The blocks and the report
+/// are the same as on one thread. Any number of threads may encode on one
+/// pool at once.
 ///
 /// A pool of one thread, a pool whose threads the system would not start,
 /// and every pool of a library built without its `parallel` feature encode

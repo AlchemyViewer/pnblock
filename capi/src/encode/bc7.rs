@@ -421,12 +421,8 @@ pub unsafe extern "C" fn pnblock_bc7_encode(
         let scratch = unsafe { used.as_mut() }.map(|s| &mut *s.scratch);
         // SAFETY: as this function's contract.
         let pool = unsafe { pool.as_ref() };
-        let encoder = Encoder::new(settings);
-        let done = if flags & PNBLOCK_FLIP_ROWS == 0 || blocks.is_empty() {
-            encode(&encoder, image.pixels(), blocks, above, scratch, pool)?
-        } else {
-            encode_flipped(&encoder, &image, blocks, above, scratch, pool)?
-        };
+        let flip = flags & PNBLOCK_FLIP_ROWS != 0;
+        let done = encode_image(settings, &image, flip, blocks, above, scratch, pool)?;
         if let Some(out) = out {
             out.write(&pnblock_bc7_report::of(&done));
         }
@@ -451,6 +447,26 @@ pub(crate) unsafe fn renew(scratch: *mut pnblock_bc7_scratch) {
         unsafe { (*scratch).scratch = Scratch::boxed() };
         Ok(())
     });
+}
+
+/// Encodes `image`, or one band of an image, with its rows from the last to
+/// the first where `flip` says so, on the threads of `pool` where it is
+/// given.
+pub(super) fn encode_image(
+    settings: Settings,
+    image: &Image<'_>,
+    flip: bool,
+    blocks: &mut [u8],
+    above: &[u8],
+    scratch: Option<&mut Scratch>,
+    pool: Option<&pnblock_pool>,
+) -> Result<Report> {
+    let encoder = Encoder::new(settings);
+    if !flip || blocks.is_empty() {
+        encode(&encoder, image.pixels(), blocks, above, scratch, pool)
+    } else {
+        encode_flipped(&encoder, image, blocks, above, scratch, pool)
+    }
 }
 
 /// Encodes one image, or one band of it, on the threads of `pool` where it
