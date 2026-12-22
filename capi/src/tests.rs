@@ -733,6 +733,36 @@ mod encode {
         flags: 0,
     };
 
+    /// Settings that an encode refuses as wrong.
+    const WRONG: [pnblock_bc7_settings; 7] = [
+        pnblock_bc7_settings {
+            effort: 5,
+            ..SETTINGS
+        },
+        pnblock_bc7_settings {
+            metric: 3,
+            ..SETTINGS
+        },
+        pnblock_bc7_settings { rdo: 3, ..SETTINGS },
+        pnblock_bc7_settings {
+            escalation: 9,
+            ..SETTINGS
+        },
+        pnblock_bc7_settings {
+            flags: 16,
+            ..SETTINGS
+        },
+        pnblock_bc7_settings {
+            threshold: 256,
+            flags: PNBLOCK_BC7_THRESHOLD,
+            ..SETTINGS
+        },
+        pnblock_bc7_settings {
+            struct_size: 32,
+            ..SETTINGS
+        },
+    ];
+
     const PARAMS: pnblock_bc7_encode_params = pnblock_bc7_encode_params {
         struct_size: size_of::<pnblock_bc7_encode_params>(),
         scratch: null_mut(),
@@ -954,6 +984,33 @@ mod encode {
         all
     }
 
+    /// Settings read for another library's C API are the Rust API's that an
+    /// encode takes, none for NULL, and what an encode refuses is refused
+    /// with its status.
+    #[test]
+    fn settings_are_read_as_an_encode_reads_them() {
+        for (c, rust) in every_setting() {
+            // SAFETY: a struct whose `struct_size` is set.
+            let read = unsafe { pnblock_bc7_settings::read(&raw const c) };
+            assert_eq!(read, Ok(Some(rust)), "{c:?}");
+        }
+        // SAFETY: NULL is none.
+        assert_eq!(unsafe { pnblock_bc7_settings::read(null()) }, Ok(None));
+        for c in WRONG {
+            // SAFETY: a struct whose `struct_size` is set, or one too small,
+            // which is refused before anything past it is read.
+            let read = unsafe { pnblock_bc7_settings::read(&raw const c) };
+            assert_eq!(read, Err(PNBLOCK_INVALID_ARGUMENT), "{c:?}");
+        }
+        #[cfg(not(feature = "unstable-rdo"))]
+        for rdo in [1, 2] {
+            let c = pnblock_bc7_settings { rdo, ..SETTINGS };
+            // SAFETY: a struct whose `struct_size` is set.
+            let read = unsafe { pnblock_bc7_settings::read(&raw const c) };
+            assert_eq!(read, Err(PNBLOCK_UNSUPPORTED), "{rdo}");
+        }
+    }
+
     /// Every setting gives the Rust API's blocks and report, with a scratch
     /// and without.
     #[test]
@@ -975,6 +1032,8 @@ mod encode {
                 assert_eq!(status, PNBLOCK_OK, "{c:?}");
                 assert!(got == want, "{c:?}: the blocks");
                 same(&made, &report);
+                // As another library's C API reports the Rust API's encode.
+                assert_eq!(made, pnblock_bc7_report::of(&report), "{c:?}");
             }
         }
         // All three NULL: the defaults, and no report.
@@ -1679,34 +1738,7 @@ mod encode {
                 assert_eq!(after, before, "no report written");
             };
             let len = 4 * 6 * 16;
-            for settings in [
-                pnblock_bc7_settings {
-                    effort: 5,
-                    ..SETTINGS
-                },
-                pnblock_bc7_settings {
-                    metric: 3,
-                    ..SETTINGS
-                },
-                pnblock_bc7_settings { rdo: 3, ..SETTINGS },
-                pnblock_bc7_settings {
-                    escalation: 9,
-                    ..SETTINGS
-                },
-                pnblock_bc7_settings {
-                    flags: 16,
-                    ..SETTINGS
-                },
-                pnblock_bc7_settings {
-                    threshold: 256,
-                    flags: PNBLOCK_BC7_THRESHOLD,
-                    ..SETTINGS
-                },
-                pnblock_bc7_settings {
-                    struct_size: 32,
-                    ..SETTINGS
-                },
-            ] {
+            for settings in WRONG {
                 refused(bad, settings, good, len, params);
             }
             for (want, pixels) in [

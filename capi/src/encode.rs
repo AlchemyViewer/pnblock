@@ -275,39 +275,77 @@ fn read_settings(from: &pnblock_bc7_settings) -> Result<Settings> {
     Ok(settings)
 }
 
-/// `report` as the caller reads it.
-fn report_value(report: &Report) -> pnblock_bc7_report {
-    let (over, alpha) = (report.over(), report.alpha());
-    #[cfg(feature = "unstable-rdo")]
-    let rewritten = report.rewritten();
-    let mut counted = 0;
-    for (made, flag) in [
-        (over.is_some(), PNBLOCK_COUNTED_OVER),
-        (alpha.is_some(), PNBLOCK_COUNTED_ALPHA),
-        #[cfg(feature = "unstable-rdo")]
-        (rewritten.is_some(), PNBLOCK_COUNTED_REWRITTEN),
-    ] {
-        counted |= if made { flag } else { 0 };
+impl pnblock_bc7_settings {
+    /// The settings of the struct at `settings`, or none where it is NULL.
+    ///
+    /// The struct is read as `pnblock_bc7_encode` reads its own, by its
+    /// `struct_size`, and what the encode refuses is refused with the same
+    /// status.
+    ///
+    /// Not part of the API: where pnj2k's C API is built into one library
+    /// with this one, its encodes to BC7 take their settings this way.
+    ///
+    /// # Errors
+    ///
+    /// `PNBLOCK_INVALID_ARGUMENT` for a struct the encode refuses, and
+    /// `PNBLOCK_UNSUPPORTED` for RDO in a library without it.
+    ///
+    /// # Safety
+    ///
+    /// `settings` is NULL, or points to a `pnblock_bc7_settings` whose
+    /// `struct_size` is set.
+    #[doc(hidden)]
+    pub unsafe fn read(
+        settings: *const Self,
+    ) -> std::result::Result<Option<Settings>, pnblock_status> {
+        // SAFETY: as this function's contract.
+        unsafe { read_optional(settings) }?
+            .map(|from| read_settings(&from))
+            .transpose()
     }
-    let alpha = alpha.unwrap_or_default();
-    let mode = |mode: usize| Mode::new(mode as u8).map_or(0, |m| report.blocks_of(m));
-    pnblock_bc7_report {
-        struct_size: size_of::<pnblock_bc7_report>(),
-        error: report.error(),
-        worst: report.worst(),
-        pixels: report.pixels(),
-        modes: std::array::from_fn(mode),
-        over: over.unwrap_or(0),
-        alpha_clear: alpha.clear(),
-        alpha_opaque: alpha.opaque(),
-        alpha_partial: alpha.partial(),
+}
+
+impl pnblock_bc7_report {
+    /// `report` as `pnblock_bc7_encode` writes it, with this library's
+    /// `struct_size`.
+    ///
+    /// Not part of the API: where pnj2k's C API is built into one library
+    /// with this one, it reports its encodes to BC7 this way.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn of(report: &Report) -> Self {
+        let (over, alpha) = (report.over(), report.alpha());
         #[cfg(feature = "unstable-rdo")]
-        rewritten: rewritten.unwrap_or(0),
-        // Never counted without RDO.
-        #[cfg(not(feature = "unstable-rdo"))]
-        rewritten: 0,
-        counted,
-        reserved: 0,
+        let rewritten = report.rewritten();
+        let mut counted = 0;
+        for (made, flag) in [
+            (over.is_some(), PNBLOCK_COUNTED_OVER),
+            (alpha.is_some(), PNBLOCK_COUNTED_ALPHA),
+            #[cfg(feature = "unstable-rdo")]
+            (rewritten.is_some(), PNBLOCK_COUNTED_REWRITTEN),
+        ] {
+            counted |= if made { flag } else { 0 };
+        }
+        let alpha = alpha.unwrap_or_default();
+        let mode = |mode: usize| Mode::new(mode as u8).map_or(0, |m| report.blocks_of(m));
+        Self {
+            struct_size: size_of::<Self>(),
+            error: report.error(),
+            worst: report.worst(),
+            pixels: report.pixels(),
+            modes: std::array::from_fn(mode),
+            over: over.unwrap_or(0),
+            alpha_clear: alpha.clear(),
+            alpha_opaque: alpha.opaque(),
+            alpha_partial: alpha.partial(),
+            #[cfg(feature = "unstable-rdo")]
+            rewritten: rewritten.unwrap_or(0),
+            // Never counted without RDO.
+            #[cfg(not(feature = "unstable-rdo"))]
+            rewritten: 0,
+            counted,
+            reserved: 0,
+        }
     }
 }
 
@@ -391,10 +429,7 @@ pub unsafe extern "C" fn pnblock_bc7_encode(
             Some(unsafe { Out::new(report) }?)
         };
         // SAFETY: as this function's contract.
-        let settings = match unsafe { read_optional(settings) }? {
-            Some(from) => read_settings(&from)?,
-            None => Settings::default(),
-        };
+        let settings = unsafe { pnblock_bc7_settings::read(settings) }?.unwrap_or_default();
         // SAFETY: as this function's contract.
         let pixels = unsafe { read_in(pixels) }?;
         // SAFETY: as this function's contract.
@@ -442,7 +477,7 @@ pub unsafe extern "C" fn pnblock_bc7_encode(
             encode_flipped(&encoder, &image, blocks, above, scratch, pool)?
         };
         if let Some(out) = out {
-            out.write(&report_value(&done));
+            out.write(&pnblock_bc7_report::of(&done));
         }
         Ok(())
     });
