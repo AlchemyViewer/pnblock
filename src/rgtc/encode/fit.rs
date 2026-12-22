@@ -54,6 +54,9 @@ use crate::encode::Effort;
 /// The blocks fitted at once.
 pub(crate) const LANES: usize = 16;
 
+/// More than a batch's blocks: for `blocks`, that it leaves none unfitted.
+pub(crate) const NEVER: u32 = LANES as u32 + 1;
+
 /// 1.5 times 2^23: a float of that size has a unit for its last bit, so a
 /// number under 2^22 added to it is rounded to a whole one, of two as near
 /// the even.
@@ -78,6 +81,17 @@ pub(crate) struct Plan {
 }
 
 impl Plan {
+    /// How many of a batch's blocks must be exact by rule for it to pay to
+    /// gather the rest with other batches', and search them there. A search
+    /// that costs little never makes up for the gathering.
+    pub(crate) const fn worth_gathering(&self) -> u32 {
+        match self.around.len() {
+            0 => NEVER,
+            1..=4 => 8,
+            _ => 4,
+        }
+    }
+
     /// The search `effort` makes, or none for the reference, which tries
     /// every pair.
     pub(crate) const fn of(effort: Effort) -> Option<Self> {
@@ -154,6 +168,8 @@ pub(crate) struct Fits {
     /// A bit a block, the lowest the first: set where it is in
     /// [`Mode::Six`](crate::rgtc::block::Mode).
     pub(crate) six: u16,
+    /// A bit a block: set where the block was fitted.
+    pub(crate) done: u16,
 }
 
 impl Batch {
@@ -181,12 +197,27 @@ impl Batch {
             }
             count = lane + 1;
         }
+        self.fill(count);
+    }
+
+    /// Puts the first block in every lane from `count` on.
+    pub(crate) fn fill(&mut self, count: usize) {
         for lane in count..LANES {
             for pixel in 0..16 {
                 self.steps[pixel][lane] = self.steps[pixel][0];
                 self.weights[pixel][lane] = self.weights[pixel][0];
             }
         }
+    }
+
+    /// Puts the block in `lane` of `other` in the lane `to`.
+    #[inline(always)]
+    pub(crate) fn take(&mut self, to: usize, other: &Self, lane: usize) {
+        for pixel in 0..16 {
+            self.steps[pixel][to] = other.steps[pixel][lane];
+            self.weights[pixel][to] = other.weights[pixel][lane];
+        }
+        self.weighted |= other.weighted;
     }
 
     /// Up to sixteen `blocks` of one source.
@@ -201,7 +232,7 @@ impl Batch {
 /// The eight bytes of each block of `batch`, fitted to `plan`.
 #[cfg(test)]
 pub(crate) fn fit(level: Level, batch: &Batch, plan: &Plan, keep: bool) -> [[u8; 8]; LANES] {
-    dispatch!(level, simd => blocks(simd, batch, plan, keep, false)).bytes
+    dispatch!(level, simd => blocks(simd, batch, plan, (keep, false), NEVER)).bytes
 }
 
 /// Each block of `batch` fitted to `plan`, and with `measured`, its error.
@@ -210,21 +241,24 @@ pub(crate) fn fit(level: Level, batch: &Batch, plan: &Plan, keep: bool) -> [[u8;
 ///
 /// A value that doesn't count takes the nearest of what the others gave the
 /// block, but where those are all one value: then every code is 0.
+///
+/// Where `least` of the blocks or more are exact by rule, those alone are
+/// done, and the rest left for a batch of blocks that all need the search.
 #[inline(never)]
 pub(crate) fn blocks<S: Simd>(
     simd: S,
     batch: &Batch,
     plan: &Plan,
-    keep: bool,
-    measured: bool,
+    (keep, measured): (bool, bool),
+    least: u32,
 ) -> Fits {
     simd.vectorize(
         #[inline(always)]
         || match (batch.weighted, keep) {
-            (false, false) => fitted::<_, false, false>(simd, batch, plan, measured),
-            (false, true) => fitted::<_, false, true>(simd, batch, plan, measured),
-            (true, false) => fitted::<_, true, false>(simd, batch, plan, measured),
-            (true, true) => fitted::<_, true, true>(simd, batch, plan, measured),
+            (false, false) => fitted::<_, false, false>(simd, batch, plan, measured, least),
+            (false, true) => fitted::<_, false, true>(simd, batch, plan, measured, least),
+            (true, false) => fitted::<_, true, false>(simd, batch, plan, measured, least),
+            (true, true) => fitted::<_, true, true>(simd, batch, plan, measured, least),
         },
     )
 }
@@ -248,6 +282,16 @@ struct Pair<S: Simd> {
     low: F<S>,
     high: F<S>,
     error: F<S>,
+}
+
+/// The blocks that are exact by rule.
+struct Rule<S: Simd> {
+    /// Which they are.
+    exact: M<S>,
+    /// Their endpoints.
+    ends: [F<S>; 2],
+    /// Which of them are one value, whose endpoints are equal.
+    alone: M<S>,
 }
 
 /// What least squares needs of the places a pair gives a block's values:
@@ -334,6 +378,37 @@ impl<'a, S: Simd> Lanes<'a, S> {
             most = most.max(over);
         }
         [least, most]
+    }
+
+    /// The least and the greatest value that counts of each block, and what
+    /// the rule makes of the block.
+    ///
+    /// Whole numbers at most seven steps apart are exact by rule: a value
+    /// alone as both endpoints, two neighbours as one each, and the rest
+    /// between endpoints seven steps apart. A block of no value that counts
+    /// is as one of 0.
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    fn rule<const WEIGHTED: bool>(&self, simd: S) -> ([F<S>; 2], Rule<S>) {
+        let zero = F::splat(simd, 0.0);
+        let one = F::splat(simd, 1.0);
+        let seven = F::splat(simd, 7.0);
+        let bounds = self.bounds::<WEIGHTED, false>(simd, [zero; 2]);
+        let none = bounds[0].simd_gt(bounds[1]);
+        let bounds = [none.select(zero, bounds[0]), none.select(zero, bounds[1])];
+        let span = bounds[1] - bounds[0];
+        let exact = if self.batch.source.whole() {
+            span.simd_le(seven)
+        } else {
+            none
+        };
+        let width = span.simd_le(one).select(span, seven);
+        let low = bounds[0].min(self.most - width);
+        let rule = Rule {
+            exact,
+            ends: [low, low + width],
+            alone: exact & span.simd_le(zero),
+        };
+        (bounds, rule)
     }
 
     /// `low` and `high` brought within the channel's range, and to a pair
@@ -567,6 +642,7 @@ impl<'a, S: Simd> Lanes<'a, S> {
                 [0; LANES]
             },
             six: alone.to_bitmask() as u16,
+            done: u16::MAX,
         }
     }
 
@@ -645,6 +721,7 @@ impl<'a, S: Simd> Lanes<'a, S> {
                 [0; LANES]
             },
             six: six.to_bitmask() as u16,
+            done: u16::MAX,
         }
     }
 }
@@ -731,34 +808,20 @@ fn fitted<S: Simd, const WEIGHTED: bool, const KEEP: bool>(
     batch: &Batch,
     plan: &Plan,
     measured: bool,
+    least: u32,
 ) -> Fits {
     let lanes = Lanes::of(simd, batch, !plan.starts.is_empty());
     let zero = F::splat(simd, 0.0);
     let one = F::splat(simd, 1.0);
-    let bounds = lanes.bounds::<WEIGHTED, false>(simd, [zero; 2]);
-    // Where nothing counts, any block will do.
-    let none = bounds[0].simd_gt(bounds[1]);
-    let bounds = [none.select(zero, bounds[0]), none.select(zero, bounds[1])];
+    let (bounds, rule) = lanes.rule::<WEIGHTED>(simd);
+    let Rule { exact, ends, alone } = rule;
     let span = bounds[1] - bounds[0];
-
-    // Whole numbers at most seven steps apart are exact by rule: a value
-    // alone as both endpoints, two neighbours as one each, and the rest
-    // between endpoints seven steps apart.
-    let seven = F::splat(simd, 7.0);
-    let ruled = if batch.source.whole() {
-        span.simd_le(seven)
-    } else {
-        none
-    };
-    let width = span.simd_le(one).select(span, seven);
-    let low = bounds[0].min(lanes.most - width);
-    let rule = [low, low + width];
-    let alone = ruled & span.simd_le(zero);
-    if ruled.all_true() {
-        return if measured {
-            lanes.eights::<WEIGHTED, true>(simd, rule, alone)
-        } else {
-            lanes.eights::<WEIGHTED, false>(simd, rule, alone)
+    let done = exact.to_bitmask() as u16;
+    if done == u16::MAX || done.count_ones() >= least {
+        // Their error is 0, and needs no measuring.
+        return Fits {
+            done,
+            ..lanes.eights::<WEIGHTED, false>(simd, ends, alone)
         };
     }
 
@@ -781,7 +844,7 @@ fn fitted<S: Simd, const WEIGHTED: bool, const KEEP: bool>(
         let mut best = lanes.search::<false, WEIGHTED, KEEP>(simd, bounds, plan);
         let range = [lanes.least + margin, lanes.most - margin];
         let near = bounds[0].simd_le(range[0]) | bounds[1].simd_ge(range[1]) | span.simd_le(one);
-        let near = near & !ruled;
+        let near = near & !exact;
         let mut six = alone;
         if near.any_true() {
             let inside = lanes.bounds::<WEIGHTED, true>(simd, range);
@@ -798,9 +861,9 @@ fn fitted<S: Simd, const WEIGHTED: bool, const KEEP: bool>(
         }
         (best, six)
     };
-    best.low = ruled.select(rule[0], best.low);
-    best.high = ruled.select(rule[1], best.high);
-    let six = six & !ruled;
+    best.low = exact.select(ends[0], best.low);
+    best.high = exact.select(ends[1], best.high);
+    let six = six & !exact;
     let pair = [best.low, best.high];
     match (six.any_true(), measured) {
         (true, true) => lanes.coded::<WEIGHTED, true>(simd, pair, six | alone, alone),

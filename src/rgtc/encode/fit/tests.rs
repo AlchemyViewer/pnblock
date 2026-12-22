@@ -6,7 +6,7 @@ use std::vec::Vec;
 
 use fearless_simd::dispatch;
 
-use super::{Batch, LANES, Plan, fit};
+use super::{Batch, LANES, NEVER, Plan, fit};
 use crate::bc7::block::tests::Random;
 use crate::level::{best as best_level, every_level};
 use crate::rgtc::block::{Block, Mode};
@@ -101,7 +101,7 @@ fn the_errors_and_modes_reported_are_those_of_the_blocks() {
                 for keep in [false, true] {
                     for level in every_level() {
                         let fits = dispatch!(level, simd => {
-                            super::blocks(simd, &batch, plan, keep, true)
+                            super::blocks(simd, &batch, plan, (keep, true), NEVER)
                         });
                         for (lane, values) in once.iter().enumerate() {
                             let block = Block::parse(&fits.bytes[lane]);
