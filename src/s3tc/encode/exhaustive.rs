@@ -1,0 +1,449 @@
+//! The best block there is for a block's colours, of every pair of
+//! endpoints in both modes: what every other way of coding colour is
+//! measured against.
+//!
+//! There are 2^32 pairs, and each pixel then takes the nearest of the four
+//! colours between them. But the error of a pixel is a sum over the
+//! channels, and each channel's part depends on that channel's endpoints
+//! alone. So the search takes a channel's endpoints at a time, and passes
+//! over all that can't lead to a better block than the best so far:
+//!
+//! 1. The error of one channel, each pixel by the code that suits that
+//!    channel most, is never more than its part of a block's error. This
+//!    leaves some of each channel's pairs.
+//! 2. For each of green's, half its error is added to each of red's pairs
+//!    and half to each of blue's. The least of a red one and the least of a
+//!    blue one, each by the codes that suit it most, together are never
+//!    more than the error of the block of the three.
+//! 3. For each red pair that is left, green's and red's error are added
+//!    whole, and then each blue pair's that is left, which is the block's.
+//!
+//! The better the block it begins with, the more it passes over. It begins
+//! from the line between the two colours furthest apart, and takes the best
+//! endpoints for the codes and the nearest codes for the endpoints in turn,
+//! until neither changes the error.
+//!
+//! That finds the best block of a texture in about a millisecond, and in
+//! tens where its colours lie near no line. A block of noise over the whole
+//! range has no block near it and a great many about as far, and would take
+//! seconds. So the search ends after [`STEPS`], with the best block so far.
+
+#[cfg(test)]
+mod tests;
+
+use fearless_simd::dispatch;
+
+use super::colors::{Colors, Ends, Palette};
+use super::{Fitted, solid};
+use crate::s3tc::palette::{BITS, widen};
+
+/// The steps a search takes at most, each a pair of a channel's endpoints
+/// tried with another's.
+const STEPS: u64 = 1 << 22;
+
+const RED: usize = 0;
+const GREEN: usize = 1;
+const BLUE: usize = 2;
+
+/// The block of the least error for `colors`, by code for `level`, which
+/// never changes it.
+///
+/// Where the search ends first ([`STEPS`]) it may not be the least.
+pub(crate) fn best(level: fearless_simd::Level, colors: &Colors) -> Fitted {
+    search(level, colors, STEPS).0
+}
+
+/// The same of a search of at most `steps`, and whether it tried every
+/// pair of endpoints that could be better.
+fn search(level: fearless_simd::Level, colors: &Colors, steps: u64) -> (Fitted, bool) {
+    if let Some(color) = colors.one() {
+        return (solid::block(colors, color), true);
+    }
+    dispatch!(level, _simd => every(colors, steps))
+}
+
+/// The best block so far.
+#[derive(Clone, Copy)]
+struct Best {
+    error: u32,
+    palette: Palette,
+    ends: Ends,
+}
+
+/// [`search`] for colours that differ.
+#[inline(always)]
+fn every(colors: &Colors, mut steps: u64) -> (Fitted, bool) {
+    let mut best = first(colors);
+    for &palette in colors.palettes() {
+        between(colors, palette, &mut best, &mut steps);
+    }
+    // The best of a search that ended first may yet have better endpoints.
+    let (best, codes) = settled(colors, best.palette, best.ends);
+    let fitted = Fitted {
+        block: colors.block(best.palette, &best.ends, codes),
+        error: best.error,
+    };
+    (fitted, steps > 0)
+}
+
+/// A good block to begin from.
+#[inline(always)]
+fn first(colors: &Colors) -> Best {
+    let line = furthest_apart(colors);
+    // The endpoints of the line, as near as they can be stored.
+    let ends = core::array::from_fn(|channel| {
+        line.map(|color| nearest_stored(color[channel], BITS[channel]))
+    });
+    let palettes = colors.palettes().iter();
+    palettes
+        .map(|&palette| settled(colors, palette, ends).0)
+        .min_by_key(|best| best.error)
+        .expect("a format has a palette")
+}
+
+/// The block that `ends` come to, with its codes: the nearest codes and the
+/// best endpoints for them, in turn, until neither lessens the error.
+///
+/// The endpoints are the nearest each other of those as good for the codes.
+/// Hardware's rounding strays from the exact values by less there.
+#[inline(always)]
+fn settled(colors: &Colors, palette: Palette, ends: Ends) -> (Best, [u8; 16]) {
+    let (mut error, mut codes) = colors.nearest(palette, &ends);
+    loop {
+        let ends = refit(colors, palette, &codes);
+        let (less, nearer) = colors.nearest(palette, &ends);
+        if less >= error {
+            let best = Best {
+                error,
+                palette,
+                ends,
+            };
+            return (best, codes);
+        }
+        (error, codes) = (less, nearer);
+    }
+}
+
+/// The two colours that count the furthest from each other.
+fn furthest_apart(colors: &Colors) -> [[u8; 3]; 2] {
+    let mut furthest = (0, [[0; 3]; 2]);
+    for (pixel, one) in colors.counted() {
+        for (_, other) in colors.counted().take_while(|&(other, _)| other < pixel) {
+            let apart = (0..3)
+                .map(|channel| {
+                    let apart = u32::from(one[channel].abs_diff(other[channel]));
+                    colors.weights()[channel] * apart * apart
+                })
+                .sum();
+            if apart > furthest.0 {
+                furthest = (apart, [other, one]);
+            }
+        }
+    }
+    furthest.1
+}
+
+/// The endpoint of `bits` that decodes the nearest to `value`.
+fn nearest_stored(value: u8, bits: u32) -> u8 {
+    let ends = 0..1u8 << bits;
+    ends.min_by_key(|&end| widen(u32::from(end), bits).abs_diff(u32::from(value)))
+        .expect("there are endpoints")
+}
+
+/// The best endpoints of `palette` for `codes`, and of those as good, the
+/// ones the nearest each other, each channel's apart from the others'.
+#[inline(always)]
+fn refit(colors: &Colors, palette: Palette, codes: &[u8; 16]) -> Ends {
+    // The squared error of a value `v` at `n` pixels is `n v^2 - 2 s v`,
+    // where `s` is their sum, and a term that no endpoint changes.
+    let (mut count, mut sum) = ([0i32; 4], [[0i32; 4]; 3]);
+    for (pixel, color) in colors.counted() {
+        let code = usize::from(codes[pixel]);
+        count[code] += 1;
+        for (sum, value) in sum.iter_mut().zip(color) {
+            sum[code] += i32::from(value);
+        }
+    }
+    core::array::from_fn(|channel| {
+        if colors.weights()[channel] == 0 {
+            return [0; 2];
+        }
+        let (bits, sum) = (BITS[channel], &sum[channel]);
+        let mut best = (i32::MAX, 0, [0; 2]);
+        for a in 0..1 << bits {
+            for b in 0..1 << bits {
+                let values = palette.values(widen(a, bits), widen(b, bits));
+                let mut error = 0;
+                for code in 0..4 {
+                    let value = values[code] as i32;
+                    error += value * (count[code] * value - 2 * sum[code]);
+                }
+                let found = (error, a.abs_diff(b), [a as u8, b as u8]);
+                if (found.0, found.1) < (best.0, best.1) {
+                    best = found;
+                }
+            }
+        }
+        best.2
+    })
+}
+
+/// The squared error of each pixel by each code, a part of it or a sum.
+type Errors = [[u32; 16]; 4];
+
+/// The least of a pixel's errors, and those of all the pixels together.
+#[inline(always)]
+fn least(errors: impl Fn(usize, usize) -> u32) -> u32 {
+    let mut sum = 0;
+    for pixel in 0..16 {
+        let one = errors(0, pixel).min(errors(1, pixel));
+        let other = errors(2, pixel).min(errors(3, pixel));
+        sum += one.min(other);
+    }
+    sum
+}
+
+/// The squared error of each value of a channel against each pixel, and
+/// what a unit of it counts for, 0 at a pixel that doesn't count.
+struct Squares {
+    squares: [[u16; 16]; 256],
+    weights: [u32; 16],
+}
+
+impl Squares {
+    /// The errors of `channel` of `colors`.
+    #[inline(always)]
+    fn new(colors: &Colors, channel: usize) -> Self {
+        let (mut values, mut weights) = ([0; 16], [0; 16]);
+        for (pixel, color) in colors.counted() {
+            values[pixel] = color[channel];
+            weights[pixel] = colors.weights()[channel];
+        }
+        let mut squares = [[0; 16]; 256];
+        for (value, squares) in (0..=u8::MAX).zip(&mut squares) {
+            for pixel in 0..16 {
+                squares[pixel] = u16::from(value.abs_diff(values[pixel])).pow(2);
+            }
+        }
+        Self { squares, weights }
+    }
+
+    /// The errors of a pair's values, by code and pixel.
+    #[inline(always)]
+    fn of(&self, pair: Pair) -> Errors {
+        let rows = pair.values().map(|value| &self.squares[usize::from(value)]);
+        let mut errors = [[0; 16]; 4];
+        for (errors, row) in errors.iter_mut().zip(rows) {
+            for pixel in 0..16 {
+                errors[pixel] = u32::from(row[pixel]) * self.weights[pixel];
+            }
+        }
+        errors
+    }
+}
+
+/// A pair of a channel's endpoints, as the four values its codes have, and
+/// before them in a number's order a bound on the error of a block with it.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct Pair(u64);
+
+impl Pair {
+    const NONE: Self = Self(0);
+
+    #[inline(always)]
+    fn new(bound: u32, values: [u8; 4]) -> Self {
+        Self(u64::from(bound) << 32 | u64::from(u32::from_be_bytes(values)))
+    }
+
+    #[inline(always)]
+    fn bound(self) -> u32 {
+        (self.0 >> 32) as u32
+    }
+
+    #[inline(always)]
+    fn values(self) -> [u8; 4] {
+        (self.0 as u32).to_be_bytes()
+    }
+
+    /// The endpoints as they are stored, of `bits`.
+    fn ends(self, bits: u32) -> [u8; 2] {
+        let [a, b, ..] = self.values();
+        [a, b].map(|end| end >> (8 - bits))
+    }
+}
+
+/// Pairs of a channel's endpoints, the least bound first.
+struct Pairs<const N: usize> {
+    pairs: [Pair; N],
+    len: usize,
+}
+
+impl<const N: usize> Pairs<N> {
+    const fn new() -> Self {
+        Self {
+            pairs: [Pair::NONE; N],
+            len: 0,
+        }
+    }
+
+    #[inline(always)]
+    fn push(&mut self, pair: Pair) {
+        self.pairs[self.len] = pair;
+        self.len += 1;
+    }
+
+    fn as_slice(&self) -> &[Pair] {
+        &self.pairs[..self.len]
+    }
+
+    /// Fills it, empty, with the pairs of `channel` whose own error is under
+    /// `limit`, by that error: every one, or where `once`, one of the two
+    /// orders of each. Where the channel counts for nothing one pair is as
+    /// good as all.
+    #[inline(always)]
+    fn fill(
+        &mut self,
+        (colors, palette, channel): (&Colors, Palette, usize),
+        squares: &Squares,
+        once: bool,
+        limit: u32,
+    ) {
+        let bits = BITS[channel];
+        let count = if colors.weights()[channel] == 0 {
+            1
+        } else {
+            1 << bits
+        };
+        for a in 0..count {
+            for b in if once { a } else { 0 }..count {
+                let values = palette.values(widen(a, bits), widen(b, bits));
+                let values = values.map(|value| value as u8);
+                let errors = squares.of(Pair::new(0, values));
+                let bound = least(|code, pixel| errors[code][pixel]);
+                if bound < limit {
+                    self.push(Pair::new(bound, values));
+                }
+            }
+        }
+        self.sort();
+    }
+
+    /// Puts the least bound first.
+    fn sort(&mut self) {
+        self.pairs[..self.len].sort_unstable();
+    }
+}
+
+/// Red or blue, as the search takes it.
+struct Side {
+    squares: Squares,
+    /// The channel's pairs, by its own error.
+    own: Pairs<1024>,
+    /// Those left for a pair of green's, by twice their own error and
+    /// green's together: twice the bound that gives green's half to each
+    /// side, so that it is whole.
+    shared: Pairs<1024>,
+}
+
+impl Side {
+    #[inline(always)]
+    fn new(colors: &Colors, palette: Palette, channel: usize, limit: u32) -> Self {
+        let squares = Squares::new(colors, channel);
+        let mut own = Pairs::new();
+        own.fill((colors, palette, channel), &squares, false, limit);
+        Self {
+            squares,
+            own,
+            shared: Pairs::new(),
+        }
+    }
+
+    /// The least error of the channel alone, and more than any block's where
+    /// it has no pair left.
+    #[inline(always)]
+    fn least(&self) -> u32 {
+        self.own
+            .as_slice()
+            .first()
+            .map_or(1 << 28, |pair| pair.bound())
+    }
+
+    /// Shares `green`, a pair's errors, with the channel's pairs whose own
+    /// error is under `limit`, and returns how many.
+    #[inline(always)]
+    fn share(&mut self, green: &Errors, limit: u32) -> u64 {
+        self.shared.len = 0;
+        for &pair in self.own.as_slice() {
+            if pair.bound() >= limit {
+                break;
+            }
+            let errors = self.squares.of(pair);
+            let bound = least(|code, pixel| green[code][pixel] + 2 * errors[code][pixel]);
+            self.shared.push(Pair::new(bound, pair.values()));
+        }
+        self.shared.sort();
+        self.shared.len as u64
+    }
+}
+
+/// Tries every pair of endpoints of `palette` that may be better than
+/// `best`, and puts there what is, until `steps` run out.
+#[inline(always)]
+fn between(colors: &Colors, palette: Palette, best: &mut Best, steps: &mut u64) {
+    // The two endpoints may change places, with their codes, so one order of
+    // green's is enough.
+    let squares = Squares::new(colors, GREEN);
+    let mut greens = Pairs::<{ 64 * 65 / 2 }>::new();
+    greens.fill((colors, palette, GREEN), &squares, true, best.error);
+    let mut red = Side::new(colors, palette, RED, best.error);
+    let mut blue = Side::new(colors, palette, BLUE, best.error);
+    let (least_red, least_blue) = (red.least(), blue.least());
+    for &green in greens.as_slice() {
+        if green.bound() + least_red + least_blue >= best.error {
+            return;
+        }
+        let whole = squares.of(green);
+        let left = best.error - green.bound();
+        *steps = steps.saturating_sub(red.share(&whole, left - least_blue));
+        *steps = steps.saturating_sub(blue.share(&whole, left - least_red));
+        let bluest = blue.shared.pairs[0].bound();
+        for &first in red.shared.as_slice() {
+            if first.bound() + bluest >= 2 * best.error {
+                break;
+            }
+            let mut two = red.squares.of(first);
+            for (two, whole) in two.iter_mut().zip(&whole) {
+                for pixel in 0..16 {
+                    two[pixel] += whole[pixel];
+                }
+            }
+            if least(|code, pixel| two[code][pixel]) + least_blue >= best.error {
+                continue;
+            }
+            let mut tried = 0;
+            for &second in blue.shared.as_slice() {
+                if first.bound() + second.bound() >= 2 * best.error {
+                    break;
+                }
+                tried += 1;
+                let errors = blue.squares.of(second);
+                let error = least(|code, pixel| two[code][pixel] + errors[code][pixel]);
+                if error < best.error {
+                    let mut ends = [[0; 2]; 3];
+                    for (channel, pair) in [(RED, first), (GREEN, green), (BLUE, second)] {
+                        ends[channel] = pair.ends(BITS[channel]);
+                    }
+                    *best = Best {
+                        error,
+                        palette,
+                        ends,
+                    };
+                }
+            }
+            *steps = steps.saturating_sub(tried);
+            if *steps == 0 {
+                return;
+            }
+        }
+    }
+}

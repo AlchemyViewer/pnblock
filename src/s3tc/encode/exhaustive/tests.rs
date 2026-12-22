@@ -1,0 +1,195 @@
+//! The search against ones with fewer short cuts, and against the
+//! reference decoder.
+
+use crate::testing::fresh;
+use std::vec::Vec;
+
+use super::{STEPS, best, first, search};
+use crate::bc7::block::tests::Random;
+use crate::level::Level;
+use crate::s3tc::encode::colors::tests::{WEIGHTS, at_an_edge, blocks, decoded_error, format};
+use crate::s3tc::encode::colors::{Colors, Palette, Palettes};
+use crate::s3tc::palette::{BITS, widen};
+
+const EVERY: [Palettes; 3] = [Palettes::Four, Palettes::Either, Palettes::Black];
+
+/// Every pair of a channel's endpoints, one order of each where `once`:
+/// each pixel's errors by code, and the least of each summed, in its order.
+fn pairs(
+    colors: &Colors,
+    palette: Palette,
+    channel: usize,
+    once: bool,
+) -> Vec<(u32, [[u32; 4]; 16])> {
+    let (bits, weight) = (BITS[channel], colors.weights()[channel]);
+    let mut pairs = Vec::new();
+    for a in 0..1 << bits {
+        for b in if once { a } else { 0 }..1 << bits {
+            let values = palette.values(widen(a, bits), widen(b, bits));
+            let mut errors = [[0; 4]; 16];
+            for (pixel, color) in colors.counted() {
+                errors[pixel] = values.map(|value| {
+                    let apart = value.abs_diff(u32::from(color[channel]));
+                    weight * apart * apart
+                });
+            }
+            pairs.push((sum(&errors), errors));
+            if weight == 0 {
+                return pairs;
+            }
+        }
+    }
+    pairs.sort_unstable_by_key(|pair| pair.0);
+    pairs
+}
+
+/// The least of each pixel's errors, summed.
+fn sum(errors: &[[u32; 4]; 16]) -> u32 {
+    errors
+        .iter()
+        .map(|errors| errors.iter().min().expect("four"))
+        .sum()
+}
+
+fn added(one: &[[u32; 4]; 16], other: &[[u32; 4]; 16]) -> [[u32; 4]; 16] {
+    core::array::from_fn(|pixel| core::array::from_fn(|code| one[pixel][code] + other[pixel][code]))
+}
+
+/// The least error of any block for `colors`, of those under `limit`: every
+/// pair of endpoints of each channel with every pair of the others', but
+/// where the channels' own errors come to as much.
+fn plainly(colors: &Colors, mut limit: u32) -> u32 {
+    for &palette in colors.palettes() {
+        let [red, green, blue] = [0, 1, 2].map(|c| pairs(colors, palette, c, c == 1));
+        for (first, one) in &green {
+            if first + red[0].0 + blue[0].0 >= limit {
+                break;
+            }
+            for (second, other) in &red {
+                if first + second + blue[0].0 >= limit {
+                    break;
+                }
+                let two = added(one, other);
+                let both = sum(&two);
+                for (third, last) in &blue {
+                    if both + third >= limit {
+                        break;
+                    }
+                    limit = limit.min(sum(&added(&two, last)));
+                }
+            }
+        }
+    }
+    limit
+}
+
+#[test]
+fn no_block_at_all_is_better() {
+    let mut random = Random(fresh(560));
+    for round in 0..4 {
+        for texels in blocks(&mut random, 40) {
+            let edge = at_an_edge(&mut random, texels);
+            for texels in [texels, edge] {
+                let weights = WEIGHTS[random.below(6) as usize];
+                let colors = Colors::new(&texels, weights, EVERY[round % 3]);
+                let (fitted, whole) = search(crate::level::best(), &colors, u64::MAX);
+                assert!(whole);
+                assert_eq!(
+                    plainly(&colors, fitted.error + 1),
+                    fitted.error,
+                    "{:?} by {weights:?}: {texels:?}",
+                    EVERY[round % 3]
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn no_block_of_two_channels_is_better() {
+    // Every pair of red with every pair of blue, and nothing passed over.
+    let mut random = Random(fresh(561));
+    for palettes in EVERY {
+        for texels in blocks(&mut random, 255) {
+            let colors = Colors::new(&texels, [7, 0, 3], palettes);
+            let mut least = u32::MAX;
+            for &palette in colors.palettes() {
+                let reds = pairs(&colors, palette, 0, true);
+                let blues = pairs(&colors, palette, 2, false);
+                for (_, red) in &reds {
+                    for (_, blue) in &blues {
+                        least = least.min(sum(&added(red, blue)));
+                    }
+                }
+            }
+            let (fitted, whole) = search(crate::level::best(), &colors, u64::MAX);
+            assert!(whole);
+            assert_eq!(fitted.error, least, "{palettes:?}: {texels:?}");
+        }
+    }
+}
+
+#[test]
+fn the_error_is_what_the_block_decodes_to() {
+    let mut random = Random(fresh(562));
+    for round in 0..12 {
+        for mut texels in blocks(&mut random, 60) {
+            let weights = WEIGHTS[random.below(6) as usize];
+            let (colors, threshold, palettes) = if round % 4 == 3 {
+                for rgba in &mut texels.rgba {
+                    rgba[3] = random.next() as u8;
+                }
+                (
+                    Colors::cut_out(&texels, weights, 128),
+                    128,
+                    Palettes::Either,
+                )
+            } else {
+                (
+                    Colors::new(&texels, weights, EVERY[round % 4]),
+                    0,
+                    EVERY[round % 4],
+                )
+            };
+            let (fitted, _) = search(crate::level::best(), &colors, 1 << 16);
+            let coded = (format(palettes), &fitted.block);
+            assert_eq!(
+                decoded_error(&texels, weights, threshold, coded),
+                fitted.error
+            );
+        }
+    }
+}
+
+#[test]
+fn a_search_that_ends_early_has_the_best_block_so_far() {
+    let mut random = Random(fresh(563));
+    for texels in blocks(&mut random, 255) {
+        let colors = Colors::new(&texels, [1; 3], Palettes::Either);
+        if colors.one().is_some() {
+            continue;
+        }
+        let begun = first(&colors).error;
+        let mut last = begun;
+        for steps in [1, 1 << 10, 1 << 14, STEPS >> 4] {
+            let (fitted, _) = search(crate::level::best(), &colors, steps);
+            assert!(fitted.error <= last, "{steps} steps: {texels:?}");
+            last = fitted.error;
+            let coded = (format(Palettes::Either), &fitted.block);
+            assert_eq!(decoded_error(&texels, [1; 3], 0, coded), fitted.error);
+        }
+    }
+}
+
+#[test]
+fn every_level_finds_the_same_block() {
+    let mut random = Random(fresh(564));
+    for texels in blocks(&mut random, 90) {
+        let colors = Colors::new(&texels, [3, 10, 1], Palettes::Either);
+        let expected = best(crate::level::best(), &colors);
+        for level in Level::available() {
+            let level = level.within(crate::level::best()).expect("available");
+            assert_eq!(best(level, &colors), expected, "{texels:?}");
+        }
+    }
+}
