@@ -429,7 +429,10 @@ The package does what pnblock's C API does, except for what has no meaning
 in JavaScript:
 
 - **Errors are thrown**, rather than returned as statuses. The codes are
-  the same, but for `"badOption"`, which is this package's own.
+  the same, but for two. `"badOption"` is this package's own, and
+  `"unsupported"` stands for two statuses: `PNBLOCK_NO_ENCODER`, for a
+  format with no encoder, and `PNBLOCK_UNSUPPORTED`, for an `rdo` option in
+  a package built without it.
 - **Results are allocated for you**, with no padding between rows.
 - **There is no merging of reports.** Where you encode an image in bands,
   each band's report is its own.

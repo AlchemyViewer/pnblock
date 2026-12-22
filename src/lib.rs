@@ -333,6 +333,13 @@
 #![no_std]
 #![forbid(unsafe_code)]
 #![cfg_attr(docsrs, feature(doc_cfg))]
+#![cfg_attr(
+    not(feature = "std"),
+    allow(
+        rustdoc::broken_intra_doc_links,
+        reason = "the docs link to what `std` adds, and are published with it"
+    )
+)]
 
 // The kernels reinterpret vectors of bytes as vectors of wider lanes, and
 // back, in the order of a little-endian target's memory. No big-endian

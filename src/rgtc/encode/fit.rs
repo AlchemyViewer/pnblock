@@ -31,10 +31,11 @@
 //!    the pairs a step away from the best so far are tried last.
 //!
 //! Every pair tried is judged by its squared error with each value given
-//! the nearest of the block's eight. [`Mode::Six`](crate::rgtc::block::Mode)
-//! is searched as well where a block comes near the channel's least or
-//! greatest value, which it has beside its endpoints, and where a block's
-//! values lie within a step, where fifths may fall better than sevenths.
+//! the nearest of the block's eight, or among [`bytes`] one all but as near.
+//! [`Mode::Six`](crate::rgtc::block::Mode) is searched as well where a block
+//! comes near the channel's least or greatest value, which it has beside its
+//! endpoints, and where a block's values lie within a step, where fifths may
+//! fall better than sevenths.
 //!
 //! # How near the best
 //!

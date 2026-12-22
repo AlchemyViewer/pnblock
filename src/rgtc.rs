@@ -47,7 +47,10 @@
 //! eight values: the endpoints and six values between them, or the endpoints,
 //! four values between them, and the least and greatest value the format has
 //! ([`Mode`]). Every effort gives each pixel the nearest value its block has,
-//! so what an effort decides is the endpoints.
+//! so what an effort decides is the endpoints. At every effort but
+//! [`Reference`], an 8-bit value all but half way between two of them may get
+//! either, which on average adds less than a hundredth of a percent to the
+//! error.
 //!
 //! Every effort but [`Reference`] codes 16 blocks at a time, in SIMD code. At
 //! every effort, a block of 8-bit values within seven steps of each other is
