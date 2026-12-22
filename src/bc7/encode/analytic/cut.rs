@@ -9,9 +9,10 @@ use fearless_simd::u8x16;
 use crate::bc7::block::Mode;
 use crate::bc7::encode::Report;
 use crate::bc7::encode::grey::{self, Grey};
+use crate::bc7::encode::source::Order;
 use crate::bc7::encode::texels::Texels;
 use crate::bc7::encode::weigh::Weigh;
-use crate::pixels::{Order, Pixels};
+use crate::pixels::Pixels;
 
 use super::stats::tied;
 
@@ -41,8 +42,9 @@ pub(super) fn block<S: Simd>(
     x: &mut [[u8; 16]; 4],
 ) -> Cut<S> {
     let (width, height) = (pixels.width as usize, pixels.height as usize);
+    let order = Order::of(pixels);
     // A whole block of RGBA, as most are: four rows of sixteen bytes.
-    if pixels.order == Order::Rgba && left + 4 <= width && top + 4 <= height {
+    if order == Order::Rgba && left + 4 <= width && top + 4 <= height {
         let mut rows = [u8x16::splat(simd, 0); 4];
         for (y, row) in rows.iter_mut().enumerate() {
             let from = (top + y) * pixels.stride + 4 * left;
@@ -51,7 +53,7 @@ pub(super) fn block<S: Simd>(
         return whole_rows(simd, &rows, x);
     }
     // A whole block of RGB: its rows spread to RGBA, and then as RGBA's.
-    if pixels.order == Order::Rgb && left + 4 <= width && top + 4 <= height {
+    if order == Order::Rgb && left + 4 <= width && top + 4 <= height {
         let rows = crate::bc7::encode::texels::rgb_rows(simd, pixels, left, top);
         return whole_rows(simd, &rows, x);
     }

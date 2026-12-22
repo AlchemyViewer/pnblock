@@ -40,6 +40,7 @@ mod plane;
 mod rdo;
 mod scalar;
 mod solid;
+mod source;
 #[cfg(test)]
 mod tests;
 mod texels;
@@ -51,215 +52,14 @@ mod weigh;
 use crate::bc7::block::Mode;
 use crate::bc7::choice::Choice;
 use crate::decode::Level;
+use crate::encode::size::{Size, readable};
+use crate::encode::{Effort, Metric};
 use crate::error::Error;
+use crate::format::Format;
 use crate::pixels::Pixels;
 use fit::Fitted;
 pub use job::Job;
 use texels::Texels;
-
-/// How much work an encode does for its quality.
-///
-/// Each effort takes longer than the one before it, and [`Effort::Reference`]
-/// far longer than the rest. The [guide](crate#which-effort) compares their
-/// speed and quality.
-///
-/// Efforts compare in that order, from [`Effort::Fastest`] up, and the
-/// default is [`Effort::Default`].
-///
-/// Each effort's value as an integer, such as `Effort::Reference as u8`,
-/// never changes: [`Fastest`](Effort::Fastest) is 0,
-/// [`Faster`](Effort::Faster) 1, [`Fast`](Effort::Fast) 2,
-/// [`Default`](Effort::Default) 3 and [`Reference`](Effort::Reference) 8.
-/// The gap leaves room for efforts added later.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
-#[non_exhaustive]
-pub enum Effort {
-    /// The quickest effort, for textures as they stream in.
-    ///
-    /// It estimates the best way to code each block from a few statistics of
-    /// its pixels, and fits the block once.
-    ///
-    /// It runs as SIMD code, 16 blocks at a time, on the machine's best
-    /// instruction set or the one the encoder is pinned to ([`Encoder::at`]),
-    /// and writes the same bytes on every one.
-    ///
-    /// # How it works (BC7)
-    ///
-    /// For an opaque block, it estimates the error of:
-    ///
-    /// - mode 6;
-    /// - modes 5 and 4 with each rotation, and mode 4 with both index
-    ///   selections;
-    /// - where mode 6's estimate isn't low, modes 1 and 3, each with one
-    ///   partition: the one closest to splitting the pixels into those on
-    ///   either side of the block's mean colour, along the direction in which
-    ///   the colours vary most.
-    ///
-    /// For a block with alpha, it estimates mode 6, modes 5 and 4 without a
-    /// rotation (so alpha keeps its own channel), and mode 7 with a partition
-    /// found the same way. It fits the two it estimates best, and keeps the
-    /// one with less error.
-    ///
-    /// To fit a subset, it gives each pixel an index by where the pixel falls
-    /// along that direction, solves once for the endpoints by least squares,
-    /// and rounds each endpoint to the nearest value the block can store. Each
-    /// pixel's index then takes one multiplication and a rounding. Each
-    /// block's error is measured once, at the end, for the [`Report`].
-    Fastest = 0,
-    /// A little slower than [`Effort::Fastest`], for a little more quality:
-    /// for re-encoding textures when there's time to spare.
-    ///
-    /// It works as [`Effort::Fastest`] does, but estimates more ways to code
-    /// each block and fits more of them.
-    ///
-    /// # How it works (BC7)
-    ///
-    /// - It estimates partitions wherever mode 6's estimated error is more than
-    ///   a quarter of what [`Effort::Fastest`] counts as low.
-    /// - Where nothing before them has a low estimate, it estimates modes 0 and
-    ///   2, each with one partition, found by splitting the block twice.
-    /// - A block with alpha fits the three ways it estimates best. An opaque
-    ///   block also fits its second best, where that one's estimate is close to
-    ///   the first's.
-    /// - In modes 6 and 1, each pixel takes the nearest index along the line
-    ///   between the endpoints, then the index next to it wherever that decodes
-    ///   closer.
-    Faster = 1,
-    /// For blocks written once and read many times, as in a disk cache.
-    ///
-    /// It predicts the best way to code each block from its statistics, and
-    /// fits it. Where a second way comes close, it fits that too, and keeps
-    /// whichever block decodes closer to the pixels.
-    ///
-    /// It runs as SIMD code, 16 blocks at a time, on the machine's best
-    /// instruction set or the one the encoder is pinned to, and writes the
-    /// same bytes on every one. Under [`Metric::Weights`] that the SIMD code
-    /// can't hold (that variant says which), it codes one block at a time
-    /// instead: the same blocks, more slowly.
-    ///
-    /// # How it works (BC7)
-    ///
-    /// It predicts each mode's error, with one partition into two subsets,
-    /// and fits the best by least squares directly, with no search. A block
-    /// with alpha is fitted the three ways predicted best, whose order is less
-    /// sure there; a way that gains little over the rest isn't taken where it
-    /// makes the colours that show worse. One whose pixels take two colours at
-    /// most is also fitted in mode 4, which often holds such a block exactly.
-    Fast = 2,
-    /// The default: for build steps, where an asset is encoded once for
-    /// everyone.
-    ///
-    /// It predicts the few best ways to code each block, fits each as
-    /// [`Effort::Fast`] does, and keeps the block that decodes closest to the
-    /// pixels.
-    ///
-    /// It runs as SIMD code, 16 blocks at a time, on the machine's best
-    /// instruction set or the one the encoder is pinned to, and writes the
-    /// same bytes on every one. Under [`Metric::Weights`] that the SIMD code
-    /// can't hold (that variant says which), it codes one block at a time
-    /// instead: the same blocks, more slowly.
-    ///
-    /// # How it works (BC7)
-    ///
-    /// Its predictions cover every partition into two subsets, where
-    /// [`Effort::Fast`]'s cover one. Both cover every partition into three,
-    /// for the opaque blocks that nothing else is predicted to code well. A
-    /// block with alpha of two colours at most is fitted in mode 4 as well, as
-    /// at [`Effort::Fast`].
-    #[default]
-    Default = 3,
-    /// Tries every way to code each block. It takes milliseconds per block,
-    /// and is the yardstick the other efforts are measured against.
-    ///
-    /// It shows what the format can do for a block. It is scalar code, and
-    /// far too slow for anything but measuring.
-    ///
-    /// # How it works (BC7)
-    ///
-    /// It tries every mode the block's alpha allows, every partition, and
-    /// every rotation and index selection. It fits each by least squares; by
-    /// every way of giving the pixels indices in their order along the line,
-    /// where a subset has few pixels; and by searching the stored endpoints
-    /// until no step lowers the error. It judges every block by its error as
-    /// it decodes.
-    Reference = 8,
-}
-
-/// What an encode counts as error.
-// `Eq` and `Hash` are promises once published: every variant, now and
-// later, carries integer or fixed-point values, never floats, as
-// `Weights([u16; 4])` does.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-#[non_exhaustive]
-pub enum Metric {
-    /// Squared error, with every channel counted alike.
-    ///
-    /// It suits data, such as normal maps and masks, and it is what PSNR
-    /// measures.
-    Uniform,
-    /// Squared error, with each channel counted by its weight: red, green, blue
-    /// and alpha. A channel of weight 0 isn't fitted at all.
-    ///
-    /// Only the weights' ratios matter. Weights that are all alike encode just
-    /// as [`Metric::Uniform`] does, in the same time, and `[2, 2, 2, 2]` makes
-    /// the same blocks as `[1, 1, 1, 1]`. The efforts scale the weights to
-    /// [`Metric::Uniform`]'s error before they compare it with their own
-    /// limits: they divide the weights by their greatest common divisor, then
-    /// by the power of two nearest the mean weight of red, green and blue
-    /// (counting only those above 0, or alpha where none is). The error an
-    /// encode reports is in the weights' own units.
-    ///
-    /// A weight of 0 on alpha means alpha isn't looked at, as with an image
-    /// that has none. An opaque block is then no longer kept opaque: its alpha
-    /// may decode to 254, and in modes 6 and 7 its colours gain the low bit
-    /// that keeping it opaque would cost them.
-    ///
-    /// # Heavy weights
-    ///
-    /// Divide the weights by their greatest common divisor. Where they then
-    /// sum past 255, or red, green or blue is 0, some features are slower or
-    /// off:
-    ///
-    /// - [`Effort::Fast`] and [`Effort::Default`] need red, green and blue
-    ///   above 0 and a sum of 255 or less to run in their SIMD code. Other
-    ///   weights, such as `[0, 1, 1, 1]` or `[299, 587, 114, 1000]`, send them
-    ///   to code that encodes one block at a time: the same blocks, more
-    ///   slowly. Alpha may be 0, as in `[1, 1, 1, 0]`.
-    /// - RDO (`Settings::with_rdo`, with the `unstable-rdo` feature) needs a
-    ///   sum of 255 or less. With more, it leaves every block as the effort
-    ///   made it.
-    ///
-    /// To keep both, scale the weights down until they sum to 255 or less, as
-    /// `[30, 59, 11, 100]` does for `[299, 587, 114, 1000]`. The blocks change
-    /// a little, since the ratios round.
-    Weights([u16; 4]),
-    /// Squared error weighted for colour as the eye sees it. Use it for colour
-    /// textures: base colour, albedo, diffuse and emission.
-    ///
-    /// In a block whose pixels are all opaque, red, green and blue each have a
-    /// weight of their own: green the most and blue the least. In a block with
-    /// any alpha under 255, every channel counts alike, as under
-    /// [`Metric::Uniform`]. Data (normal maps, packed occlusion, roughness and
-    /// metal, grey masks and heights) wants [`Metric::Uniform`] instead.
-    ///
-    /// The weights are tuned for each effort on whole colour textures, against
-    /// the error in each channel, in luma and across the blocks' edges, and
-    /// against SSIMULACRA 2 scores (a measure of how alike two images look to
-    /// people). So the efforts don't count error alike;
-    /// [`Effort::Reference`] weighs as [`Effort::Default`] does. A grey error,
-    /// the same in red, green and blue, counts as it does under
-    /// [`Metric::Uniform`].
-    ///
-    /// The error an encode reports is in 32nds of [`Metric::Uniform`]'s unit,
-    /// by its effort's weights. It compares encodes made at one effort, not at
-    /// two.
-    ///
-    /// Alpha counts as under [`Metric::Uniform`], and colour counts even where
-    /// alpha hides it: alpha is treated as data here, as a mask's is. Weighting
-    /// colour by how much of it shows, for alpha that means opacity, would be a
-    /// different measure from this one.
-    Perceptual,
-}
 
 /// How RDO trades error for a smaller size once the blocks are compressed
 /// ([`Settings::with_rdo`]).
@@ -1317,6 +1117,36 @@ impl Encoder {
         self.run(&pixels, None, blocks, None, &[])
     }
 
+    /// Encodes the image `pixels` into a new buffer, and returns the blocks
+    /// and a report of them.
+    ///
+    /// It writes what [`Encoder::encode`] writes, and sizes the buffer for
+    /// you. Needs the `std` feature, which is on by default.
+    ///
+    /// ```
+    /// use pnblock::bc7::{Encoder, Settings};
+    /// use pnblock::{Effort, PixelFormat, Pixels};
+    ///
+    /// let rgba = [90u8, 160, 220, 255].repeat(8 * 8);
+    /// let pixels = Pixels::packed(&rgba, 8, 8, PixelFormat::Rgba8);
+    /// let encoder = Encoder::new(Settings::new(Effort::Fast));
+    /// let (blocks, report) = encoder.encode_to_vec(pixels)?;
+    /// assert_eq!(blocks.len(), 4 * 16);
+    /// assert_eq!(report.error(), 0);
+    /// # Ok::<(), pnblock::Error>(())
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Encoder::encode`], but for [`Error::Blocks`].
+    #[cfg(feature = "std")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "std")))]
+    pub fn encode_to_vec(&self, pixels: Pixels<'_>) -> Result<(std::vec::Vec<u8>, Report), Error> {
+        let mut blocks = crate::encode::size::buffer(Format::Bc7, &pixels)?;
+        let report = self.encode(pixels, &mut blocks)?;
+        Ok((blocks, report))
+    }
+
     /// Starts an encode of the image `pixels` into `blocks`, with options.
     ///
     /// The [`Job`] it returns takes a [`Scratch`] to work in
@@ -1513,55 +1343,17 @@ impl Encoder {
         choices: Option<&[Choice]>,
         blocks: &[u8],
     ) -> Result<Option<usize>, Error> {
-        pixels.read_by_bc7()?;
-        let (width, height) = (pixels.width, pixels.height);
-        let too_large = Error::TooLarge { width, height };
-        let (w, h) = (
-            usize::try_from(width).map_err(|_| too_large)?,
-            usize::try_from(height).map_err(|_| too_large)?,
-        );
-        let across = w.div_ceil(4);
-        let count = across.checked_mul(h.div_ceil(4)).ok_or(too_large)?;
-        let expected = count.checked_mul(16).ok_or(too_large)?;
-        if blocks.len() != expected {
-            return Err(Error::Blocks {
-                width,
-                height,
-                expected,
-                found: blocks.len(),
-            });
-        }
+        readable(Format::Bc7, pixels)?;
+        let size = Size::of(Format::Bc7, pixels, blocks)?;
         if let Some(choices) = choices
-            && choices.len() != count
+            && choices.len() != size.count
         {
             return Err(Error::Choices {
-                expected: count,
+                expected: size.count,
                 found: choices.len(),
             });
         }
-        if count == 0 {
-            return Ok(None);
-        }
-        let row = w.checked_mul(pixels.order.bytes()).ok_or(too_large)?;
-        if pixels.stride < row {
-            return Err(Error::Stride {
-                width,
-                stride: pixels.stride,
-                row,
-            });
-        }
-        let expected = pixels
-            .stride
-            .checked_mul(h - 1)
-            .and_then(|above| above.checked_add(row))
-            .ok_or(too_large)?;
-        if pixels.data.len() < expected {
-            return Err(Error::Pixels {
-                expected,
-                found: pixels.data.len(),
-            });
-        }
-        Ok(Some(across))
+        size.across(pixels)
     }
 
     /// [`encode_blocks`](Self::encode_blocks) of an image of `across`

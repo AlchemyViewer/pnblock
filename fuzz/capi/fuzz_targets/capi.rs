@@ -31,12 +31,14 @@
 mod held;
 
 use std::alloc::{Layout, alloc, dealloc};
+use std::borrow::Cow;
 use std::ptr::{self, NonNull, null_mut};
 use std::slice;
 
 use libfuzzer_sys::arbitrary::Unstructured;
 use libfuzzer_sys::fuzz_target;
 use pnblock::bc7::{Encoder, Mode, Rdo, Report, Settings};
+use pnblock::rgtc::{self, Channel};
 use pnblock::{Decoder, Effort, Format, Metric, PixelFormat, Pixels, PixelsMut, Profile, Transfer};
 use pnblock_capi::*;
 
@@ -93,11 +95,13 @@ fuzz_target!(|data: &[u8]| {
     let mut pool = Pool(null_mut());
     for _ in 0..=choices.up_to(3) {
         choices.sound = choices.seldom(2);
-        match choices.up_to(7) {
+        match choices.up_to(11) {
             0..=2 => decode(&mut choices, content),
             3..=5 => encode(&mut choices, content, &mut scratch, &mut pool),
             6 => merge(&mut choices),
-            _ => ask(&mut choices),
+            7 => ask(&mut choices),
+            8 | 9 => encode_any(&mut choices, content, &mut pool),
+            _ => encode_rgtc(&mut choices, content, &mut pool),
         }
     }
 });
@@ -222,19 +226,15 @@ fn stale(len: usize) -> Vec<u8> {
     (0..len).map(|i| (i * 167 + i / 256 + 13) as u8).collect()
 }
 
-/// What is wrong with a call, as the statuses that say so.
+/// What is wrong with a call, as the statuses that say so: each is enough
+/// for the call to fail.
 #[derive(Debug, Default)]
-struct Faults {
-    /// Each is enough for the call to fail.
-    certain: Vec<pnblock_status>,
-    /// What else a call that fails may say, though no fault by itself.
-    besides: Vec<pnblock_status>,
-}
+struct Faults(Vec<pnblock_status>);
 
 impl Faults {
     fn when(&mut self, fault: bool, status: pnblock_status) {
         if fault {
-            self.certain.push(status);
+            self.0.push(status);
         }
     }
 
@@ -266,12 +266,12 @@ impl Faults {
     fn settle(&self, status: pnblock_status, call: &str) -> bool {
         // SAFETY: a static string ending in NUL.
         let message = unsafe { std::ffi::CStr::from_ptr(pnblock_status_message(status)) };
-        if self.certain.is_empty() {
+        if self.0.is_empty() {
             assert_eq!(status, PNBLOCK_OK, "{call}, nothing wrong: {message:?}");
             return true;
         }
         assert!(
-            self.certain.contains(&status) || self.besides.contains(&status),
+            self.0.contains(&status),
             "{call}: {status}, {message:?}, of {self:?}"
         );
         false
@@ -364,6 +364,9 @@ structs!(
     pnblock_bc7_settings => 40,
     pnblock_bc7_encode_params => 40,
     pnblock_bc7_report => 144,
+    pnblock_encode_params => 24,
+    pnblock_rgtc_settings => 24,
+    pnblock_rgtc_report => 64,
 );
 
 /// A struct as a call is handed it.
@@ -708,16 +711,38 @@ impl Drop for Pool {
     }
 }
 
-/// The settings a struct asks for: none where a field asks for what the API
-/// does not have.
-fn settings(from: &pnblock_bc7_settings) -> Option<Settings> {
-    let effort = |value: u32| match value {
+impl Pool {
+    /// What a struct names as its pool: none, or now and then the run's; or
+    /// one misaligned, never to be read, where `misaligned`.
+    fn named(&mut self, misaligned: bool, choices: &mut Choices<'_>) -> *const pnblock_pool {
+        match choices.up_to(2) {
+            _ if misaligned => ptr::without_provenance(3),
+            0 | 1 => ptr::null(),
+            _ => {
+                if self.0.is_null() {
+                    self.0 = pnblock_pool_new(2);
+                    assert!(!self.0.is_null());
+                }
+                self.0.cast_const()
+            }
+        }
+    }
+}
+
+/// The effort a `pnblock_effort` names, 0 the default.
+fn effort(value: u32) -> Option<Effort> {
+    match value {
         1 => Some(Effort::Fastest),
         2 => Some(Effort::Faster),
         3 => Some(Effort::Fast),
         0 | 4 => Some(Effort::Default),
         _ => None,
-    };
+    }
+}
+
+/// The settings a struct asks for: none where a field asks for what the API
+/// does not have.
+fn settings(from: &pnblock_bc7_settings) -> Option<Settings> {
     let metric = match from.metric {
         0 => Metric::Uniform,
         1 => Metric::Perceptual,
@@ -813,6 +838,22 @@ fn same(got: &pnblock_bc7_report, want: &Report) {
     assert_eq!(counts, alpha);
 }
 
+/// The image in `data` of `height` rows, each of `row` bytes and `stride`
+/// apart, and its stride: with the rows from the last to the first, packed
+/// together, where `flip`.
+fn upright(
+    data: &[u8],
+    (height, row, stride): (u32, usize, usize),
+    flip: bool,
+) -> (Cow<'_, [u8]>, usize) {
+    if !flip {
+        return (Cow::Borrowed(data), stride);
+    }
+    let rows = (0..height as usize).rev();
+    let flipped = rows.flat_map(|y| &data[y * stride..][..row]).copied();
+    (Cow::Owned(flipped.collect()), row)
+}
+
 fn encode(choices: &mut Choices<'_>, content: &[u8], scratch: &mut Scratch, pool: &mut Pool) {
     const READ: [PixelFormat; 3] = [PixelFormat::Rgba8, PixelFormat::Bgra8, PixelFormat::Rgb8];
     let asked = pnblock_bc7_settings {
@@ -891,19 +932,9 @@ fn encode(choices: &mut Choices<'_>, content: &[u8], scratch: &mut Scratch, pool
             scratch.0
         }
     };
+    // A fault unless the struct is an earlier header's, without a pool.
     let pool_misaligned = choices.fault(24);
-    let pool = match choices.up_to(2) {
-        // Never to be read, unless the struct is an earlier header's.
-        _ if pool_misaligned => ptr::without_provenance(3),
-        0 | 1 => ptr::null(),
-        _ => {
-            if pool.0.is_null() {
-                pool.0 = pnblock_pool_new(2);
-                assert!(!pool.0.is_null());
-            }
-            pool.0.cast_const()
-        }
-    };
+    let pool = pool.named(pool_misaligned, choices);
     let params = pnblock_bc7_encode_params {
         struct_size: size_of::<pnblock_bc7_encode_params>(),
         scratch,
@@ -959,12 +990,6 @@ fn encode(choices: &mut Choices<'_>, content: &[u8], scratch: &mut Scratch, pool
         );
     }
 
-    // A flipped encode given blocks for an image with no pixels looks at the
-    // stride before the blocks it refuses.
-    if flags == PNBLOCK_FLIP_ROWS && height == 0 && stride < row {
-        faults.besides.push(PNBLOCK_BAD_STRIDE);
-    }
-
     // SAFETY: as in `decode`; the scratch and the pool are NULL, this run's,
     // or misaligned and refused.
     let status = unsafe {
@@ -980,14 +1005,9 @@ fn encode(choices: &mut Choices<'_>, content: &[u8], scratch: &mut Scratch, pool
     let want = faults.settle(status, "encode").then(|| {
         let mut want = buffers.stale(blocks);
         let encoder = Encoder::new(settings.expect("settings"));
-        let (mut flipped, mut from, mut apart) = (Vec::new(), &data[..], stride);
-        if flags == PNBLOCK_FLIP_ROWS && blocks != 0 {
-            for y in (0..height as usize).rev() {
-                flipped.extend_from_slice(&data[y * stride..][..row]);
-            }
-            (from, apart) = (&flipped, row);
-        }
-        let from = Pixels::new(from, width, height, apart, as_pixels);
+        let flip = flags == PNBLOCK_FLIP_ROWS && blocks != 0;
+        let (from, apart) = upright(&data, (height, row, stride), flip);
+        let from = Pixels::new(&from, width, height, apart, as_pixels);
         let job = encoder.job(from, &mut want).below(above_bytes);
         let done = job.encode().expect("what the C API encodes");
         if !report.null {
@@ -1006,6 +1026,271 @@ fn encode(choices: &mut Choices<'_>, content: &[u8], scratch: &mut Scratch, pool
         &params_given.memory,
     ];
     assert!(read.iter().all(|memory| memory.untouched()));
+}
+
+/// What `pnblock_encode` and `pnblock_rgtc_encode` both take: the image and
+/// its blocks, and the params.
+struct Shared {
+    buffers: Buffers,
+    /// The image's bytes.
+    data: Vec<u8>,
+    /// The blocks' bytes.
+    blocks: usize,
+    image: Given,
+    size: (u32, u32),
+    /// The image's rows in bytes, and from one to the next.
+    row: usize,
+    stride: usize,
+    /// The pixel format, where the image names one.
+    pixels: Option<PixelFormat>,
+    params: Given,
+    /// Whether the call is to flip rows.
+    flip: bool,
+    /// Whether something is wrong with the image's struct, or the params,
+    /// which `PNBLOCK_INVALID_ARGUMENT` says.
+    wrong: bool,
+}
+
+impl Shared {
+    /// An image of at most `most` pixels, to encode to `format` where the
+    /// call names one, and blocks for it.
+    fn new(
+        format: Option<Format>,
+        most: (usize, usize),
+        choices: &mut Choices<'_>,
+        content: &[u8],
+        pool: &mut Pool,
+    ) -> Self {
+        let as_format = format.unwrap_or(Format::Bc4Unorm);
+        let usual: Vec<_> = PIXELS
+            .into_iter()
+            .filter(|&pixels| as_format.encodes_from(pixels))
+            .collect();
+        let pixel_value = pixel_value(&usual, choices);
+        let pixels = named(&PIXELS, pixel_value);
+        let as_pixels = pixels.unwrap_or(PixelFormat::Rgba8);
+        let (width, height) = (choices.side(most.0), choices.side(most.1));
+        let row = row_bytes(as_pixels, width);
+        let given_stride = choices.stride(row);
+        let stride = if given_stride == 0 { row } else { given_stride };
+        let expected = as_format.blocks_len(width, height);
+        // No more than the image asked for takes, as a fuzz build is slow.
+        let enough = most.0.div_ceil(4) * most.1.div_ceil(4) * 16;
+        let blocks = choices.len(expected.filter(|&len| len <= enough));
+        let data = fill(content, choices.len(as_pixels.len(width, height, stride)));
+        let buffers = Buffers::new(data.clone(), blocks, choices);
+        let reserved = choices.reserved();
+        let image = pnblock_pixels {
+            struct_size: size_of::<pnblock_pixels>(),
+            data: buffers.read.ptr,
+            size: buffers.read.size,
+            stride: given_stride,
+            width,
+            height,
+            format: pixel_value,
+            reserved,
+        };
+        let image = Given::new(&image, choices);
+
+        let misaligned = choices.fault(24);
+        let asked = pnblock_encode_params {
+            struct_size: size_of::<pnblock_encode_params>(),
+            pool: pool.named(misaligned, choices),
+            flags: choices.value(0, 1),
+            reserved: choices.reserved(),
+        };
+        let params = Given::optional(&asked, choices);
+        let params_wrong = params.unreadable_unless_null()
+            || (!params.null
+                && (misaligned || asked.flags > PNBLOCK_FLIP_ROWS || asked.reserved != 0));
+        Self {
+            wrong: image.unreadable() || reserved != 0 || pixels.is_none() || params_wrong,
+            flip: !params.null && asked.flags == PNBLOCK_FLIP_ROWS,
+            buffers,
+            data,
+            blocks,
+            image,
+            size: (width, height),
+            row,
+            stride,
+            pixels,
+            params,
+        }
+    }
+
+    /// Adds what is wrong with an encode to `format`, which the call does
+    /// where `encodes`.
+    fn faults(&self, format: Option<Format>, encodes: bool, faults: &mut Faults) {
+        self.buffers.faults(faults);
+        faults.when(self.wrong || format.is_none(), PNBLOCK_INVALID_ARGUMENT);
+        let Some(format) = format else {
+            return;
+        };
+        faults.when(!encodes, PNBLOCK_NO_ENCODER);
+        if let Some(pixels) = self.pixels {
+            let read = format.encodes_from(pixels);
+            faults.when(encodes && !read, PNBLOCK_BAD_PIXEL_FORMAT);
+            faults.sizes(
+                self.size,
+                (format, self.buffers.write.size),
+                (pixels, self.stride, self.buffers.read.size),
+            );
+        }
+    }
+
+    /// The blocks of the call that succeeded, by `encode` of the Rust API.
+    fn want(&self, encode: impl FnOnce(Pixels<'_>, &mut [u8])) -> Vec<u8> {
+        let mut want = self.buffers.stale(self.blocks);
+        let (width, height) = self.size;
+        let flip = self.flip && self.blocks != 0;
+        let (from, apart) = upright(&self.data, (height, self.row, self.stride), flip);
+        let pixels = self.pixels.expect("a pixel format");
+        encode(Pixels::new(&from, width, height, apart, pixels), &mut want);
+        want
+    }
+
+    /// Holds the blocks to `want`, where the call succeeded, and all that it
+    /// only read to what it was.
+    fn check(&self, want: Option<&[u8]>, call: &str) {
+        self.buffers.check(want, call);
+        assert!(self.image.memory.untouched() && self.params.memory.untouched());
+    }
+}
+
+/// A call of `pnblock_encode`.
+fn encode_any(choices: &mut Choices<'_>, content: &[u8], pool: &mut Pool) {
+    // BC4, BC5 or BC7; or, as a fault, one with no encoder or none.
+    let format_value = if choices.fault(8) {
+        choices.value(1, 11)
+    } else {
+        [5, 6, 7, 8, 11][choices.up_to(4)]
+    };
+    let format = named(&FORMATS, format_value);
+    // As small as in `encode`, where the blocks are BC7's.
+    let most = match format {
+        Some(Format::Bc7) => (12, 20),
+        _ => (80, 20),
+    };
+    let shared = Shared::new(format, most, choices, content, pool);
+    let effort_value = choices.value(0, 4);
+    let effort = effort(effort_value);
+    let encodes = format.is_some_and(|f| PIXELS.iter().any(|&pixels| f.encodes_from(pixels)));
+
+    let mut faults = Faults::default();
+    shared.faults(format, encodes, &mut faults);
+    faults.when(effort.is_none(), PNBLOCK_INVALID_ARGUMENT);
+    // SAFETY: as in `encode`.
+    let status = unsafe {
+        pnblock_encode(
+            format_value,
+            effort_value,
+            shared.image.ptr(),
+            shared.buffers.write.ptr,
+            shared.buffers.write.size,
+            shared.params.ptr(),
+        )
+    };
+    let want = faults.settle(status, "encode any").then(|| {
+        shared.want(|pixels, want| {
+            let (format, effort) = (format.expect("a format"), effort.expect("an effort"));
+            pnblock::encode(format, effort, pixels, want).expect("what the C API encodes");
+        })
+    });
+    shared.check(want.as_deref(), "encode any");
+}
+
+/// The settings of `format` that a struct asks for: none where a field asks
+/// for what the API does not have, or `format` is not BC4 or BC5.
+fn rgtc_settings(from: &pnblock_rgtc_settings, format: Format) -> Option<rgtc::Settings> {
+    let channel = match from.channel {
+        0 => Channel::Red,
+        1 => Channel::Green,
+        2 => Channel::Blue,
+        3 => Channel::Alpha,
+        _ => return None,
+    };
+    let exact = match from.flags {
+        0 => false,
+        PNBLOCK_RGTC_EXACT_EXTREMES => true,
+        _ => return None,
+    };
+    let settings = rgtc::Settings::for_format(format, effort(from.effort)?)?;
+    Some(settings.with_channel(channel).with_exact_extremes(exact))
+}
+
+/// A report that is none an encode makes, to tell one written.
+const STALE_RGTC: pnblock_rgtc_report = pnblock_rgtc_report {
+    struct_size: size_of::<pnblock_rgtc_report>(),
+    error: -1.0,
+    worst: -2.0,
+    psnr: -3.0,
+    pixels: 0x44 << 56,
+    blocks: 0x55 << 56,
+    blocks_eight: 0x66 << 56,
+    blocks_six: 0x77 << 56,
+};
+
+/// A call of `pnblock_rgtc_encode`.
+fn encode_rgtc(choices: &mut Choices<'_>, content: &[u8], pool: &mut Pool) {
+    // BC4 or BC5; or, as a fault, any.
+    let format_value = if choices.fault(8) {
+        choices.value(1, 11)
+    } else {
+        choices.value(5, 8)
+    };
+    let format = named(&FORMATS, format_value);
+    let asked = pnblock_rgtc_settings {
+        struct_size: size_of::<pnblock_rgtc_settings>(),
+        format: format_value,
+        effort: choices.value(0, 4),
+        channel: choices.value(0, 3),
+        flags: choices.value(0, 1),
+    };
+    // Wide enough for the sixteen blocks that are read at once.
+    let shared = Shared::new(format, (80, 20), choices, content, pool);
+    let settings_given = Given::new(&asked, choices);
+    let report = Given::optional(&STALE_RGTC, choices);
+    let encodes = matches!(format_value, 5..=8);
+    let settings = format.and_then(|format| rgtc_settings(&asked, format));
+
+    let mut faults = Faults::default();
+    shared.faults(format, encodes, &mut faults);
+    // With BC4 in place of a format that is not of the two, only another
+    // field can be what is wrong.
+    let fields_wrong = rgtc_settings(&asked, Format::Bc4Unorm).is_none();
+    let wrong = settings_given.unreadable() || fields_wrong || (!report.null && report.wrong);
+    faults.when(wrong, PNBLOCK_INVALID_ARGUMENT);
+    // SAFETY: as in `encode`.
+    let status = unsafe {
+        pnblock_rgtc_encode(
+            settings_given.ptr(),
+            shared.image.ptr(),
+            shared.buffers.write.ptr,
+            shared.buffers.write.size,
+            shared.params.ptr(),
+            report.ptr(),
+        )
+    };
+    let want = faults.settle(status, "encode BC4 or BC5").then(|| {
+        shared.want(|pixels, want| {
+            let encoder = rgtc::Encoder::new(settings.expect("settings"));
+            let done = encoder.encode(pixels, want);
+            let done = done.expect("what the C API encodes");
+            if !report.null {
+                let got: pnblock_rgtc_report = report.written();
+                let errors = [got.error, got.worst, got.psnr];
+                assert_eq!(errors, [done.error(), done.worst(), done.psnr()]);
+                assert_eq!((got.pixels, got.blocks), (done.pixels(), done.blocks()));
+                let modes = [rgtc::Mode::Eight, rgtc::Mode::Six].map(|m| done.blocks_of(m));
+                assert_eq!([got.blocks_eight, got.blocks_six], modes);
+            }
+        })
+    });
+    if want.is_none() {
+        assert!(report.memory.untouched(), "the report of a refused encode");
+    }
+    shared.check(want.as_deref(), "encode BC4 or BC5");
+    assert!(settings_given.memory.untouched());
 }
 
 fn merge(choices: &mut Choices<'_>) {
@@ -1124,6 +1409,8 @@ fn ask(choices: &mut Choices<'_>) {
     let pixels = named(&PIXELS, pixel_value);
     let decodes = format.zip(pixels).is_some_and(|(f, p)| f.decodes_to(p));
     assert_eq!(pnblock_decodes_to(format_value, pixel_value), decodes);
+    let encodes = format.zip(pixels).is_some_and(|(f, p)| f.encodes_from(p));
+    assert_eq!(pnblock_encodes_from(format_value, pixel_value), encodes);
 
     let info = pnblock_format_info {
         struct_size: size_of::<pnblock_format_info>(),

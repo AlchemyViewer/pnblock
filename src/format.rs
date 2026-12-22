@@ -157,6 +157,46 @@ impl Format {
         }
     }
 
+    /// Returns whether blocks of this format are encoded from `pixels`, that
+    /// is, whether [`encode`](fn@crate::encode) accepts the pair.
+    ///
+    /// It is false for every pixel format where pnblock has no encoder:
+    /// BC1, BC2, BC3 and BC6H.
+    ///
+    /// ```
+    /// use pnblock::{Format, PixelFormat};
+    ///
+    /// // A normal map, as an image loader gives it.
+    /// assert!(Format::Bc5Unorm.encodes_from(PixelFormat::Rgba8));
+    /// // Those bytes are unsigned, so they make no signed blocks.
+    /// assert!(!Format::Bc5Snorm.encodes_from(PixelFormat::Rgba8));
+    /// ```
+    #[must_use]
+    pub const fn encodes_from(self, pixels: PixelFormat) -> bool {
+        use PixelFormat::{Bgra8, R8, R16, Rg8, Rg16, Rgb8, Rgba8};
+        match self {
+            Self::Bc4Unorm => matches!(pixels, R8 | R16 | Rgba8 | Bgra8 | Rgb8),
+            Self::Bc4Snorm => matches!(pixels, R8 | R16),
+            Self::Bc5Unorm => matches!(pixels, Rg8 | Rg16 | Rgba8 | Bgra8 | Rgb8),
+            Self::Bc5Snorm => matches!(pixels, Rg8 | Rg16),
+            Self::Bc7 => matches!(pixels, Rgba8 | Bgra8 | Rgb8),
+            Self::Bc1Rgb
+            | Self::Bc1Rgba
+            | Self::Bc2
+            | Self::Bc3
+            | Self::Bc6hUfloat
+            | Self::Bc6hSfloat => false,
+        }
+    }
+
+    /// Whether the crate has an encoder for this format.
+    pub(crate) const fn has_encoder(self) -> bool {
+        matches!(
+            self,
+            Self::Bc4Unorm | Self::Bc4Snorm | Self::Bc5Unorm | Self::Bc5Snorm | Self::Bc7
+        )
+    }
+
     /// Returns every pixel format that blocks of this format decode to.
     #[must_use]
     pub fn pixel_formats(self) -> &'static [PixelFormat] {

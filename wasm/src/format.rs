@@ -10,7 +10,7 @@ use crate::types::BlockFormat;
 /// Every block format's name: WebGPU's `GPUTextureFormat`, and BC1 without
 /// alpha, which WebGPU lacks, named as WebGPU would name it. The name of an
 /// sRGB format follows its linear one's.
-const BLOCK_FORMATS: [(&str, (Format, Transfer)); 16] = [
+pub(crate) const BLOCK_FORMATS: [(&str, (Format, Transfer)); 16] = [
     ("bc1-rgb-unorm", (Format::Bc1Rgb, Transfer::Linear)),
     ("bc1-rgb-unorm-srgb", (Format::Bc1Rgb, Transfer::Srgb)),
     ("bc1-rgba-unorm", (Format::Bc1Rgba, Transfer::Linear)),

@@ -4,7 +4,8 @@
 use fearless_simd::prelude::*;
 use fearless_simd::u8x16;
 
-use crate::pixels::{Order, Pixels};
+use crate::bc7::encode::source::Order;
+use crate::pixels::Pixels;
 
 /// The four rows of the whole block whose top left pixel is `left` across
 /// and `top` down in `pixels`, an image of three bytes a pixel whose sizes
@@ -22,7 +23,7 @@ pub(crate) fn rgb_rows<S: Simd>(
 ) -> [u8x16<S>; 4] {
     const SPREAD: [u8; 16] = [0, 1, 2, 0, 3, 4, 5, 0, 6, 7, 8, 0, 9, 10, 11, 0];
     const ALPHA: [u8; 16] = [0, 0, 0, 255, 0, 0, 0, 255, 0, 0, 0, 255, 0, 0, 0, 255];
-    debug_assert_eq!(pixels.order, Order::Rgb);
+    debug_assert_eq!(Order::of(pixels), Order::Rgb);
     let (spread, alpha) = (
         u8x16::from_slice(simd, &SPREAD),
         u8x16::from_slice(simd, &ALPHA),
@@ -58,7 +59,7 @@ pub(crate) fn bgra_rows<S: Simd>(
     top: usize,
 ) -> [u8x16<S>; 4] {
     const SWAP: [u8; 16] = [2, 1, 0, 3, 6, 5, 4, 7, 10, 9, 8, 11, 14, 13, 12, 15];
-    debug_assert_eq!(pixels.order, Order::Bgra);
+    debug_assert_eq!(Order::of(pixels), Order::Bgra);
     let swap = u8x16::from_slice(simd, &SWAP);
     let mut rows = [u8x16::splat(simd, 0); 4];
     for (y, row) in rows.iter_mut().enumerate() {
@@ -90,13 +91,14 @@ impl Texels {
     /// `pixels`, an image whose sizes the caller has checked.
     pub(crate) fn cut(pixels: &Pixels<'_>, left: usize, top: usize) -> Self {
         let (width, height) = (pixels.width as usize, pixels.height as usize);
-        let bytes = pixels.order.bytes();
+        let order = Order::of(pixels);
+        let bytes = pixels.format.bytes_per_pixel();
         let mut texels = Self {
             rgba: [[0; 4]; 16],
             mask: 0,
         };
         // A whole block of RGBA, as most are: four rows of sixteen bytes.
-        if pixels.order == Order::Rgba && left + 4 <= width && top + 4 <= height {
+        if order == Order::Rgba && left + 4 <= width && top + 4 <= height {
             for (y, row) in texels.rgba.as_chunks_mut::<4>().0.iter_mut().enumerate() {
                 let from = &pixels.data[(top + y) * pixels.stride + 4 * left..][..16];
                 for (texel, from) in row.iter_mut().zip(from.as_chunks::<4>().0) {
@@ -111,7 +113,7 @@ impl Texels {
             for x in left..width.min(left + 4) {
                 let from = &row[bytes * x..bytes * (x + 1)];
                 let pixel = 4 * (y - top) + (x - left);
-                texels.rgba[pixel] = match pixels.order {
+                texels.rgba[pixel] = match order {
                     Order::Rgba => [from[0], from[1], from[2], from[3]],
                     Order::Bgra => [from[2], from[1], from[0], from[3]],
                     Order::Rgb => [from[0], from[1], from[2], 255],

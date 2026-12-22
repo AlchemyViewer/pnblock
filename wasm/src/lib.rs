@@ -1,12 +1,13 @@
 //! JavaScript bindings of pnblock, built for WebAssembly with
-//! wasm-bindgen: decoders for BC1 to BC7, and a BC7 encoder.
+//! wasm-bindgen: decoders for BC1 to BC7, and encoders for BC4, BC5 and
+//! BC7.
 //!
 //! `cargo xtask wasm` builds them into a JavaScript package, and the README
 //! says how to use it. The crate is not for Rust programs, which use
 //! `pnblock` itself.
 //!
-//! The `encode` feature, on by default, binds the encoder. Without it the
-//! module decodes alone, and the linker leaves the encoder out: the
+//! The `encode` feature, on by default, binds the encoders. Without it the
+//! module decodes alone, and the linker leaves the encoders out: the
 //! package's `decode` module is built so.
 //!
 //! No name the crate exports to JavaScript, types included, may be one of
@@ -25,17 +26,20 @@ use wasm_bindgen::prelude::*;
 
 pub use decode::decode_blocks;
 #[cfg(feature = "encode")]
-pub use encode::{Bc7Encoder, encode_bc7};
+pub use encode::{Bc7Encoder, encode_bc7, encode_blocks};
 pub use format::{block_format_from_dxgi, block_format_from_vk, blocks_length};
 #[cfg(feature = "encode")]
-pub use types::{Bc7EncodeOptions, Bc7ImageOptions, Bc7Options, EncodedBc7, PixelBytes};
+pub use types::{
+    Bc7EncodeOptions, Bc7ImageOptions, Bc7Options, BlockEncodeFormat, BlockEncodeOptions,
+    BlockPixels, EncodedBc7, EncodedBlocks, PixelBytes,
+};
 pub use types::{BlockBytes, BlockDecodeOptions, BlockFormat, DecodedBlocks};
 
 /// The version of pnblock this module was built from.
 ///
-/// The same pixels and options make the same BC7 blocks with the same
-/// version, and a later one may make other, better blocks. So a cache of
-/// encoded blocks holds it in its keys.
+/// The same pixels and options make the same blocks with the same version,
+/// and a later one may make other, better blocks. So a cache of encoded
+/// blocks holds it in its keys.
 #[wasm_bindgen(js_name = pnblockVersion)]
 #[must_use]
 pub fn pnblock_version() -> String {

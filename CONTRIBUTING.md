@@ -200,10 +200,10 @@ toolchain with the `miri` and `rust-src` components:
   pointer used past the bytes it may reach, a write through a borrow that
   has ended, or a read of memory nobody has written. That last one holds a
   promise the header makes, that the memory a call writes can be as
-  `malloc` gives it, and the two tests named
-  `fresh_memory_is_written_and_never_read` are there for it. Miri takes the
-  baseline's code unless the build turns on more, so they run again on
-  AVX2's. A test that takes minutes under Miri is marked
+  `malloc` gives it, and the tests with `fresh_memory` in their names are
+  there for it. Miri takes the baseline's code unless the build turns on
+  more, so they run again on AVX2's. A test that takes minutes under Miri
+  is marked
   `#[cfg_attr(miri, ignore = "minutes under Miri")]`.
 - **Miri on a pool** runs the tests with `pool` in their names on a pool's
   threads, with flags that rayon needs: its queues still hold a little
@@ -479,12 +479,13 @@ order, with the new version in place of 0.2.0:
   to every pixel format, under every vendor profile.
 - **`encode`** encodes any pixels as BC7 with any settings, and holds the
   blocks to everything an encode promises.
+- **`rgtc`** does the same for BC4 and BC5.
 
 Each one runs the fast code at every instruction set the machine has and
 checks it against the reference, so the same target covers different code
 on x86-64 and on AArch64.
 
-A fourth target is in `fuzz/capi/`, a workspace of its own:
+A fifth target is in `fuzz/capi/`, a workspace of its own:
 
 - **`capi`** calls the C API with structs, sizes, strides, flags and
   pointers that may be wrong, and checks each call's status, its result

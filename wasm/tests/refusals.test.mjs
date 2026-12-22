@@ -13,6 +13,7 @@ const {
   blocksLength,
   decodeBlocks,
   encodeBc7,
+  encodeBlocks,
 } = pnblock;
 
 const BC7 = "bc7-rgba-unorm";
@@ -64,12 +65,186 @@ test("pixels a block format does not decode to", () => {
   }
 });
 
+test("block formats without an encoder", () => {
+  const encoded = [
+    "bc4-r-unorm",
+    "bc4-r-snorm",
+    "bc5-rg-unorm",
+    "bc5-rg-snorm",
+    "bc7-rgba-unorm",
+    "bc7-rgba-unorm-srgb",
+  ].join(", ");
+  for (const format of [
+    "bc1-rgb-unorm",
+    "bc1-rgba-unorm-srgb",
+    "bc2-rgba-unorm",
+    "bc3-rgba-unorm",
+    "bc6h-rgb-ufloat",
+    "bc6h-rgb-float",
+  ]) {
+    const message = `^pnblock has no encoder for ${format} blocks, but for ${encoded}$`;
+    refuses("unsupported", new RegExp(message), () => encodeBlocks(format, pixels, 4, 4));
+  }
+});
+
+test("options that a block format does not take", () => {
+  const every = {
+    effort: "fast",
+    metric: "uniform",
+    rdo: "standard",
+    threshold: 8,
+    escalation: "default",
+    ignoreClearColor: false,
+    alphaCounts: true,
+    exactExtremes: false,
+    pixelFormat: undefined,
+    stride: undefined,
+    flipRows: false,
+    above: new Uint8Array(0),
+    channel: "red",
+  };
+  const channels = ["effort", "exactExtremes", "pixelFormat", "stride", "flipRows"];
+  const bc7 = Object.keys(every).filter((key) => key !== "channel");
+  for (const [format, given, known] of [
+    ["bc4-r-unorm", pixels, [...channels, "channel"]],
+    ["bc4-r-snorm", new Int8Array(16), channels],
+    ["bc5-rg-unorm", pixels, channels],
+    ["bc5-rg-snorm", new Int8Array(32), channels],
+    ["bc7-rgba-unorm", pixels, bc7],
+    ["bc7-rgba-unorm-srgb", pixels, bc7],
+  ]) {
+    const encode = (options) => encodeBlocks(format, given, 4, 4, options);
+    for (const [key, value] of Object.entries(every)) {
+      if (known.includes(key)) {
+        if (key !== "rdo" || RDO) encode({ [key]: value });
+        continue;
+      }
+      const message = new RegExp(
+        `^${format} blocks are encoded without options.${key}: they take ${known.join(", ")}$`,
+      );
+      refuses("badOption", message, () => encode({ [key]: value }));
+      // As good as not given.
+      encode({ [key]: undefined });
+      encode({ [key]: null });
+    }
+    throws(TypeError, /^options has no "format": it takes effort, metric, .*, channel$/, () =>
+      encode({ format }),
+    );
+  }
+});
+
+test("a channel that the pixels do not have", () => {
+  for (const [array, pixelFormat] of [
+    [new Uint8Array(16), "r8"],
+    [new Uint16Array(16), "r16"],
+  ]) {
+    const encode = (channel) =>
+      encodeBlocks("bc4-r-unorm", array, 4, 4, { pixelFormat, channel });
+    encode("red");
+    for (const channel of ["green", "blue", "alpha"]) {
+      const message = `^options.channel must be "red" for ${pixelFormat} pixels`;
+      refuses("badOption", new RegExp(message), () => encode(channel));
+    }
+  }
+});
+
+test("pixels a block format is not encoded from", () => {
+  const bytes = new Uint8Array(64);
+  const clamped = new Uint8ClampedArray(64);
+  const signed = new Int8Array(64);
+  const words = new Uint16Array(64);
+  const signedWords = new Int16Array(64);
+  const refusesFrom = (format, array, pixelFormat, message) =>
+    refuses("badPixelFormat", new RegExp(message), () =>
+      encodeBlocks(format, array, 4, 4, { pixelFormat }),
+    );
+
+  // The typed array is of the wrong sign, or too wide.
+  const [one, two] = ["bc4-r-unorm", "bc5-rg-unorm"];
+  const [signedOne, signedTwo] = ["bc4-r-snorm", "bc5-rg-snorm"];
+  const arrays = {
+    [one]: "a Uint8Array, a Uint8ClampedArray or a Uint16Array",
+    [two]: "a Uint8Array, a Uint8ClampedArray or a Uint16Array",
+    [signedOne]: "an Int8Array or an Int16Array",
+    [signedTwo]: "an Int8Array or an Int16Array",
+    [BC7]: "a Uint8Array or a Uint8ClampedArray",
+  };
+  for (const [format, array, pixelFormat, found] of [
+    [one, signed, undefined, "an Int8Array"],
+    [two, signedWords, "rg16", "an Int16Array"],
+    [signedOne, bytes, "r8", "a Uint8Array"],
+    [signedTwo, clamped, undefined, "a Uint8ClampedArray"],
+    [signedTwo, words, undefined, "a Uint16Array"],
+    [BC7, words, undefined, "a Uint16Array"],
+    [BC7, signed, "rgba8", "an Int8Array"],
+  ]) {
+    const message = `^${format} blocks are encoded from ${arrays[format]}, not from ${found}$`;
+    refusesFrom(format, array, pixelFormat, message);
+  }
+
+  // The format has other channels.
+  for (const [format, array, pixelFormat, known] of [
+    [one, bytes, "rg8", "rgba8, bgra8, rgb8, r8, r16"],
+    [two, bytes, "r8", "rgba8, bgra8, rgb8, rg8, rg16"],
+    [signedOne, signed, "rgba8", "r8, r16"],
+    [signedTwo, signed, "bgra8", "rg8, rg16"],
+    [BC7, bytes, "r8", "rgba8, bgra8, rgb8"],
+  ]) {
+    const message = `^${format} blocks are not encoded from ${pixelFormat} pixels, but from ${known}$`;
+    refusesFrom(format, array, pixelFormat, message);
+  }
+
+  // The array holds values of another size.
+  for (const [format, array, pixelFormat, holds] of [
+    [one, bytes, "r16", "a Uint16Array, not from a Uint8Array"],
+    [one, clamped, "r16", "a Uint16Array, not from a Uint8ClampedArray"],
+    [one, words, "r8", "a Uint8Array, not from a Uint16Array"],
+    [two, words, "rgba8", "a Uint8Array, not from a Uint16Array"],
+    [signedOne, signed, "r16", "an Int16Array, not from an Int8Array"],
+    [signedTwo, signedWords, "rg8", "an Int8Array, not from an Int16Array"],
+  ]) {
+    refusesFrom(format, array, pixelFormat, `^${pixelFormat} pixels are read from ${holds}$`);
+  }
+});
+
+test("pixels to encode that are not the image's length", () => {
+  for (const [format, array, needed] of [
+    ["bc4-r-unorm", new Uint8Array(16), "64 bytes of rgba8 pixels, not 16"],
+    ["bc4-r-unorm", new Uint8Array(65), "64 bytes of rgba8 pixels, not 65"],
+    ["bc4-r-unorm", new Uint16Array(15), "32 bytes of r16 pixels, not 30"],
+    ["bc5-rg-unorm", new Uint16Array(64), "64 bytes of rg16 pixels, not 128"],
+    ["bc5-rg-snorm", new Int8Array(16), "32 bytes of rg8 pixels, not 16"],
+    [BC7, new Uint8Array(63), "64 bytes of rgba8 pixels, not 63"],
+    [BC7, new Uint8Array(80), "64 bytes of rgba8 pixels, not 80"],
+  ]) {
+    const message = new RegExp(`^an image of 4 by 4 takes ${needed}$`);
+    refuses("badPixelsSize", message, () => encodeBlocks(format, array, 4, 4));
+  }
+  // Colours said to be of one channel.
+  refuses("badPixelsSize", /takes 16 bytes of r8 pixels, not 64$/, () =>
+    encodeBlocks("bc4-r-unorm", pixels, 4, 4, { pixelFormat: "r8" }),
+  );
+  // With a stride, the pixels may run on past the last row.
+  const words = new Uint16Array(4 * 6);
+  encodeBlocks("bc4-r-unorm", words, 4, 4, { stride: 12 });
+  refuses("badPixelsSize", /takes 50 bytes of r16 pixels, not 48$/, () =>
+    encodeBlocks("bc4-r-unorm", words, 4, 4, { stride: 14 }),
+  );
+  refuses("badStride", /^a stride of 7 bytes is less than a row of 4 pixels, which takes 8$/, () =>
+    encodeBlocks("bc4-r-unorm", words, 4, 4, { stride: 7 }),
+  );
+  refuses("badAboveSize", /takes 16 bytes/, () =>
+    encodeBlocks(BC7, pixels, 4, 4, { above: new Uint8Array(8) }),
+  );
+});
+
 test("images the module cannot address", () => {
   const most = 2 ** 32 - 1;
   const message = /^an image of 4294967295 by 4294967295 is more than/;
   refuses("tooLarge", message, () => blocksLength(BC7, most, most));
   refuses("tooLarge", message, () => decodeBlocks(BC7, block, most, most));
   refuses("tooLarge", message, () => encodeBc7(pixels, most, most));
+  refuses("tooLarge", message, () => encodeBlocks("bc4-r-unorm", pixels, most, most));
 });
 
 test("pixels too short, and a stride too small", () => {
@@ -108,6 +283,7 @@ test("a block format the package does not have", () => {
   for (const call of [
     (format) => decodeBlocks(format, block, 4, 4),
     (format) => blocksLength(format, 4, 4),
+    (format) => encodeBlocks(format, pixels, 4, 4),
   ]) {
     throws(RangeError, /^format is "bc7", not one of bc1-rgb-unorm, /, () => call("bc7"));
     throws(RangeError, /^format is ""/, () => call(""));
@@ -134,6 +310,21 @@ test("bytes that are not in an array of bytes", () => {
   }
   throws(TypeError, /^blocks/, () => decodeBlocks(BC7, new Uint16Array(8), 4, 4));
   throws(TypeError, /^pixels/, () => encodeBc7(new Uint16Array(64), 4, 4));
+  for (const wrong of [
+    undefined,
+    null,
+    buffer,
+    [...block],
+    "0000",
+    new DataView(buffer),
+    new Float32Array(16),
+  ]) {
+    for (const format of ["bc4-r-unorm", "bc5-rg-snorm", BC7]) {
+      throws(TypeError, /^pixels must be a Uint8Array, .* or an Int16Array$/, () =>
+        encodeBlocks(format, wrong, 4, 4),
+      );
+    }
+  }
 });
 
 test("sizes that are not whole numbers of pixels", () => {
@@ -143,6 +334,7 @@ test("sizes that are not whole numbers of pixels", () => {
       throws(RangeError, message, () => blocksLength(BC7, ...size));
       throws(RangeError, message, () => decodeBlocks(BC7, block, ...size));
       throws(RangeError, message, () => encodeBc7(pixels, ...size));
+      throws(RangeError, message, () => encodeBlocks("bc4-r-unorm", pixels, ...size));
     }
   }
 });
@@ -160,12 +352,23 @@ const decode = (options) => decodeBlocks(BC7, block, 4, 4, options);
 const encodeOnce = (options) => encodeBc7(pixels, 4, 4, options);
 const construct = (options) => new Bc7Encoder(options);
 const encodeKept = (options) => new Bc7Encoder().encode(pixels, 4, 4, options);
+const encodeOne = (options) => encodeBlocks("bc4-r-unorm", pixels, 4, 4, options);
+const encodeTwo = (options) => encodeBlocks("bc5-rg-unorm", pixels, 4, 4, options);
+const encodeAny = (options) => encodeBlocks(BC7, pixels, 4, 4, options);
 
 test("options the package does not have", () => {
   throws(TypeError, /^options has no "format": it takes pixelFormat, profile, flipRows$/, () =>
     decode({ format: "rgba8" }),
   );
-  for (const call of [decode, encodeOnce, construct, encodeKept]) {
+  for (const call of [
+    decode,
+    encodeOnce,
+    construct,
+    encodeKept,
+    encodeOne,
+    encodeTwo,
+    encodeAny,
+  ]) {
     throws(TypeError, /^options has no "flipRow"/, () => call({ flipRow: true }));
     // Refused whatever its value.
     throws(TypeError, /^options has no "x"/, () => call({ x: undefined }));
@@ -181,11 +384,12 @@ test("rdo in a package built without it", { skip: RDO }, () => {
   for (const rdo of ["standard", "normalMap", "none", 1]) {
     refuses("unsupported", message, () => construct({ rdo }));
     refuses("unsupported", message, () => encodeBc7(pixels, 4, 4, { rdo }));
+    refuses("unsupported", message, () => encodeAny({ rdo }));
   }
 });
 
 test("options that are not an object", () => {
-  for (const call of [decode, encodeOnce, construct, encodeKept]) {
+  for (const call of [decode, encodeOnce, construct, encodeKept, encodeOne, encodeTwo]) {
     for (const wrong of ["fast", 1, true, [], () => {}]) {
       throws(TypeError, /^options must be an object$/, () => call(wrong));
     }
@@ -199,6 +403,8 @@ test("options of the wrong type", () => {
   for (const [call, key] of [
     [decode, "flipRows"],
     [encodeOnce, "flipRows"],
+    [encodeOne, "flipRows"],
+    [encodeTwo, "exactExtremes"],
     [construct, "ignoreClearColor"],
     [construct, "alphaCounts"],
     [construct, "exactExtremes"],
@@ -212,6 +418,9 @@ test("options of the wrong type", () => {
     [decode, "pixelFormat"],
     [decode, "profile"],
     [encodeOnce, "pixelFormat"],
+    [encodeOne, "pixelFormat"],
+    [encodeOne, "channel"],
+    [encodeTwo, "effort"],
     [construct, "effort"],
     [construct, "escalation"],
     ...(RDO ? [[construct, "rdo"]] : []),
@@ -227,6 +436,7 @@ test("options of the wrong type", () => {
   );
   throws(TypeError, /^options.threshold must be a number$/, () => construct({ threshold: "8" }));
   throws(TypeError, /^options.stride must be a number$/, () => encodeKept({ stride: "16" }));
+  throws(TypeError, /^options.stride must be a number$/, () => encodeOne({ stride: "16" }));
 });
 
 test("options out of their range", () => {
@@ -234,6 +444,10 @@ test("options out of their range", () => {
     [decode, "pixelFormat", "rgb8", /"rgb8", not one of r8, rg8, rgba8/],
     [decode, "profile", "arm", /"arm", not one of exact, amd, intel, nvidia, apple$/],
     [encodeOnce, "pixelFormat", "r8", /"r8", not one of rgba8, bgra8, rgb8$/],
+    [encodeOne, "pixelFormat", "rgba16f", /not one of rgba8, bgra8, rgb8, r8, rg8, r16, rg16$/],
+    [encodeOne, "channel", "r", /"r", not one of red, green, blue, alpha$/],
+    [encodeOne, "effort", "reference", /not one of fastest, faster, fast, default$/],
+    [encodeTwo, "stride", 16.5, /is 16.5/],
     [construct, "effort", "reference", /not one of fastest, faster, fast, default$/],
     [construct, "escalation", "best", /not one of fastest, faster, fast, default$/],
     ...(RDO ? [[construct, "rdo", "none", /not one of standard, normalMap$/]] : []),

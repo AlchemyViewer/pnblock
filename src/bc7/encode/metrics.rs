@@ -64,13 +64,16 @@ use core::ops::Range;
 
 use crate::bc7::encode::fit::{self, Measure as Form};
 use crate::bc7::encode::plane::weighed::float;
+use crate::bc7::encode::source::Order;
 use crate::bc7::encode::texels::Texels;
 use crate::bc7::encode::visible::Visible;
 use crate::bc7::encode::weigh::Weigh;
 use crate::bc7::encode::{Effort, Metric, Report, analytic, exhaustive};
+use crate::encode::size::readable;
 use crate::error::Error;
+use crate::format::Format;
 use crate::level::Level;
-use crate::pixels::{Order, Pixels};
+use crate::pixels::Pixels;
 
 /// Rec. 709's luma coefficients for red, green and blue, in 512ths: 0.2126,
 /// 0.7152 and 0.0722 rounded so that they sum to 512.
@@ -228,7 +231,7 @@ pub fn perceptual_rows(blue: f64, red: f64) -> [[i32; 3]; 3] {
 
 /// The alpha of the pixel `x` across and `y` down in `pixels`.
 fn alpha_at(pixels: &Pixels<'_>, x: usize, y: usize) -> u8 {
-    match pixels.order {
+    match Order::of(pixels) {
         Order::Rgba | Order::Bgra => pixels.data[y * pixels.stride + 4 * x + 3],
         Order::Rgb => 255,
     }
@@ -263,7 +266,7 @@ fn band<'a>(pixels: &Pixels<'a>, rows: &Range<u32>) -> Pixels<'a> {
 /// takes, as [`Encoder::encode`](crate::bc7::Encoder::encode) checks them, and
 /// gives the blocks across.
 fn check(pixels: &Pixels<'_>, rows: &Range<u32>, blocks: &[u8]) -> Result<usize, Error> {
-    pixels.read_by_bc7()?;
+    readable(Format::Bc7, pixels)?;
     let (width, height) = (pixels.width, pixels.height);
     assert!(
         rows.start <= rows.end && rows.end <= height,
@@ -286,13 +289,23 @@ fn check(pixels: &Pixels<'_>, rows: &Range<u32>, blocks: &[u8]) -> Result<usize,
             found: blocks.len(),
         });
     }
-    let row = w.checked_mul(pixels.order.bytes()).ok_or(too_large)?;
+    let row = pixels.format.row_bytes(width).ok_or(too_large)?;
     if pixels.stride < row {
         return Err(Error::Stride {
             width,
             stride: pixels.stride,
             row,
         });
+    }
+    if pixels.packed {
+        let expected = pixels.format.len(width, height, pixels.stride);
+        let expected = expected.ok_or(too_large)?;
+        if pixels.data.len() != expected {
+            return Err(Error::Pixels {
+                expected,
+                found: pixels.data.len(),
+            });
+        }
     }
     if h != 0 {
         let expected = pixels

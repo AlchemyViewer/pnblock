@@ -127,10 +127,10 @@ static void test_library(void) {
     uint32_t i, j;
     CHECK(strlen(pnblock_version()) >= 5);
     CHECK(strlen(pnblock_instruction_set()) > 0);
-    for (i = PNBLOCK_OK; i <= PNBLOCK_UNSUPPORTED; i++) {
+    for (i = PNBLOCK_OK; i <= PNBLOCK_NO_ENCODER; i++) {
         const char *message = pnblock_status_message(i);
         CHECK(strlen(message) > 0);
-        for (j = i + 1; j <= PNBLOCK_UNSUPPORTED + 1; j++) {
+        for (j = i + 1; j <= PNBLOCK_NO_ENCODER + 1; j++) {
             CHECK(strcmp(message, pnblock_status_message(j)) != 0);
         }
     }
@@ -208,6 +208,29 @@ static void test_layouts(void) {
     LAYOUT_FIELD(pnblock_bc7_report, counted, 136);
     LAYOUT_FIELD(pnblock_bc7_report, reserved, 140);
     LAYOUT_END(pnblock_bc7_report, 144);
+
+    LAYOUT_FIELD(pnblock_rgtc_settings, struct_size, 0);
+    LAYOUT_FIELD(pnblock_rgtc_settings, format, 8);
+    LAYOUT_FIELD(pnblock_rgtc_settings, effort, 12);
+    LAYOUT_FIELD(pnblock_rgtc_settings, channel, 16);
+    LAYOUT_FIELD(pnblock_rgtc_settings, flags, 20);
+    LAYOUT_END(pnblock_rgtc_settings, 24);
+
+    LAYOUT_FIELD(pnblock_encode_params, struct_size, 0);
+    LAYOUT_FIELD(pnblock_encode_params, pool, 8);
+    LAYOUT_FIELD(pnblock_encode_params, flags, 16);
+    LAYOUT_FIELD(pnblock_encode_params, reserved, 20);
+    LAYOUT_END(pnblock_encode_params, 24);
+
+    LAYOUT_FIELD(pnblock_rgtc_report, struct_size, 0);
+    LAYOUT_FIELD(pnblock_rgtc_report, error, 8);
+    LAYOUT_FIELD(pnblock_rgtc_report, worst, 16);
+    LAYOUT_FIELD(pnblock_rgtc_report, psnr, 24);
+    LAYOUT_FIELD(pnblock_rgtc_report, pixels, 32);
+    LAYOUT_FIELD(pnblock_rgtc_report, blocks, 40);
+    LAYOUT_FIELD(pnblock_rgtc_report, blocks_eight, 48);
+    LAYOUT_FIELD(pnblock_rgtc_report, blocks_six, 56);
+    LAYOUT_END(pnblock_rgtc_report, 64);
 }
 
 static void test_formats(void) {
@@ -487,6 +510,248 @@ static void test_encode(void) {
     pnblock_bc7_scratch_free(NULL);
 }
 
+/* BC4 of the image's green and BC5 of its red and green, at each effort,
+ * flipped and not, with every setting and with each refusal. */
+static void test_rgtc(void) {
+    /* By effort, from PNBLOCK_EFFORT_FASTEST: BC4's, then BC5's. The crate's
+     * test holds them too. */
+    static const uint64_t digests[4][2] = {
+        {DIGEST(0xde398bf3, 0x47aa473d), DIGEST(0x020f576b, 0x88d2227d)},
+        {DIGEST(0x2343164b, 0xb0220516), DIGEST(0xa75573b0, 0xd1ca34aa)},
+        {DIGEST(0x05176dd8, 0xda117026), DIGEST(0xb5810691, 0x11b6f223)},
+        {DIGEST(0x73cceb0b, 0xfc04ea2e), DIGEST(0xfe48b915, 0xa0b72641)},
+    };
+    static uint8_t image[PIXELS], turned[PIXELS];
+    static uint8_t blocks[BLOCKS], other[BLOCKS];
+    pnblock_rgtc_settings settings;
+    pnblock_encode_params params;
+    pnblock_rgtc_report report, flipped;
+    pnblock_pixels pixels;
+    uint32_t effort, two;
+    uint8_t mask[2 * 16], decoded[2 * 16];
+    pnblock_pixels_mut out;
+    size_t size;
+
+    picture(image);
+    flip(turned, image);
+    START(settings);
+    settings.channel = PNBLOCK_CHANNEL_GREEN;
+    START(params);
+    START(report);
+    START(pixels);
+    pixels.data = image;
+    pixels.size = sizeof image;
+    pixels.width = WIDTH;
+    pixels.height = HEIGHT;
+    pixels.format = PNBLOCK_PIXELS_RGBA8;
+
+    for (effort = PNBLOCK_EFFORT_FASTEST; effort <= PNBLOCK_EFFORT_DEFAULT; effort++) {
+        for (two = 0; two < 2; two++) {
+            settings.format = two ? PNBLOCK_FORMAT_BC5_UNORM : PNBLOCK_FORMAT_BC4_UNORM;
+            settings.effort = effort;
+            size = two ? BLOCKS : BLOCKS / 2;
+            pixels.data = image;
+            CHECK_STATUS(pnblock_rgtc_encode(&settings, &pixels, blocks, size, NULL, &report),
+                         PNBLOCK_OK);
+            CHECK_DIGEST(blocks, size, digests[effort - 1][two]);
+            CHECK(report.pixels == WIDTH * HEIGHT && report.blocks == BLOCKS / 16);
+            CHECK(report.blocks_eight + report.blocks_six == report.blocks * (two + 1));
+            CHECK(report.worst > 0 && report.error >= report.worst);
+            CHECK(report.psnr > 20 && report.psnr < 80);
+
+            /* The image flipped before, flipped back in the call. */
+            pixels.data = turned;
+            params.flags = PNBLOCK_FLIP_ROWS;
+            START(flipped);
+            CHECK_STATUS(pnblock_rgtc_encode(&settings, &pixels, other, size, &params, &flipped),
+                         PNBLOCK_OK);
+            CHECK(memcmp(other, blocks, size) == 0);
+            CHECK(memcmp(&flipped, &report, sizeof report) == 0);
+        }
+    }
+
+    /* A mask of the least and the greatest values, which stay exact, and
+     * others between. */
+    for (size = 0; size < sizeof mask; size++) {
+        mask[size] = (uint8_t)(size % 3 == 0 ? 0 : size % 3 == 1 ? 255 : 40 + 5 * size);
+    }
+    START(settings);
+    settings.format = PNBLOCK_FORMAT_BC4_UNORM;
+    settings.flags = PNBLOCK_RGTC_EXACT_EXTREMES;
+    START(pixels);
+    pixels.data = mask;
+    pixels.size = sizeof mask;
+    pixels.width = 8;
+    pixels.height = 4;
+    pixels.format = PNBLOCK_PIXELS_R8;
+    CHECK_STATUS(pnblock_rgtc_encode(&settings, &pixels, blocks, 16, NULL, NULL), PNBLOCK_OK);
+    START(out);
+    out.data = decoded;
+    out.size = sizeof decoded;
+    out.width = 8;
+    out.height = 4;
+    out.format = PNBLOCK_PIXELS_R8;
+    CHECK_STATUS(pnblock_decode(settings.format, blocks, 16, &out, NULL), PNBLOCK_OK);
+    for (size = 0; size < sizeof mask; size++) {
+        CHECK(size % 3 == 2 || decoded[size] == mask[size]);
+    }
+
+    /* Each refusal, with nothing written. */
+    memset(blocks, 7, sizeof blocks);
+    CHECK_STATUS(pnblock_rgtc_encode(NULL, &pixels, blocks, 16, NULL, NULL),
+                 PNBLOCK_INVALID_ARGUMENT);
+    CHECK_STATUS(pnblock_rgtc_encode(&settings, NULL, blocks, 16, NULL, NULL),
+                 PNBLOCK_INVALID_ARGUMENT);
+    CHECK_STATUS(pnblock_rgtc_encode(&settings, &pixels, NULL, 16, NULL, NULL),
+                 PNBLOCK_INVALID_ARGUMENT);
+    CHECK_STATUS(pnblock_rgtc_encode(&settings, &pixels, blocks, 32, NULL, NULL),
+                 PNBLOCK_BAD_BLOCKS_SIZE);
+    settings.format = PNBLOCK_FORMAT_BC5_UNORM;
+    CHECK_STATUS(pnblock_rgtc_encode(&settings, &pixels, blocks, 32, NULL, NULL),
+                 PNBLOCK_BAD_PIXEL_FORMAT);
+    settings.format = PNBLOCK_FORMAT_BC7;
+    CHECK_STATUS(pnblock_rgtc_encode(&settings, &pixels, blocks, 32, NULL, NULL),
+                 PNBLOCK_NO_ENCODER);
+    settings.format = PNBLOCK_FORMAT_NONE;
+    CHECK_STATUS(pnblock_rgtc_encode(&settings, &pixels, blocks, 16, NULL, NULL),
+                 PNBLOCK_INVALID_ARGUMENT);
+    settings.format = PNBLOCK_FORMAT_BC4_UNORM;
+    settings.channel = PNBLOCK_CHANNEL_ALPHA + 1;
+    CHECK_STATUS(pnblock_rgtc_encode(&settings, &pixels, blocks, 16, NULL, NULL),
+                 PNBLOCK_INVALID_ARGUMENT);
+    CHECK(all_equal(blocks, sizeof blocks, 7));
+}
+
+/* The encode to any format gives the blocks of the format's own, with its
+ * defaults, flipped and not. */
+static void test_encode_any(void) {
+    static uint8_t image[PIXELS], turned[PIXELS], blocks[BLOCKS], want[BLOCKS];
+    pnblock_bc7_settings bc7;
+    pnblock_rgtc_settings rgtc;
+    pnblock_encode_params params;
+    pnblock_pixels pixels;
+    uint32_t format;
+
+    CHECK(pnblock_encodes_from(PNBLOCK_FORMAT_BC5_UNORM, PNBLOCK_PIXELS_RGBA8));
+    CHECK(!pnblock_encodes_from(PNBLOCK_FORMAT_BC5_SNORM, PNBLOCK_PIXELS_RGBA8));
+    CHECK(!pnblock_encodes_from(PNBLOCK_FORMAT_BC1_RGB, PNBLOCK_PIXELS_RGBA8));
+
+    picture(image);
+    flip(turned, image);
+    START(params);
+    params.flags = PNBLOCK_FLIP_ROWS;
+    START(pixels);
+    pixels.data = image;
+    pixels.size = sizeof image;
+    pixels.width = WIDTH;
+    pixels.height = HEIGHT;
+    pixels.format = PNBLOCK_PIXELS_RGBA8;
+
+    START(bc7);
+    bc7.effort = PNBLOCK_EFFORT_FAST;
+    CHECK_STATUS(pnblock_bc7_encode(&bc7, &pixels, want, sizeof want, NULL, NULL), PNBLOCK_OK);
+    CHECK_STATUS(pnblock_encode(PNBLOCK_FORMAT_BC7, PNBLOCK_EFFORT_FAST, &pixels, blocks,
+                                sizeof blocks, NULL),
+                 PNBLOCK_OK);
+    CHECK(memcmp(blocks, want, sizeof want) == 0);
+    pixels.data = turned;
+    CHECK_STATUS(pnblock_encode(PNBLOCK_FORMAT_BC7, PNBLOCK_EFFORT_FAST, &pixels, blocks,
+                                sizeof blocks, &params),
+                 PNBLOCK_OK);
+    CHECK(memcmp(blocks, want, sizeof want) == 0);
+    pixels.data = image;
+
+    /* 0 is the default effort. */
+    START(rgtc);
+    rgtc.format = PNBLOCK_FORMAT_BC5_UNORM;
+    CHECK_STATUS(pnblock_rgtc_encode(&rgtc, &pixels, want, sizeof want, NULL, NULL), PNBLOCK_OK);
+    CHECK_STATUS(pnblock_encode(PNBLOCK_FORMAT_BC5_UNORM, 0, &pixels, blocks, sizeof blocks, NULL),
+                 PNBLOCK_OK);
+    CHECK(memcmp(blocks, want, sizeof want) == 0);
+    pixels.data = turned;
+    CHECK_STATUS(pnblock_encode(PNBLOCK_FORMAT_BC5_UNORM, 0, &pixels, blocks, sizeof blocks,
+                                &params),
+                 PNBLOCK_OK);
+    CHECK(memcmp(blocks, want, sizeof want) == 0);
+    pixels.data = image;
+
+    /* A format is encoded to from some pixels, or has no encoder. */
+    memset(blocks, 7, sizeof blocks);
+    for (format = PNBLOCK_FORMAT_BC1_RGB; format <= PNBLOCK_FORMAT_BC7; format++) {
+        pnblock_status refusal = PNBLOCK_NO_ENCODER;
+        uint32_t from;
+        for (from = PNBLOCK_PIXELS_R8; from <= PNBLOCK_PIXELS_RG32F; from++) {
+            if (pnblock_encodes_from(format, from)) {
+                refusal = PNBLOCK_BAD_PIXEL_FORMAT;
+            }
+        }
+        if (pnblock_encodes_from(format, pixels.format)) {
+            refusal = PNBLOCK_BAD_BLOCKS_SIZE;
+        }
+        CHECK_STATUS(pnblock_encode(format, PNBLOCK_EFFORT_FASTEST, &pixels, blocks, 8, NULL),
+                     refusal);
+    }
+    CHECK_STATUS(pnblock_encode(PNBLOCK_FORMAT_BC7, PNBLOCK_EFFORT_DEFAULT + 1, &pixels, blocks,
+                                sizeof blocks, NULL),
+                 PNBLOCK_INVALID_ARGUMENT);
+    CHECK_STATUS(pnblock_encode(PNBLOCK_FORMAT_NONE, 0, &pixels, blocks, sizeof blocks, NULL),
+                 PNBLOCK_INVALID_ARGUMENT);
+    CHECK_STATUS(pnblock_encode(PNBLOCK_FORMAT_BC7, 0, NULL, blocks, sizeof blocks, NULL),
+                 PNBLOCK_INVALID_ARGUMENT);
+    CHECK_STATUS(pnblock_encode(PNBLOCK_FORMAT_BC7, 0, &pixels, NULL, sizeof blocks, NULL),
+                 PNBLOCK_INVALID_ARGUMENT);
+    params.flags = 2;
+    CHECK_STATUS(pnblock_encode(PNBLOCK_FORMAT_BC7, 0, &pixels, blocks, sizeof blocks, &params),
+                 PNBLOCK_INVALID_ARGUMENT);
+    CHECK(all_equal(blocks, sizeof blocks, 7));
+}
+
+/* A BC4 encode on `pool`, of an image that its threads share, gives the
+ * blocks and the report of the calling thread's alone, flipped and not. So
+ * does the encode to any format, which has no report. */
+static void test_rgtc_pool(const pnblock_pool *pool) {
+    enum { SIDE = 512 };
+    static uint8_t image[SIDE * SIDE], alone[SIDE * SIDE / 2], pooled[SIDE * SIDE / 2];
+    pnblock_rgtc_settings settings;
+    pnblock_encode_params params;
+    pnblock_rgtc_report want, got;
+    pnblock_pixels pixels;
+    uint32_t x, y, flags;
+
+    for (y = 0; y < SIDE; y++) {
+        for (x = 0; x < SIDE; x++) {
+            image[y * SIDE + x] = (uint8_t)(x / 2 + (x * y) % 23);
+        }
+    }
+    START(settings);
+    settings.format = PNBLOCK_FORMAT_BC4_UNORM;
+    START(params);
+    START(pixels);
+    pixels.data = image;
+    pixels.size = sizeof image;
+    pixels.width = SIDE;
+    pixels.height = SIDE;
+    pixels.format = PNBLOCK_PIXELS_R8;
+    for (flags = 0; flags <= PNBLOCK_FLIP_ROWS; flags += PNBLOCK_FLIP_ROWS) {
+        params.flags = flags;
+        params.pool = NULL;
+        START(want);
+        CHECK_STATUS(pnblock_rgtc_encode(&settings, &pixels, alone, sizeof alone, &params, &want),
+                     PNBLOCK_OK);
+        params.pool = pool;
+        START(got);
+        CHECK_STATUS(pnblock_rgtc_encode(&settings, &pixels, pooled, sizeof pooled, &params, &got),
+                     PNBLOCK_OK);
+        CHECK(memcmp(pooled, alone, sizeof alone) == 0);
+        CHECK(memcmp(&got, &want, sizeof want) == 0);
+        memset(pooled, 0, sizeof pooled);
+        CHECK_STATUS(pnblock_encode(settings.format, settings.effort, &pixels, pooled,
+                                    sizeof pooled, &params),
+                     PNBLOCK_OK);
+        CHECK(memcmp(pooled, alone, sizeof alone) == 0);
+    }
+}
+
 /* Encodes on a pool, with RDO and without, flipped and not, give the blocks
  * and the report of the calling thread's alone. */
 static void test_pool(void) {
@@ -537,6 +802,7 @@ static void test_pool(void) {
             CHECK(memcmp(&got, &want, sizeof want) == 0);
         }
     }
+    test_rgtc_pool(pool);
 
     pnblock_pool_free(all);
     pnblock_pool_free(one);
@@ -558,6 +824,8 @@ int main(void) {
     test_decode();
 #ifndef PNBLOCK_TEST_DECODERS
     test_encode();
+    test_rgtc();
+    test_encode_any();
     test_pool();
 #endif
     if (failures) {

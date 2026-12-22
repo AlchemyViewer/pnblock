@@ -1,4 +1,4 @@
-//! Pools of threads that BC7 encodes spread over.
+//! Pools of threads that encodes spread over.
 
 use std::ptr;
 #[cfg(feature = "parallel")]
@@ -6,7 +6,6 @@ use std::sync::Arc;
 #[cfg(feature = "parallel")]
 use std::thread::{Builder, JoinHandle};
 
-use pnblock::bc7::Job;
 #[cfg(feature = "parallel")]
 use pnblock::rayon::{ThreadPool, ThreadPoolBuilder};
 
@@ -133,17 +132,11 @@ impl pnblock_pool {
         pool.map_or(1, |pool| pool.threads)
     }
 
-    /// `job`, spread over the threads of `pool` where it keeps any.
-    #[cfg_attr(
-        not(feature = "parallel"),
-        expect(unused_variables, reason = "a pool keeps no threads")
-    )]
-    pub(crate) fn spread<'a>(pool: Option<&'a Self>, job: Job<'a>) -> Job<'a> {
-        #[cfg(feature = "parallel")]
-        if let Some(kept) = pool.and_then(|pool| pool.kept.as_deref()) {
-            return job.parallel_in(kept);
-        }
-        job
+    /// The threads that `pool` keeps, for an encode to spread over, where it
+    /// keeps any.
+    #[cfg(feature = "parallel")]
+    pub(crate) fn kept(pool: Option<&Self>) -> Option<&ThreadPool> {
+        pool.and_then(|pool| pool.kept.as_deref())
     }
 
     /// Runs `mine` on the caller's thread, and `work` on up to `others` of
@@ -161,7 +154,7 @@ impl pnblock_pool {
         work: impl Fn() + Sync,
     ) {
         #[cfg(feature = "parallel")]
-        if let Some(kept) = pool.and_then(|pool| pool.kept.as_deref()) {
+        if let Some(kept) = Self::kept(pool) {
             return kept.in_place_scope(|scope| {
                 for _ in 0..others {
                     scope.spawn(|_| work());
@@ -176,11 +169,12 @@ impl pnblock_pool {
 /// Makes a pool of `threads` threads for encodes to share: as many as the
 /// machine runs at once for 0, and never more than that.
 ///
-/// An encode whose `pnblock_bc7_encode_params.pool` names the pool spreads
-/// over at most that many threads, the caller's among them: the caller's
-/// thread starts on the image at once, and the pool's threads join as they
-/// come free. The blocks and the report are the same as on one thread. Any
-/// number of threads may encode on one pool at once.
+/// An encode given the pool, as `pnblock_encode_params.pool` or
+/// `pnblock_bc7_encode_params.pool`, spreads over at most that many threads,
+/// the caller's among them: the caller's thread starts on the image at once,
+/// and the pool's threads join as they come free. The blocks and the report
+/// are the same as on one thread. Any number of threads may encode on one
+/// pool at once.
 ///
 /// A pool of one thread, a pool whose threads the system would not start,
 /// and every pool of a library built without its `parallel` feature encode

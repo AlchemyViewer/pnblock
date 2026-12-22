@@ -21,8 +21,8 @@ pub const PNBLOCK_BAD_STRIDE: pnblock_status = 3;
 /// The pixels' buffer is smaller than the image takes, which
 /// `pnblock_pixels_size` gives.
 pub const PNBLOCK_BAD_PIXELS_SIZE: pnblock_status = 4;
-/// The blocks do not decode to the pixel format, or the encoder does not
-/// read it.
+/// The blocks do not decode to the pixel format, which `pnblock_decodes_to`
+/// tells, or are not encoded from it, which `pnblock_encodes_from` does.
 pub const PNBLOCK_BAD_PIXEL_FORMAT: pnblock_status = 5;
 /// The row of blocks above is neither empty nor one row of the image's.
 pub const PNBLOCK_BAD_ABOVE_SIZE: pnblock_status = 6;
@@ -33,6 +33,11 @@ pub const PNBLOCK_INTERNAL: pnblock_status = 8;
 /// The library was built without what the call asks for: RDO
 /// (`pnblock_rdo`) needs its `unstable-rdo` feature.
 pub const PNBLOCK_UNSUPPORTED: pnblock_status = 9;
+/// The function called does not encode to the blocks' format.
+///
+/// `pnblock_encode` encodes to BC4, BC5 and BC7, and `pnblock_rgtc_encode`
+/// to BC4 and BC5.
+pub const PNBLOCK_NO_ENCODER: pnblock_status = 10;
 
 /// A block format.
 #[repr(u32)]
@@ -78,8 +83,8 @@ pub enum pnblock_pixel_format {
     PNBLOCK_PIXELS_R8 = 1,
     /// Two channels of 8 bits.
     PNBLOCK_PIXELS_RG8 = 2,
-    /// Red, green and blue of 8 bits. The encoder reads it, and no format
-    /// decodes to it.
+    /// Red, green and blue of 8 bits. Encodes read it, and no format decodes
+    /// to it.
     PNBLOCK_PIXELS_RGB8 = 3,
     /// Red, green, blue and alpha of 8 bits.
     PNBLOCK_PIXELS_RGBA8 = 4,

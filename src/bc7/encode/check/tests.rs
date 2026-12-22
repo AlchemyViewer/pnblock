@@ -6,9 +6,10 @@ use std::vec::Vec;
 use fearless_simd::Level;
 
 use super::{Limit, RUN, over};
+use crate::bc7::encode::source::Order;
 use crate::bc7::encode::weigh::Weigh;
 use crate::bc7::encode::{AlphaCounts, Effort, Encoder, Metric, Settings};
-use crate::pixels::{Order, PixelFormat, Pixels, PixelsMut};
+use crate::pixels::{PixelFormat, Pixels, PixelsMut};
 use crate::testing::standard_rdo;
 
 /// Each run's mask marks the blocks with a pixel off by more than the
@@ -109,7 +110,7 @@ fn a_runs_mask_marks_the_blocks_over_and_no_other() {
                     for y in by..(by + 4).min(height as usize) {
                         for x in bx..(bx + 4).min(width as usize) {
                             let at = y * width as usize + x;
-                            let src: [u8; 4] = if pixels.order == Order::Rgb {
+                            let src: [u8; 4] = if Order::of(&pixels) == Order::Rgb {
                                 [rgb[3 * at], rgb[3 * at + 1], rgb[3 * at + 2], 255]
                             } else {
                                 rgba[4 * at..4 * at + 4].try_into().unwrap()

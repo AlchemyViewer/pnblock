@@ -8,17 +8,25 @@ import init, {
   blocksLength,
   decodeBlocks,
   encodeBc7,
+  encodeBlocks,
   initSync,
   pnblockVersion,
 } from "pnblock";
 import type {
   Bc7EncodeOptions,
+  Bc4EncodeOptions,
+  Bc5EncodeOptions,
   Bc7Options,
   Bc7Report,
+  BlockEffort,
+  BlockEncodeFormat,
+  BlockEncodes,
   BlockFormat,
   BlockPixelFormat,
+  ChannelsReport,
   DecodedBlocks,
   EncodedBc7,
+  EncodedChannels,
   PnblockError,
   PnblockErrorCode,
 } from "pnblock";
@@ -103,6 +111,8 @@ export function decodes(device: GPUDevice, texture: GPUTexture): void {
   decodeBlocks("bc7-rgba-unorm", new Uint16Array(8), 4, 4);
   // @ts-expect-error: the module that decodes alone has no encoder.
   void decodeModule.encodeBc7;
+  // @ts-expect-error: nor this one.
+  void decodeModule.encodeBlocks;
 }
 
 export async function encodes(canvas: ImageData): Promise<Response> {
@@ -146,6 +156,71 @@ export async function encodes(canvas: ImageData): Promise<Response> {
   void over;
 
   return new Response(blocks);
+}
+
+// The format says which pixels and options an encode takes, and what it
+// gives.
+export function encodesAny(canvas: ImageData, file: BlockFormat): void {
+  const { data, width, height } = canvas;
+  const color = encodeBlocks("bc7-rgba-unorm-srgb", data, width, height, {
+    metric: "perceptual",
+    effort: "fast",
+  });
+  same<typeof color, EncodedBc7>(true);
+
+  const all: Required<Bc4EncodeOptions> = {
+    effort: "fastest",
+    pixelFormat: "bgra8",
+    channel: "green",
+    exactExtremes: true,
+    stride: 1024,
+    flipRows: true,
+  };
+  const roughness = encodeBlocks("bc4-r-unorm", data, width, height, all);
+  same<typeof roughness, EncodedChannels>(true);
+  same<typeof roughness.report, ChannelsReport>(true);
+  const { psnr, modes } = roughness.report;
+  const counted: number = psnr + modes.eight + modes.six;
+  void counted;
+  void new Response(roughness.blocks);
+
+  encodeBlocks("bc4-r-unorm", new Uint16Array(16), 4, 4);
+  encodeBlocks("bc4-r-snorm", new Int16Array(16), 4, 4, { pixelFormat: "r16" });
+  encodeBlocks("bc5-rg-unorm", data, width, height, null);
+  encodeBlocks("bc5-rg-snorm", new Int8Array(32), 4, 4, { exactExtremes: true });
+  // @ts-expect-error: signed blocks are encoded from signed values.
+  encodeBlocks("bc5-rg-snorm", data, width, height);
+  // @ts-expect-error: and unsigned ones from unsigned values.
+  encodeBlocks("bc4-r-unorm", new Int8Array(16), 4, 4);
+  // @ts-expect-error: BC7 is encoded from bytes.
+  encodeBlocks("bc7-rgba-unorm", new Uint16Array(64), 4, 4);
+  // @ts-expect-error: BC5 always holds red and green.
+  encodeBlocks("bc5-rg-unorm", data, width, height, { channel: "green" });
+  // @ts-expect-error: signed pixels have no colours to choose from.
+  encodeBlocks("bc4-r-snorm", new Int8Array(16), 4, 4, { channel: "green" });
+  // @ts-expect-error: BC7's option.
+  encodeBlocks("bc4-r-unorm", data, width, height, { metric: "perceptual" });
+  // @ts-expect-error: BC4's option.
+  encodeBlocks("bc7-rgba-unorm", data, width, height, { channel: "alpha" });
+  // @ts-expect-error: BC4 is not encoded from two channels.
+  encodeBlocks("bc4-r-unorm", bytes, 4, 4, { pixelFormat: "rg8" });
+  // @ts-expect-error: a yardstick the package leaves out.
+  encodeBlocks("bc4-r-unorm", data, width, height, { effort: "reference" });
+  // @ts-expect-error: there is no encoder for it.
+  encodeBlocks("bc1-rgba-unorm", data, width, height);
+  // @ts-expect-error: nor for every format that a file may be in.
+  encodeBlocks(file, data, width, height);
+  same<Exclude<BlockEncodeFormat, BlockFormat>, never>(true);
+
+  // A format chosen as the program runs takes what is common to its choices.
+  const effort: BlockEffort = "fast";
+  const format = width > 512 ? "bc7-rgba-unorm" : "bc5-rg-unorm";
+  const either = encodeBlocks(format, data, width, height, { effort });
+  same<typeof either, EncodedBc7 | EncodedChannels>(true);
+  // @ts-expect-error: only one of the two has it.
+  void either.report.psnr;
+  const options: BlockEncodes["bc5-rg-unorm"]["options"] = { flipRows: true };
+  same<typeof options, Bc5EncodeOptions>(true);
 }
 
 export function refusals(error: unknown): PnblockErrorCode | undefined {

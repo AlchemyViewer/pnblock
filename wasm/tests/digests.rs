@@ -17,6 +17,7 @@ use std::fmt::Write as _;
 use std::fs;
 
 use pnblock::bc7::{Encoder, Mode, Rdo, Report, Settings};
+use pnblock::rgtc::{self, Channel};
 use pnblock::{Decoder, Effort, Format, Metric, PixelFormat, Pixels, PixelsMut, Profile};
 
 /// The images' size, whose last blocks reach past both edges.
@@ -48,6 +49,17 @@ const PIXEL_FORMATS: [(&str, PixelFormat); 10] = [
     ("rgba32f", PixelFormat::Rgba32f),
     ("r32f", PixelFormat::R32f),
     ("rg32f", PixelFormat::Rg32f),
+];
+
+/// The pixels that BC4 and BC5 are encoded from.
+const SOURCES: [(&str, PixelFormat); 7] = [
+    ("rgba8", PixelFormat::Rgba8),
+    ("bgra8", PixelFormat::Bgra8),
+    ("rgb8", PixelFormat::Rgb8),
+    ("r8", PixelFormat::R8),
+    ("rg8", PixelFormat::Rg8),
+    ("r16", PixelFormat::R16),
+    ("rg16", PixelFormat::Rg16),
 ];
 
 const PROFILES: [(&str, Profile); 5] = [
@@ -207,6 +219,59 @@ fn report_bytes(report: &Report) -> Vec<u8> {
     bytes
 }
 
+/// The RGBA `image` as pixels of `format`, whose channels are its first. A
+/// value of 16 bits has another channel for its low byte: red has blue, and
+/// green alpha. A `signed` value has its top bit flipped, so that 0 becomes
+/// the least there is.
+fn converted(image: &[u8], format: PixelFormat, signed: bool) -> Vec<u8> {
+    let top = if signed { 0x80 } else { 0 };
+    let (image, _) = image.as_chunks::<4>();
+    let convert = |&[r, g, b, a]: &[u8; 4]| match format {
+        PixelFormat::Bgra8 => vec![b, g, r, a],
+        PixelFormat::Rgb8 => vec![r, g, b],
+        PixelFormat::R8 => vec![r ^ top],
+        PixelFormat::Rg8 => vec![r ^ top, g ^ top],
+        PixelFormat::R16 => vec![b, r ^ top],
+        PixelFormat::Rg16 => vec![b, r ^ top, a, g ^ top],
+        _ => vec![r, g, b, a],
+    };
+    image.iter().flat_map(convert).collect()
+}
+
+/// Every option an encode of BC4 or BC5 takes, by the name `common.mjs`
+/// gives the case; those that choose a channel only where the pixels are of
+/// `colors`.
+fn rgtc_settings(plain: rgtc::Settings, colors: bool) -> Vec<(&'static str, rgtc::Settings)> {
+    let mut settings = vec![
+        ("plain", plain),
+        ("exact extremes", plain.with_exact_extremes(true)),
+    ];
+    if colors && plain.format() == Format::Bc4Unorm {
+        settings.extend([
+            ("green", plain.with_channel(Channel::Green)),
+            ("blue", plain.with_channel(Channel::Blue)),
+            ("alpha", plain.with_channel(Channel::Alpha)),
+        ]);
+    }
+    settings
+}
+
+/// The `report` of a BC4 or BC5 encode in bytes: its floats, then its
+/// counts.
+fn rgtc_report_bytes(report: &rgtc::Report) -> Vec<u8> {
+    let floats = [report.error(), report.worst(), report.psnr()];
+    let counts = [
+        report.pixels(),
+        report.blocks(),
+        report.blocks_of(rgtc::Mode::Eight),
+        report.blocks_of(rgtc::Mode::Six),
+    ];
+    let floats = floats.into_iter().flat_map(f64::to_le_bytes);
+    floats
+        .chain(counts.into_iter().flat_map(u64::to_le_bytes))
+        .collect()
+}
+
 /// Every case, a line each.
 fn lines() -> String {
     let mut lines = String::new();
@@ -246,6 +311,30 @@ fn lines() -> String {
                 .expect("sizes that agree");
             written.extend(report_bytes(&report));
             add(&format!("encode {name}, {option}"), &written);
+        }
+    }
+    for (to, format) in FORMATS {
+        for (from, source) in SOURCES {
+            if !format.encodes_from(source) {
+                continue;
+            }
+            let image = converted(&image, source, format.is_signed());
+            for (name, effort) in EFFORTS {
+                let Some(plain) = rgtc::Settings::for_format(format, effort) else {
+                    continue;
+                };
+                for (option, settings) in rgtc_settings(plain, source.channels() > 2) {
+                    let pixels = Pixels::packed(&image, WIDTH, HEIGHT, source);
+                    let (mut written, report) = rgtc::Encoder::new(settings)
+                        .encode_to_vec(pixels)
+                        .expect("sizes that agree");
+                    written.extend(rgtc_report_bytes(&report));
+                    add(
+                        &format!("encode {to} from {from}, {name}, {option}"),
+                        &written,
+                    );
+                }
+            }
         }
     }
     lines

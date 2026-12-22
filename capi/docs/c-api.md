@@ -9,7 +9,7 @@ own.
 The library can:
 
 - **decode** BC1 to BC7 into 8-bit, 16-bit or floating-point pixels;
-- **encode** BC7 from RGBA, BGRA or RGB pixels, on one thread or several;
+- **encode** BC4, BC5 and BC7, on one thread or several;
 - **size buffers**, and translate the codes that KTX2 and DDS files name
   formats by.
 
@@ -20,6 +20,8 @@ The library can:
 - [Conventions](#conventions)
 - [Decoding](#decoding)
 - [Formats from files](#formats-from-files)
+- [Encoding](#encoding)
+- [Encoding to BC4 and BC5](#encoding-to-bc4-and-bc5)
 - [Encoding to BC7](#encoding-to-bc7)
 - [Threads and stacks](#threads-and-stacks)
 - [Statuses](#statuses)
@@ -66,9 +68,10 @@ cc app.c $(pkg-config --cflags --libs --static pnblock)
 
 ### The decoders alone
 
-The encoder is most of the library. If you only decode, build without the
-`encode` feature. The library then has no functions named `pnblock_bc7_`
-or `pnblock_pool_`, and everything else is the same:
+The encoders are most of the library. If you only decode, build without
+the `encode` feature. The library then has no `pnblock_encode`, no
+`pnblock_encodes_from`, and no functions named `pnblock_bc7_`,
+`pnblock_rgtc_` or `pnblock_pool_`. Everything else is the same:
 
 ```sh
 cargo build --package pnblock-capi --release --no-default-features
@@ -76,7 +79,7 @@ cargo build --package pnblock-capi --release --no-default-features
 
 ### RDO
 
-RDO, the encoder's `rdo` setting, is still being tuned, so it needs the
+RDO, the BC7 encoder's `rdo` setting, is still being tuned, so it needs the
 library's `unstable-rdo` feature. The API's promises don't cover it: the
 blocks RDO writes may change, or RDO may go, in any release. To use it,
 build with the feature:
@@ -103,7 +106,7 @@ pool has no threads, and its encodes run on the calling thread alone.
 
 ### Debug builds
 
-The encoder is much slower in an unoptimised build, and needs more stack.
+The encoders are much slower in an unoptimised build, and need more stack.
 Link a release build of the library, even into a debug build of your
 program.
 
@@ -355,10 +358,188 @@ static pnblock_status level_offset(uint32_t format, uint32_t width,
 }
 ```
 
+## Encoding
+
+`pnblock_encode` is the counterpart of `pnblock_decode`. It takes a format,
+an effort, an image's pixels, and a buffer for its blocks, which is exactly
+as long as `pnblock_blocks_size` gives:
+
+```c
+/* Encodes an RGBA8 image, with its rows packed together, at the default
+ * effort. Returns NULL if it can't. The caller frees the blocks. */
+static uint8_t *encode_rgba8(uint32_t format, const uint8_t *rgba,
+                             uint32_t width, uint32_t height,
+                             size_t *blocks_size) {
+    pnblock_pixels pixels;
+    memset(&pixels, 0, sizeof pixels);
+    pixels.struct_size = sizeof pixels;
+    pixels.data = rgba;
+    pixels.size = (size_t)width * height * 4;
+    pixels.width = width;
+    pixels.height = height;
+    pixels.format = PNBLOCK_PIXELS_RGBA8;
+
+    uint8_t *blocks = NULL;
+    pnblock_status status = pnblock_blocks_size(format, width, height, blocks_size);
+    if (status == PNBLOCK_OK) {
+        blocks = (uint8_t *)malloc(*blocks_size);
+        if (blocks == NULL) {
+            return NULL;
+        }
+        status = pnblock_encode(format, PNBLOCK_EFFORT_DEFAULT, &pixels, blocks,
+                                *blocks_size, NULL);
+    }
+    if (status != PNBLOCK_OK) {
+        fprintf(stderr, "can't encode: %s\n", pnblock_status_message(status));
+        free(blocks);
+        return NULL;
+    }
+    return blocks;
+}
+```
+
+The last argument, NULL here, can be a `pnblock_encode_params`, to
+[flip rows or use several threads](#flipped-rows-and-threads).
+
+A `pnblock_pixels` has the fields of a `pnblock_pixels_mut`, and its
+`stride` works the same way. Any width and height will do.
+
+### Choosing a format
+
+| Format | Good for | Encoded from |
+|---|---|---|
+| `BC7` | Colours, with or without alpha | `RGBA8`, `BGRA8`, `RGB8` |
+| `BC5_UNORM` | The X and Y of a normal map | `RG8`, `RG16`, or the red and green of `RGBA8`, `BGRA8`, `RGB8` |
+| `BC5_SNORM` | The same, signed | `RG8`, `RG16` |
+| `BC4_UNORM` | One channel: roughness, occlusion, a mask or a height map | `R8`, `R16`, or the red of `RGBA8`, `BGRA8`, `RGB8` |
+| `BC4_SNORM` | The same, signed | `R8`, `R16` |
+
+- `pnblock_encodes_from` answers the same question as the table's last
+  column.
+- The library doesn't encode BC1, BC2, BC3 or BC6H. An encode to one of
+  them returns `PNBLOCK_NO_ENCODER`.
+- Signed formats read their pixels in two's complement, and values of 16
+  bits are little-endian.
+- BC4 and BC5 hold more than 8 bits per channel, so `R16` and `RG16` pixels
+  keep more of their precision than `R8` and `RG8`.
+
+### Choosing an effort
+
+An effort trades time for quality. Every encode takes one, and 0 is the
+default. The times are for a 1024×1024 texture:
+
+| Effort | BC7 | BC5 | BC4 | Good for |
+|---|---|---|---|---|
+| `PNBLOCK_EFFORT_FASTEST` | About 5 ms | 0.9 ms | 0.5 ms | Textures as they stream in |
+| `PNBLOCK_EFFORT_FASTER` | About 8 ms | 1.4 ms | 0.9 ms | Re-encoding when there's time to spare |
+| `PNBLOCK_EFFORT_FAST` | About 11 ms | 1.9 ms | 1.2 ms | Blocks written once and loaded many times |
+| `PNBLOCK_EFFORT_DEFAULT`, or 0 | About 30 ms | 3.4 ms | 2.4 ms | Build steps, where an asset is encoded once for everyone |
+
+These are for one thread of a Ryzen 9 9950X3D with AVX2. The README has
+[the full figures][efforts], with each effort's quality. A program that
+streams textures should name its effort, since 0 asks for the slowest.
+
+### The same blocks everywhere
+
+The same pixels and settings make the same blocks on every machine, with
+one version of the library. A later version may make better ones, so put
+`pnblock_version()` in the keys of a cache.
+
+### Flipped rows and threads
+
+A `pnblock_encode_params` holds two choices. Pass NULL if you need
+neither:
+
+- **`flags`** can be `PNBLOCK_FLIP_ROWS`, for an image whose last row is
+  first in memory, as OpenGL stores one.
+- **`pool`** spreads the encode over a pool's threads.
+  [Threads and stacks](#threads-and-stacks) has an example.
+
+### Settings and reports
+
+`pnblock_encode` has no settings but the effort. The format's own function
+has the rest, and gives a report of how closely the blocks match. That is
+`pnblock_rgtc_encode` for [BC4 and BC5](#encoding-to-bc4-and-bc5), and
+`pnblock_bc7_encode` for [BC7](#encoding-to-bc7).
+
+## Encoding to BC4 and BC5
+
+`pnblock_rgtc_encode` encodes both formats, which are also known as RGTC.
+They share a function because a BC5 block is two BC4 blocks side by side.
+Its settings say which of them to encode to, so they can't be NULL:
+
+```c
+/* Encodes a glTF material's roughness, the green channel of its packed map,
+ * to BC4. Sets `*psnr` to how close the blocks are, in decibels. */
+static pnblock_status encode_roughness(const pnblock_pixels *packed,
+                                       uint8_t *blocks, size_t blocks_size,
+                                       double *psnr) {
+    pnblock_rgtc_settings settings;
+    memset(&settings, 0, sizeof settings);
+    settings.struct_size = sizeof settings;
+    settings.format = PNBLOCK_FORMAT_BC4_UNORM;
+    settings.channel = PNBLOCK_CHANNEL_GREEN;
+
+    pnblock_rgtc_report report;
+    memset(&report, 0, sizeof report);
+    report.struct_size = sizeof report;
+
+    pnblock_status status =
+        pnblock_rgtc_encode(&settings, packed, blocks, blocks_size, NULL, &report);
+    *psnr = report.psnr;
+    return status;
+}
+```
+
+A `pnblock_rgtc_settings` holds:
+
+- **`format`**, which has no default: `PNBLOCK_FORMAT_BC4_UNORM`,
+  `_BC4_SNORM`, `_BC5_UNORM` or `_BC5_SNORM`.
+- **`effort`**, as [above](#choosing-an-effort).
+- **`channel`**, the channel BC4 takes from `RGBA8`, `BGRA8` or `RGB8`
+  pixels: `PNBLOCK_CHANNEL_RED`, which is the default, `_GREEN`, `_BLUE` or
+  `_ALPHA`. It changes nothing for other pixels, or for BC5, which always
+  takes red and green.
+- **`flags`**, which can be `PNBLOCK_RGTC_EXACT_EXTREMES`. Values at either
+  end of the range then stay exact: 0 and 255 for `R8` pixels. Use it for a
+  mask or a cut-out, where "not quite 0" shows. Other values in the same
+  blocks may be a little further off.
+
+The argument after the blocks, NULL here, is the same
+[`pnblock_encode_params`](#flipped-rows-and-threads) that `pnblock_encode`
+takes. There is no working memory to keep: the encoder needs none.
+
+### The report for BC4 and BC5
+
+Pass a `pnblock_rgtc_report` to learn how closely the blocks match:
+
+- **`psnr`** is the peak signal-to-noise ratio in decibels, and higher is
+  closer. It is infinite where every value decodes exactly.
+- **`error`** is the squared error of every value, summed, and **`worst`**
+  that of the worst block. They count in steps of the image's own values:
+  for `R8`, a value that decodes to 101 instead of 100 adds 1.
+- **`pixels`** and **`blocks`** are how many were encoded.
+- **`blocks_eight`** and **`blocks_six`** are how many blocks took each of
+  BC4's two modes. For BC5 they count each channel's half of a block, so
+  they add up to twice `blocks`.
+
+Blocks don't depend on each other. So you can encode an image in bands, in
+any order or on threads of your own, where every band but the last is a
+multiple of 4 rows high.
+
+No function merges the bands' reports, as one does for BC7. The library
+adds up the error in whole numbers and rounds it once, to a `double`, so a
+sum of rounded errors can't always be the whole image's to the last digit.
+If you don't need that, add up the fields yourself, and take the greatest
+`worst`. The whole image's PSNR is then
+`10 * log10(range * range * values / error)`. `values` is `pixels`, or twice
+that for BC5, and `range` is 255 for 8-bit pixels, 65535 for 16-bit ones,
+and 254 and 65534 for signed ones.
+
 ## Encoding to BC7
 
 `pnblock_bc7_encode` takes settings, an image's pixels, and a buffer for
-its blocks, which is exactly as long as `pnblock_blocks_size` gives:
+its blocks:
 
 ```c
 /* Encodes a colour texture. Returns NULL if it can't. The caller frees the
@@ -398,32 +579,14 @@ static uint8_t *encode_bc7(const uint8_t *rgba, uint32_t width,
 }
 ```
 
-The pixels can be `RGBA8`, `BGRA8` or `RGB8`, whose alpha counts as 255. A
-`pnblock_pixels` has the fields of a `pnblock_pixels_mut`, and its `stride`
-works the same way.
-
-The same pixels and settings make the same blocks on every machine, with
-one version of the library. A later version may make better ones, so put
-`pnblock_version()` in the keys of a cache.
+The pixels can be `RGBA8`, `BGRA8` or `RGB8`, whose alpha counts as 255.
 
 ### Settings
 
 A `pnblock_bc7_settings` holds everything about how to encode. The
 defaults, which NULL also gives, are the default effort and nothing else.
 
-**`effort`** trades time for quality:
-
-| Effort | 1024×1024 texture | Good for |
-|---|---|---|
-| `PNBLOCK_EFFORT_FASTEST` | About 5 ms | Textures as they stream in |
-| `PNBLOCK_EFFORT_FASTER` | About 8 ms | Re-encoding when there's time to spare |
-| `PNBLOCK_EFFORT_FAST` | About 11 ms | Blocks written once and loaded many times |
-| `PNBLOCK_EFFORT_DEFAULT`, or 0 | About 30 ms | Build steps, where an asset is encoded once for everyone |
-
-These are for one thread of a Ryzen 9 9950X3D with AVX2. The README has
-[the full figures][efforts], with each effort's quality. A program that
-streams textures should name its effort, since a zeroed struct asks for
-the slowest.
+**`effort`** trades time for quality, as [above](#choosing-an-effort).
 
 **`metric`** says what counts as error. `PNBLOCK_METRIC_UNIFORM`, the
 default, treats every channel alike, for normal maps, masks and other
@@ -497,8 +660,9 @@ these settings, with measurements.
 
 ### Flipped rows, working memory and bands
 
-A `pnblock_bc7_encode_params` holds what one encode takes beside its
-settings. Pass NULL if you need none of it.
+BC7 has more to choose than a `pnblock_encode_params` holds, so
+`pnblock_bc7_encode` takes a `pnblock_bc7_encode_params` in its place. Pass
+NULL if you need none of it.
 
 - **`flags`** can be `PNBLOCK_FLIP_ROWS`, for an image whose last row is
   first in memory.
@@ -588,18 +752,22 @@ over several, build the library with its
 ```c
 /* Encodes an image on the threads of `pool`, which any number of encodes
  * can share. */
-static pnblock_status encode_on_pool(const pnblock_bc7_settings *settings,
+static pnblock_status encode_on_pool(uint32_t format,
                                      const pnblock_pixels *pixels,
                                      uint8_t *blocks, size_t blocks_size,
                                      const pnblock_pool *pool) {
-    pnblock_bc7_encode_params params;
+    pnblock_encode_params params;
     memset(&params, 0, sizeof params);
     params.struct_size = sizeof params;
     params.pool = pool;
-    return pnblock_bc7_encode(settings, pixels, blocks, blocks_size, &params, NULL);
+    return pnblock_encode(format, PNBLOCK_EFFORT_DEFAULT, pixels, blocks,
+                          blocks_size, &params);
 }
 ```
 
+- **Every encode takes a pool:** `pnblock_encode` and `pnblock_rgtc_encode`
+  in a `pnblock_encode_params`, and `pnblock_bc7_encode` in a
+  `pnblock_bc7_encode_params`.
 - **How many threads?** `pnblock_pool_new(0)` makes as many as the machine
   runs at once, and never more. `pnblock_pool_threads` tells you how many
   it made. Without the `parallel` feature, that is always 1.
@@ -614,8 +782,9 @@ static pnblock_status encode_on_pool(const pnblock_bc7_settings *settings,
 - **Small images** mostly stay on your thread, where sharing them would
   gain little.
 - **`PNBLOCK_FLIP_ROWS`** works with a pool too, and each thread flips the
-  rows it encodes. On 12 threads, a flipped 2048×2048 image took 1.1 times
-  as long as an unflipped one at `FASTEST`, and no longer at `DEFAULT`.
+  rows it encodes. On 12 threads, a flipped 2048×2048 BC7 image took 1.1
+  times as long as an unflipped one at `FASTEST`, and no longer at
+  `DEFAULT`.
 
 Don't start an encode on a pool where the pool's threads are waiting for
 your thread, such as while you hold a lock that they need, or in a
@@ -630,12 +799,14 @@ small threads. These are for an optimised x86-64 build:
 
 | Encode | Stack it uses | Thread size to allow on Windows |
 |---|---|---|
-| With a scratch | Up to 50 KB | 128 KB |
-| Without, at `FASTEST` or `FASTER` | 120 KB | 192 KB |
-| Without, at `FAST` or `DEFAULT` | 220 KB | 256 KB |
-| Without, with an escalation | 230 KB | 320 KB |
+| BC4 or BC5 | Up to 50 KB | 128 KB |
+| BC7 with a scratch | Up to 50 KB | 128 KB |
+| BC7 without, at `FASTEST` or `FASTER` | 120 KB | 192 KB |
+| BC7 without, at `FAST` or `DEFAULT` | 220 KB | 256 KB |
+| BC7 without, with an escalation | 230 KB | 320 KB |
 
-A pool's threads have room to spare, 2 MB each.
+`pnblock_encode` takes no scratch, so to BC7 it uses what an encode without
+one does. A pool's threads have room to spare, 2 MB each.
 
 ## Statuses
 
@@ -646,11 +817,12 @@ A pool's threads have room to spare, 2 MB each.
 | `PNBLOCK_BAD_BLOCKS_SIZE` | `blocks_size` isn't what `pnblock_blocks_size` gives. |
 | `PNBLOCK_BAD_STRIDE` | The stride is shorter than a row of pixels. |
 | `PNBLOCK_BAD_PIXELS_SIZE` | The pixels' buffer is smaller than `pnblock_pixels_size` gives. |
-| `PNBLOCK_BAD_PIXEL_FORMAT` | The blocks don't decode to that pixel format, or the encoder doesn't read it. |
+| `PNBLOCK_BAD_PIXEL_FORMAT` | The blocks don't decode to that pixel format, or aren't encoded from it. |
 | `PNBLOCK_BAD_ABOVE_SIZE` | `above` isn't one row of the image's blocks. |
 | `PNBLOCK_TOO_LARGE` | The image is larger than memory can hold. |
 | `PNBLOCK_INTERNAL` | A bug in the library. |
 | `PNBLOCK_UNSUPPORTED` | The library was built without what the call asks for: RDO needs its [`unstable-rdo` feature](#rdo). |
+| `PNBLOCK_NO_ENCODER` | The function doesn't encode to that format. `pnblock_encode` takes BC4, BC5 and BC7, and `pnblock_rgtc_encode` BC4 and BC5. |
 
 Blocks themselves are never wrong: any bytes decode to something.
 

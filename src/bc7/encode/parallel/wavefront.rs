@@ -13,11 +13,12 @@ use std::vec::Vec;
 use fearless_simd::Level;
 use rayon::Scope;
 
-use super::{Spread, Threads, bands, lock};
+use super::Pieces;
 use crate::bc7::encode::check::{self, Checks};
 use crate::bc7::encode::rdo::{self, Tables, Tally};
 use crate::bc7::encode::weigh::Weigh;
 use crate::bc7::encode::{Encoder, Report, Scratch};
+use crate::encode::threads::{Threads, bands, lock};
 use crate::pixels::Pixels;
 
 impl Encoder {
@@ -32,7 +33,7 @@ impl Encoder {
     pub(in crate::bc7::encode) fn rewrite_on(
         &self,
         threads: Threads<'_>,
-        spread: Spread,
+        pieces: Pieces,
         shape: (usize, usize, usize),
         level: Level,
         pixels: &Pixels<'_>,
@@ -42,7 +43,7 @@ impl Encoder {
         checks: Checks,
         mut report: Report,
     ) -> Report {
-        let tally = self.wavefront(threads, spread, level, pixels, blocks, above, pass);
+        let tally = self.wavefront(threads, pieces, level, pixels, blocks, above, pass);
         let (across, _, _) = shape;
         let checking = checks.limit.is_some() || checks.alpha;
         // The modes of the blocks written, and the checks of them.
@@ -84,7 +85,7 @@ impl Encoder {
     fn wavefront(
         &self,
         threads: Threads<'_>,
-        spread: Spread,
+        pieces: Pieces,
         level: Level,
         pixels: &Pixels<'_>,
         blocks: &mut [[u8; 16]],
@@ -106,7 +107,7 @@ impl Encoder {
             return rdo::in_metric_units(rdo::kept(pixels, blocks, &self.weigh), &self.weigh);
         };
         let across = (pixels.width as usize).div_ceil(4);
-        let segment = spread.segment.max(1);
+        let segment = pieces.segment.max(1);
         let segments = across.div_ceil(segment);
         let lanes = blocks
             .chunks_mut(across)
@@ -134,7 +135,7 @@ impl Encoder {
             weigh: &self.weigh,
             rdo: &units,
             segment,
-            workers: spread.workers,
+            workers: pieces.spread.workers,
             lanes,
             queue: Mutex::new(Queue {
                 runnable: VecDeque::new(),

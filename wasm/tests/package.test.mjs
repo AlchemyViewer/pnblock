@@ -39,11 +39,12 @@ test("each module exports what it should, and nothing else", () => {
     "pnblockVersion",
     "pnblock_start",
   ];
-  const encoder = ["Bc7Encoder", "encodeBc7"];
+  const encoder = ["Bc7Encoder", "encodeBc7", "encodeBlocks"];
   assert.deepEqual(Object.keys(decode).sort(), decoders);
   assert.deepEqual(Object.keys(pnblock).sort(), [...encoder, ...decoders].sort());
   const types = readFileSync(join(pkg, "decode.d.ts"), "utf8");
-  assert.ok(types.includes("DecodedBlocks") && !types.includes("Bc7"));
+  assert.ok(types.includes("DecodedBlocks"));
+  assert.ok(!/Bc7|BlockEncode|EncodedChannels|function encodeBlocks/.test(types));
   assert.ok(!types.includes("function pnblock_start"));
 });
 

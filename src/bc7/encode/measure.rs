@@ -19,7 +19,9 @@ use crate::bc7::encode::analytic::stats::Stats;
 use crate::bc7::encode::analytic::{self, predict};
 use crate::bc7::encode::texels::Texels;
 use crate::bc7::encode::{Effort, Encoder, Metric, Report, Settings, fit};
+use crate::encode::size::{Size, readable};
 use crate::error::Error;
+use crate::format::Format;
 use crate::pixels::Pixels;
 
 mod planes;
@@ -357,44 +359,10 @@ fn rewrite(
         rdo.literal_bits <= MOST_BITS && rdo.match_bits <= MOST_BITS,
         "a byte and a stretch priced at {MOST_BITS} bits at most"
     );
-    pixels.read_by_bc7()?;
-    let (width, height) = (pixels.width, pixels.height);
-    let too_large = Error::TooLarge { width, height };
-    let (w, h) = (
-        usize::try_from(width).map_err(|_| too_large)?,
-        usize::try_from(height).map_err(|_| too_large)?,
-    );
-    let count = w.div_ceil(4).checked_mul(h.div_ceil(4)).ok_or(too_large)?;
-    let expected = count.checked_mul(16).ok_or(too_large)?;
-    if blocks.len() != expected {
-        return Err(Error::Blocks {
-            width,
-            height,
-            expected,
-            found: blocks.len(),
-        });
-    }
-    if count == 0 {
+    readable(Format::Bc7, &pixels)?;
+    let size = Size::of(Format::Bc7, &pixels, blocks)?;
+    if size.across(&pixels)?.is_none() {
         return Ok(Tally::default());
-    }
-    let row = w.checked_mul(pixels.order.bytes()).ok_or(too_large)?;
-    if pixels.stride < row {
-        return Err(Error::Stride {
-            width,
-            stride: pixels.stride,
-            row,
-        });
-    }
-    let expected = pixels
-        .stride
-        .checked_mul(h - 1)
-        .and_then(|above| above.checked_add(row))
-        .ok_or(too_large)?;
-    if pixels.data.len() < expected {
-        return Err(Error::Pixels {
-            expected,
-            found: pixels.data.len(),
-        });
     }
     let (blocks, _) = blocks.as_chunks_mut::<16>();
     Ok(crate::bc7::encode::rdo::rewrite(

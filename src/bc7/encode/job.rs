@@ -1,10 +1,11 @@
 //! An encode with options: [`Job`] gathers what [`Encoder::run`] takes
 //! beside the pixels and the blocks.
 
-#[cfg(feature = "parallel")]
-use super::parallel::Threads;
 use super::{Encoder, Report, Scratch};
 use crate::bc7::choice::Choice;
+use crate::encode::size::row_above;
+#[cfg(feature = "parallel")]
+use crate::encode::threads::Threads;
 use crate::error::Error;
 use crate::pixels::Pixels;
 
@@ -342,7 +343,7 @@ impl<'a> Job<'a> {
     ///   each block.
     pub fn encode(self) -> Result<Report, Error> {
         let above = match self.above {
-            Some(above) => rows_above(&self.pixels, above)?,
+            Some(above) => row_above(&self.pixels, above)?,
             None => &[],
         };
         #[cfg(feature = "parallel")]
@@ -359,28 +360,6 @@ impl<'a> Job<'a> {
         self.encoder
             .run(&self.pixels, self.choices, self.blocks, self.scratch, above)
     }
-}
-
-/// `above` as the row of blocks above the band `pixels`, where it is
-/// empty or one row of the band's blocks; an [`Error`] otherwise.
-fn rows_above<'a>(pixels: &Pixels<'_>, above: &'a [u8]) -> Result<&'a [[u8; 16]], Error> {
-    let width = pixels.width;
-    let row = usize::try_from(width.div_ceil(4))
-        .ok()
-        .and_then(|across| across.checked_mul(16))
-        .ok_or(Error::TooLarge {
-            width,
-            height: pixels.height,
-        })?;
-    if !above.is_empty() && above.len() != row {
-        return Err(Error::Above {
-            width,
-            expected: row,
-            found: above.len(),
-        });
-    }
-    let (above, _) = above.as_chunks::<16>();
-    Ok(above)
 }
 
 // The encoder and the pixels as they print, and the length of each buffer

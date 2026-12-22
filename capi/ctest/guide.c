@@ -118,6 +118,59 @@ static pnblock_status level_offset(uint32_t format, uint32_t width,
     return PNBLOCK_OK;
 }
 
+/* Encodes an RGBA8 image, with its rows packed together, at the default
+ * effort. Returns NULL if it can't. The caller frees the blocks. */
+static uint8_t *encode_rgba8(uint32_t format, const uint8_t *rgba,
+                             uint32_t width, uint32_t height,
+                             size_t *blocks_size) {
+    pnblock_pixels pixels;
+    memset(&pixels, 0, sizeof pixels);
+    pixels.struct_size = sizeof pixels;
+    pixels.data = rgba;
+    pixels.size = (size_t)width * height * 4;
+    pixels.width = width;
+    pixels.height = height;
+    pixels.format = PNBLOCK_PIXELS_RGBA8;
+
+    uint8_t *blocks = NULL;
+    pnblock_status status = pnblock_blocks_size(format, width, height, blocks_size);
+    if (status == PNBLOCK_OK) {
+        blocks = (uint8_t *)malloc(*blocks_size);
+        if (blocks == NULL) {
+            return NULL;
+        }
+        status = pnblock_encode(format, PNBLOCK_EFFORT_DEFAULT, &pixels, blocks,
+                                *blocks_size, NULL);
+    }
+    if (status != PNBLOCK_OK) {
+        fprintf(stderr, "can't encode: %s\n", pnblock_status_message(status));
+        free(blocks);
+        return NULL;
+    }
+    return blocks;
+}
+
+/* Encodes a glTF material's roughness, the green channel of its packed map,
+ * to BC4. Sets `*psnr` to how close the blocks are, in decibels. */
+static pnblock_status encode_roughness(const pnblock_pixels *packed,
+                                       uint8_t *blocks, size_t blocks_size,
+                                       double *psnr) {
+    pnblock_rgtc_settings settings;
+    memset(&settings, 0, sizeof settings);
+    settings.struct_size = sizeof settings;
+    settings.format = PNBLOCK_FORMAT_BC4_UNORM;
+    settings.channel = PNBLOCK_CHANNEL_GREEN;
+
+    pnblock_rgtc_report report;
+    memset(&report, 0, sizeof report);
+    report.struct_size = sizeof report;
+
+    pnblock_status status =
+        pnblock_rgtc_encode(&settings, packed, blocks, blocks_size, NULL, &report);
+    *psnr = report.psnr;
+    return status;
+}
+
 /* Encodes a colour texture. Returns NULL if it can't. The caller frees the
  * blocks. */
 static uint8_t *encode_bc7(const uint8_t *rgba, uint32_t width,
@@ -231,15 +284,16 @@ static pnblock_status encode_in_bands(const pnblock_bc7_settings *settings,
 
 /* Encodes an image on the threads of `pool`, which any number of encodes
  * can share. */
-static pnblock_status encode_on_pool(const pnblock_bc7_settings *settings,
+static pnblock_status encode_on_pool(uint32_t format,
                                      const pnblock_pixels *pixels,
                                      uint8_t *blocks, size_t blocks_size,
                                      const pnblock_pool *pool) {
-    pnblock_bc7_encode_params params;
+    pnblock_encode_params params;
     memset(&params, 0, sizeof params);
     params.struct_size = sizeof params;
     params.pool = pool;
-    return pnblock_bc7_encode(settings, pixels, blocks, blocks_size, &params, NULL);
+    return pnblock_encode(format, PNBLOCK_EFFORT_DEFAULT, pixels, blocks,
+                          blocks_size, &params);
 }
 
 /* What follows is the program's own: it runs each example and checks what
@@ -331,6 +385,66 @@ static void test_formats(void) {
     CHECK(level_offset(PNBLOCK_FORMAT_NONE, 16, 4, 1, &offset) == PNBLOCK_INVALID_ARGUMENT);
 }
 
+/* Checks that `blocks` of `format`, `size` bytes, decode to within 6 of the
+ * image in the channels named by the first `count` of `channels`. */
+static void check_close(uint32_t format, const uint8_t *blocks, size_t size,
+                        uint32_t pixels, const int *channels, int count) {
+    static uint8_t decoded[PIXELS], own[PIXELS];
+    pnblock_pixels_mut out;
+    size_t i;
+    int c;
+
+    for (i = 0; i < WIDTH * HEIGHT; i++) {
+        for (c = 0; c < count; c++) {
+            own[i * count + c] = image[4 * i + channels[c]];
+        }
+    }
+    memset(&out, 0, sizeof out);
+    out.struct_size = sizeof out;
+    out.data = decoded;
+    out.size = sizeof decoded;
+    out.width = WIDTH;
+    out.height = HEIGHT;
+    out.format = pixels;
+    CHECK(pnblock_decode(format, blocks, size, &out, NULL) == PNBLOCK_OK);
+    CHECK(furthest(own, decoded, (size_t)WIDTH * HEIGHT * count) <= 6);
+}
+
+/* Every format the library encodes to, by the simple call, and BC4 of a
+ * channel by its settings. */
+static void test_simple_encodes(void) {
+    static const int rgba[4] = {0, 1, 2, 3}, green[1] = {1};
+    static uint8_t blocks[BLOCKS / 2];
+    pnblock_pixels pixels;
+    uint8_t *made;
+    size_t size = 0;
+    double psnr = 0;
+
+    made = encode_rgba8(PNBLOCK_FORMAT_BC7, image, WIDTH, HEIGHT, &size);
+    CHECK(made != NULL && size == BLOCKS);
+    check_close(PNBLOCK_FORMAT_BC7, made, size, PNBLOCK_PIXELS_RGBA8, rgba, 4);
+    free(made);
+    made = encode_rgba8(PNBLOCK_FORMAT_BC5_UNORM, image, WIDTH, HEIGHT, &size);
+    CHECK(made != NULL && size == BLOCKS);
+    check_close(PNBLOCK_FORMAT_BC5_UNORM, made, size, PNBLOCK_PIXELS_RG8, rgba, 2);
+    free(made);
+    made = encode_rgba8(PNBLOCK_FORMAT_BC4_UNORM, image, WIDTH, HEIGHT, &size);
+    CHECK(made != NULL && size == BLOCKS / 2);
+    check_close(PNBLOCK_FORMAT_BC4_UNORM, made, size, PNBLOCK_PIXELS_R8, rgba, 1);
+    free(made);
+
+    memset(&pixels, 0, sizeof pixels);
+    pixels.struct_size = sizeof pixels;
+    pixels.data = image;
+    pixels.size = sizeof image;
+    pixels.width = WIDTH;
+    pixels.height = HEIGHT;
+    pixels.format = PNBLOCK_PIXELS_RGBA8;
+    CHECK(encode_roughness(&pixels, blocks, sizeof blocks, &psnr) == PNBLOCK_OK);
+    CHECK(psnr > 45);
+    check_close(PNBLOCK_FORMAT_BC4_UNORM, blocks, sizeof blocks, PNBLOCK_PIXELS_R8, green, 1);
+}
+
 static void test_encodes(void) {
     static uint8_t blocks[BLOCKS], bands[BLOCKS], decoded[PIXELS];
     pnblock_pixels pixels;
@@ -372,12 +486,16 @@ static void test_encodes(void) {
     CHECK(memcmp(bands, blocks, sizeof blocks) == 0);
     CHECK(memcmp(&total, &whole, sizeof whole) == 0);
 
+    /* On a pool, the blocks are those of one thread. */
+    made = encode_rgba8(PNBLOCK_FORMAT_BC7, image, WIDTH, HEIGHT, &size);
+    CHECK(made != NULL && size == sizeof bands);
     pool = pnblock_pool_new(0);
     CHECK(pool != NULL);
     memset(bands, 0, sizeof bands);
-    CHECK(encode_on_pool(&settings, &pixels, bands, sizeof bands, pool) == PNBLOCK_OK);
-    CHECK(memcmp(bands, blocks, sizeof blocks) == 0);
+    CHECK(encode_on_pool(PNBLOCK_FORMAT_BC7, &pixels, bands, sizeof bands, pool) == PNBLOCK_OK);
+    CHECK(made != NULL && memcmp(bands, made, sizeof bands) == 0);
     pnblock_pool_free(pool);
+    free(made);
 }
 
 int main(void) {
@@ -401,6 +519,7 @@ int main(void) {
     }
     test_decodes();
     test_formats();
+    test_simple_encodes();
     test_encodes();
     if (failures) {
         fprintf(stderr, "%d checks of the guide's examples failed\n", failures);

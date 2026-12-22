@@ -11,8 +11,8 @@ use pnblock::Error;
 use crate::types::{
     PNBLOCK_BAD_ABOVE_SIZE, PNBLOCK_BAD_BLOCKS_SIZE, PNBLOCK_BAD_PIXEL_FORMAT,
     PNBLOCK_BAD_PIXELS_SIZE, PNBLOCK_BAD_STRIDE, PNBLOCK_INTERNAL, PNBLOCK_INVALID_ARGUMENT,
-    PNBLOCK_OK, PNBLOCK_TOO_LARGE, PNBLOCK_UNSUPPORTED, pnblock_pixels, pnblock_pixels_mut,
-    pnblock_status,
+    PNBLOCK_NO_ENCODER, PNBLOCK_OK, PNBLOCK_TOO_LARGE, PNBLOCK_UNSUPPORTED, pnblock_pixels,
+    pnblock_pixels_mut, pnblock_status,
 };
 
 /// What a call's body gives: a status other than `PNBLOCK_OK` where it
@@ -27,6 +27,7 @@ pub(crate) fn status(error: Error) -> pnblock_status {
         Error::Pixels { .. } => PNBLOCK_BAD_PIXELS_SIZE,
         Error::Format { .. } | Error::Source { .. } => PNBLOCK_BAD_PIXEL_FORMAT,
         Error::Above { .. } => PNBLOCK_BAD_ABOVE_SIZE,
+        Error::NoEncoder { .. } => PNBLOCK_NO_ENCODER,
         Error::TooLarge { .. } => PNBLOCK_TOO_LARGE,
         // An error this version of the API does not name, or one of a
         // request it never makes.
@@ -45,7 +46,7 @@ pub(crate) fn message(status: pnblock_status) -> &'static CStr {
         PNBLOCK_BAD_STRIDE => c"the stride is shorter than a row of pixels",
         PNBLOCK_BAD_PIXELS_SIZE => c"the pixels' buffer is smaller than the image",
         PNBLOCK_BAD_PIXEL_FORMAT => {
-            c"the blocks do not decode to the pixel format, or the encoder does not read it"
+            c"the blocks do not decode to the pixel format, or are not encoded from it"
         }
         PNBLOCK_BAD_ABOVE_SIZE => c"the row above is not one row of the image's blocks",
         PNBLOCK_TOO_LARGE => c"the image is larger than memory can hold",
@@ -53,6 +54,7 @@ pub(crate) fn message(status: pnblock_status) -> &'static CStr {
         PNBLOCK_UNSUPPORTED => {
             c"the library was built without what the call asks for (RDO needs its unstable-rdo feature)"
         }
+        PNBLOCK_NO_ENCODER => c"the function called does not encode to the blocks' format",
         _ => c"unknown status",
     }
 }
@@ -265,8 +267,8 @@ pub(crate) unsafe fn bytes<'a>(data: *const u8, len: usize) -> Result<&'a [u8]> 
 ///
 /// The bytes may be uninitialised, as a C program's fresh buffer is, though
 /// the standard library asks that a slice's are not. So nothing may read one
-/// before it is written, which `fresh_memory_is_written_and_never_read` holds
-/// the decoders and the encoder to under Miri.
+/// before it is written, which the tests of `fresh_memory` hold the decoders
+/// and the encoders to under Miri.
 pub(crate) unsafe fn bytes_mut<'a>(data: *mut u8, len: usize) -> Result<&'a mut [u8]> {
     check(data, len)?;
     if len == 0 {

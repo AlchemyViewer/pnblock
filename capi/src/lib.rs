@@ -1,4 +1,5 @@
-//! C API of [pnblock]: decoders for BC1 to BC7, and an encoder for BC7.
+//! C API of [pnblock]: decoders for BC1 to BC7, and encoders for BC4, BC5 and
+//! BC7.
 //!
 //! The [guide] shows C and C++ programs how to link the library and use it.
 //! Names use the C prefixes `pnblock_` and `PNBLOCK_`.

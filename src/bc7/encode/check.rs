@@ -18,9 +18,10 @@ use fearless_simd::prelude::*;
 use fearless_simd::{Level, u8x16, u32x4};
 
 use super::Report;
+use super::source::Order;
 use super::texels::{Texels, bgra_rows, rgb_rows};
 use super::weigh::Weigh;
-use crate::pixels::{Order, PixelFormat, Pixels};
+use crate::pixels::{PixelFormat, Pixels};
 
 /// The blocks decoded at a time: a run of a block row, as an image four
 /// pixels high.
@@ -172,7 +173,7 @@ fn run_in<S: Simd>(
     for k in 0..run.len() {
         let left = 4 * (column + k);
         let whole = left + 4 <= width && top + 4 <= height;
-        let rows = match pixels.order {
+        let rows = match Order::of(pixels) {
             Order::Rgba if whole => {
                 let mut rows = [u8x16::splat(simd, 0); 4];
                 for (y, row) in rows.iter_mut().enumerate() {

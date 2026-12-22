@@ -8,25 +8,47 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
-- `pnblock-capi`, a C API: decodes of every format by every profile, BC7
-  encodes with every setting but `Effort::Reference`, the sizes of
-  buffers, and the codes containers name formats by. Rows can be flipped
-  in a decode and in an encode. Its header is `include/pnblock.h`, and its
-  guide, with an example of each task, is `docs/c-api.md`. Its `encode`
-  feature, on by default, can be turned off for a library of the decoders
-  alone. RDO needs its `unstable-rdo` feature: without it, an encode that
-  asks for RDO fails with `PNBLOCK_UNSUPPORTED`. An encode given a
-  `pnblock_pool` spreads over the pool's threads, and makes the same
-  blocks and report as on one thread. A pool has threads where the
-  library is built with its `parallel` feature, which is off by default.
+- Encoders for BC4 and BC5, unsigned and signed, in `pnblock::rgtc`. They
+  take all five efforts. `Settings::bc4`, `bc4_snorm`, `bc5` and
+  `bc5_snorm` start the settings, `with_channel` picks the channel BC4
+  reads from a colour image, and `with_exact_extremes` keeps the least and
+  greatest values exact. They encode 8- and 16-bit pixels of one or two
+  channels, and the unsigned formats also encode from RGBA8, BGRA8 and
+  RGB8. The report gives the exact error and the PSNR. With the `parallel`
+  feature, an encode spreads over a thread pool as BC7's does.
+- `pnblock::encode` encodes an image to any format pnblock has an encoder
+  for (BC4, BC5 and BC7) with one call, and `pnblock::encode_to_vec` does
+  so into a new buffer. `bc7::Encoder` and `rgtc::Encoder` have an
+  `encode_to_vec` too, which also returns the report.
+- `Pixels::packed` wraps an image whose rows have nothing between them. An
+  encode refuses a buffer that isn't exactly the image's size, so an image
+  given the wrong pixel format is an error.
+- `Format::encodes_from` tells you whether a format is encoded from a pixel
+  format. `Error::NoEncoder` is returned for a format with no encoder.
+- `pnblock-capi`, a C API: decodes of every format by every profile,
+  BC4, BC5 and BC7 encodes with every setting but `Effort::Reference`,
+  the sizes of buffers, and the codes containers name formats by. Rows
+  can be flipped in a decode and in an encode. `pnblock_encode` encodes
+  to any of the three with one call, and `pnblock_encodes_from` says
+  which pixels a format is encoded from. `pnblock_rgtc_encode` has the
+  settings of BC4 and BC5, and `pnblock_bc7_encode` those of BC7. An
+  encode to any other format fails with `PNBLOCK_NO_ENCODER`. The header
+  is `include/pnblock.h`, and the guide, with an example of each task,
+  is `docs/c-api.md`. Its `encode` feature, on by default, can be turned
+  off for a library of the decoders alone. RDO needs its `unstable-rdo`
+  feature: without it, an encode that asks for RDO fails with
+  `PNBLOCK_UNSUPPORTED`. An encode given a `pnblock_pool` spreads over
+  the pool's threads, and makes the same blocks and report as on one
+  thread. A pool has threads where the library is built with its
+  `parallel` feature, which is off by default.
 - `pnblock-wasm`, a JavaScript package built for WebAssembly with
-  `cargo xtask wasm`, with TypeScript types. It decodes every format,
-  named as WebGPU names it, by every profile, and encodes BC7 with every
-  setting but `Effort::Reference`, to the native library's bytes. It holds
-  two modules: the whole, and the decoders alone, a tenth of its size.
-  The `rdo` option needs a package built with `--unstable-rdo`: without
-  it, an encode given `rdo` throws a `PnblockError` of code
-  `"unsupported"`.
+  `cargo xtask wasm`, with TypeScript types. It decodes every format, named as
+  WebGPU names it, by every profile, and encodes BC4, BC5 and BC7 with
+  every setting but `Effort::Reference`, to the native library's bytes.
+  `encodeBlocks` encodes to any of the three. It holds two modules: the
+  whole, and the decoders alone, a tenth of its size. The `rdo` option
+  needs a package built with `--unstable-rdo`: without it, an encode
+  given `rdo` throws a `PnblockError` of code `"unsupported"`.
 - `Profile::Apple` decodes as Apple's GPUs do. It matches an M1 and an M2
   Max on every value of BC1 to BC5, floats bit for bit, through Metal,
   Vulkan and OpenGL, and gives BC7's reserved mode their opaque black. It
