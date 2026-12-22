@@ -1,13 +1,13 @@
 # pnblock for JavaScript
 
-**[pnblock]'s BC texture decoders and its BC7 encoder, compiled to
-WebAssembly.** It decodes every BC format, BC1 to BC7, and encodes BC7,
-with typed options and results.
+**[pnblock]'s BC texture decoders and encoders, compiled to WebAssembly.**
+It decodes every BC format, BC1 to BC7, and encodes BC4, BC5 and BC7, with
+typed options and results.
 
 - **Textures on any device.** Decode BC textures where the GPU can't read
   them, as on many phones, or to show what a DDS or KTX2 file holds.
 - **Textures from a page.** Encode a canvas, a photo or a render to BC7,
-  at a quarter of its memory, in a worker.
+  or a normal map to BC5, at a quarter of its memory, in a worker.
 - **WebGPU's names.** A block format is the string `createTexture` takes,
   such as `"bc7-rgba-unorm"`.
 - **Same results.** It gives the native library's pixels and blocks, byte
@@ -30,11 +30,11 @@ with typed options and results.
 
 | Module | What it holds | WebAssembly | Over brotli |
 |---|---|---|---|
-| `pnblock` | Everything: the decoders and the BC7 encoder. | 4.0 MiB | 592 KiB |
+| `pnblock` | Everything: the decoders and the encoders. | 4.0 MiB | 612 KiB |
 | `pnblock/decode` | The decoders alone, with the same API. | 519 KiB | 56 KiB |
 
 A page that only shows textures wants `pnblock/decode`, which leaves the
-encoder out of what it fetches.
+encoders out of what it fetches.
 
 Both use WebAssembly's 128-bit SIMD, which every current browser and
 every supported version of Node has.
@@ -50,7 +50,7 @@ cargo xtask wasm            # writes target/wasm/pkg
 cargo xtask wasm --test     # and runs its Node tests
 ```
 
-`--unstable-rdo` builds the encoder with its `rdo` option, which is still
+`--unstable-rdo` builds the BC7 encoder with its `rdo` option, which is still
 being tuned: the blocks it writes may change, or the option may go, in any
 release.
 
@@ -176,42 +176,163 @@ format says which typed array `data` is, and TypeScript knows it once
 
 ## Encoding
 
-`encodeBc7` takes RGBA pixels, as `ImageData` holds them, with their width
-and height:
+`encodeBlocks` takes a format, an image's pixels, and its width and height:
 
 ```js
-import init, { encodeBc7 } from "pnblock";
+import init, { encodeBlocks } from "pnblock";
 
 await init();
 const { data, width, height } = context.getImageData(0, 0, canvas.width, canvas.height);
-const { blocks, report } = encodeBc7(data, width, height, {
-  effort: "fast",
-  metric: "perceptual",
-});
+const { blocks } = encodeBlocks("bc7-rgba-unorm-srgb", data, width, height);
 ```
 
-`blocks` are ready for a `"bc7-rgba-unorm"` texture, or for a
-`"bc7-rgba-unorm-srgb"` one where the pixels are sRGB colour, as a canvas's
-usually are. They take 16 bytes for every 4×4 pixels. WebGPU wants a BC
-texture's width and height to be multiples of 4.
+`blocks` are ready for a texture of that format. WebGPU wants a BC
+texture's width and height to be multiples of 4. An image of any other size
+encodes too, with the blocks at its edges fitted to the pixels there are.
+
+Choose the format by what the image holds:
+
+| Block format | Good for | Bytes for 4×4 pixels |
+|---|---|---|
+| `bc7-rgba-unorm-srgb` | Colour, with alpha or without | 16 |
+| `bc7-rgba-unorm` | Linear data in three or four channels | 16 |
+| `bc5-rg-unorm`, `bc5-rg-snorm` | The X and Y of a normal map; the shader works out Z | 16 |
+| `bc4-r-unorm`, `bc4-r-snorm` | One channel: roughness, occlusion, a mask, a height map | 8 |
+
+The other formats have no encoder: BC1, BC2, BC3 and BC6H are decoded only.
+
+Pixels are read as RGBA, a byte for each channel, as `ImageData` holds them.
+BC5 takes red and green from them, and BC4 takes red. Values are encoded as
+they are, so BC7's two names give the same blocks: use the one the texture
+has.
+
+A fifth argument holds the options. Every format takes `effort`:
+
+```js
+const { blocks, report } = encodeBlocks("bc5-rg-unorm", data, width, height, {
+  effort: "fast",
+});
+```
 
 ### Which effort
 
 An encode runs to its end before anything else on its thread does, so the
 effort decides whether a page can wait for it:
 
-| `effort` | 1024×1024 texture | Good for |
-|---|---|---|
-| `"fastest"` | 15 to 20 ms | Textures as they load, in a worker |
-| `"faster"` | 20 to 35 ms | The same, with a little time to spare |
-| `"fast"` | 25 to 45 ms | Blocks encoded once and kept, as in a cache |
-| `"default"` | 65 to 140 ms | Tools, where someone asked for the encode and waits for it |
+| `effort` | BC7 | BC5 | BC4 | Good for |
+|---|---|---|---|---|
+| `"fastest"` | 15 to 20 ms | 4 to 5 ms | 2 to 3 ms | Textures as they load, in a worker |
+| `"faster"` | 20 to 35 ms | 6 to 10 ms | 3 to 5 ms | The same, with a little time to spare |
+| `"fast"` | 25 to 45 ms | 8 to 16 ms | 5 to 8 ms | Blocks encoded once and kept, as in a cache |
+| `"default"` | 65 to 140 ms | 13 to 34 ms | 9 to 17 ms | Tools, where someone asked for the encode and waits for it |
 
-Each is the least of 40 runs on one thread, from a colour texture to a
-normal map, in Node 24 on a Ryzen 9 9950X3D. A phone takes several times as
-long. If you name no effort you get `"default"`, as in the native library.
+These are for a 1024×1024 texture, on one thread, in Node 24 on a Ryzen 9
+9950X3D. Each is the least of 40 runs: for BC7 from a colour texture to a
+normal map, and for BC5 and BC4 from a smooth map to a mask with sharp
+edges. A phone takes several times as long. If you name no effort you get
+`"default"`, as in the native library.
+
+### BC4 and BC5
+
+BC4 holds one channel. For an image with colours, `channel` says which:
+
+```js
+// The roughness of a glTF material is the green of its packed map.
+const { blocks, report } = encodeBlocks("bc4-r-unorm", data, width, height, {
+  channel: "green",
+});
+console.log(`${report.psnr.toFixed(1)} dB`);
+```
+
+Images of one or two channels are encoded too, of 8 or 16 bits. A typed
+array of 16-bit or signed values says what it holds. A `Uint8Array` is read
+as RGBA, so name its `pixelFormat` if it isn't:
+
+```js
+encodeBlocks("bc4-r-unorm", heights, width, height); // a Uint16Array
+encodeBlocks("bc4-r-unorm", mask, width, height, { pixelFormat: "r8" }); // a Uint8Array
+encodeBlocks("bc5-rg-snorm", normals, width, height); // an Int8Array of X and Y
+```
+
+| Block format | From a `Uint8Array` or `Uint8ClampedArray` | From a `Uint16Array` | From an `Int8Array` | From an `Int16Array` |
+|---|---|---|---|---|
+| `bc4-r-unorm` | `rgba8`, `bgra8`, `rgb8`, `r8` | `r16` | | |
+| `bc4-r-snorm` | | | `r8` | `r16` |
+| `bc5-rg-unorm` | `rgba8`, `bgra8`, `rgb8`, `rg8` | `rg16` | | |
+| `bc5-rg-snorm` | | | `rg8` | `rg16` |
+
+Those are the arrays that `decodeBlocks` gives. Signed values run from -127
+to 127, or from -32767 to 32767, for -1 to 1.
+
+| Option | What it does |
+|---|---|
+| `effort` | How much work to do: the [table above](#which-effort). |
+| `channel` | The channel that `bc4-r-unorm` holds: `"red"`, the default, `"green"`, `"blue"` or `"alpha"`. |
+| `exactExtremes` | Keeps every value of 0 and 1 exact, or of -1 and 1 in a signed format, for a mask or a cut-out. |
+| `pixelFormat` | How the pixels are laid out: the table above. |
+| `stride` | The bytes from one row to the next, where rows are padded: the `bytesPerRow` of a buffer that WebGPU copied a texture to. |
+| `flipRows` | Encodes the last row first, for pixels that WebGL's `readPixels` gave. |
+
+**The report** says how closely the blocks match the pixels:
+
+| Field | What it is |
+|---|---|
+| `psnr` | The peak signal-to-noise ratio, in decibels. Higher is closer, and `Infinity` is exact. |
+| `error`, `worst` | The squared error of the image, and of its worst block, in the pixels' own steps. |
+| `pixels`, `blocks` | How many of each there were. |
+| `modes` | How many blocks took each of the format's two modes, `eight` and `six`. A BC5 block has a mode for each channel, so BC5's add up to twice `blocks`. |
+
+A large image can be encoded a band of rows at a time, where each band but
+the last is a multiple of 4 rows. The bands' blocks, one after another, are
+the whole image's.
+
+### BC7
+
+BC7 has options of its own. Colour textures want `metric: "perceptual"`,
+which weighs error as people see it:
+
+```js
+const { blocks, report } = encodeBlocks("bc7-rgba-unorm-srgb", data, width, height, {
+  effort: "fast",
+  metric: "perceptual",
+});
+```
+
+`encodeBc7(data, width, height, options)` is the same encode without the
+format's name. It also takes pixels that run on past the image's end, which
+`encodeBlocks` refuses unless they have a `stride`.
+
+These options say how to encode:
+
+| Option | What it does |
+|---|---|
+| `effort` | How much work to do: the [table above](#which-effort). |
+| `metric` | What counts as error. `"uniform"`, the default, treats every channel alike, for normal maps, masks and other data. `"perceptual"` weighs colour as people see it, for colour textures. `[r, g, b, a]` weighs the channels as you say, with integers from 0 to 65535. |
+| `threshold` | Counts the blocks where any channel decodes further than this from what it was, 0 to 255, in `report.over`. |
+| `escalation` | An effort to encode those blocks again at. `"fastest"` that escalates to `"default"` leaves about as few blocks over as `"default"` does, in under a third of its time. |
+| `ignoreClearColor` | Holds a pixel whose alpha is 0 to the threshold in alpha alone. |
+| `exactExtremes` | Keeps every alpha of 0 and 255 exact, for alpha testing. |
+| `alphaCounts` | Counts the clear, opaque and partly clear pixels, in `report.alpha`. |
+| `rdo` | Chooses blocks that pack smaller, for blocks you keep in a compressed cache: `"standard"`, or `"normalMap"` for normal maps. It needs a package built with `--unstable-rdo`; without that, it throws a `PnblockError` of code `"unsupported"`. |
+
+These say how the pixels are laid out:
+
+| Option | What it does |
+|---|---|
+| `pixelFormat` | `"rgba8"`, the default, `"bgra8"` or `"rgb8"`. |
+| `stride` | The bytes from one row to the next, where rows are padded: the `bytesPerRow` of a buffer that WebGPU copied a texture to. |
+| `flipRows` | Encodes the last row first, for pixels that WebGL's `readPixels` gave. |
+| `above` | The last row of blocks of the band above, where an image is encoded a band of rows at a time. |
+
+**The report** says what the encode did: the squared `error` of the blocks
+as they decode, the `worst` block's, how many `pixels` and `blocks` there
+were, and how many blocks took each of BC7's eight `modes`. The other
+counts are there only where an option asked for them.
 
 ### In a worker
+
+The module runs on one thread, and a page can't respond while it encodes. So
+encode in a worker, and start several to encode several textures at once.
 
 A `Bc7Encoder` keeps its options and its working memory from one encode to
 the next, which suits a worker that encodes many textures. It makes the
@@ -237,43 +358,16 @@ worker.onmessage = ({ data: { id, blocks } }) => upload(id, blocks);
 worker.postMessage({ id, pixels, width, height }, [pixels.buffer]);
 ```
 
-The module runs on one thread. To encode several textures at once, start
-several workers.
+`new Bc7Encoder` takes the options that say how to encode, and
+`encoder.encode` those that say how the pixels are laid out, after the
+height. BC4 and BC5 have nothing to keep, so `encodeBlocks` serves a worker
+as it is.
 
-### Options
+### Caches
 
-These say how to encode. `encodeBc7` takes them, and so does `new
-Bc7Encoder`:
-
-| Option | What it does |
-|---|---|
-| `effort` | How much work to do: the [table above](#which-effort). |
-| `metric` | What counts as error. `"uniform"`, the default, treats every channel alike, for normal maps, masks and other data. `"perceptual"` weighs colour as people see it, for colour textures. `[r, g, b, a]` weighs the channels as you say, with integers from 0 to 65535. |
-| `threshold` | Counts the blocks where any channel decodes further than this from what it was, 0 to 255, in `report.over`. |
-| `escalation` | An effort to encode those blocks again at. `"fastest"` that escalates to `"default"` leaves about as few blocks over as `"default"` does, in under a third of its time. |
-| `ignoreClearColor` | Holds a pixel whose alpha is 0 to the threshold in alpha alone. |
-| `exactExtremes` | Keeps every alpha of 0 and 255 exact, for alpha testing. |
-| `alphaCounts` | Counts the clear, opaque and partly clear pixels, in `report.alpha`. |
-| `rdo` | Chooses blocks that pack smaller, for blocks you keep in a compressed cache: `"standard"`, or `"normalMap"` for normal maps. It needs a package built with `--unstable-rdo`; without that, it throws a `PnblockError` of code `"unsupported"`. |
-
-These say how an image's pixels are laid out. `encodeBc7` takes them
-beside the others, and `encoder.encode` after the height:
-
-| Option | What it does |
-|---|---|
-| `pixelFormat` | `"rgba8"`, the default, `"bgra8"` or `"rgb8"`. |
-| `stride` | The bytes from one row to the next, where rows are padded: the `bytesPerRow` of a buffer that WebGPU copied a texture to. |
-| `flipRows` | Encodes the last row first, for pixels that WebGL's `readPixels` gave. |
-| `above` | The last row of blocks of the band above, where an image is encoded a band of rows at a time. |
-
-**The report** says what the encode did: the squared `error` of the blocks
-as they decode, the `worst` block's, how many `pixels` and `blocks` there
-were, and how many blocks took each of BC7's eight `modes`. The other
-counts are there only where an option asked for them.
-
-**Caches.** One version of the package makes the same blocks from the same
-pixels and options, on every machine. A later version may make better
-ones, so put `pnblockVersion()` in a cache's keys.
+One version of the package makes the same blocks from the same pixels and
+options, on every machine. A later version may make better ones, so put
+`pnblockVersion()` in a cache's keys.
 
 ## Errors
 
@@ -283,12 +377,13 @@ Where an image's sizes or formats don't go together, the call throws an
 | `code` | What was wrong |
 |---|---|
 | `"badBlocksSize"` | The blocks are not as long as `blocksLength` gives. |
-| `"badPixelFormat"` | The block format does not decode to that pixel format. |
-| `"badPixelsSize"` | The pixels are shorter than the image. |
+| `"badPixelFormat"` | The block format does not decode to that pixel format, or is not encoded from it or from that typed array. |
+| `"badPixelsSize"` | The pixels are shorter than the image, or longer, for `encodeBlocks` with no `stride`. |
 | `"badStride"` | The stride is less than a row of pixels. |
 | `"badAboveSize"` | `above` is not one row of the image's blocks. |
 | `"tooLarge"` | The module has no room for the image. |
-| `"unsupported"` | The package was built without `rdo`, which an option asks for. |
+| `"badOption"` | The block format does not take an option it was given, or its pixels lack the `channel` asked for. |
+| `"unsupported"` | The block format has no encoder, or the package was built without `rdo`, which an option asks for. |
 
 An argument or an option that is wrong by itself throws a `TypeError`
 where its type is wrong, or a `RangeError` where its value is. An unknown
@@ -334,7 +429,7 @@ The package does what pnblock's C API does, except for what has no meaning
 in JavaScript:
 
 - **Errors are thrown**, rather than returned as statuses. The codes are
-  the same.
+  the same, but for `"badOption"`, which is this package's own.
 - **Results are allocated for you**, with no padding between rows.
 - **There is no merging of reports.** Where you encode an image in bands,
   each band's report is its own.

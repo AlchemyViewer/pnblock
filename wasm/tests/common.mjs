@@ -53,6 +53,15 @@ export const FORMATS = {
   "bc7-rgba-unorm": COLOR,
 };
 
+/** What each format of one or two channels is encoded from. */
+export const COLORS = ["rgba8", "bgra8", "rgb8"];
+export const SOURCES = {
+  "bc4-r-unorm": [...COLORS, "r8", "r16"],
+  "bc4-r-snorm": ["r8", "r16"],
+  "bc5-rg-unorm": [...COLORS, "rg8", "rg16"],
+  "bc5-rg-snorm": ["rg8", "rg16"],
+};
+
 export const PROFILES = ["exact", "amd", "intel", "nvidia", "apple"];
 export const EFFORTS = ["fastest", "faster", "fast", "default"];
 
@@ -86,6 +95,18 @@ const EVERY_OPTION = {
 export const OPTIONS = Object.fromEntries(
   Object.entries(EVERY_OPTION).filter(([, options]) => RDO || !("rdo" in options)),
 );
+
+/**
+ * Every option that an encode of `format`, BC4 or BC5, takes from
+ * `pixelFormat`, by the name digests.rs gives the case.
+ */
+export function channelOptions(format, pixelFormat) {
+  const options = { plain: {}, "exact extremes": { exactExtremes: true } };
+  if (format === "bc4-r-unorm" && COLORS.includes(pixelFormat)) {
+    for (const channel of ["green", "blue", "alpha"]) options[channel] = { channel };
+  }
+  return options;
+}
 
 /** Marsaglia's xorshift of 32 bits, as an unsigned integer each time. */
 function random(seed) {
@@ -175,6 +196,67 @@ export function image() {
     }
   }
   return pixels;
+}
+
+/**
+ * The RGBA image `rgba` as pixels of `pixelFormat`, for blocks that are
+ * `signed` or not, in the typed array that holds them: digests.rs's
+ * `converted`.
+ */
+export function converted(rgba, pixelFormat, signed = false) {
+  const values = [];
+  for (let at = 0; at < rgba.length; at += 4) {
+    const [r, g, b, a] = rgba.subarray(at, at + 4);
+    switch (pixelFormat) {
+      case "rgba8":
+        values.push(r, g, b, a);
+        break;
+      case "bgra8":
+        values.push(b, g, r, a);
+        break;
+      case "rgb8":
+        values.push(r, g, b);
+        break;
+      case "r8":
+        values.push(r);
+        break;
+      case "rg8":
+        values.push(r, g);
+        break;
+      case "r16":
+        values.push((r << 8) | b);
+        break;
+      case "rg16":
+        values.push((r << 8) | b, (g << 8) | a);
+        break;
+    }
+  }
+  if (pixelFormat.endsWith("16")) {
+    return signed ? Int16Array.from(values, (v) => v - 32768) : Uint16Array.from(values);
+  }
+  return signed ? Int8Array.from(values, (v) => v - 128) : Uint8Array.from(values);
+}
+
+/**
+ * BC4 or BC5 blocks and the report of their encode, as digests.rs lays them
+ * out.
+ */
+export function encodedChannelsBytes({ blocks, report }) {
+  const floats = [report.error, report.worst, report.psnr];
+  const counts = [report.pixels, report.blocks, report.modes.eight, report.modes.six];
+  const bytes = new Uint8Array(blocks.length + 8 * (floats.length + counts.length));
+  const view = new DataView(bytes.buffer);
+  bytes.set(blocks);
+  let at = blocks.length;
+  for (const float of floats) {
+    view.setFloat64(at, float, true);
+    at += 8;
+  }
+  for (const count of counts) {
+    view.setBigUint64(at, BigInt(count), true);
+    at += 8;
+  }
+  return bytes;
 }
 
 /** Blocks and the report of their encode, as digests.rs lays them out. */

@@ -1,6 +1,6 @@
 [package]
 name = "pnblock-wasm"
-description = "JavaScript bindings of pnblock, built for WebAssembly: decoders for BC1 to BC7, and a BC7 encoder"
+description = "JavaScript bindings of pnblock, built for WebAssembly: decoders for BC1 to BC7, and encoders for BC4, BC5 and BC7"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -18,10 +18,10 @@ crate-type = ["cdylib", "lib"]
 
 [features]
 default = ["encode"]
-# encodeBc7 and Bc7Encoder. The decoders alone are about a tenth of the
-# size.
+# encodeBlocks, encodeBc7 and Bc7Encoder. The decoders alone are about a
+# tenth of the size.
 encode = []
-# The encoder's `rdo` option, which is still being tuned: outside the
+# The BC7 encoder's `rdo` option, which is still being tuned: outside the
 # package's promises, as pnblock's own feature of the name is. Without it,
 # an encode given `rdo` throws a `PnblockError` of code `unsupported`.
 # `cargo xtask wasm --unstable-rdo` builds the package with it.

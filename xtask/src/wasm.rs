@@ -8,7 +8,7 @@
 //! all load, leaving out the name and producers sections.
 //!
 //! It is built twice: whole, as the package's `pnblock.js`, and without its
-//! `encode` feature, as `decode.js`, which leaves the encoder out of what a
+//! `encode` feature, as `decode.js`, which leaves the encoders out of what a
 //! page fetches. The package's `package.json`, README and licences go
 //! beside them.
 //!
@@ -188,14 +188,14 @@ fn package_json(version: &str) -> String {
         r#"{{
   "name": "pnblock",
   "version": "{version}",
-  "description": "Decoders for BC1 to BC7 textures, and a BC7 encoder, in WebAssembly",
+  "description": "Decoders for BC1 to BC7 textures, and encoders for BC4, BC5 and BC7, in WebAssembly",
   "license": "MIT OR Apache-2.0",
   "repository": {{
     "type": "git",
     "url": "git+https://github.com/AlchemyViewer/pnblock.git",
     "directory": "wasm"
   }},
-  "keywords": ["bcn", "bc7", "bc6h", "dxt", "dds", "texture", "webgpu", "wasm"],
+  "keywords": ["bcn", "bc7", "bc6h", "bc5", "bc4", "dxt", "dds", "texture", "webgpu", "wasm"],
   "type": "module",
   "main": "./pnblock.js",
   "types": "./pnblock.d.ts",

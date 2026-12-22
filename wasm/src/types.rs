@@ -138,17 +138,29 @@ export type PnblockErrorCode =
   | "badBlocksSize"
   /** The stride is less than a row of pixels. */
   | "badStride"
-  /** The pixels are shorter than the image. */
+  /**
+   * The pixels are shorter than the image. `encodeBlocks` also refuses
+   * longer ones, where no `stride` is given.
+   */
   | "badPixelsSize"
-  /** The blocks do not decode to the pixel format. */
+  /**
+   * The blocks do not decode to the pixel format, or are not encoded from
+   * it, or from the typed array given.
+   */
   | "badPixelFormat"
   /** The row of blocks above is neither empty nor one row of the image's. */
   | "badAboveSize"
   /** The image is larger than the module can address, or has room for. */
   | "tooLarge"
   /**
-   * The package was built without what the options ask for: `rdo` needs
-   * the `unstable-rdo` feature.
+   * The block format does not take an option it was given, or its pixels
+   * lack the `channel` asked for.
+   */
+  | "badOption"
+  /**
+   * There is no encoder for the block format, or the package was built
+   * without what the options ask for: `rdo` needs the `unstable-rdo`
+   * feature.
    */
   | "unsupported"
   /** None of these: a later version of pnblock's own. */
@@ -177,7 +189,10 @@ const ENCODE_TYPES: &str = r#"
  * - `"fast"`: for blocks written once and read many times, as in a cache.
  * - `"default"`: for tools, where an image is encoded once for everyone.
  */
-export type Bc7Effort = "fastest" | "faster" | "fast" | "default";
+export type BlockEffort = "fastest" | "faster" | "fast" | "default";
+
+/** How much work a BC7 encode does: any `BlockEffort`. */
+export type Bc7Effort = BlockEffort;
 
 /**
  * What an encode counts as error.
@@ -317,6 +332,176 @@ export interface EncodedBc7 {
   blocks: Uint8Array<ArrayBuffer>;
   report: Bc7Report;
 }
+
+/** The options that BC4 and BC5 share. */
+export interface ChannelsEncodeOptions {
+  /** How much work to do for the quality. Default `"default"`. */
+  effort?: BlockEffort;
+  /**
+   * Decode every value at the least or the greatest the format has, 0 or 1,
+   * or -1 or 1 where it is signed, to exactly that: for masks and cut-outs,
+   * where "not quite 0" shows. Other values in the same blocks may be a
+   * little further off. Default `false`.
+   */
+  exactExtremes?: boolean;
+  /**
+   * The bytes from one row to the next, such as a WebGPU buffer's
+   * `bytesPerRow`. It counts bytes for 16-bit pixels too. Default: a row of
+   * pixels, with no padding.
+   */
+  stride?: number;
+  /**
+   * Encode the last row first, as a texture read back from WebGL has it.
+   * Default `false`.
+   */
+  flipRows?: boolean;
+}
+
+/** How to encode `"bc4-r-unorm"`. */
+export interface Bc4EncodeOptions extends ChannelsEncodeOptions {
+  /**
+   * How the pixels are laid out. The default is `"rgba8"` for bytes, and
+   * `"r16"` for a `Uint16Array`.
+   */
+  pixelFormat?: "rgba8" | "bgra8" | "rgb8" | "r8" | "r16";
+  /**
+   * The channel to encode, for pixels with colours. The alpha of `"rgb8"`
+   * pixels is 255. Default `"red"`.
+   */
+  channel?: "red" | "green" | "blue" | "alpha";
+}
+
+/** How to encode `"bc4-r-snorm"`. */
+export interface Bc4SnormEncodeOptions extends ChannelsEncodeOptions {
+  /** `"r8"` for an `Int8Array`, and `"r16"` for an `Int16Array`: the default. */
+  pixelFormat?: "r8" | "r16";
+}
+
+/** How to encode `"bc5-rg-unorm"`. */
+export interface Bc5EncodeOptions extends ChannelsEncodeOptions {
+  /**
+   * How the pixels are laid out. Red and green are encoded, whatever other
+   * channels there are. The default is `"rgba8"` for bytes, and `"rg16"`
+   * for a `Uint16Array`.
+   */
+  pixelFormat?: "rgba8" | "bgra8" | "rgb8" | "rg8" | "rg16";
+}
+
+/** How to encode `"bc5-rg-snorm"`. */
+export interface Bc5SnormEncodeOptions extends ChannelsEncodeOptions {
+  /** `"rg8"` for an `Int8Array`, and `"rg16"` for an `Int16Array`: the default. */
+  pixelFormat?: "rg8" | "rg16";
+}
+
+/** How closely BC4 or BC5 blocks match their pixels. */
+export interface ChannelsReport {
+  /**
+   * The squared error of every value, summed, in the pixels' own units:
+   * steps of 1/255 for bytes, and of 1/65535 for 16 bits, or of 1/127 and
+   * 1/32767 where they are signed. It is measured before a decode rounds.
+   */
+  error: number;
+  /** The same of the block with the most. */
+  worst: number;
+  /**
+   * The peak signal-to-noise ratio in decibels: higher is closer. At 48,
+   * bytes are off by about one step. `Infinity` where every value is exact,
+   * which JSON writes as `null`.
+   */
+  psnr: number;
+  /** The pixels encoded. */
+  pixels: number;
+  /** The blocks encoded. */
+  blocks: number;
+  /**
+   * The blocks in each of the format's two modes. BC5 codes its two
+   * channels apart, so it counts each half of a block, and the two add up
+   * to twice `blocks`.
+   */
+  modes: {
+    /** Those with six values between their two endpoints. */
+    eight: number;
+    /**
+     * Those with four values between their endpoints, and the least and the
+     * greatest value the format has.
+     */
+    six: number;
+  };
+}
+
+/** BC4 or BC5 blocks, and how closely they match the pixels. */
+export interface EncodedChannels {
+  /** The blocks, 8 bytes each for BC4 and 16 for BC5, in rows from the top. */
+  blocks: Uint8Array<ArrayBuffer>;
+  report: ChannelsReport;
+}
+
+/**
+ * What `encodeBlocks` takes and returns for each block format: the typed
+ * arrays that its pixels come in, its options, and what an encode gives.
+ */
+export interface BlockEncodes {
+  "bc4-r-unorm": {
+    pixels: Uint8Array | Uint8ClampedArray | Uint16Array;
+    options: Bc4EncodeOptions;
+    encoded: EncodedChannels;
+  };
+  "bc4-r-snorm": {
+    pixels: Int8Array | Int16Array;
+    options: Bc4SnormEncodeOptions;
+    encoded: EncodedChannels;
+  };
+  "bc5-rg-unorm": {
+    pixels: Uint8Array | Uint8ClampedArray | Uint16Array;
+    options: Bc5EncodeOptions;
+    encoded: EncodedChannels;
+  };
+  "bc5-rg-snorm": {
+    pixels: Int8Array | Int16Array;
+    options: Bc5SnormEncodeOptions;
+    encoded: EncodedChannels;
+  };
+  "bc7-rgba-unorm": {
+    pixels: Uint8Array | Uint8ClampedArray;
+    options: Bc7EncodeOptions;
+    encoded: EncodedBc7;
+  };
+  "bc7-rgba-unorm-srgb": {
+    pixels: Uint8Array | Uint8ClampedArray;
+    options: Bc7EncodeOptions;
+    encoded: EncodedBc7;
+  };
+}
+
+/** A block format that `encodeBlocks` encodes to. */
+export type BlockEncodeFormat = keyof BlockEncodes;
+
+/**
+ * Encodes `pixels`, a `width` by `height` image, into blocks of `format`: a
+ * block for every 4 pixels across and 4 down, both rounded up, in rows from
+ * the top.
+ *
+ * Bytes are read as RGBA, as `ImageData` holds them, unless
+ * `options.pixelFormat` says otherwise. BC4 encodes red, or the channel
+ * that `options.channel` names, and BC5 red and green. Values are encoded
+ * as they are, so the two BC7 formats give the same blocks.
+ *
+ * `pixels` is exactly as long as the image, with no padding between rows,
+ * or is laid out as `options.stride` says. The same pixels and options make
+ * the same blocks on every machine, with one version of the package, and
+ * the blocks of the native library.
+ *
+ * Throws a `PnblockError` where the image's sizes or formats do not go
+ * together, whose `code` says why, and a `TypeError` or a `RangeError` for
+ * an argument or an option of the wrong type or out of range.
+ */
+export function encodeBlocks<F extends BlockEncodeFormat>(
+  format: F,
+  pixels: BlockEncodes[F]["pixels"],
+  width: number,
+  height: number,
+  options?: BlockEncodes[F]["options"] | null,
+): BlockEncodes[F]["encoded"];
 "#;
 
 #[wasm_bindgen]
@@ -341,6 +526,22 @@ extern "C" {
 #[cfg(feature = "encode")]
 #[wasm_bindgen]
 extern "C" {
+    /// The name of a block format that has an encoder.
+    #[wasm_bindgen(typescript_type = "BlockEncodeFormat")]
+    pub type BlockEncodeFormat;
+
+    /// An image's pixels, for any block format.
+    #[wasm_bindgen(typescript_type = "BlockEncodes[BlockEncodeFormat][\"pixels\"]")]
+    pub type BlockPixels;
+
+    /// The options of an encode to any block format, or `undefined`.
+    #[wasm_bindgen(typescript_type = "BlockEncodes[BlockEncodeFormat][\"options\"]")]
+    pub type BlockEncodeOptions;
+
+    /// An `EncodedChannels` or an `EncodedBc7` object.
+    #[wasm_bindgen(typescript_type = "BlockEncodes[BlockEncodeFormat][\"encoded\"]")]
+    pub type EncodedBlocks;
+
     /// The bytes of an image's pixels.
     #[wasm_bindgen(typescript_type = "Uint8Array | Uint8ClampedArray")]
     pub type PixelBytes;
