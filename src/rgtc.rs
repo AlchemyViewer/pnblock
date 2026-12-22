@@ -7,6 +7,14 @@
     expect(dead_code, reason = "for the encoders: only the tests use it yet")
 )]
 pub(crate) mod block;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "no format has its encoder yet: only the tests use it"
+    )
+)]
+pub(crate) mod encode;
 pub(crate) mod fast;
 pub(crate) mod palette;
 pub(crate) mod reference;
