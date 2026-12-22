@@ -23,8 +23,12 @@
 //! To decode whole images of BC7, use [`decode`](crate::decode) with
 //! [`Format::Bc7`](crate::Format::Bc7).
 //!
-//! Each format's own types live in a module named after it, as BC7's do
-//! here. Types that apply to more than one format live at the crate root:
+//! To encode an image and choose nothing but an effort, use
+//! [`pnblock::encode`](fn@crate::encode) or `pnblock::encode_to_vec`.
+//!
+//! Each family of formats has its own types in a module of its own, as
+//! BC7's do here and BC4's and BC5's in [`rgtc`](crate::rgtc). Types that
+//! apply to every format live at the crate root:
 //! the [`Effort`](crate::Effort) and [`Metric`](crate::Metric) an encode
 //! takes, the [`Pixels`](crate::Pixels) it reads, the
 //! [`Level`](crate::Level) it runs at, and the [`Error`](crate::Error) it

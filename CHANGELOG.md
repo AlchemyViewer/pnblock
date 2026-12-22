@@ -8,6 +8,23 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Encoders for BC4 and BC5, unsigned and signed, in `pnblock::rgtc`. They
+  take all five efforts. `Settings::bc4`, `bc4_snorm`, `bc5` and
+  `bc5_snorm` start the settings, `with_channel` picks the channel BC4
+  reads from a colour image, and `with_exact_extremes` keeps the least and
+  greatest values exact. They encode 8- and 16-bit pixels of one or two
+  channels, and the unsigned formats also encode from RGBA8, BGRA8 and
+  RGB8. The report gives the exact error and the PSNR. With the `parallel`
+  feature, an encode spreads over a thread pool as BC7's does.
+- `pnblock::encode` encodes an image to any format pnblock has an encoder
+  for (BC4, BC5 and BC7) with one call, and `pnblock::encode_to_vec` does
+  so into a new buffer. `bc7::Encoder` and `rgtc::Encoder` have an
+  `encode_to_vec` too, which also returns the report.
+- `Pixels::packed` wraps an image whose rows have nothing between them. An
+  encode refuses a buffer that isn't exactly the image's size, so an image
+  given the wrong pixel format is an error.
+- `Format::encodes_from` tells you whether a format is encoded from a pixel
+  format. `Error::NoEncoder` is returned for a format with no encoder.
 - `pnblock-capi`, a C API: decodes of every format by every profile, BC7
   encodes with every setting but `Effort::Reference`, the sizes of
   buffers, and the codes containers name formats by. Rows can be flipped

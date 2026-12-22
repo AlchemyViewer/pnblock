@@ -1,5 +1,5 @@
-//! Fast, exact decoders for every BC texture format, and an encoder for
-//! BC7.
+//! Fast, exact decoders for every BC texture format, and encoders for BC4,
+//! BC5 and BC7.
 //!
 //! The BC formats (also known as DXT, S3TC, RGTC and BPTC) store an image
 //! in blocks of 4×4 pixels ([`Format::block_size`]), each 8 or 16 bytes
@@ -26,9 +26,9 @@
 //! the Khronos Data Format Specification and the OpenGL extensions that
 //! define them. The vendor profiles come from the values GPUs decode. The
 //! crate has no `unsafe` code and starts no threads. It allocates nothing
-//! except the box [`Scratch::boxed`](bc7::Scratch::boxed) makes, and the
-//! little an encode needs to share its work when you spread it over a
-//! thread pool.
+//! except the buffers of `encode_to_vec`, the box
+//! [`Scratch::boxed`](bc7::Scratch::boxed) makes, and the little an encode
+//! needs to share its work when you spread it over a thread pool.
 //!
 //! # Where to start
 //!
@@ -38,11 +38,12 @@
 //!   [`Decoder::reference`] follows the specification one field at a
 //!   time, and [`Decoder::with_profile`] sets the rounding for BC1 to BC5.
 //!   See [Decoding](#decoding).
-//! - **Encoding.** [`bc7::Encoder`] turns RGBA8, BGRA8 or RGB8 pixels
-//!   ([`Pixels`]) into BC7 blocks, as its [`Settings`](bc7::Settings) say.
-//!   See [Encoding](#encoding), and the
+//! - **Encoding.** [`encode`](fn@encode) and `encode_to_vec` turn
+//!   [`Pixels`] into blocks of BC4, BC5 or BC7, at an [`Effort`]. For more
+//!   control, use a format's own encoder: [`rgtc::Encoder`] for BC4 and
+//!   BC5, and [`bc7::Encoder`] for BC7. See [Encoding](#encoding), and the
 //!   [guide for viewers and games](#for-viewers-and-games) for help
-//!   choosing settings.
+//!   choosing BC7's settings.
 //! - **Single blocks.** [`bc7::Block`] holds one BC7 block's fields, with
 //!   [`parse`](bc7::Block::parse) and [`pack`](bc7::Block::pack) to
 //!   convert to and from its 16 bytes. See
@@ -183,26 +184,55 @@
 //!
 //! # Encoding
 //!
-//! A [`bc7::Encoder`] is made from [`Settings`](bc7::Settings), and turns
-//! pixels into BC7 blocks at any width and height. Each encode returns a
-//! [`Report`](bc7::Report) with the error of the blocks it wrote, as they
-//! decode. The same pixels make the same blocks on every machine and at
-//! every instruction set, with the same version of pnblock and the same
-//! settings; a later release may write different, better blocks.
+//! One call encodes an image to any format in this table:
 //!
-//! The [`Effort`] trades speed for quality:
+//! | [`Format`] | Good for | Encodes from |
+//! |---|---|---|
+//! | [`Bc4Unorm`](Format::Bc4Unorm) | Roughness, metalness, occlusion, masks, heights | [`R8`](PixelFormat::R8), [`R16`](PixelFormat::R16); the red of [`Rgba8`](PixelFormat::Rgba8), [`Bgra8`](PixelFormat::Bgra8) or [`Rgb8`](PixelFormat::Rgb8) |
+//! | [`Bc4Snorm`](Format::Bc4Snorm) | Heights and offsets from -1 to 1 | `R8`, `R16`, signed |
+//! | [`Bc5Unorm`](Format::Bc5Unorm) | Normal maps | [`Rg8`](PixelFormat::Rg8), [`Rg16`](PixelFormat::Rg16); the red and green of `Rgba8`, `Bgra8` or `Rgb8` |
+//! | [`Bc5Snorm`](Format::Bc5Snorm) | Normal maps stored from -1 to 1 | `Rg8`, `Rg16`, signed |
+//! | [`Bc7`](Format::Bc7) | Colour, with or without alpha | `Rgba8`, `Bgra8`, `Rgb8` |
 //!
-//! - [`Effort::Fastest`] and [`Effort::Faster`] estimate how to code each
-//!   block from a few statistics of its pixels, and fit it once.
-//! - [`Effort::Fast`] and [`Effort::Default`] predict the best one or few
-//!   ways to code each block, and fit each directly by least squares.
-//! - [`Effort::Reference`] fits every way a block can be coded as well as
-//!   scalar code can. It takes milliseconds per block, and is the
-//!   yardstick the other efforts are measured against.
+//! ```
+//! use pnblock::{Effort, Format, PixelFormat, Pixels};
 //!
-//! The first four run in SIMD code, 16 blocks at a time. The
-//! [guide](#for-viewers-and-games) below has timings and quality figures
-//! for each.
+//! // A roughness map of 10×6 pixels, one byte each: 3 blocks by 2.
+//! let grey: Vec<u8> = (0..10 * 6).map(|i| 100 + i).collect();
+//! let pixels = Pixels::packed(&grey, 10, 6, PixelFormat::R8);
+//! let mut blocks = [0; 3 * 2 * 8];
+//! pnblock::encode(Format::Bc4Unorm, Effort::Default, pixels, &mut blocks)?;
+//! # Ok::<(), pnblock::Error>(())
+//! ```
+//!
+//! Images can be any width and height. The same pixels make the same blocks
+//! on every machine and at every instruction set, with the same version of
+//! pnblock and the same settings; a later release may write different,
+//! better blocks.
+//!
+//! The [`Effort`] trades speed for quality. [`Effort::Fastest`] and
+//! [`Effort::Faster`] suit textures as they stream in, [`Effort::Fast`] and
+//! [`Effort::Default`] those encoded once and kept, and
+//! [`Effort::Reference`] is the yardstick the others are measured against.
+//! How each one works, and how near it comes to the best blocks there are,
+//! is in the docs of [`rgtc`](rgtc#how-each-effort-works) and
+//! [`bc7`](bc7#how-each-effort-works).
+//!
+//! ## BC4 and BC5
+//!
+//! [`rgtc::Encoder`] encodes both. Its [`Settings`](rgtc::Settings) start
+//! from the format, and choose the channel BC4 reads from a colour image,
+//! and whether the least and greatest values are kept exact. Each encode
+//! returns a [`Report`](rgtc::Report), with the PSNR.
+//!
+//! ## BC7
+//!
+//! A [`bc7::Encoder`] is made from [`Settings`](bc7::Settings), and each
+//! encode returns a [`Report`](bc7::Report) with the error of the blocks it
+//! wrote, as they decode.
+//!
+//! The [guide](#for-viewers-and-games) below has timings and quality figures
+//! for each effort.
 //!
 //! The way a block is coded (its mode, and the mode's partition, or its
 //! rotation and index selection) is a [`bc7::Choice`].
@@ -271,13 +301,13 @@
 //! # Features
 //!
 //! - **`std`** (on by default) detects the CPU's instruction sets when a
-//!   [`Decoder`] is made and when an [`Encoder`](bc7::Encoder) encodes,
-//!   and provides [`Scratch::boxed`](bc7::Scratch::boxed). Without it, the
+//!   [`Decoder`] is made and when an encoder encodes, and provides
+//!   `encode_to_vec` and [`Scratch::boxed`](bc7::Scratch::boxed). Without it, the
 //!   crate is `no_std` and can't ask the CPU, so both use the instruction
 //!   sets the build's target enables: build for the instruction set you
-//!   want. The encoder writes the same bytes either way.
+//!   want. The encoders write the same bytes either way.
 //! - **`parallel`** adds `Job::parallel` and `Job::parallel_in`, which
-//!   spread a BC7 encode over a rayon thread pool, with the same blocks and
+//!   spread an encode over a rayon thread pool, with the same blocks and
 //!   report as on one thread: the pool your thread is in, rayon's global
 //!   pool, or one you name. It needs `std`, and adds rayon to your
 //!   dependencies, re-exported as `pnblock::rayon` for building a pool.
