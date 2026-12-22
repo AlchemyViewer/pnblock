@@ -221,16 +221,17 @@ coded, and is the yardstick the other efforts are measured against.
 
 | `Effort` | BC4, AVX2 | BC4, AVX-512 | BC4 PSNR | BC5, AVX2 | BC5, AVX-512 | BC5 PSNR |
 |---|---|---|---|---|---|---|
-| `Fastest` | 3.1 ns | 2.0 ns | 51.4 dB | 6.3 ns | 3.9 ns | 54.8 dB |
-| `Faster` | 6.8 ns | 4.4 ns | 51.8 dB | 11.3 ns | 7.0 ns | 55.3 dB |
-| `Fast` | 10.1 ns | 6.5 ns | 52.3 dB | 16.0 ns | 10.1 ns | 55.7 dB |
-| `Default` | 20.9 ns | 13.4 ns | 52.5 dB | 30.9 ns | 19.5 ns | 55.9 dB |
+| `Fastest` | 3.2 ns | 2.1 ns | 51.4 dB | 6.3 ns | 3.9 ns | 54.8 dB |
+| `Faster` | 6.5 ns | 4.2 ns | 51.8 dB | 10.6 ns | 6.6 ns | 55.3 dB |
+| `Fast` | 10.1 ns | 6.4 ns | 52.3 dB | 15.4 ns | 9.6 ns | 55.7 dB |
+| `Default` | 20.8 ns | 13.2 ns | 52.5 dB | 30.2 ns | 19.1 ns | 55.9 dB |
 | `Reference` | up to 0.3 ms | | | up to 0.6 ms | | |
 
 Times are per block, on one thread of the same machine and build as above.
 PSNR is the median. The images are the material maps of 17 surfaces, 8 bits
 per channel and most of them 1024×1024: 29 maps of roughness, occlusion and
-metalness to BC4, and 17 normal maps to BC5.
+metalness to BC4, and 17 normal maps to BC5. From 16-bit pixels an encode
+takes two to five times as long, and is closer to the source.
 
 BC4 and BC5 are encoded by `pnblock::rgtc`. Its `Settings` start from the
 format, and choose:

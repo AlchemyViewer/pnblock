@@ -89,13 +89,15 @@ pub(crate) struct Plan {
 
 impl Plan {
     /// How many of a batch's blocks must be exact by rule for it to pay to
-    /// gather the rest with other batches', and search them there. A search
-    /// that costs little never makes up for the gathering.
+    /// gather the rest with other batches', and search them there: the fewer,
+    /// the more the search costs. A fit without one never makes up for the
+    /// gathering.
     pub(crate) const fn worth_gathering(&self) -> u32 {
-        match self.around.len() {
-            0 => NEVER,
-            1..=4 => 8,
-            _ => 4,
+        match (self.starts.len(), self.around.len()) {
+            (0, _) => NEVER,
+            (_, 0) => 12,
+            (_, 1..=4) => 10,
+            _ => 6,
         }
     }
 
