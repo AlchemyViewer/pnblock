@@ -78,11 +78,35 @@ fn image(values: usize, width: usize, bits: u32, seed: u64) -> Vec<u8> {
     bytes
 }
 
-/// The blocks of `pixels` by `settings`, and their report.
+/// The blocks of `pixels` by `settings`, and their report. A build without
+/// `std` has no `encode_to_vec`, so there the buffer is made here.
 fn encode(settings: Settings, pixels: Pixels<'_>) -> (Vec<u8>, Report) {
-    Encoder::new(settings)
-        .encode_to_vec(pixels)
-        .expect("an image it encodes")
+    let format = settings.format();
+    let len = format.blocks_len(pixels.width(), pixels.height());
+    let mut blocks = vec![0; len.expect("a size")];
+    let report = Encoder::new(settings)
+        .encode(pixels, &mut blocks)
+        .expect("an image it encodes");
+    #[cfg(feature = "std")]
+    assert_eq!(
+        Encoder::new(settings).encode_to_vec(pixels),
+        Ok((blocks.clone(), report))
+    );
+    (blocks, report)
+}
+
+/// `pnblock::encode_to_vec`, or in a build without `std`, which has none,
+/// `pnblock::encode` into a buffer made here.
+fn encode_to_vec(format: Format, effort: Effort, pixels: Pixels<'_>) -> Result<Vec<u8>, Error> {
+    #[cfg(feature = "std")]
+    return pnblock::encode_to_vec(format, effort, pixels);
+    #[cfg(not(feature = "std"))]
+    {
+        let len = format.blocks_len(pixels.width(), pixels.height());
+        let mut blocks = vec![0; len.expect("a size")];
+        pnblock::encode(format, effort, pixels, &mut blocks)?;
+        Ok(blocks)
+    }
 }
 
 /// The floats `blocks` of `format` decode to, one a channel, with the rows
@@ -356,10 +380,13 @@ fn the_simple_calls_write_what_each_formats_encoder_does() {
         for format in [Format::Bc4Unorm, Format::Bc5Unorm, Format::Bc7] {
             let expected = if format == Format::Bc7 {
                 let encoder = bc7::Encoder::new(bc7::Settings::new(*effort));
-                encoder
-                    .encode_to_vec(pixels)
-                    .expect("an image it encodes")
-                    .0
+                let mut blocks = vec![0; 10 * 5 * 16];
+                let report = encoder.encode(pixels, &mut blocks);
+                let report = report.expect("an image it encodes");
+                assert_eq!(report.blocks(), 50);
+                #[cfg(feature = "std")]
+                assert_eq!(encoder.encode_to_vec(pixels), Ok((blocks.clone(), report)));
+                blocks
             } else {
                 encode(
                     Settings::for_format(format, *effort).expect("one of its"),
@@ -367,7 +394,7 @@ fn the_simple_calls_write_what_each_formats_encoder_does() {
                 )
                 .0
             };
-            let blocks = pnblock::encode_to_vec(format, *effort, pixels);
+            let blocks = encode_to_vec(format, *effort, pixels);
             assert_eq!(blocks.as_ref(), Ok(&expected), "{format:?}, {effort:?}");
             let mut blocks = vec![0; expected.len()];
             assert_eq!(
@@ -386,7 +413,7 @@ fn a_format_is_encoded_from_the_pixels_it_says() {
         let encoded = PIXELS.iter().any(|&pixels| format.encodes_from(pixels));
         for pixels in PIXELS {
             let image = Pixels::new(&data, 4, 4, 64, pixels);
-            let result = pnblock::encode_to_vec(format, Effort::Fastest, image);
+            let result = encode_to_vec(format, Effort::Fastest, image);
             assert_eq!(
                 result.is_ok(),
                 format.encodes_from(pixels),
@@ -445,36 +472,46 @@ fn a_mistake_says_what_it_is() {
         say(Format::Bc1Rgb, &rgba, PixelFormat::Rgba8, 48),
         "pnblock has no encoder for Bc1Rgb blocks"
     );
-    // Packed pixels are held to their length in BC7 and in each encoder too.
+    // Packed pixels are held to their length by each format's encoder too.
     let long = Pixels::packed(&rgba, 6, 6, PixelFormat::Rgba8);
-    assert!(matches!(
-        bc7::Encoder::new(bc7::Settings::new(Effort::Fastest)).encode_to_vec(long),
-        Err(Error::Pixels {
-            expected: 144,
-            found: 240,
-            ..
-        })
-    ));
-    assert!(matches!(
-        Encoder::new(Settings::bc4(Effort::Fastest)).encode_to_vec(long),
-        Err(Error::Pixels {
-            expected: 144,
-            found: 240,
-            ..
-        })
-    ));
-    // A size no buffer has is an error, not a failed allocation.
+    let expected = |error| {
+        matches!(
+            error,
+            Error::Pixels {
+                expected: 144,
+                found: 240,
+                ..
+            }
+        )
+    };
+    let encoder = bc7::Encoder::new(bc7::Settings::new(Effort::Fastest));
+    let error = encoder.encode(long, &mut [0; 4 * 16]);
+    assert!(expected(error.expect_err("a mistake")));
+    let encoder = Encoder::new(Settings::bc4(Effort::Fastest));
+    let error = encoder.encode(long, &mut [0; 4 * 8]);
+    assert!(expected(error.expect_err("a mistake")));
+}
+
+/// A size no buffer has is an error, and so is a width far too great for its
+/// pixels: not an allocation, which would fail or take gigabytes.
+#[cfg(feature = "std")]
+#[test]
+fn a_wrong_size_is_an_error_before_a_buffer_is_made() {
+    let grey = [0u8; 60];
     let huge = Pixels::packed(&grey, u32::MAX, u32::MAX, PixelFormat::Rg16);
-    assert!(matches!(
-        pnblock::encode_to_vec(Format::Bc5Unorm, Effort::Fastest, huge),
-        Err(Error::TooLarge { .. } | Error::Pixels { .. })
-    ));
-    // Nor is a wrong width: these blocks would take 16 GB.
     let wide = Pixels::packed(&grey, u32::MAX, 4, PixelFormat::Rgba8);
-    assert!(matches!(
+    let results = [
+        pnblock::encode_to_vec(Format::Bc5Unorm, Effort::Fastest, huge),
         pnblock::encode_to_vec(Format::Bc7, Effort::Fastest, wide),
-        Err(Error::TooLarge { .. } | Error::Pixels { .. })
-    ));
+        pnblock::encode_to_vec(Format::Bc4Unorm, Effort::Fastest, wide),
+    ];
+    for result in results {
+        let error = result.expect_err("a mistake");
+        assert!(matches!(
+            error,
+            Error::TooLarge { .. } | Error::Pixels { .. }
+        ));
+    }
 }
 
 #[test]

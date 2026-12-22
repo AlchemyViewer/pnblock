@@ -20,7 +20,8 @@
 //! - `Job`, with the `parallel` feature, spreads an encode over a thread
 //!   pool.
 //!
-//! ```
+#![cfg_attr(feature = "std", doc = "```")]
+#![cfg_attr(not(feature = "std"), doc = "```ignore")]
 //! use pnblock::rgtc::{Channel, Encoder, Settings};
 //! use pnblock::{Effort, Error, PixelFormat, Pixels};
 //!
