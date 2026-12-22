@@ -328,6 +328,7 @@ mod bc6h;
 pub mod bc7;
 mod bptc;
 mod decode;
+mod encode;
 mod error;
 mod format;
 mod level;
@@ -345,9 +346,9 @@ pub use bc7::encode::measure;
 #[cfg_attr(docsrs, doc(cfg(feature = "unstable-measure")))]
 pub use bc7::encode::metrics;
 #[doc(inline)]
-pub use bc7::encode::{Effort, Metric};
-#[doc(inline)]
 pub use decode::{Decoder, decode};
+#[doc(inline)]
+pub use encode::{Effort, Metric};
 #[doc(inline)]
 pub use error::Error;
 #[doc(inline)]

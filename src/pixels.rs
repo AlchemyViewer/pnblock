@@ -4,16 +4,13 @@
 
 use core::fmt;
 
-use crate::error::Error;
-use crate::format::Format;
-
 /// How a pixel's bytes are laid out: its channels, in order, and the size
 /// of each.
 ///
 /// Values wider than a byte are little-endian, and buffers need no
-/// particular alignment. A decode writes the pixel formats its block
-/// format decodes to ([`Format::pixel_formats`]). BC7's encoder reads
-/// [`PixelFormat::Rgba8`], [`PixelFormat::Bgra8`] and
+/// particular alignment. A decode writes the pixel formats its block format
+/// decodes to ([`Format::pixel_formats`](crate::Format::pixel_formats)).
+/// BC7's encoder reads [`PixelFormat::Rgba8`], [`PixelFormat::Bgra8`] and
 /// [`PixelFormat::Rgb8`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
@@ -154,39 +151,6 @@ impl fmt::Debug for PixelsMut<'_> {
     }
 }
 
-/// The order of the bytes of one pixel BC7's encoder reads.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Order {
-    /// Red, green, blue, alpha.
-    Rgba,
-    /// Blue, green, red, alpha.
-    Bgra,
-    /// Red, green, blue, and an alpha of 255 understood.
-    Rgb,
-}
-
-impl Order {
-    /// The order of `format`'s bytes, for the pixel formats BC7's encoder
-    /// reads. Any other is refused before a pixel is read
-    /// ([`Pixels::read_by_bc7`]), and is given RGBA's order here only for
-    /// a value to hold.
-    const fn of(format: PixelFormat) -> Self {
-        match format {
-            PixelFormat::Bgra8 => Self::Bgra,
-            PixelFormat::Rgb8 => Self::Rgb,
-            _ => Self::Rgba,
-        }
-    }
-
-    /// The bytes a pixel takes.
-    pub(crate) const fn bytes(self) -> usize {
-        match self {
-            Self::Rgba | Self::Bgra => 4,
-            Self::Rgb => 3,
-        }
-    }
-}
-
 /// An image to encode.
 ///
 /// The image is stored in rows from the top, with each pixel laid out as
@@ -211,8 +175,6 @@ pub struct Pixels<'a> {
     pub(crate) height: u32,
     pub(crate) stride: usize,
     pub(crate) format: PixelFormat,
-    /// The order BC7's encoder reads the bytes of a pixel in.
-    pub(crate) order: Order,
 }
 
 impl<'a> Pixels<'a> {
@@ -235,7 +197,6 @@ impl<'a> Pixels<'a> {
             height,
             stride,
             format,
-            order: Order::of(format),
         }
     }
 
@@ -267,18 +228,6 @@ impl<'a> Pixels<'a> {
     #[must_use]
     pub const fn rgb8(data: &'a [u8], width: u32, height: u32, stride: usize) -> Self {
         Self::new(data, width, height, stride, PixelFormat::Rgb8)
-    }
-
-    /// Refuses pixels BC7's encoder does not read: any but RGBA8, BGRA8
-    /// and RGB8.
-    pub(crate) fn read_by_bc7(&self) -> Result<(), Error> {
-        match self.format {
-            PixelFormat::Rgba8 | PixelFormat::Bgra8 | PixelFormat::Rgb8 => Ok(()),
-            pixels => Err(Error::Source {
-                format: Format::Bc7,
-                pixels,
-            }),
-        }
     }
 
     /// Returns the image's width in pixels.

@@ -9,7 +9,7 @@ use std::vec::Vec;
 use rayon::prelude::*;
 use rayon::{ThreadPool, ThreadPoolBuilder};
 
-use super::{SEGMENT, Spread, Threads};
+use super::{Pieces, SEGMENT, Spread, Threads};
 use crate::bc7::block::Block;
 use crate::bc7::choice::Choice;
 use crate::bc7::encode::{Effort, Encoder, Metric, Report, Scratch, Settings};
@@ -108,7 +108,7 @@ const SHAPES: [(u32, u32); 7] = [
 
 /// The ways of spreading held to: one worker to sixteen, bands of a row
 /// to the effort's own, segments of a block to more than a row.
-const SPREADS: [Spread; 8] = [
+const SPREADS: [Pieces; 8] = [
     spread(1, Some(1), 1),
     spread(1, Some(64), 3),
     spread(2, Some(1), 1),
@@ -119,10 +119,9 @@ const SPREADS: [Spread; 8] = [
     spread(16, Some(200), 1000),
 ];
 
-const fn spread(workers: usize, band: Option<usize>, segment: usize) -> Spread {
-    Spread {
-        workers,
-        band,
+const fn spread(workers: usize, band: Option<usize>, segment: usize) -> Pieces {
+    Pieces {
+        spread: Spread { workers, band },
         segment,
     }
 }

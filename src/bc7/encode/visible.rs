@@ -18,7 +18,8 @@
 //! A block of pixels that all show in full, `s = a = 32`, is the base
 //! metric's block, its error 32 times.
 
-use crate::pixels::{Order, Pixels};
+use crate::bc7::encode::source::Order;
+use crate::pixels::Pixels;
 
 /// How a pixel's colour and alpha are scaled by how much of it shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -99,7 +100,7 @@ impl Visible {
     /// from the whole image; a pixel the image lacks counts nothing.
     pub(crate) fn scales(self, pixels: &Pixels<'_>, left: usize, top: usize) -> Scales {
         let (width, height) = (pixels.width as usize, pixels.height as usize);
-        let alpha = |x: usize, y: usize| match pixels.order {
+        let alpha = |x: usize, y: usize| match Order::of(pixels) {
             Order::Rgba | Order::Bgra => pixels.data[y * pixels.stride + 4 * x + 3],
             Order::Rgb => 255,
         };

@@ -29,6 +29,122 @@
 //! takes, the [`Pixels`](crate::Pixels) it reads, the
 //! [`Level`](crate::Level) it runs at, and the [`Error`](crate::Error) it
 //! can return.
+//!
+//! # How each effort works
+//!
+//! Every effort but [`Reference`] codes 16 blocks at a time, in SIMD code.
+//! Each block's error is measured for the [`Report`].
+//!
+//! ## `Fastest`
+//!
+//! [`Fastest`] estimates the best way to code each block from a few
+//! statistics of its pixels, and fits the block once. For an opaque block, it
+//! estimates the error of:
+//!
+//! - mode 6;
+//! - modes 5 and 4 with each rotation, and mode 4 with both index
+//!   selections;
+//! - where mode 6's estimate isn't low, modes 1 and 3, each with one
+//!   partition: the one closest to splitting the pixels into those on
+//!   either side of the block's mean colour, along the direction in which
+//!   the colours vary most.
+//!
+//! For a block with alpha, it estimates mode 6, modes 5 and 4 without a
+//! rotation (so alpha keeps its own channel), and mode 7 with a partition
+//! found the same way. It fits the two it estimates best, and keeps the
+//! one with less error.
+//!
+//! To fit a subset, it gives each pixel an index by where the pixel falls
+//! along that direction, solves once for the endpoints by least squares,
+//! and rounds each endpoint to the nearest value the block can store. Each
+//! pixel's index then takes one multiplication and a rounding.
+//!
+//! ## `Faster`
+//!
+//! [`Faster`] works as [`Fastest`] does, but estimates more ways to code each
+//! block and fits more of them:
+//!
+//! - It estimates partitions wherever mode 6's estimated error is more than
+//!   a quarter of what [`Fastest`] counts as low.
+//! - Where nothing before them has a low estimate, it estimates modes 0 and
+//!   2, each with one partition, found by splitting the block twice.
+//! - A block with alpha fits the three ways it estimates best. An opaque
+//!   block also fits its second best, where that one's estimate is close to
+//!   the first's.
+//! - In modes 6 and 1, each pixel takes the nearest index along the line
+//!   between the endpoints, then the index next to it wherever that decodes
+//!   closer.
+//!
+//! ## `Fast`
+//!
+//! [`Fast`] predicts each mode's error, with one partition into two subsets,
+//! and fits the best by least squares directly, with no search. Where a
+//! second way comes close, it fits that too. A block with alpha is fitted the
+//! three ways predicted best, whose order is less sure there; a way that
+//! gains little over the rest isn't taken where it makes the colours that
+//! show worse. One whose pixels take two colours at most is also fitted in
+//! mode 4, which often holds such a block exactly.
+//!
+//! ## `Default`
+//!
+//! [`Default`] predicts the few best ways to code each block and fits each as
+//! [`Fast`] does. Its predictions cover every partition into two subsets,
+//! where [`Fast`]'s cover one. Both cover every partition into three, for the
+//! opaque blocks that nothing else is predicted to code well. A block with
+//! alpha of two colours at most is fitted in mode 4 as well, as at [`Fast`].
+//!
+//! ## `Reference`
+//!
+//! [`Reference`] takes milliseconds per block. It tries every mode the
+//! block's alpha allows, every partition, and every rotation and index
+//! selection. It fits each by least squares; by every way of giving the
+//! pixels indices in their order along the line, where a subset has few
+//! pixels; and by searching the stored endpoints until no step lowers the
+//! error. It judges every block by its error as it decodes.
+//!
+//! # Weights and the error reported
+//!
+//! The efforts scale the weights of [`Metric::Weights`] to
+//! [`Metric::Uniform`]'s error before they compare it with their own limits:
+//! they divide the weights by their greatest common divisor, then by the
+//! power of two nearest the mean weight of red, green and blue (counting only
+//! those above 0, or alpha where none is). The error in the [`Report`] is in
+//! the weights' own units.
+//!
+//! With a weight of 0 on alpha, an opaque block is no longer kept opaque: its
+//! alpha may decode to 254, and in modes 6 and 7 its colours gain the low bit
+//! that keeping it opaque would cost them.
+//!
+//! Under [`Metric::Perceptual`], the error is in 32nds of
+//! [`Metric::Uniform`]'s unit, by the effort's own weights. [`Reference`]
+//! weighs as [`Default`] does.
+//!
+//! # Heavy weights
+//!
+//! Divide the weights of [`Metric::Weights`] by their greatest common
+//! divisor. Where they then sum past 255, or red, green or blue is 0, some
+//! features are slower or off:
+//!
+//! - [`Fast`] and [`Default`] need red, green and blue above 0 and a sum of
+//!   255 or less to run in their SIMD code. Other weights, such as
+//!   `[0, 1, 1, 1]` or `[299, 587, 114, 1000]`, send them to code that encodes
+//!   one block at a time: the same blocks, more slowly. Alpha may be 0, as in
+//!   `[1, 1, 1, 0]`.
+//! - RDO (`Settings::with_rdo`, with the `unstable-rdo` feature) needs a sum
+//!   of 255 or less. With more, it leaves every block as the effort made it.
+//!
+//! To keep both, scale the weights down until they sum to 255 or less, as
+//! `[30, 59, 11, 100]` does for `[299, 587, 114, 1000]`. The blocks change a
+//! little, since the ratios round.
+//!
+//! [`Fastest`]: crate::Effort::Fastest
+//! [`Faster`]: crate::Effort::Faster
+//! [`Fast`]: crate::Effort::Fast
+//! [`Default`]: crate::Effort::Default
+//! [`Reference`]: crate::Effort::Reference
+//! [`Metric::Uniform`]: crate::Metric::Uniform
+//! [`Metric::Weights`]: crate::Metric::Weights
+//! [`Metric::Perceptual`]: crate::Metric::Perceptual
 
 pub(crate) mod block;
 pub(crate) mod choice;

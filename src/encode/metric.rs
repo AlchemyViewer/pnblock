@@ -1,0 +1,52 @@
+//! What an encode counts as error: [`Metric`].
+
+/// What an encode counts as error.
+// `Eq` and `Hash` are promises once published: every variant, now and
+// later, carries integer or fixed-point values, never floats, as
+// `Weights([u16; 4])` does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum Metric {
+    /// Squared error, with every channel counted alike.
+    ///
+    /// It suits data, such as normal maps and masks, and it is what PSNR
+    /// measures.
+    Uniform,
+    /// Squared error, with each channel counted by its weight: red, green, blue
+    /// and alpha. A channel of weight 0 isn't fitted at all.
+    ///
+    /// Only the weights' ratios matter. Weights that are all alike encode just
+    /// as [`Metric::Uniform`] does, in the same time, and `[2, 2, 2, 2]` makes
+    /// the same blocks as `[1, 1, 1, 1]`. The error an encode reports is in the
+    /// weights' own units.
+    ///
+    /// A weight of 0 on alpha means alpha isn't looked at, as with an image
+    /// that has none.
+    ///
+    /// Some weights cost BC7's encoder speed or a feature:
+    /// [`bc7`](crate::bc7#heavy-weights) says which.
+    Weights([u16; 4]),
+    /// Squared error weighted for colour as the eye sees it. Use it for colour
+    /// textures: base colour, albedo, diffuse and emission.
+    ///
+    /// In a block whose pixels are all opaque, red, green and blue each have a
+    /// weight of their own: green the most and blue the least. In a block with
+    /// any alpha under 255, every channel counts alike, as under
+    /// [`Metric::Uniform`]. Data (normal maps, packed occlusion, roughness and
+    /// metal, grey masks and heights) wants [`Metric::Uniform`] instead.
+    ///
+    /// The weights are tuned for each effort on whole colour textures, against
+    /// the error in each channel, in luma and across the blocks' edges, and
+    /// against SSIMULACRA 2 scores (a measure of how alike two images look to
+    /// people). So the efforts don't count error alike, and the error an encode
+    /// reports compares encodes made at one effort, not at two. A grey error,
+    /// the same in red, green and blue, counts as it does under
+    /// [`Metric::Uniform`]. [`bc7`](crate::bc7#weights-and-the-error-reported)
+    /// gives the unit of the error for BC7.
+    ///
+    /// Alpha counts as under [`Metric::Uniform`], and colour counts even where
+    /// alpha hides it: alpha is treated as data here, as a mask's is. Weighting
+    /// colour by how much of it shows, for alpha that means opacity, would be a
+    /// different measure from this one.
+    Perceptual,
+}
