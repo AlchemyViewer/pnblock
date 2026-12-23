@@ -22,8 +22,9 @@ pub const PNBLOCK_S3TC_ALPHA_CUTOFF: u32 = 1 << 1;
 /// which leaves a block's three colours to its brighter pixels.
 ///
 /// It helps where blocks mix black with other colours: text, outlines, or
-/// the dark background of an atlas. Blocks with dark pixels take up to three
-/// times as long to encode.
+/// the dark background of an atlas. Most textures take a few percent longer
+/// to encode, and one that is dark all over up to seven times as long at the
+/// fastest effort.
 ///
 /// Use it only where nothing reads the texture's alpha: in BC1 with alpha
 /// the same black is transparent, and Direct3D has only BC1 with alpha.

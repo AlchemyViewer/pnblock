@@ -1,16 +1,16 @@
 //! The weights the fits count by against the metric's own.
 
 use super::Counting;
-use crate::encode::{Effort, Metric};
+use crate::encode::Metric;
 use crate::s3tc::encode::colors::Colors;
 
 fn weights(weights: [u16; 4]) -> Counting {
-    Counting::of(Metric::Weights(weights), Effort::Default)
+    Counting::of(Metric::Weights(weights))
 }
 
 #[test]
 fn weights_that_fit_are_the_metrics_over_their_factor() {
-    let uniform = Counting::of(Metric::Uniform, Effort::Fast);
+    let uniform = Counting::of(Metric::Uniform);
     assert_eq!((uniform.fit, uniform.factor), ([1; 3], Some(1)));
     assert_eq!((uniform.own.weights, uniform.sum()), ([1, 1, 1, 0], 3));
     for k in [1, 2, 7, 1000, 65_535] {
@@ -23,18 +23,10 @@ fn weights_that_fit_are_the_metrics_over_their_factor() {
     assert_eq!((some.fit, some.factor), ([1, 0, 15], Some(20)));
     let none = weights([0, 0, 0, 9]);
     assert_eq!((none.fit, none.factor, none.sum()), ([0; 3], Some(1), 0));
-    for effort in [
-        Effort::Fastest,
-        Effort::Faster,
-        Effort::Fast,
-        Effort::Default,
-    ] {
-        let eye = Counting::of(Metric::Perceptual, effort);
-        assert_eq!(eye.factor, Some(1));
-        // A grey error counts as it does under the uniform metric.
-        assert_eq!(eye.sum(), 3 * 32, "{effort:?}");
-        assert!(eye.fit[1] > eye.fit[0] && eye.fit[0] >= eye.fit[2]);
-    }
+    // A grey error counts as it does under the uniform metric.
+    let eye = Counting::of(Metric::Perceptual);
+    assert_eq!((eye.factor, eye.sum()), (Some(1), 3 * 32));
+    assert!(eye.fit[1] > eye.fit[0] && eye.fit[0] > eye.fit[2]);
 }
 
 #[test]

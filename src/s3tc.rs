@@ -61,7 +61,8 @@
 //! - [`Fastest`] takes a line through the block's colours, from corner to
 //!   corner of the box around them, and draws its ends in by a 16th.
 //! - [`Faster`] also solves for the endpoints that best fit the choices those
-//!   made, by least squares, and tries the block's average colour.
+//!   made, by least squares, then does so again from those, and tries the
+//!   block's average colour.
 //! - [`Fast`] starts from two lines, tries three colours as well as four, and
 //!   then moves one end of the best line outwards at a time, solving again
 //!   after each.
@@ -72,8 +73,8 @@
 //!   early, with the best block found so far.
 //!
 //! Against [`Reference`], over 27 colour maps of materials, [`Default`] loses
-//! 0.13 dB of PSNR in the mean, [`Fast`] 0.27, [`Faster`] 0.7 and [`Fastest`]
-//! 2.2.
+//! 0.13 dB of PSNR in the mean, [`Fast`] 0.27, [`Faster`] 0.65 and
+//! [`Fastest`] 2.2.
 //!
 //! [`Fastest`]: crate::Effort::Fastest
 //! [`Faster`]: crate::Effort::Faster

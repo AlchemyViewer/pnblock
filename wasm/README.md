@@ -265,7 +265,7 @@ alpha, or draw only where the filtered alpha is high.
 | `effort` | How much work to do: the [table above](#which-effort). |
 | `metric` | What counts as error, as for [BC7](#bc7): `"uniform"`, the default, `"perceptual"` for colour textures, or four weights, of which alpha's is not looked at. |
 | `alphaCutoff` | For `bc1-rgba-unorm` alone: the alpha under which a pixel becomes transparent, 0 to 255. The default is 128. For a glTF material's `alphaCutoff`, give 255 times it, rounded up. |
-| `black` | For `bc1-rgb-unorm` alone: lets dark pixels take the black that a block of three colours has. It helps text, outlines and other images that mix black with colours. Blocks with dark pixels take up to three times as long. Use it only where nothing reads the texture's alpha, which is 0 at that black in a `bc1-rgba-unorm` texture. |
+| `black` | For `bc1-rgb-unorm` alone: lets dark pixels take the black that a block of three colours has. It helps text, outlines and other images that mix black with colours. Most images take a few percent longer, and one that is dark all over up to seven times as long at `"fastest"`. Use it only where nothing reads the texture's alpha, which is 0 at that black in a `bc1-rgba-unorm` texture. |
 | `threshold` | Counts the blocks where red, green or blue decodes further than this from what it was, 0 to 255, in `report.over`. |
 | `escalation` | An effort to encode those blocks again at. |
 | `pixelFormat` | `"rgba8"`, the default, `"bgra8"` or `"rgb8"`. |

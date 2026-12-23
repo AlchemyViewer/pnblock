@@ -98,7 +98,7 @@ impl Encoder {
     pub const fn new(settings: Settings) -> Self {
         Self {
             settings,
-            counting: Counting::of(settings.metric(), settings.effort()),
+            counting: Counting::of(settings.metric()),
             level: None,
         }
     }

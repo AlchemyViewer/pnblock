@@ -655,9 +655,9 @@ static void test_s3tc(void) {
      * crate's test holds them too. */
     static const uint64_t digests[4][2] = {
         {DIGEST(0x4ec4dce8, 0x917d3d6c), DIGEST(0x4b10ba12, 0x6456db40)},
-        {DIGEST(0x2abc6573, 0x171aeac5), DIGEST(0x7720d13d, 0xc3bee102)},
-        {DIGEST(0x754376e9, 0x5696c711), DIGEST(0x743edf59, 0x09002576)},
-        {DIGEST(0x6aa40ecd, 0xdbebe976), DIGEST(0x314efe04, 0x6c77d462)},
+        {DIGEST(0xbde709fb, 0xd6bc6bdf), DIGEST(0x1186639b, 0xbe95d00e)},
+        {DIGEST(0x754376e9, 0x5696c711), DIGEST(0xe5d6dff3, 0x4d53f401)},
+        {DIGEST(0x6aa40ecd, 0xdbebe976), DIGEST(0xb7d54937, 0x7de70d4d)},
     };
     static uint8_t image[PIXELS], turned[PIXELS], decoded[PIXELS];
     static uint8_t blocks[BLOCKS / 2], other[BLOCKS / 2];

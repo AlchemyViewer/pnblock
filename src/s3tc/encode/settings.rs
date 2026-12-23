@@ -98,7 +98,8 @@ impl Settings {
     /// [`Metric::Uniform`], and [`Metric::Perceptual`] suits colour textures.
     ///
     /// Alpha's weight is not looked at: a pixel is transparent or opaque by
-    /// its own alpha alone.
+    /// its own alpha alone. [`Metric::Perceptual`] weighs the colours of every
+    /// block alike, those with transparent pixels too.
     ///
     /// Any [`Metric::Weights`] encode at the same speed. If the weights of red,
     /// green and blue, divided by their greatest common divisor, come to more
@@ -134,8 +135,9 @@ impl Settings {
     /// to its brighter pixels, which helps where a block mixes black with other
     /// colours: text, outlines, or the dark background of an atlas. On
     /// textures of that kind PSNR rose by up to 5 dB, and most textures gain
-    /// nothing. Blocks with dark pixels take up to three times as long to
-    /// encode.
+    /// nothing. Most take a few percent longer to encode. One that is dark all
+    /// over can take up to seven times as long at [`Effort::Fastest`], and
+    /// about two and a half times as long at [`Effort::Default`].
     ///
     /// **Use it only where nothing reads the texture's alpha.** In BC1 with
     /// alpha the same black is transparent. Vulkan can sample a texture as BC1

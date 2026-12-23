@@ -22,7 +22,7 @@ use crate::s3tc::block::Mode;
 /// - under [`Metric::Weights`](crate::Metric::Weights), that times each
 ///   channel's weight;
 /// - under [`Metric::Perceptual`](crate::Metric::Perceptual), 32nds of it, by
-///   the effort's own weights.
+///   weights that are the same at every effort.
 ///
 /// Errors in different units can't be compared or added up, and a report
 /// doesn't say which unit its own is in. [`Report::psnr`] is on one scale for
@@ -131,10 +131,8 @@ impl Report {
     /// Adds `other` to this report, as if the blocks of both encodes were
     /// one encode's.
     ///
-    /// The errors add up only where both encodes counted them alike: by the
-    /// same metric and weights and, under
-    /// [`Metric::Perceptual`](crate::Metric::Perceptual), at the same effort.
-    /// Nothing checks that they did.
+    /// The errors add up only where both encodes counted them alike, by the
+    /// same metric and weights. Nothing checks that they did.
     ///
     /// [`Report::over`] is the sum of the two where both counted it. It is
     /// `None` where either report has blocks it didn't count.

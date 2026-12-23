@@ -37,11 +37,12 @@ pub enum Metric {
     /// [`Metric::Uniform`]. Data (normal maps, packed occlusion, roughness and
     /// metal, grey masks and heights) wants [`Metric::Uniform`] instead.
     ///
-    /// The weights are tuned for each effort on whole colour textures, against
-    /// the error in each channel, in luma and across the blocks' edges, and
-    /// against SSIMULACRA 2 scores (a measure of how alike two images look to
-    /// people). So the efforts don't count error alike, and the error an encode
-    /// reports compares encodes made at one effort, not at two. A grey error,
+    /// The weights are tuned for each format on whole colour textures, against
+    /// SSIMULACRA 2 scores (a measure of how alike two images look to people)
+    /// and the error in luma and in all the channels together, and BC7's
+    /// against the error across the blocks' edges too. BC7's efforts each have
+    /// their own, so the error an encode reports compares encodes made at one
+    /// effort, not at two. A grey error,
     /// the same in red, green and blue, counts as it does under
     /// [`Metric::Uniform`]. [`bc7`](crate::bc7#weights-and-the-error-reported)
     /// gives the unit of the error for BC7.

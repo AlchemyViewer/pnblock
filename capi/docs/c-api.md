@@ -534,8 +534,10 @@ A `pnblock_s3tc_settings` holds:
 
 `PNBLOCK_S3TC_BLACK` helps where a texture mixes black with other colours,
 such as text, outlines, or the dark background of an atlas. Most textures
-gain nothing from it, and blocks with dark pixels take up to three times as
-long to encode. **Use it only where nothing reads the texture's alpha.** In
+gain nothing from it, and take a few percent longer to encode. One that is
+dark all over can take up to seven times as long at
+`PNBLOCK_EFFORT_FASTEST`, and about two and a half times as long at the
+default. **Use it only where nothing reads the texture's alpha.** In
 BC1 with alpha the same black is transparent. Vulkan can sample a texture as
 BC1 without alpha, where it is opaque. Direct3D has only BC1 with alpha: a
 shader there gets the right colour, with an alpha of 0.

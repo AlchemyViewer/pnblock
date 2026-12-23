@@ -1,5 +1,5 @@
 //! How BC1's encodes count error under each metric ([`Counting`]), and the
-//! weights of [`Metric::Perceptual`] tuned for each effort.
+//! weights of [`Metric::Perceptual`] tuned for it.
 //!
 //! The fits count a block's error in 32-bit lanes, by weights that sum to
 //! [`Colors::HEAVIEST`] at most. A metric's weights are first taken over their
@@ -12,8 +12,8 @@
 //! its own says, whatever that costs.
 
 use super::colors::Colors;
+use crate::encode::Metric;
 use crate::encode::color::weigh::Weigh;
-use crate::encode::{Effort, Metric};
 
 /// How an encode counts error.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -28,13 +28,12 @@ pub(crate) struct Counting {
 }
 
 impl Counting {
-    /// How `metric` counts at `effort`: the reference effort counts as
-    /// [`Effort::Default`] does.
-    pub(crate) const fn of(metric: Metric, effort: Effort) -> Self {
+    /// How `metric` counts, at every effort alike.
+    pub(crate) const fn of(metric: Metric) -> Self {
         let weights = match metric {
             Metric::Uniform => [1; 3],
             Metric::Weights([red, green, blue, _]) => [red as u32, green as u32, blue as u32],
-            Metric::Perceptual => colors(effort),
+            Metric::Perceptual => PERCEPTUAL,
         };
         let [red, green, blue] = weights;
         let own = Weigh::weights([red, green, blue, 0]);
@@ -81,15 +80,11 @@ impl Counting {
     }
 }
 
-/// [`Metric::Perceptual`]'s red, green and blue at `effort`, in 32nds of the
-/// unit.
-const fn colors(effort: Effort) -> [u32; 3] {
-    match effort {
-        Effort::Fastest | Effort::Faster | Effort::Fast | Effort::Default | Effort::Reference => {
-            [21, 58, 17]
-        }
-    }
-}
+/// [`Metric::Perceptual`]'s red, green and blue, in 32nds of the unit: tuned
+/// on whole colour textures against a measure of how alike two images look
+/// to people, and against the error in luma and in all three. An effort gains
+/// next to nothing by weights of its own.
+const PERCEPTUAL: [u32; 3] = [26, 56, 14];
 
 #[cfg(test)]
 mod tests;

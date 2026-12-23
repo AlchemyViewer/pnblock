@@ -16,7 +16,7 @@
 //! 2. **Starts.** Each start draws the ends of that diagonal in, or puts them
 //!    further out, so that the colours fall on places further in. The nearest
 //!    places to the colours follow, and the endpoints that best fit those,
-//!    by least squares.
+//!    by least squares. A plan without moves does that once more from the best.
 //! 3. **One colour.** The average of a block is tried too, by
 //!    [the table](super::solid) of the endpoints that decode nearest to it.
 //!    Where a block's colours lie within a few steps of each other, that is
@@ -44,7 +44,7 @@
 //! | Plan | Colour | Normals |
 //! |---|---|---|
 //! | [`Plan::FASTEST`] | 2.2 dB | 2.1 dB |
-//! | [`Plan::FASTER`] | 0.7 dB | 0.8 dB |
+//! | [`Plan::FASTER`] | 0.65 dB | 0.7 dB |
 //! | [`Plan::FAST`] | 0.27 dB | 0.25 dB |
 //! | [`Plan::DEFAULT`] | 0.13 dB | 0.12 dB |
 
@@ -54,10 +54,10 @@ mod tests;
 use fearless_simd::prelude::*;
 use fearless_simd::{f32x16, i16x32, i32x16, mask32x16, u8x16, u8x64, u16x32, u32x16};
 
-use super::colors::{Colors, Ends as Stored, Palette, Palettes};
+use super::colors::{Colors, Palette, Palettes};
 use super::solid;
 use crate::encode::Effort;
-use crate::s3tc::palette::{BITS, widen};
+use crate::s3tc::palette::BITS;
 
 /// The blocks fitted at once.
 pub(crate) const LANES: usize = 16;
@@ -86,8 +86,12 @@ pub(crate) struct Plan {
     /// The moves from the best so far, two at a time: the steps each end goes
     /// along the line, from the first towards the second.
     moves: &'static [[f32; 2]],
+    /// How many times more the best of the starts is refitted, each to the
+    /// places its own endpoints give.
+    rounds: usize,
     /// Whether every block that may have three colours is searched so too,
-    /// from the first start. Those that can't have four always are.
+    /// from the first start and without moves. Those that can't have four
+    /// always are, and with the moves.
     both: bool,
 }
 
@@ -111,18 +115,21 @@ impl Plan {
     pub(crate) const FASTEST: Self = Self {
         starts: &[],
         moves: &[],
+        rounds: 0,
         both: false,
     };
-    /// One start, and the average.
+    /// One start, refitted twice, and the average.
     pub(crate) const FASTER: Self = Self {
         starts: STARTS.split_at(1).0,
         moves: &[],
+        rounds: 1,
         both: false,
     };
     /// Two starts, the average, and each end moved out; and three colours.
     pub(crate) const FAST: Self = Self {
         starts: STARTS.split_at(2).0,
         moves: MOVES.split_at(2).0,
+        rounds: 0,
         both: true,
     };
     /// Six starts, the average, and each end moved out and then in; and three
@@ -131,6 +138,7 @@ impl Plan {
     pub(crate) const DEFAULT: Self = Self {
         starts: &STARTS,
         moves: &MOVES,
+        rounds: 0,
         both: true,
     };
 }
@@ -539,13 +547,27 @@ impl<S: Simd> Line<S> {
         for row in 0..4 {
             let even = self.places(simd, halves, 2 * row);
             let odd = self.places(simd, halves, 2 * row + 1);
-            // Two pixels of two bits in each 16, and then four in eight.
-            let pairs = (even | (odd << 2)).bitcast::<u32x16<S>>();
-            let four = (pairs | (pairs >> 12)) & u32x16::splat(simd, 0xFF);
-            words |= four << (8 * row as u32);
+            words |= packed_places(simd, even, odd) << (8 * row as u32);
         }
         words
     }
+}
+
+/// The places of a row's pixels, its first and third and its second and
+/// fourth, two bits each in the lowest byte of a block's lane.
+#[cfg_attr(not(debug_assertions), inline(always))]
+fn packed_places<S: Simd>(simd: S, even: I<S>, odd: I<S>) -> u32x16<S> {
+    // Two pixels of two bits in each 16, and then four in eight.
+    let pairs = (even | (odd << 2)).bitcast::<u32x16<S>>();
+    (pairs | (pairs >> 12)) & u32x16::splat(simd, 0xFF)
+}
+
+/// What a pair of endpoints comes to: its error, exact, and the places its
+/// pixels take, as [`Line::words`] gives them.
+#[derive(Clone, Copy)]
+struct Measured<S: Simd> {
+    error: W<S>,
+    words: u32x16<S>,
 }
 
 impl<'a, S: Simd, H: Halves<S>> Lanes<'a, S, H> {
@@ -764,14 +786,15 @@ impl<'a, S: Simd, H: Halves<S>> Lanes<'a, S, H> {
         (ends, score, one_place)
     }
 
-    /// The weighted squared error between each of `ends`, exact.
+    /// The weighted squared error between each of `ends`, exact, and the places
+    /// it is of.
     #[cfg_attr(not(debug_assertions), inline(always))]
-    fn errors<const HALF: bool, const WEIGHTED: bool, const N: usize>(
+    fn measured<const HALF: bool, const WEIGHTED: bool, const N: usize>(
         &self,
         simd: S,
         ends: &[Ends<S>; N],
         weights: [u32; 3],
-    ) -> [W<S>; N] {
+    ) -> [Measured<S>; N] {
         const BLOCKS: [u8; 16] = [0, 0, 0, 0, 4, 4, 4, 4, 8, 8, 8, 8, 12, 12, 12, 12];
         let lines = self.lines::<HALF, N>(simd, ends);
         let blocks = u8x64::block_splat(u8x16::load_array_ref(simd, &BLOCKS));
@@ -783,10 +806,15 @@ impl<'a, S: Simd, H: Halves<S>> Lanes<'a, S, H> {
         }
         let zero = W::splat(simd, 0);
         let mut sums = [[zero; 3]; N];
+        let mut measured = [Measured {
+            error: zero,
+            words: u32x16::splat(simd, 0),
+        }; N];
         for row in 0..4 {
             for n in 0..N {
                 let even = lines[n].places(simd, self.halves, 2 * row);
                 let odd = lines[n].places(simd, self.halves, 2 * row + 1);
+                measured[n].words |= packed_places(simd, even, odd) << (8 * row as u32);
                 let places = (even | (odd << 8)).bitcast::<u8x64<S>>() | blocks;
                 for channel in 0..3 {
                     let values = palettes[n][channel].swizzle_dyn_within_blocks(places);
@@ -801,13 +829,13 @@ impl<'a, S: Simd, H: Halves<S>> Lanes<'a, S, H> {
                 }
             }
         }
-        let mut errors = [zero; N];
         for n in 0..N {
             for channel in 0..3 {
-                errors[n] += sums[n][channel] * W::splat(simd, weights[channel] as i32);
+                let weight = W::splat(simd, weights[channel] as i32);
+                measured[n].error += sums[n][channel] * weight;
             }
         }
-        errors
+        measured
     }
 }
 
@@ -946,15 +974,26 @@ fn picked<S: Simd>(which: M<S>, one: &Ends<S>, other: &Ends<S>) -> Ends<S> {
     ends
 }
 
+/// The endpoints [the table](solid) has for a colour a lane.
+struct Tabled<S: Simd> {
+    ends: Ends<S>,
+    /// What each channel is at place 1.
+    values: [W<S>; 3],
+    /// How far off each is by the vendor's rounding furthest off.
+    furthest: [W<S>; 3],
+}
+
 /// The endpoints whose value at place 1 is nearest to `colors`, whole numbers
-/// of eight bits, by [the table](solid) for four colours or for `HALF`, and
-/// that value.
+/// of eight bits, for four colours or for `HALF`.
 #[cfg_attr(not(debug_assertions), inline(always))]
-fn tabled<S: Simd, const HALF: bool>(simd: S, colors: &[W<S>; 3]) -> (Ends<S>, [F<S>; 3]) {
+fn tabled<S: Simd, const HALF: bool>(simd: S, colors: &[W<S>; 3]) -> Tabled<S> {
     let table = solid::nearest(if HALF { Palette::Half } else { Palette::Thirds });
     let byte = u32x16::splat(simd, 0xFF);
-    let mut ends = [[F::splat(simd, 0.0); 2]; 3];
-    let mut values = [F::splat(simd, 0.0); 3];
+    let mut found = Tabled {
+        ends: [[F::splat(simd, 0.0); 2]; 3],
+        values: [W::splat(simd, 0); 3],
+        furthest: [W::splat(simd, 0); 3],
+    };
     for channel in 0..3 {
         let table = &table[(BITS[channel] - 5) as usize];
         let mut words = [0; LANES];
@@ -965,45 +1004,54 @@ fn tabled<S: Simd, const HALF: bool>(simd: S, colors: &[W<S>; 3]) -> (Ends<S>, [
             *word = table[(*word & 0xFF) as usize].word();
         }
         let words = u32x16::load_array_ref(simd, &words);
-        ends[channel] = [
+        found.ends[channel] = [
             F::float_from(words & byte),
             F::float_from((words >> 8) & byte),
         ];
-        values[channel] = F::float_from((words >> 16) & byte);
+        found.values[channel] = ((words >> 16) & byte).bitcast();
+        found.furthest[channel] = (words >> 24).bitcast();
     }
-    (ends, values)
+    found
 }
 
-/// The best endpoints a search finds, and where it is measured, their error.
+/// The best endpoints a search finds, and what they come to: where it is
+/// measured, their error, and where it is and nothing moved after, the places.
 struct Found<S: Simd> {
     ends: Ends<S>,
-    error: W<S>,
+    is: Measured<S>,
 }
 
 /// The best that `plan` finds with four colours, from the box's diagonal and
-/// the blocks' averages; or with `HALF`, that the first start and the average
-/// find with three.
+/// the blocks' averages; or with `HALF`, what the first start and the average
+/// find with three, and of the blocks in `must`, which can't have four, the
+/// moves from it too.
 #[cfg_attr(not(debug_assertions), inline(always))]
 fn searched<S: Simd, H: Halves<S>, const HALF: bool, const WEIGHTED: bool>(
     simd: S,
     colors: &Lanes<'_, S, H>,
     (line, totals, averages): (&Ends<S>, &Totals<S>, &[W<S>; 3]),
-    plan: &Plan,
+    (plan, must): (&Plan, M<S>),
     (weights, measured): ([u32; 3], bool),
 ) -> Found<S> {
-    let (ends, values) = tabled::<S, HALF>(simd, averages);
+    let Tabled { ends, values, .. } = tabled::<S, HALF>(simd, averages);
     // The average's error, less the block's own spread.
     let mut score = F::splat(simd, 0.0);
     for channel in 0..3 {
-        let off = values[channel] * totals.n - totals.sums[channel];
+        let off = F::float_from(values[channel]) * totals.n - totals.sums[channel];
         score += colors.weights[channel] * (off * off / totals.n);
     }
     let mut found = Tried { ends, score };
-    // The rest of the plan is no part of the code for three.
-    let (starts, moves) = if HALF {
-        (STARTS.split_at(1).0, [].as_slice())
+    // Three colours have one start, and moves where some block can't have
+    // four, which only one of a batch with pixels that don't count can't.
+    let starts = if HALF {
+        STARTS.split_at(1).0
     } else {
-        (plan.starts, plan.moves)
+        plan.starts
+    };
+    let moves = if HALF && !(WEIGHTED && must.any_true()) {
+        &[]
+    } else {
+        plan.moves
     };
     let (pairs, one) = starts.as_chunks::<2>();
     for insets in pairs {
@@ -1012,27 +1060,34 @@ fn searched<S: Simd, H: Halves<S>, const HALF: bool, const WEIGHTED: bool>(
     if let [inset] = one {
         found.start::<_, HALF, WEIGHTED, 1>(simd, colors, (line, totals), &[*inset]);
     }
+    for _ in 0..plan.rounds {
+        found.refit::<_, HALF, WEIGHTED, 1>(simd, colors, totals, &[found.ends]);
+    }
     let mut ends = found.ends;
     if !measured && moves.is_empty() {
-        return Found {
-            ends,
+        let none = Measured {
             error: W::splat(simd, 0),
+            words: u32x16::splat(simd, 0),
         };
+        return Found { ends, is: none };
     }
-    let [mut error] = colors.errors::<HALF, WEIGHTED, 1>(simd, &[ends], weights);
+    let [mut is] = colors.measured::<HALF, WEIGHTED, 1>(simd, &[ends], weights);
     for by in moves.as_chunks::<2>().0 {
         let from = [moved(simd, &ends, by[0]), moved(simd, &ends, by[1])];
         let sums = colors.placed::<HALF, WEIGHTED, 2>(simd, &from);
         let (one, _, no_one) = colors.solved::<HALF, false>(simd, totals, &sums[0]);
         let (other, _, no_other) = colors.solved::<HALF, false>(simd, totals, &sums[1]);
-        let errors = colors.errors::<HALF, WEIGHTED, 2>(simd, &[one, other], weights);
-        for (found, less, one_place) in [(one, errors[0], no_one), (other, errors[1], no_other)] {
-            let better = less.simd_lt(error) & !one_place;
+        let tried = colors.measured::<HALF, WEIGHTED, 2>(simd, &[one, other], weights);
+        for (found, tried, one_place) in [(one, tried[0], no_one), (other, tried[1], no_other)] {
+            let mut better = tried.error.simd_lt(is.error) & !one_place;
+            if HALF {
+                better &= must;
+            }
             ends = picked(better, &found, &ends);
-            error = better.select(less, error);
+            is.error = better.select(tried.error, is.error);
         }
     }
-    Found { ends, error }
+    Found { ends, is }
 }
 
 /// The best endpoints of the starts tried so far.
@@ -1056,7 +1111,19 @@ impl<S: Simd> Tried<S> {
         for n in 0..N {
             from[n] = start(simd, line, insets[n]);
         }
-        let sums = colors.placed::<HALF, WEIGHTED, N>(simd, &from);
+        self.refit::<_, HALF, WEIGHTED, N>(simd, colors, totals, &from);
+    }
+
+    /// Tries the endpoints that best fit the places between each of `from`.
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    fn refit<H: Halves<S>, const HALF: bool, const WEIGHTED: bool, const N: usize>(
+        &mut self,
+        simd: S,
+        colors: &Lanes<'_, S, H>,
+        totals: &Totals<S>,
+        from: &[Ends<S>; N],
+    ) {
+        let sums = colors.placed::<HALF, WEIGHTED, N>(simd, from);
         for sums in &sums {
             let (found, less, one_place) = colors.solved::<HALF, true>(simd, totals, sums);
             let better = less.simd_lt(self.score) & !one_place;
@@ -1064,56 +1131,6 @@ impl<S: Simd> Tried<S> {
             self.score = better.select(less, self.score);
         }
     }
-}
-
-/// The blocks of one colour, looked up; the rest of the lanes are 0.
-struct LookedUp {
-    ends: [[[f32; LANES]; 2]; 3],
-    /// Those of three colours, a bit each.
-    three: u16,
-    /// The error of a pixel.
-    errors: [u32; LANES],
-}
-
-/// A block's palette and endpoints, and the error of a pixel.
-type Looked = (Palette, Stored, u32);
-
-/// Looks up the `blocks`, a bit each, whose every pixel is their colour in
-/// `colors`. Those in `must` can't have four colours.
-#[inline(never)]
-fn looked_up(colors: &[[u32; LANES]; 3], [blocks, must]: [u16; 2], how: &How) -> LookedUp {
-    let mut found = LookedUp {
-        ends: [[[0.0; LANES]; 2]; 3],
-        three: 0,
-        errors: [0; LANES],
-    };
-    // Blocks of one colour come many at a time.
-    let mut last: Option<(([u8; 3], bool), Looked)> = None;
-    for lane in (0..LANES).filter(|lane| blocks >> lane & 1 != 0) {
-        let color = [0, 1, 2].map(|channel| colors[channel][lane] as u8);
-        let must = must >> lane & 1 != 0;
-        let (palette, ends, error) = match last {
-            Some((same, found)) if same == (color, must) => found,
-            _ => {
-                let palettes: &[Palette] = match how.palettes {
-                    _ if must => &[Palette::Half],
-                    Palettes::Four => &[Palette::Thirds],
-                    Palettes::Either | Palettes::Black => &[Palette::Thirds, Palette::Half],
-                };
-                solid::ends(how.weights, palettes, color)
-            }
-        };
-        last = Some(((color, must), (palette, ends, error)));
-        for (channel, ends) in ends.iter().enumerate() {
-            for (end, &stored) in ends.iter().enumerate() {
-                let value = widen(u32::from(stored), BITS[channel]);
-                found.ends[channel][end][lane] = value as f32;
-            }
-        }
-        found.three |= u16::from(palette != Palette::Thirds) << lane;
-        found.errors[lane] = error;
-    }
-    found
 }
 
 /// Blocks as the fits leave them: their endpoints and what else says how
@@ -1125,12 +1142,16 @@ struct Coded<S: Simd> {
     /// Those of one colour, at place 1.
     alone: M<S>,
     error: W<S>,
+    /// The places of the pixels of the rest, two bits each, where they are
+    /// known.
+    words: Option<u32x16<S>>,
 }
 
 impl<S: Simd> Coded<S> {
     /// Looks up the blocks of one colour, which is the last of their `bounds`,
-    /// or black where no pixel counts. Those in `must` can't have four
-    /// colours.
+    /// or black where no pixel counts: with the palette that is nearest, and
+    /// of two as near the one that the vendors' roundings stray less from.
+    /// Those in `must` can't have four colours.
     #[cfg_attr(not(debug_assertions), inline(always))]
     fn look_up<const WEIGHTED: bool>(
         &mut self,
@@ -1139,21 +1160,31 @@ impl<S: Simd> Coded<S> {
         (bounds, must): (&[[W<S>; 2]; 3], M<S>),
         how: &How,
     ) {
-        let mut colors = [[0; LANES]; 3];
+        let colors = [bounds[0][1], bounds[1][1], bounds[2][1]];
+        let four = tabled::<S, false>(simd, &colors);
+        let half = tabled::<S, true>(simd, &colors);
+        let zero = W::splat(simd, 0);
+        // The error of a pixel by each, and the most that it is by a vendor's.
+        let [mut four_off, mut half_off, mut four_most, mut half_most] = [zero; 4];
         for channel in 0..3 {
-            let color = bounds[channel][1].bitcast::<u32x16<S>>();
-            color.store_array(&mut colors[channel]);
+            let weight = W::splat(simd, how.weights[channel] as i32);
+            let off = four.values[channel] - colors[channel];
+            four_off += off * off * weight;
+            let off = half.values[channel] - colors[channel];
+            half_off += off * off * weight;
+            let most = four.furthest[channel];
+            four_most += most * most * weight;
+            let most = half.furthest[channel];
+            half_most += most * most * weight;
         }
-        let blocks = [self.alone.to_bitmask() as u16, must.to_bitmask() as u16];
-        let looked = looked_up(&colors, blocks, how);
-        let mut found = self.ends;
-        for channel in 0..3 {
-            for end in 0..2 {
-                found[channel][end] = F::load_array_ref(simd, &looked.ends[channel][end]);
-            }
+        let mut three = must;
+        if how.palettes != Palettes::Four {
+            three |= half_off.simd_lt(four_off);
+            three |= half_off.simd_eq(four_off) & half_most.simd_lt(four_most);
         }
-        self.ends = picked(self.alone, &found, &self.ends);
-        self.three |= self.alone & M::from_bitmask(simd, u64::from(looked.three));
+        let ends = picked(three, &half.ends, &four.ends);
+        self.ends = picked(self.alone, &ends, &self.ends);
+        self.three |= self.alone & three;
         if how.measured {
             let mut n = u32x16::splat(simd, 16);
             if WEIGHTED {
@@ -1164,8 +1195,8 @@ impl<S: Simd> Coded<S> {
                 }
                 n = (n * u32x16::splat(simd, 0x0101_0101)) >> 24;
             }
-            let error = u32x16::load_array_ref(simd, &looked.errors) * n;
-            self.error = self.alone.select(error.bitcast(), self.error);
+            let error = three.select(half_off, four_off) * n.bitcast::<W<S>>();
+            self.error = self.alone.select(error, self.error);
         }
     }
 
@@ -1186,10 +1217,15 @@ impl<S: Simd> Coded<S> {
         } else {
             (self.three, self.alone)
         };
-        let parts = three.select(F::splat(simd, 2.0), F::splat(simd, 3.0));
-        let line = Line::new(simd, &self.ends, &colors.weights, parts);
         let low = u32x16::splat(simd, 0x5555_5555);
-        let mut words = alone.select(low, line.words(simd, colors.halves));
+        let mut words = if let Some(words) = self.words {
+            words
+        } else {
+            let parts = three.select(F::splat(simd, 2.0), F::splat(simd, 3.0));
+            let line = Line::new(simd, &self.ends, &colors.weights, parts);
+            line.words(simd, colors.halves)
+        };
+        words = alone.select(low, words);
         let (first, second) = (number(&self.ends, 0), number(&self.ends, 1));
         // Endpoints in the other mode's order change places.
         let mut swap = first.simd_lt(second);
@@ -1267,21 +1303,21 @@ fn boxed<S: Simd, const WEIGHTED: bool>(simd: S, batch: &Batch, how: &How) -> Fi
     let colors = Lanes::of(simd, batch, batch, how.weights);
     let falls = colors.falling::<WEIGHTED>(simd, &bounds, how.weights);
     let mut ends = drawn_in(simd, &diagonal(&bounds, falls));
-    // Where the ends come out the same, the middle of the box is nearer to a
-    // colour between two others.
+    // Where the ends come out the same but the colours are not, the middle of
+    // the box is nearer to a colour between two others.
     let differ = !ends[0][0].simd_eq(ends[0][1])
         | !ends[1][0].simd_eq(ends[1][1])
         | !ends[2][0].simd_eq(ends[2][1]);
-    if !differ.all_true() {
+    if (apart & !differ).any_true() {
         let one = W::splat(simd, 1);
         let middle = [
             (bounds[0][0] + bounds[0][1] + one) >> 1,
             (bounds[1][0] + bounds[1][1] + one) >> 1,
             (bounds[2][0] + bounds[2][1] + one) >> 1,
         ];
-        let mut found = tabled::<S, false>(simd, &middle).0;
+        let mut found = tabled::<S, false>(simd, &middle).ends;
         if WEIGHTED && must.any_true() {
-            found = picked(must, &tabled::<S, true>(simd, &middle).0, &found);
+            found = picked(must, &tabled::<S, true>(simd, &middle).ends, &found);
         }
         ends = picked(differ, &ends, &found);
     }
@@ -1290,13 +1326,17 @@ fn boxed<S: Simd, const WEIGHTED: bool>(simd: S, batch: &Batch, how: &How) -> Fi
         three: must,
         alone: !apart,
         error: W::splat(simd, 0),
+        words: None,
     };
     if how.measured {
-        [coded.error] = colors.errors::<false, WEIGHTED, 1>(simd, &[ends], how.weights);
+        let [mut is] = colors.measured::<false, WEIGHTED, 1>(simd, &[ends], how.weights);
         if WEIGHTED && must.any_true() {
-            let [error] = colors.errors::<true, WEIGHTED, 1>(simd, &[ends], how.weights);
-            coded.error = must.select(error, coded.error);
+            let [three] = colors.measured::<true, WEIGHTED, 1>(simd, &[ends], how.weights);
+            is.error = must.select(three.error, is.error);
+            is.words = must.select(three.words, is.words);
         }
+        coded.error = is.error;
+        coded.words = Some(is.words);
     }
     if !apart.all_true() {
         coded.look_up::<WEIGHTED>(simd, batch, (&bounds, must), how);
@@ -1325,6 +1365,7 @@ fn fitted<S: Simd, const WEIGHTED: bool>(simd: S, batch: &Batch, plan: &Plan, ho
         three: must,
         alone: !apart,
         error: W::splat(simd, 0),
+        words: None,
     };
     if apart.any_true() {
         let totals = colors.totals::<WEIGHTED>(simd);
@@ -1341,17 +1382,25 @@ fn fitted<S: Simd, const WEIGHTED: bool>(simd: S, batch: &Batch, plan: &Plan, ho
         let from = (&line, &totals, &averages);
         let measured = (how.weights, how.measured || plan.both);
         let both = plan.both && how.palettes != Palettes::Four;
+        let mut words = u32x16::splat(simd, 0);
         if !(WEIGHTED && must.all_true()) {
-            let found = searched::<S, _, false, WEIGHTED>(simd, &colors, from, plan, measured);
-            (coded.ends, coded.error) = (found.ends, found.error);
+            let found =
+                searched::<S, _, false, WEIGHTED>(simd, &colors, from, (plan, must), measured);
+            (coded.ends, coded.error) = (found.ends, found.is.error);
+            words = found.is.words;
         }
         if both || WEIGHTED && must.any_true() {
-            let found = searched::<S, _, true, WEIGHTED>(simd, &colors, from, plan, measured);
+            let found =
+                searched::<S, _, true, WEIGHTED>(simd, &colors, from, (plan, must), measured);
             if both {
-                coded.three |= found.error.simd_lt(coded.error);
+                coded.three |= found.is.error.simd_lt(coded.error);
             }
             coded.ends = picked(coded.three, &found.ends, &coded.ends);
-            coded.error = coded.three.select(found.error, coded.error);
+            coded.error = coded.three.select(found.is.error, coded.error);
+            words = coded.three.select(found.is.words, words);
+        }
+        if measured.1 && plan.moves.is_empty() {
+            coded.words = Some(words);
         }
     }
     if !apart.all_true() {

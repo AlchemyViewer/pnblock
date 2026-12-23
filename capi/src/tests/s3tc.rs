@@ -368,9 +368,9 @@ fn the_c_programs_blocks_are_the_rust_apis() {
     });
     let expected = [
         [0x4ec4_dce8_917d_3d6c, 0x4b10_ba12_6456_db40],
-        [0x2abc_6573_171a_eac5, 0x7720_d13d_c3be_e102],
-        [0x7543_76e9_5696_c711, 0x743e_df59_0900_2576],
-        [0x6aa4_0ecd_dbeb_e976, 0x314e_fe04_6c77_d462],
+        [0xbde7_09fb_d6bc_6bdf, 0x1186_639b_be95_d00e],
+        [0x7543_76e9_5696_c711, 0xe5d6_dff3_4d53_f401],
+        [0x6aa4_0ecd_dbeb_e976, 0xb7d5_4937_7de7_0d4d],
     ];
     assert_eq!(digests, expected, "{digests:#018x?}");
 }

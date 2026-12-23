@@ -378,8 +378,8 @@ export interface Bc1RgbEncodeOptions extends Bc1EncodeOptions {
    * Let dark pixels take the black that a block of three colours has, which
    * leaves the three to its brighter pixels. It helps where blocks mix black
    * with other colours, as in text, outlines and the dark background of an
-   * atlas. Blocks with dark pixels take up to three times as long. Default
-   * `false`.
+   * atlas. Most images take a few percent longer, and one that is dark all
+   * over up to seven times as long at `"fastest"`. Default `false`.
    *
    * Use it only where nothing reads the texture's alpha: a texture of
    * `"bc1-rgba-unorm"`, the only BC1 that WebGPU has, gives that black an
