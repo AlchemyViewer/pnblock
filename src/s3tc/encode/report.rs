@@ -14,8 +14,10 @@ use crate::s3tc::block::Mode;
 /// under [`Profile::Exact`](crate::Profile::Exact), each channel counted by
 /// the encoder's [`Metric`](crate::Metric): red, green and blue, and for BC2
 /// and BC3 alpha too. It covers the image's own pixels and none past its
-/// edges. Of BC1 with alpha, it leaves out the pixels that became transparent,
-/// which have no colour.
+/// edges. It leaves out what no one sees: of BC1 with alpha, the pixels that
+/// became transparent, which have no colour, and the colour of clear pixels
+/// where the settings ignore it
+/// ([`Settings::with_clear_color_ignored`](super::Settings::with_clear_color_ignored)).
 ///
 /// Its unit is the metric's:
 ///
@@ -233,6 +235,14 @@ impl Report {
             weight: (pixels - self.transparent).saturating_mul(u64::from(weight)),
             ..self
         }
+    }
+
+    /// This report, where the error leaves out channels of `pixels` that weigh
+    /// `weight` together.
+    pub(super) const fn without(mut self, pixels: u64, weight: u32) -> Self {
+        let less = pixels.saturating_mul(weight as u64);
+        self.weight = self.weight.saturating_sub(less);
+        self
     }
 
     /// This report with `over` blocks over the threshold.

@@ -94,9 +94,11 @@ impl Encoder {
         let Some(threshold) = self.settings.threshold() else {
             return;
         };
+        let ignored = self.settings.left_out() == Some(LeftOut::Clear);
         let limit = Limit {
             threshold,
-            clear_color_ignored: self.settings.left_out() == Some(LeftOut::Clear),
+            clear_color_ignored: ignored,
+            error_of_shown: ignored,
             cutoff: self.settings.cutoff().unwrap_or(0),
         };
         let (level, own) = (self.vectors(), &self.counting.own);

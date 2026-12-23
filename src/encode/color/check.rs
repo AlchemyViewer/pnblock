@@ -51,6 +51,9 @@ const LANE_CHANNEL_WEIGHT: u32 = 4096;
 pub(crate) struct Limit {
     pub(crate) threshold: u8,
     pub(crate) clear_color_ignored: bool,
+    /// Whether the error leaves out the colours that `clear_color_ignored`
+    /// does, where it is set, or is of every channel all the same.
+    pub(crate) error_of_shown: bool,
     /// The alpha under which the format makes a pixel transparent, whatever
     /// it holds: such a pixel puts no block over, and no error is counted of
     /// it. 0 where the format has no such rule.
@@ -114,7 +117,8 @@ pub(crate) fn check<const BLOCK: usize>(
 
 /// The squared error of `blocks`, the image `pixels` encoded `across` a row in
 /// the format of `format`, as they decode, counted by `weigh`; and that of the
-/// block with the most.
+/// block with the most. Of the pixels whose alpha is 0, the colours count only
+/// where not `shown`.
 pub(crate) fn measure<const BLOCK: usize>(
     level: Level,
     format: impl Decode<BLOCK>,
@@ -122,11 +126,13 @@ pub(crate) fn measure<const BLOCK: usize>(
     blocks: &[[u8; BLOCK]],
     across: usize,
     weigh: &Weigh,
+    shown: bool,
 ) -> (u64, u64) {
-    // None is over this, and the errors are of every channel.
+    // None is over this.
     let limit = Limit {
         threshold: u8::MAX,
-        clear_color_ignored: false,
+        clear_color_ignored: shown,
+        error_of_shown: shown,
         cutoff: 0,
     };
     let swapped = match Order::of(pixels) {
@@ -156,7 +162,7 @@ pub(crate) fn measure<const BLOCK: usize>(
                 let at = 4 * row * pixels.stride + 16 * column;
                 let own = (&pixels.data[at..], pixels.stride);
                 fearless_simd::dispatch!(level, simd => {
-                    apart(simd, own, swapped, &decoded, whole, &weigh.weights, &mut errors);
+                    apart(simd, own, (swapped, shown), &decoded, whole, &weigh.weights, &mut errors);
                 });
                 whole
             } else {
@@ -190,12 +196,13 @@ const QUAD: usize = 4;
 /// Puts in `errors` the squared error of each of the first `count` blocks, a
 /// multiple of [`QUAD`], by `weights`: between the pixels of `own`, the first
 /// block's first at its start and its rows that many bytes apart, their red
-/// and blue `swapped` or not, and `decoded`, as [`Decode`] leaves it.
+/// and blue `swapped` or not, and `decoded`, as [`Decode`] leaves it. With
+/// `shown`, a pixel whose alpha is 0 counts by its alpha alone.
 #[inline(always)]
 fn apart<S: Simd>(
     simd: S,
     (own, stride): (&[u8], usize),
-    swapped: bool,
+    (swapped, shown): (bool, bool),
     decoded: &[u8; RUN * 64],
     count: usize,
     weights: &[u32; 4],
@@ -220,7 +227,13 @@ fn apart<S: Simd>(
                 own = own.swizzle_dyn_within_blocks(swap);
             }
             let got = u8x64::from_slice(simd, &decoded[y * 16 * count + at..][..64]);
-            let off = own.saturating_sub(got) | got.saturating_sub(own);
+            let mut off = own.saturating_sub(got) | got.saturating_sub(own);
+            if shown {
+                let alpha = u32x16::splat(simd, 0xFF00_0000);
+                let clear = (own.bitcast::<u32x16<S>>() & alpha).simd_eq(u32x16::splat(simd, 0));
+                let of_alpha = off.bitcast::<u32x16<S>>() & alpha;
+                off = clear.select(of_alpha, off.bitcast()).bitcast();
+            }
             let (first, last) = off.widen();
             let (a, b) = (first * first).widen();
             let (c, d) = (last * last).widen();
@@ -306,6 +319,7 @@ fn run_in<S: Simd, const BLOCK: usize>(
         format.decode(level, run, decoded);
     }
     let clear_color_ignored = limit.is_some_and(|l| l.clear_color_ignored);
+    let error_of_shown = clear_color_ignored && limit.is_some_and(|l| l.error_of_shown);
     let cutoff = limit.map_or(0, |l| l.cutoff);
     let zero = u8x16::splat(simd, 0);
     // The weights a pixel's four channels take, of a block with alpha and
@@ -388,6 +402,13 @@ fn run_in<S: Simd, const BLOCK: usize>(
                     let none = u32x4::splat(simd, 0);
                     diff = shown.select(diff.bitcast::<u32x4<S>>(), none).bitcast();
                 }
+                if error_of_shown {
+                    let alpha = row.bitcast::<u32x4<S>>() >> 24;
+                    let shown = alpha.simd_gt(u32x4::splat(simd, 0));
+                    let diffs = diff.bitcast::<u32x4<S>>();
+                    let of_alpha = diffs & u32x4::splat(simd, 0xFF00_0000);
+                    diff = shown.select(diffs, of_alpha).bitcast();
+                }
                 let mut beyond = diff.simd_gt(limit).to_bitmask();
                 if clear_color_ignored {
                     // Each clear pixel's alpha bit, moved down to its
@@ -465,6 +486,9 @@ fn alone(
         for c in 0..4 {
             let d = texels.rgba[p][c].abs_diff(got[c]);
             off |= weights[c] != 0 && d > limit.threshold && seen.contains(&c);
+            if limit.error_of_shown && !seen.contains(&c) {
+                continue;
+            }
             error += u64::from(weights[c]) * u64::from(d) * u64::from(d);
         }
     }

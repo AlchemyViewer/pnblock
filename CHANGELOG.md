@@ -28,7 +28,7 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   16 values in BC2, and in BC3 what the encoder of BC4 writes.
   `with_exact_extremes` keeps every 0 and 255 of BC3's alpha exact, and
   `with_clear_color_ignored` leaves the colour of pixels whose alpha is 0 out
-  of the blocks' colours.
+  of the fit, the threshold and the report.
 - `pnblock::encode` encodes an image to any format pnblock has an encoder
   for (every one but BC6H) with one call, and `pnblock::encode_to_vec`
   does so into a new buffer. `bc7::Encoder`, `rgtc::Encoder` and

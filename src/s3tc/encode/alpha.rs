@@ -54,8 +54,16 @@ fn explicit<const BYTES: usize>(level: Level, pixels: &Pixels<'_>, blocks: &mut 
     dispatch!(level, simd => together(simd, pixels, &mut runs[..whole]));
     let left = runs[whole..].as_flattened_mut().iter_mut().chain(rest);
     for (n, block) in left.enumerate() {
-        let texels = Texels::cut(pixels, 4 * (whole * LANES + n), 0);
-        *half(block) = Explicit(texels.rgba.map(|[.., alpha]| nearest(alpha))).pack();
+        let left = 4 * (whole * LANES + n);
+        let texels = Texels::cut(pixels, left, 0);
+        // Past the image's edge, the last pixel it has: a texture made of whole
+        // blocks is then no clearer there.
+        let (width, height) = (pixels.width as usize - left, pixels.height as usize);
+        let alphas = core::array::from_fn(|pixel| {
+            let (x, y) = ((pixel % 4).min(width - 1), (pixel / 4).min(height - 1));
+            nearest(texels.rgba[4 * y + x][3])
+        });
+        *half(block) = Explicit(alphas).pack();
     }
 }
 
@@ -120,6 +128,23 @@ fn quantized<S: Simd>(simd: S, row: &[u8]) -> u32x16<S> {
 /// The alpha of sixteen that decodes nearest to `alpha`, as 17 times itself.
 const fn nearest(alpha: u8) -> u8 {
     ((alpha as u16 + 8) / 17) as u8
+}
+
+/// The pixels of `pixels` whose alpha is 0.
+pub(super) fn clear(pixels: &Pixels<'_>) -> u64 {
+    if pixels.format == PixelFormat::Rgb8 {
+        return 0;
+    }
+    let wide = 4 * pixels.width as usize;
+    let rows = pixels
+        .data
+        .chunks(pixels.stride)
+        .take(pixels.height as usize);
+    let count = |row: &[u8]| {
+        let (pixels, _) = row[..wide].as_chunks::<4>();
+        pixels.iter().filter(|pixel| pixel[3] == 0).count() as u64
+    };
+    rows.map(count).sum()
 }
 
 /// The blocks of BC3 whose alpha is in each mode, each at its place in a

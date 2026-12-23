@@ -131,6 +131,14 @@ fn an_image_without_alpha_is_opaque() {
                 decoded.chunks(4).all(|pixel| pixel[3] == 255),
                 "{settings:?}"
             );
+            // Opaque pixels that have an alpha come to the same blocks, those
+            // past the image's edge too.
+            let opaque: Vec<u8> = rgb
+                .chunks(3)
+                .flat_map(|p| [p[0], p[1], p[2], 255])
+                .collect();
+            let opaque = Pixels::packed(&opaque, SIZE.0, SIZE.1, PixelFormat::Rgba8);
+            assert_eq!(encoded(settings, opaque).0, blocks, "{settings:?}");
         }
     }
 }
@@ -178,32 +186,104 @@ fn the_color_of_clear_pixels_can_be_left_out() {
             *value = random.next() as u8;
         }
     }
-    let [one, two] =
-        [&rgba, &other].map(|data| Pixels::packed(data, SIZE.0, SIZE.1, PixelFormat::Rgba8));
-    let shown = |settings: Settings| -> u64 {
-        let (blocks, _) = encoded(settings, one);
-        let mut decoded = std::vec![0; 72 * 8 * 4];
-        let into = crate::PixelsMut::new(&mut decoded, 72, 8, 72 * 4, PixelFormat::Rgba8);
-        crate::decode(settings.format(), blocks.as_flattened(), into).expect("sizes");
-        let mut error = 0;
-        for (n, own) in rgba.chunks(4).enumerate().filter(|(_, own)| own[3] != 0) {
-            let at = (n / 70 * 72 + n % 70) * 4;
-            for channel in 0..3 {
-                error += u64::from(own[channel].abs_diff(decoded[at + channel])).pow(2);
-            }
-        }
-        error
-    };
     for effort in EFFORTS {
+        // The search is slow, so it has the first blocks alone, clear ones
+        // among them.
+        let wide = if effort == Effort::Reference {
+            22
+        } else {
+            SIZE.0
+        };
+        let stride = 4 * SIZE.0 as usize;
+        let [one, two] =
+            [&rgba, &other].map(|data| Pixels::new(data, wide, SIZE.1, stride, PixelFormat::Rgba8));
+        let shown = |settings: Settings, blocks: &[[u8; 16]]| -> u64 {
+            let mut decoded = std::vec![0; 72 * 8 * 4];
+            let across = wide.next_multiple_of(4);
+            let row = 4 * across as usize;
+            let into = crate::PixelsMut::new(&mut decoded, across, 8, row, PixelFormat::Rgba8);
+            crate::decode(settings.format(), blocks.as_flattened(), into).expect("sizes");
+            let mut error = 0;
+            for (y, own) in rgba.chunks(stride).enumerate() {
+                let own = own.chunks(4).take(wide as usize).enumerate();
+                for (x, own) in own.filter(|(_, own)| own[3] != 0) {
+                    let got = &decoded[y * row + 4 * x..];
+                    for channel in 0..3 {
+                        error += u64::from(own[channel].abs_diff(got[channel])).pow(2);
+                    }
+                }
+            }
+            error
+        };
         for settings in [Settings::bc2(effort), Settings::bc3(effort)] {
             let ignoring = settings.with_clear_color_ignored(true);
-            assert_eq!(
-                encoded(ignoring, one).0,
-                encoded(ignoring, two).0,
-                "{ignoring:?}"
+            let [plain, ignored] = [settings, ignoring].map(|s| encoded(s, one).0);
+            assert_eq!(ignored, encoded(ignoring, two).0, "{ignoring:?}");
+            assert_ne!(plain, encoded(settings, two).0);
+            assert!(
+                shown(ignoring, &ignored) < shown(settings, &plain),
+                "{settings:?}"
             );
-            assert_ne!(encoded(settings, one).0, encoded(settings, two).0);
-            assert!(shown(ignoring) < shown(settings), "{settings:?}");
+        }
+    }
+}
+
+/// An escalation keeps the nearer of two blocks by what shows, and so not by a
+/// colour that the settings ignore.
+#[test]
+fn an_escalation_keeps_the_block_that_shows_less_error() {
+    const SIZE: (u32, u32) = (70, 15);
+    let mut random = Random(fresh(625));
+    let mut rgba = image(&mut random, SIZE);
+    for (n, pixel) in rgba.chunks_mut(4).enumerate() {
+        if n % 4 == 1 {
+            pixel.copy_from_slice(&[random.next() as u8, random.next() as u8, 3, 0]);
+        }
+    }
+    let pixels = Pixels::packed(&rgba, SIZE.0, SIZE.1, PixelFormat::Rgba8);
+    let (across, wide) = (18, SIZE.0 as usize);
+    let errors = |settings: Settings, blocks: &[[u8; 16]]| -> Vec<u64> {
+        let mut decoded = std::vec![0; 72 * 16 * 4];
+        let into = crate::PixelsMut::new(&mut decoded, 72, 16, 72 * 4, PixelFormat::Rgba8);
+        crate::decode(settings.format(), blocks.as_flattened(), into).expect("sizes");
+        let mut errors = std::vec![0; blocks.len()];
+        for (n, own) in rgba.chunks(4).enumerate() {
+            let (x, y) = (n % wide, n / wide);
+            let unseen = settings.clear_color_ignored() && own[3] == 0;
+            for channel in if unseen { 3 } else { 0 }..4 {
+                let off = own[channel].abs_diff(decoded[(y * 72 + x) * 4 + channel]);
+                errors[y / 4 * across + x / 4] += u64::from(off).pow(2);
+            }
+        }
+        errors
+    };
+    for ignored in [false, true] {
+        for plain in [
+            Settings::bc2(Effort::Fastest),
+            Settings::bc3(Effort::Fastest),
+        ] {
+            let plain = plain.with_clear_color_ignored(ignored);
+            let slower = plain.with_effort(Effort::Default);
+            // Every block that isn't exact is encoded again.
+            let both = plain.with_threshold(0).with_escalation(Effort::Default);
+            let (blocks, report) = encoded(both, pixels);
+            let kept = errors(both, &blocks);
+            let [first, second] =
+                [plain, slower].map(|settings| errors(settings, &encoded(settings, pixels).0));
+            let mut better = 0;
+            for (n, &kept) in kept.iter().enumerate() {
+                let (first, second) = (first[n], second[n]);
+                // A block at the image's edge is encoded again with the pixels
+                // it lacks repeated, so not to the block of a whole encode.
+                if n % across == across - 1 || n / across == 3 {
+                    assert!(kept <= first, "{both:?}: block {n}, {kept} over {first}");
+                } else {
+                    assert_eq!(kept, first.min(second), "{both:?}: block {n}");
+                    better += u32::from(second < first);
+                }
+            }
+            assert!(better > 5, "{both:?}: {better}");
+            assert_eq!(report.error(), kept.iter().sum::<u64>(), "{both:?}");
         }
     }
 }

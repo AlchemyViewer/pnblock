@@ -251,6 +251,8 @@ impl Encoder {
         // Each row of blocks is made whole, its two halves and what they come
         // to, while its pixels are at hand.
         let mut report = Report::default();
+        // The pixels whose colour counts nowhere.
+        let mut unseen = 0;
         for (row, blocks) in blocks.chunks_mut(across).enumerate() {
             let pixels = &pixels.block_row(row);
             alpha::encode(self.vectors(), &self.settings, pixels, blocks);
@@ -258,16 +260,24 @@ impl Encoder {
             if measured {
                 let stored = Stored::of(self.settings.format());
                 let weigh = &counting.own;
+                let shown = self.settings.left_out() == Some(LeftOut::Clear);
+                let level = self.vectors();
                 let (error, worst) =
-                    check::measure(self.vectors(), stored, pixels, blocks, across, weigh);
+                    check::measure(level, stored, pixels, blocks, across, weigh, shown);
                 own = own.with_errors(error, worst);
+                if shown {
+                    unseen += alpha::clear(pixels);
+                }
             }
             if self.settings.format() == Format::Bc3 {
                 own = own.with_alpha(alpha::modes(blocks));
             }
             report.merge(&own);
         }
-        report.of_image(count, counting.sum(), 1)
+        let colors = counting.sum() - counting.own.weights[3];
+        report
+            .of_image(count, counting.sum(), 1)
+            .without(unseen, colors)
     }
 
     /// Fits the colours of [`Encoder::fitted`]'s blocks, into the last eight

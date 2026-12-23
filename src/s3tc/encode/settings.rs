@@ -139,9 +139,11 @@ impl Settings {
     /// Returns these settings with `metric`. The default is
     /// [`Metric::Uniform`], and [`Metric::Perceptual`] suits colour textures.
     ///
-    /// Alpha's weight changes no block. A pixel of BC1 is transparent or opaque
-    /// by its own alpha alone, and BC2 and BC3 hold alpha apart from the
-    /// colours. It counts in the error those two report.
+    /// Alpha's weight is not looked at in BC1, where a pixel is transparent or
+    /// opaque by its own alpha alone. BC2 and BC3 hold alpha apart from the
+    /// colours, so its weight changes no fit of theirs. It counts in the error
+    /// they report, by which an escalation chooses between two blocks, and with
+    /// a weight of 0 alpha puts no block over the threshold.
     /// [`Metric::Perceptual`] weighs the colours of every block alike,
     /// those with transparent pixels too.
     ///
@@ -214,13 +216,17 @@ impl Settings {
     /// left out if `ignored` is true.
     ///
     /// The blocks' colours are then fitted to the pixels that show, which come
-    /// out closer, and a clear pixel decodes to any colour. It doesn't count
-    /// towards [`Settings::with_threshold`] either. The error the report sums
-    /// still counts every channel of every pixel, so it can grow.
+    /// out closer. A clear pixel decodes to one of its block's colours. What it
+    /// held counts nowhere: not towards [`Settings::with_threshold`], nor in the
+    /// report's error and PSNR.
     ///
-    /// It suits a renderer that premultiplies alpha, or that doesn't filter
-    /// across pixels whose alpha is 0, so their colour never shows. One that
-    /// filters straight alpha shows that colour at the edges of what it draws.
+    /// It suits a texture whose clear pixels hold colours that mean nothing, as
+    /// many image editors leave them. **Don't use it for a texture whose colour
+    /// is premultiplied by its alpha**: there a clear pixel must stay black, or
+    /// its colour is added to what lies behind it.
+    ///
+    /// BC7's setting of the same name leaves the colour out of its threshold
+    /// alone.
     ///
     /// It applies to BC2 and BC3, and has no effect on BC1, whose transparent
     /// pixels have no colour. It is off by default.

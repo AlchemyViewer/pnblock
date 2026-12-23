@@ -204,10 +204,10 @@ fn every_machine_makes_the_same_blocks_with_alpha_apart() {
     assert_eq!(
         digests,
         [
-            0xaf45_a42c_7593_5947,
-            0x3bae_f5cc_686e_dff9,
-            0x8e71_34cc_d232_6bb1,
-            0x25d5_3209_7e42_a640,
+            0xf799_b71e_c137_8e4c,
+            0xf068_5046_22c7_1dcd,
+            0x3826_a5ca_8aed_3599,
+            0x3f04_5e34_13b8_1eef,
         ]
     );
 }
@@ -373,8 +373,14 @@ fn settings_and_encoders_say_what_they_were_given() {
 #[test]
 fn an_option_of_another_format_changes_nothing() {
     let rgba: Vec<u8> = (0..32 * 8 * 4).map(|n| (n * n / 7 % 256) as u8).collect();
-    let pixels = Pixels::packed(&rgba, 32, 8, PixelFormat::Rgba8);
     for effort in EFFORTS {
+        // The search is slow, so it has two blocks alone.
+        let (width, height) = if effort == Effort::Reference {
+            (8, 4)
+        } else {
+            (32, 8)
+        };
+        let pixels = Pixels::new(&rgba, width, height, 32 * 4, PixelFormat::Rgba8);
         for settings in [Settings::bc2(effort), Settings::bc3(effort)] {
             let other = settings.with_black(true).with_alpha_cutoff(200);
             assert_eq!(encode(other, pixels), encode(settings, pixels));

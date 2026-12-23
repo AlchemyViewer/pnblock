@@ -180,6 +180,8 @@ impl Texels {
         let channels = if apart { 4 } else { 3 };
         let bytes = if apart { 16 } else { 8 };
         let mut alphas = [0; 2];
+        // What the pixels and channels the error is of weigh together.
+        let mut weighed = 0;
         let (mut error, mut worst, mut over, mut transparent) = (0, 0, 0, 0);
         let mut modes = [0; 2];
         let across = self.width.div_ceil(4);
@@ -203,7 +205,10 @@ impl Texels {
                 for channel in 0..channels {
                     let off = u64::from(own[channel].abs_diff(decoded[channel]));
                     let weight = weights.map_or(1, |weights| weights[channel]);
-                    own_error += weight * off * off;
+                    if channel == 3 || !ignored {
+                        own_error += weight * off * off;
+                        weighed += weight;
+                    }
                     if weight != 0 && (channel == 3 || !ignored) {
                         furthest = furthest.max(off);
                         if channel != 3 {
@@ -257,6 +262,13 @@ impl Texels {
         }
         if weights.is_some() {
             assert_eq!((report.error(), report.worst()), (error, worst), "{what}");
+            if error != 0 {
+                let expected = 10.0 * (65025.0 * weighed as f64 / error as f64).log10();
+                assert!(
+                    (report.psnr() - expected).abs() < 1e-6,
+                    "{expected}: {what}"
+                );
+            }
         }
         assert_eq!(report.error() == 0, report.psnr() == f64::INFINITY);
         assert_eq!(report.over(), settings.threshold().map(|_| over), "{what}");
