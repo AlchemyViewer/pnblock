@@ -14,6 +14,7 @@ pub(crate) mod size;
 pub(crate) mod threads;
 
 pub use effort::Effort;
+pub(crate) use effort::{REFERENCE, no_reference};
 pub use metric::Metric;
 
 use crate::error::Error;

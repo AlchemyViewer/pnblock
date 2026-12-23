@@ -3,7 +3,9 @@
 //! The crate is built in the `wasm` profile (release with fat LTO) for
 //! wasm32-unknown-unknown with simd128. WebAssembly has no way to choose at
 //! run time, so the build turns it on, and every current browser and Node
-//! runs it. wasm-bindgen then writes the JavaScript and TypeScript around
+//! runs it. The build leaves out the searches of `Effort::Reference`, which
+//! the package has no name for (`pnblock_without_reference`, in
+//! `src/encode/effort.rs`). wasm-bindgen then writes the JavaScript and TypeScript around
 //! the module for `--target web`, which browsers, workers, bundlers and Node
 //! all load, leaving out the name and producers sections.
 //!
@@ -93,8 +95,8 @@ fn target_dir(root: &Path) -> Result<PathBuf, String> {
     )
 }
 
-/// Builds the crate for the web, with simd128 on: `whole`, with RDO where
-/// `rdo`, or without its encoder.
+/// Builds the crate for the web, with simd128 on and without the reference
+/// effort's searches: `whole`, with RDO where `rdo`, or without its encoder.
 fn build(root: &Path, target: &Path, whole: bool, rdo: bool) -> Result<(), String> {
     let cargo = env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
     let mut command = Command::new(cargo);
@@ -109,11 +111,16 @@ fn build(root: &Path, target: &Path, whole: bool, rdo: bool) -> Result<(), Strin
     } else if rdo {
         command.args(["--features", "unstable-rdo"]);
     }
-    let simd = ["-C", "target-feature=+simd128"];
-    if !crate::add_rustflags(&mut command, &simd)? {
+    let flags = [
+        "-C",
+        "target-feature=+simd128",
+        "--cfg",
+        "pnblock_without_reference",
+    ];
+    if !crate::add_rustflags(&mut command, &flags)? {
         command.env(
             "CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS",
-            simd.join(" "),
+            flags.join(" "),
         );
     }
     let status = command.status().map_err(|e| format!("cargo: {e}"))?;

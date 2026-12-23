@@ -54,3 +54,18 @@ pub enum Effort {
     /// far too slow for anything but measuring.
     Reference = 8,
 }
+
+/// Whether this build has the searches of [`Effort::Reference`].
+///
+/// Every build has, but one with `--cfg pnblock_without_reference`. The
+/// JavaScript package is built so (`cargo xtask wasm`): it has no name for the
+/// effort, and the searches would be a part of what every page fetches. It is a
+/// flag of the whole build and no feature, as a feature that takes something
+/// away would take it from every crate that shares the library.
+pub(crate) const REFERENCE: bool = !cfg!(pnblock_without_reference);
+
+/// Where [`Effort::Reference`] is asked of a build without it.
+#[cold]
+pub(crate) fn no_reference() -> ! {
+    panic!("this pnblock was built without Effort::Reference (--cfg pnblock_without_reference)")
+}

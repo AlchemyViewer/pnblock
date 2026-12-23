@@ -33,6 +33,7 @@ use fearless_simd::prelude::*;
 use super::block::Color;
 use crate::encode::color::texels::Texels;
 use crate::encode::size::{Size, readable};
+use crate::encode::{REFERENCE, no_reference};
 use crate::error::Error;
 use crate::level::Level;
 use crate::pixels::Pixels;
@@ -241,8 +242,10 @@ impl Encoder {
             dispatch!(self.vectors(), simd => {
                 planned(simd, pixels, (blocks, across), (&plan, &how), cutoff)
             })
-        } else {
+        } else if REFERENCE {
             self.searched(pixels, blocks, across)
+        } else {
+            no_reference()
         };
         let count = u64::from(pixels.width) * u64::from(pixels.height);
         report.of_image(count, counting.sum(), counting.factor)

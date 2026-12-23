@@ -134,8 +134,9 @@ unreachable_pub = "warn"
 unsafe_op_in_unsafe_fn = "deny"
 unused_lifetimes = "warn"
 # `pnblock_unstable` is set by a build's own flags, beside the
-# `unstable-measure` feature, and `cargo fuzz` sets `fuzzing`.
-unexpected_cfgs = { level = "warn", check-cfg = ["cfg(docsrs)", "cfg(fuzzing)", "cfg(pnblock_unstable)"] }
+# `unstable-measure` feature, `cargo fuzz` sets `fuzzing`, and `cargo xtask
+# wasm` sets `pnblock_without_reference`.
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(docsrs)", "cfg(fuzzing)", "cfg(pnblock_unstable)", "cfg(pnblock_without_reference)"] }
 
 [workspace.lints.clippy]
 cargo = { level = "warn", priority = -1 }
