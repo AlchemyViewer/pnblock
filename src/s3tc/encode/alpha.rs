@@ -8,10 +8,11 @@
 mod tests;
 
 use fearless_simd::prelude::*;
-use fearless_simd::{Level, dispatch, u8x16, u8x64, u16x32, u32x16};
+use fearless_simd::{Level, dispatch, u8x64, u16x32, u32x16};
 
 use super::Settings;
 use crate::encode::color::texels::Texels;
+use crate::encode::plane;
 use crate::format::Format;
 use crate::pixels::{PixelFormat, Pixels};
 use crate::rgtc;
@@ -106,19 +107,11 @@ fn together<S: Simd, const BYTES: usize>(
 /// block's four in the low bits of its lane, the first the lowest.
 #[inline(always)]
 fn quantized<S: Simd>(simd: S, row: &[u8]) -> u32x16<S> {
-    // Each block's four alphas, the highest bytes of its pixels, together.
-    const ALPHAS: [u8; 16] = [3, 7, 11, 15, 3, 7, 11, 15, 3, 7, 11, 15, 3, 7, 11, 15];
-    let alphas = u8x64::block_splat(u8x16::load_array_ref(simd, &ALPHAS));
-    let mut words = [u32x16::splat(simd, 0); 4];
-    for (words, chunk) in words.iter_mut().zip(row.as_chunks::<64>().0) {
-        let bytes = u8x64::load_array_ref(simd, chunk);
-        *words = bytes.swizzle_dyn_within_blocks(alphas).bitcast();
-    }
-    let [a, b, c, d] = words;
-    let four = a.unzip_low(b).unzip_low(c.unzip_low(d));
+    // The last of a pixel's bytes, of RGBA and of BGRA.
+    const ALPHA: u8 = 3;
+    let pairs = plane::of_fours(simd, row, ALPHA).bitcast::<u16x32<S>>();
     // A 17th, of numbers up to 263, is the product's high bits.
     let (half, part) = (u16x32::splat(simd, 8), u16x32::splat(simd, 241));
-    let pairs = four.bitcast::<u16x32<S>>();
     let even = (((pairs & u16x32::splat(simd, 0xFF)) + half) * part) >> 12;
     let odd = (((pairs >> 8) + half) * part) >> 12;
     let bytes = (even | (odd << 4)).bitcast::<u32x16<S>>();
