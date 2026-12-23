@@ -55,6 +55,8 @@ struct Up<'a> {
 }
 
 impl<const BYTES: usize> Again<BYTES> for Up<'_> {
+    const WITHIN: bool = false;
+
     fn encode(&mut self, strip: &Pixels<'_>, blocks: &mut [[u8; BYTES]]) {
         let across = blocks.len();
         self.encoder.fitted(strip, blocks, across, false);

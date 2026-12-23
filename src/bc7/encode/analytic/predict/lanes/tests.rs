@@ -1,7 +1,8 @@
-use super::super::super::FAST_EXACT;
+use super::super::super::{FAST_EXACT, Holds};
 use super::*;
 use crate::bc7::encode::perceptual;
 use crate::encode::Metric;
+use crate::encode::color::check::Limit;
 use crate::encode::color::texels::Texels;
 use std::vec;
 use std::vec::Vec;
@@ -68,20 +69,32 @@ pub(super) fn image(width: usize, height: usize, seed: u64, soft: bool) -> Vec<u
     rgba
 }
 
+/// The limit of a threshold of `threshold`, the colour of clear pixels left
+/// out where `clear_color_ignored`.
+#[expect(clippy::unnecessary_wraps, reason = "as an encode takes it")]
+pub(super) fn limit(threshold: u8, clear_color_ignored: bool) -> Option<Limit> {
+    Some(Limit {
+        threshold,
+        clear_color_ignored,
+        error_of_shown: false,
+        cutoff: 0,
+    })
+}
+
 /// The image `pixels` encoded as [`Effort::Fast`](crate::Effort::Fast)
 /// encodes a block at a time.
 fn by_block(
     pixels: &Pixels<'_>,
     blocks: &mut [[u8; 16]],
     across: usize,
-    (weigh, tuning): (&Weigh, &Tuning),
+    (weigh, tuning, limit): (&Weigh, &Tuning, Option<Limit>),
 ) -> Report {
     let mut report = Report::default();
     let mut stats = Stats::EMPTY;
     let level = crate::decode::best();
     for (n, bytes) in blocks.iter_mut().enumerate() {
         let texels = Texels::cut(pixels, 4 * (n % across), 4 * (n / across));
-        let fitted = encode_by(level, &mut stats, &texels, weigh, tuning, &FAMILIES);
+        let fitted = encode_within(level, &mut stats, &texels, weigh, tuning, &FAMILIES, limit);
         *bytes = fitted.block.bytes();
         report.count(fitted.block.mode, texels.mask.count_ones(), fitted.error);
     }
@@ -139,6 +152,7 @@ fn every_level_makes_the_blocks_of_a_block_at_a_time() {
 }
 
 fn every_level_alike() {
+    let mut brought = 0;
     // One batch with blocks past the image's edges, several, and
     // alpha's soft edges.
     for (width, height, seed, soft) in [
@@ -177,9 +191,20 @@ fn every_level_alike() {
         .into_iter()
         .chain([perceptual::weigh(Metric::Perceptual, crate::Effort::Fast)])
         {
-            for (exact, tuning) in [(false, &FAST), (true, &FAST_EXACT)] {
+            // As an encode holds its blocks, and as an escalation does.
+            for (exact, tuning, limit) in [
+                (false, &FAST, None),
+                (true, &FAST_EXACT, None),
+                (false, &FAST, limit(16, false)),
+                (true, &FAST_EXACT, limit(6, true)),
+            ] {
                 let mut first = vec![[0u8; 16]; count];
-                let expected = by_block(&pixels, &mut first, across, (&weigh, tuning));
+                let expected = by_block(&pixels, &mut first, across, (&weigh, tuning, limit));
+                if limit.is_some() {
+                    let mut plain = vec![[0u8; 16]; count];
+                    by_block(&pixels, &mut plain, across, (&weigh, tuning, None));
+                    brought += plain.iter().zip(&first).filter(|(a, b)| a != b).count();
+                }
                 for level in crate::decode::every_level() {
                     let mut blocks = vec![[0u8; 16]; count];
                     let report = super::super::encode_image(
@@ -188,14 +213,15 @@ fn every_level_alike() {
                         &mut blocks,
                         across,
                         &weigh,
-                        exact,
+                        Holds { exact, limit },
                     );
                     assert!(
                         blocks == first && report == expected,
-                        "{level:?}, {weigh:?}, exact {exact}"
+                        "{level:?}, {weigh:?}, exact {exact}, {limit:?}"
                     );
                 }
             }
         }
     }
+    assert!(brought > 0, "some blocks are brought within the limit");
 }

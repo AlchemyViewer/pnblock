@@ -1895,28 +1895,38 @@ fn over_each(
 }
 
 /// Encoding the blocks over the threshold again changes only those, keeps
-/// no new block whose error is not less, and leaves a report of the blocks
-/// kept that holds as any encode's does, with those still over counted:
-/// lean and quick efforts encoded again with higher ones, under a metric
-/// that leaves alpha out too, with the colour of clear pixels counted and
-/// not, on images cut at their edges and with more blocks over than are
-/// encoded again at a time, the same at every level the machine has and in
-/// a scratch. Without a threshold, or told its choices, an encode encodes
-/// nothing again, and leaving out clear pixels' colour changes no block
-/// but those it encodes again.
+/// no new block that is neither within the threshold nor of less error, and
+/// leaves a report of the blocks kept that holds as any encode's does, with
+/// those still over counted: lean and quick efforts encoded again with
+/// higher ones, under a metric that leaves alpha out too, with the colour of
+/// clear pixels counted and not, on images cut at their edges and with more
+/// blocks over than are encoded again at a time, the same at every level the
+/// machine has and in a scratch.
+///
+/// A block the other effort codes within the threshold is kept as that
+/// effort codes it. Another choice is kept only where it is within the
+/// threshold and the effort's own isn't, and on some blocks it is, some of
+/// them of more error than the block before.
+///
+/// Without a threshold, or told its choices, an encode encodes nothing
+/// again, and leaving out clear pixels' colour changes no block but those it
+/// encodes again.
 #[test]
 fn blocks_over_the_threshold_are_encoded_again_and_kept_where_better() {
     const NEW: Scratch = Scratch::new();
     let mut scratch = Box::new(NEW);
     let mut images = mixed_images().to_vec();
     images.push(Image::made(1030, 4, 0, 0, 7));
-    let mut kept = 0;
+    // Smoother blocks, which some choices code within a low threshold.
+    images.push(varied(38, 23, |n| [0, 1, 0, 0, 2, 0, 3, 4, 0][n % 9]));
+    let (mut kept, mut brought, mut dearer) = (0, 0, 0);
     for image in &images {
         for (effort, up) in [
             (Effort::Fastest, Effort::Default),
             (Effort::Faster, Effort::Default),
             (Effort::Fastest, Effort::Fast),
             (Effort::Fast, Effort::Default),
+            (Effort::Default, Effort::Default),
         ] {
             for weights in [[1u16; 4], [3, 5, 1, 0]] {
                 let wide = weights.map(u64::from);
@@ -1932,8 +1942,22 @@ fn blocks_over_the_threshold_are_encoded_again_and_kept_where_better() {
                 assert!(blocks == plain && report.over().is_none(), "no threshold");
                 let decoded = decode(&plain, image.width, image.height);
                 let before = errors(image, &decoded, wide);
-                for (threshold, clear) in [(0, false), (16, false), (16, true)] {
+                // The other effort's own blocks, whole ones as it encodes
+                // them again but for their choice.
+                let mut own = vec![0u8; plain.len()];
+                let metric = Metric::Weights(weights);
+                Encoder::new(Settings::new(up).with_metric(metric))
+                    .encode(image.pixels(), &mut own)
+                    .expect("sizes that agree");
+                let theirs = decode(&own, image.width, image.height);
+                let across = (image.width as usize).div_ceil(4);
+                let whole = |n: usize| {
+                    4 * (n % across) + 4 <= image.width as usize
+                        && 4 * (n / across) + 4 <= image.height as usize
+                };
+                for (threshold, clear) in [(0, false), (6, false), (16, false), (16, true)] {
                     let over = over_each(image, &decoded, weights, threshold, clear);
+                    let own_over = over_each(image, &theirs, weights, threshold, clear);
                     let counted = settings
                         .with_threshold(threshold)
                         .with_clear_color_ignored(clear);
@@ -1955,18 +1979,29 @@ fn blocks_over_the_threshold_are_encoded_again_and_kept_where_better() {
                     let decoded = decode(&blocks, image.width, image.height);
                     let after = errors(image, &decoded, wide);
                     let (a, b) = (plain.as_chunks::<16>().0, blocks.as_chunks::<16>().0);
+                    let own = own.as_chunks::<16>().0;
+                    let still = over_each(image, &decoded, weights, threshold, clear);
                     for n in 0..image.blocks() {
+                        let at = format!("{effort:?} to {up:?}, over {threshold}, block {n}");
                         if a[n] == b[n] {
                             assert_eq!(after[n], before[n]);
                         } else {
-                            assert!(
-                                over[n] && after[n] < before[n],
-                                "{effort:?} to {up:?}, block {n}"
-                            );
+                            assert!(over[n] && (!still[n] || after[n] < before[n]), "{at}");
                             kept += 1;
+                            dearer += usize::from(after[n] >= before[n]);
+                        }
+                        if !over[n] || !whole(n) {
+                            continue;
+                        }
+                        // What the other effort's own block settles.
+                        if !own_over[n] {
+                            assert!(b[n] == own[n], "{at}: its own is within");
+                        } else if still[n] {
+                            assert!(b[n] == own[n] || b[n] == a[n], "{at}: none within");
+                        } else {
+                            brought += 1;
                         }
                     }
-                    let still = over_each(image, &decoded, weights, threshold, clear);
                     assert_eq!(
                         report.over(),
                         Some(still.iter().filter(|&&o| o).count() as u64),
@@ -2006,6 +2041,10 @@ fn blocks_over_the_threshold_are_encoded_again_and_kept_where_better() {
         }
     }
     assert!(kept > 0, "some blocks are better encoded again");
+    assert!(
+        brought > 0 && dearer > 0,
+        "some are brought within the threshold by another choice: {brought}, {dearer}"
+    );
 }
 
 /// What the quick efforts make of [`mixed_images`], with the uniform
@@ -2329,11 +2368,11 @@ fn every_machine_makes_the_same_bytes_under_every_setting() {
         ("exact extremes", 0xafcb_0ce4_89e0_3a2e),
         #[cfg(feature = "unstable-rdo")]
         ("exact extremes, RDO", 0x0b4c_cbaf_e6a9_9252),
-        ("escalation", 0xf5c4_8643_6e6a_5af6),
+        ("escalation", 0x6fb8_f016_63dd_1550),
         #[cfg(feature = "unstable-rdo")]
         (
             "escalation, clear colour ignored, RDO",
-            0xebe3_a2ee_e3ec_92d9,
+            0xd9aa_76e5_024b_fe29,
         ),
         ("alpha counts", 0x240b_3aa7_af35_93db),
         ("told its choices", 0x007e_9988_40db_cdc6),

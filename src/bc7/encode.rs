@@ -210,22 +210,29 @@ impl Settings {
     ///
     /// After each encode, each block that decodes further than the threshold
     /// from the pixels ([`Settings::with_threshold`]) is encoded again at
-    /// `effort`. The new block is kept if its error is lower, so no block's
-    /// error grows. The report's error is that of the blocks kept, and
+    /// `effort`. The new block is kept if it is within the threshold, or if
+    /// its error is lower. The report's error is that of the blocks kept, and
     /// [`Report::over`] counts the blocks still over.
+    ///
+    /// [`Effort::Fast`] and [`Effort::Default`] fit each block several ways,
+    /// and normally keep the one with the least error. Here, if that one is
+    /// over the threshold and another isn't, they keep the best of those that
+    /// aren't. A block brought within it this way can have more squared error
+    /// than before, so the image's PSNR can fall a little.
     ///
     /// This suits a viewer that keeps a texture's pixels when too many of its
     /// blocks are over: the [guide](crate#re-encoding-the-worst-blocks) shows
-    /// how. [`Effort::Fastest`] escalating to [`Effort::Default`] leaves about
-    /// as few blocks over as [`Effort::Default`] alone, in under a third of its
-    /// time, because only the blocks over are encoded again. On the guide's
-    /// 44 textures, with a threshold of 16, that is about 1.5% of the blocks.
+    /// how. On its 44 textures, with a threshold of 16, [`Effort::Fastest`]
+    /// escalating to [`Effort::Default`] left fewer blocks over than
+    /// [`Effort::Default`] alone, in under a third of its time: only the
+    /// blocks over are encoded again, about 1.5% of all the blocks there.
     ///
     /// Some details:
     ///
     /// - Without a threshold, it changes nothing.
-    /// - An effort no higher than the encoder's own seldom finds a better
-    ///   block.
+    /// - [`Effort::Fast`] and [`Effort::Default`] can escalate to themselves,
+    ///   to look for blocks within the threshold. Otherwise, an effort no
+    ///   higher than the encoder's own seldom finds a better block.
     /// - An encode given its choices ([`Job::choices`]) follows them, and
     ///   encodes no block again.
     /// - A block at the image's edge is encoded again with the pixels it lacks
@@ -927,6 +934,10 @@ pub struct Encoder {
     /// The instruction set the vector code runs on where the encoder is
     /// held to one; otherwise the machine's best, found at each encode.
     level: Option<fearless_simd::Level>,
+    /// What `Fast` and `Default` look for blocks within, where the block they
+    /// would keep is over it ([`analytic::Holds::limit`]): an escalation's
+    /// encoder alone has one.
+    limit: Option<Limit>,
 }
 
 impl Encoder {
@@ -939,6 +950,7 @@ impl Encoder {
             counted: perceptual::weigh(settings.metric, settings.effort).counted(),
             path: Path::of(&settings),
             level: None,
+            limit: None,
         }
     }
 
@@ -1273,6 +1285,10 @@ impl Encoder {
     ) -> Report {
         let level = self.level.unwrap_or_else(crate::decode::best);
         let weigh = &self.weigh;
+        let holds = |exact| analytic::Holds {
+            exact,
+            limit: self.limit,
+        };
         match (self.path, choices) {
             // The lean efforts' vector code, its blocks told their choices
             // or not.
@@ -1301,11 +1317,16 @@ impl Encoder {
                     blocks,
                     across,
                     weigh,
-                    exact,
+                    holds(exact),
                 ),
-                None => {
-                    analytic::predict::encode_image(level, pixels, blocks, across, weigh, exact)
-                }
+                None => analytic::predict::encode_image(
+                    level,
+                    pixels,
+                    blocks,
+                    across,
+                    weigh,
+                    holds(exact),
+                ),
             },
             // Default's fit, with the planes of the choices it checks in
             // vector lanes.
@@ -1317,11 +1338,16 @@ impl Encoder {
                     blocks,
                     across,
                     weigh,
-                    exact,
+                    holds(exact),
                 ),
-                None => {
-                    analytic::predict::encode_listed(level, pixels, blocks, across, weigh, exact)
-                }
+                None => analytic::predict::encode_listed(
+                    level,
+                    pixels,
+                    blocks,
+                    across,
+                    weigh,
+                    holds(exact),
+                ),
             },
             // A quick effort's blocks told their choices, likewise, where
             // the lanes hold the weights.

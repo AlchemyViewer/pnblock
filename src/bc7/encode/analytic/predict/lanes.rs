@@ -74,6 +74,7 @@ use super::super::kernel::load::{gather_in, vector};
 use super::super::kernel::{BATCH, F, LANES, M, Room, U, bit, channels, pick, repeated};
 use super::super::model::Principal;
 use super::super::model::lanes::{CURVES, Reading, costs};
+use super::super::quick::lanes::within::held_to;
 use super::super::quick::lanes::{
     Binned, PLANES, Work, assembled, extremes, fit_planes, shown, shows_better_as, texels_of,
 };
@@ -81,7 +82,7 @@ use super::super::quick::lanes::{
 use super::super::quick::lanes::{Shown, scaled};
 use super::super::stats::{Moments, PAIR, SECOND, Stats};
 use super::super::{
-    FAST, IN_ORDER, TWO_COLORS, Tuning, encode_by, exact_offers, fit_under, grey_kept,
+    FAST, IN_ORDER, TWO_COLORS, Tuning, encode_within, exact_offers, fit_under, grey_kept,
 };
 use super::{Axes, Best, Candidate, Families, List, Model, threes};
 use crate::encode::color::weigh::Weigh;
@@ -412,15 +413,16 @@ fn encode_in<S: Simd>(
 ) -> Report {
     let mut report = Report::default();
     let mut stats = Stats::EMPTY;
-    if !predicts_in_lanes(weigh) {
+    // The fit's lanes hold its numbers where the weights sum to little.
+    let in_lanes = weigh.sum() <= LANE_WEIGHT;
+    let limit = work.limit;
+    if !predicts_in_lanes(weigh) || (limit.is_some() && !in_lanes) {
         let (level, tuning) = (simd.level(), work.fast());
         return blockwise(pixels, blocks, (across, weigh, false), |_, texels| {
-            encode_by(level, &mut stats, texels, weigh, tuning, &FAMILIES)
+            encode_within(level, &mut stats, texels, weigh, tuning, &FAMILIES, limit)
         });
     }
     let mut start = 0;
-    // The fit's lanes hold its numbers where the weights sum to little.
-    let in_lanes = weigh.sum() <= LANE_WEIGHT;
     for chunk in blocks.chunks_mut(BATCH) {
         let place = Place {
             start,
@@ -697,6 +699,7 @@ fn blocks<S: Simd>(
             if work.ruled[at] {
                 continue;
             }
+            let first = job;
             let (bits, packed, error) = if work.alone[at] {
                 fitted_alone(simd, stats, work, at, weigh, &mut axes)
             } else {
@@ -713,7 +716,12 @@ fn blocks<S: Simd>(
             };
             // A grey block's bytes as one channel are written already.
             let grey = work.grey[at];
-            let (bits, error) = if grey_kept((bits & 7) as u8, error, grey) {
+            let (bits, error) = if let Some(limit) = work.limit {
+                let made = ((bits, packed, error), *bytes);
+                let (bits, packed, error) = held_to(simd, work, at, weigh, limit, first, made);
+                *bytes = packed;
+                (bits, error)
+            } else if grey_kept((bits & 7) as u8, error, grey) {
                 (6, grey)
             } else {
                 *bytes = packed;
@@ -1094,7 +1102,8 @@ fn check_block(
 ) {
     let texels = &texels_of(work, at);
     let mut stats = Stats::EMPTY;
-    let fitted = encode_by(level, &mut stats, texels, weigh, work.fast(), &FAMILIES);
+    let (tuning, limit) = (work.fast(), work.limit);
+    let fitted = encode_within(level, &mut stats, texels, weigh, tuning, &FAMILIES, limit);
     assert_eq!(
         made,
         (fitted.block.bytes(), fitted.error),

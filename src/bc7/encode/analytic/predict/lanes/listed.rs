@@ -48,11 +48,11 @@ use super::super::super::kernel::layout::{LANE_WEIGHT, LAYOUTS, Layout};
 use super::super::super::model::Families;
 use super::super::super::stats::Stats;
 use super::super::super::{
-    DEFAULT, DEFAULT_EXACT, IN_ORDER, Tuning, encode_by, fit_under, grey_kept, order,
+    DEFAULT, DEFAULT_EXACT, IN_ORDER, Tuning, encode_within, fit_under, grey_kept, order,
 };
 #[cfg(any(feature = "unstable-measure", test))]
 use super::Shown;
-use super::{BATCH, Binned, LANES, PLANES, Rooms, Work, extremes, fit_planes};
+use super::{BATCH, Binned, LANES, PLANES, Rooms, Work, assembled, extremes, fit_planes, held_to};
 #[cfg(all(debug_assertions, any(feature = "unstable-measure", test)))]
 use crate::bc7::encode::visible::Scales;
 use crate::encode::color::weigh::Weigh;
@@ -202,16 +202,18 @@ fn encode_in<S: Simd>(
 ) -> Report {
     let mut report = Report::default();
     let mut stats = Stats::EMPTY;
-    // The predictor's lanes hold the weights where every colour counts;
-    // otherwise a block at a time.
-    if !super::predicts_in_lanes(weigh) {
-        let (level, tuning) = (simd.level(), default_of(work));
-        return blockwise(pixels, blocks, (across, weigh, false), |_, texels| {
-            encode_by(level, &mut stats, texels, weigh, tuning, &FAMILIES)
-        });
-    }
     // The fit's lanes hold its numbers where the weights sum to little.
     let in_lanes = weigh.sum() <= LANE_WEIGHT;
+    // The predictor's lanes hold the weights where every colour counts;
+    // otherwise a block at a time, as where the blocks are held to a limit
+    // and the fit's lanes don't hold the weights.
+    let limit = work.limit;
+    if !super::predicts_in_lanes(weigh) || (limit.is_some() && !in_lanes) {
+        let (level, tuning) = (simd.level(), default_of(work));
+        return blockwise(pixels, blocks, (across, weigh, false), |_, texels| {
+            encode_within(level, &mut stats, texels, weigh, tuning, &FAMILIES, limit)
+        });
+    }
     let mut start = 0;
     for chunk in blocks.chunks_mut(BATCH) {
         let place = super::Place {
@@ -332,7 +334,9 @@ pub(super) fn blocks<S: Simd>(
     // the plane of most pixels of each of its others, then the rest of those
     // others that are still under the first's error, which the rest could
     // only add to; then each block, of its choices the first of the least
-    // error, its planes' shares and its own bits.
+    // error, its planes' shares and its own bits. Where the blocks are held
+    // to a limit, every plane is fitted in the first set, as any choice may
+    // be the one within it.
     let mut from = 0;
     while from < count {
         let mut binned = Binned::NONE;
@@ -347,7 +351,7 @@ pub(super) fn blocks<S: Simd>(
                     let bits = work.listed[to][place];
                     let layout = layout_of(work, to, bits);
                     planes += usize::from(layout.count);
-                    let which = if place == 0 {
+                    let which = if place == 0 || work.limit.is_some() {
                         u8::MAX
                     } else {
                         1 << first_plane(layout)
@@ -368,6 +372,26 @@ pub(super) fn blocks<S: Simd>(
             shown,
             tuning,
         );
+        if let Some(limit) = work.limit {
+            let mut job = 0;
+            for (at, bytes) in out.iter_mut().enumerate().take(to).skip(from) {
+                if work.ruled[at] {
+                    continue;
+                }
+                let (bits, packed, error, planes) = assembled(work, at, weigh, job);
+                let made = ((bits, packed, error), *bytes);
+                let (bits, packed, error) = held_to(simd, work, at, weigh, limit, job, made);
+                job += planes;
+                *bytes = packed;
+                #[cfg(debug_assertions)]
+                check(simd.level(), work, at, weigh, (*bytes, error));
+                let mode = Mode::ALL[usize::from(bits & 7)];
+                report.count(mode, work.mask[at].count_ones(), error);
+            }
+            debug_assert_eq!(job, binned.jobs, "every plane of a block's");
+            from = to;
+            continue;
+        }
         let mut rest = Binned::after(&binned);
         let mut job = 0;
         for at in from..to {
@@ -662,7 +686,8 @@ fn check(
 ) {
     let texels = &super::texels_of(work, at);
     let (mut stats, tuning) = (Stats::EMPTY, default_of(work));
-    let fitted = encode_by(level, &mut stats, texels, weigh, tuning, &FAMILIES);
+    let limit = work.limit;
+    let fitted = encode_within(level, &mut stats, texels, weigh, tuning, &FAMILIES, limit);
     assert_eq!(
         made,
         (fitted.block.bytes(), fitted.error),

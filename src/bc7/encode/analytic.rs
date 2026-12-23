@@ -52,6 +52,7 @@ use crate::bc7::encode::fit::Fitted;
 use crate::bc7::encode::grey::{self, Grey};
 use crate::bc7::encode::solid;
 use crate::bptc;
+use crate::encode::color::check::Limit;
 use crate::encode::color::texels::Texels;
 use crate::encode::color::weigh::Weigh;
 
@@ -600,6 +601,19 @@ impl Tuning {
         model: predict::PLANNED,
         ..Self::DEFAULT
     };
+}
+
+/// What an encode at `Fast` or `Default` holds its blocks to beside their
+/// error.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Holds {
+    /// Whether every pixel whose alpha is 0 or 255 decodes to it, where alpha
+    /// counts: the effort's tuning is its own with [`Extremes::Exact`].
+    pub(crate) exact: bool,
+    /// Where a block as the effort keeps it is over this, the choice of least
+    /// error that is not, of those fitted for the block, is kept in its place
+    /// ([`encode_within`]). An encode has none unless it is an escalation's.
+    pub(crate) limit: Option<Limit>,
 }
 
 /// What [`Effort::Fast`](super::Effort::Fast) uses.
@@ -1339,6 +1353,58 @@ pub(crate) fn encode_by(
     }
 }
 
+/// [`encode_by`], and where the block it makes is over `limit`, the block of
+/// least error that is not, of the choices fitted for it and the grey rule's:
+/// the block `encode_by` makes where they are all over.
+///
+/// A grey block's mode 6 is always the rule's, as in [`grey_kept`]. The
+/// tuning is an effort's, which weighs alpha as the metric does and holds no
+/// block to the floor.
+pub(crate) fn encode_within(
+    level: fearless_simd::Level,
+    stats: &mut Stats,
+    texels: &Texels,
+    weigh: &Weigh,
+    tuning: &Tuning,
+    families: &model::Families,
+    limit: Option<Limit>,
+) -> Fitted {
+    let kept = encode_by(level, stats, texels, weigh, tuning, families);
+    let Some(limit) = limit else {
+        return kept;
+    };
+    debug_assert!(
+        tuning.alpha_weight <= 1 && !tuning.floor && tuning.flat <= 0.0,
+        "an effort's own tuning"
+    );
+    let weigh = &weigh.at(texels.opaque());
+    let over = |fitted: &Fitted| {
+        let decoded = crate::bc7::reference::texels(&fitted.block.bytes());
+        limit.over(texels, &decoded, &weigh.weights)
+    };
+    if !over(&kept) {
+        return kept;
+    }
+    // A block over has some error, and so is no rule's but the grey one's,
+    // and its statistics are made.
+    let grey = Grey::of(texels).map(|grey| grey::fitted(level, &grey, &weigh.weights).0);
+    let is_grey = grey.is_some();
+    let mut best = grey.filter(|grey| !over(grey));
+    let mut out = [Candidate::NONE; Tuning::MOST_CHECKED + 3];
+    let mut axes = Axes::NONE;
+    let (count, _) = listed(texels, stats, weigh, tuning, families, &mut out, &mut axes);
+    for candidate in &out[..count] {
+        if is_grey && candidate.choice == mode_6() {
+            continue;
+        }
+        let fitted = fit_by(texels, stats, candidate.choice, weigh, tuning);
+        if best.is_none_or(|best| fitted.error < best.error) && !over(&fitted) {
+            best = Some(fitted);
+        }
+    }
+    best.unwrap_or(kept)
+}
+
 /// Whether a grey block is kept as the rule codes it, at an error of
 /// `grey`, against the effort's own block of mode `mode` and error `own`:
 /// unless its own is better and of another mode. A grey block's mode 6 is
@@ -1391,6 +1457,58 @@ fn measured(texels: &Texels, weigh: &Weigh, fitted: Fitted) -> Fitted {
     }
 }
 
+/// The choices fitted for the block `texels`, whose statistics are `stats`,
+/// put in `out`, which holds three more than the tuning's list: those the
+/// predictor lists, its axes kept in `axes`, and those offered beside them.
+/// How many there are, and the places of those taken only where the sum of
+/// both errors falls too ([`Tuning::shown`]).
+fn listed(
+    texels: &Texels,
+    stats: &Stats,
+    weigh: &Weigh,
+    tuning: &Tuning,
+    families: &model::Families,
+    out: &mut [Candidate],
+    axes: &mut Axes,
+) -> (usize, core::ops::Range<usize>) {
+    let weights = &weigh.weights;
+    let size = tuning.checked_for(opaque(stats));
+    let mut count = predict::rank_by(
+        stats,
+        opaque(stats),
+        (weights, &weigh.floats()),
+        tuning,
+        families,
+        &mut out[..size],
+        axes,
+    );
+    // The choices taken only where the sum of both errors falls too: of
+    // those listed.
+    let past = if tuning.shown && !opaque(stats) && weights[3] != 0 {
+        tuning.plain_of(|place| out[place].predicted, count)..count
+    } else {
+        0..0
+    };
+    if also_two_colors(texels, stats, tuning, out[..count].iter().map(|c| c.choice)) {
+        out[count].choice = TWO_COLORS;
+        count += 1;
+    }
+    // Under exact extremes, a block with alpha at 0 or 255 is offered
+    // modes 5 and 4 with alpha alone.
+    if tuning.extremes == Extremes::Exact && kept(stats, weights) {
+        let mut listed = [0u16; Tuning::MOST_CHECKED + 3];
+        for (bits, candidate) in listed.iter_mut().zip(&out[..count]) {
+            *bits = candidate.choice.bits();
+        }
+        let (offers, offered) = exact_offers(tuning, &listed[..count]);
+        for &choice in &offers[..offered] {
+            out[count].choice = choice;
+            count += 1;
+        }
+    }
+    (count, past)
+}
+
 /// [`encode_with`] for a block whose statistics are made and which is not
 /// of one colour.
 fn encode_filled(
@@ -1426,39 +1544,7 @@ fn encode_filled(
     // The axes the predictor finds on the way, for the fit not to find
     // them again.
     let mut axes = Axes::NONE;
-    let mut count = predict::rank_by(
-        stats,
-        opaque(stats),
-        (weights, &weigh.floats()),
-        tuning,
-        families,
-        &mut out[..size],
-        &mut axes,
-    );
-    // The choices taken only where the sum of both errors falls too: of
-    // those listed.
-    let past = if tuning.shown && !opaque(stats) && weights[3] != 0 {
-        tuning.plain_of(|place| out[place].predicted, count)..count
-    } else {
-        0..0
-    };
-    if also_two_colors(texels, stats, tuning, out[..count].iter().map(|c| c.choice)) {
-        out[count].choice = TWO_COLORS;
-        count += 1;
-    }
-    // Under exact extremes, a block with alpha at 0 or 255 is offered
-    // modes 5 and 4 with alpha alone.
-    if tuning.extremes == Extremes::Exact && kept(stats, weights) {
-        let mut listed = [0u16; Tuning::MOST_CHECKED + 3];
-        for (bits, candidate) in listed.iter_mut().zip(&out[..count]) {
-            *bits = candidate.choice.bits();
-        }
-        let (offers, offered) = exact_offers(tuning, &listed[..count]);
-        for &choice in &offers[..offered] {
-            out[count].choice = choice;
-            count += 1;
-        }
-    }
+    let (count, past) = listed(texels, stats, weigh, tuning, families, out, &mut axes);
     if count == 1 && !floor {
         // One choice and no floor: its fit is the block, made where it is
         // returned.

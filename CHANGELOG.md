@@ -102,6 +102,18 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   textures with alpha, by up to 5.1 dB. Now it does on few, by 0.15 dB at
   most, or 0.4 dB with exact extremes. Textures with alpha gain 0.1 dB of
   PSNR at the median, and take about a third longer to encode.
+- An escalation (`Settings::with_escalation`) to `Effort::Fast` or
+  `Effort::Default` brings more blocks within the threshold. Where the block
+  with the least error is over it, the encoder now keeps the best of the
+  other ways it fitted the block that is within it, if there is one. With
+  `Effort::Fastest` escalating to `Effort::Default`, 81 more of 2,898
+  textures from a viewer's cache pass that viewer's check, at most 1% of the
+  blocks over 16 on each larger mip level: 78.3% of them, from 75.5%. The
+  two efforts can now escalate to themselves too, which used to change
+  nothing. A new block is kept if it is within the threshold, or if its error
+  is lower, so a block's squared error can now grow: that took at most 0.4 dB
+  off a texture's PSNR, and 0.003 dB at the median. The blocks an escalation
+  writes differ from 0.1.0's.
 - RDO is now behind the `unstable-rdo` feature, because it's still being
   tuned: `Settings::with_rdo`, `Settings::without_rdo`, `Settings::rdo`,
   `bc7::Rdo` and `Report::rewritten` need it. The feature isn't covered by

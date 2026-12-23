@@ -90,12 +90,18 @@ per block, and never change a block.
 A texture kept as RGBA8 takes four times the memory of its BC7, so it
 pays to keep fewer of them. With
 [`Settings::with_escalation`](crate::bc7::Settings::with_escalation),
-`Fastest` re-encodes only the blocks over the threshold with `Default`,
-and keeps each new block that has less error. On the 44 textures, with
-a threshold of 16, that's about 1.5% of the blocks, and the whole encode
-takes under a third of `Default`'s time. Across the 86 images, it left
-8 with more than 1% of their blocks over 16, against 15 with `Fastest`
-alone and 9 with `Default`.
+`Fastest` re-encodes only the blocks over the threshold with `Default`.
+For each one, `Default` looks for a block within the threshold among the
+ways it fits it, and falls back to the one with the least error. On the
+44 textures, with a threshold of 16, that's about 1.5% of the blocks, and
+the whole encode takes under a third of `Default`'s time. Across the 86
+images, it left 7 with more than 1% of their blocks over 16, against 15
+with `Fastest` alone and 9 with `Default`. A block brought within the
+threshold can have a little more squared error than before: at most, that
+took 0.05 dB off an image's PSNR.
+
+`Default` can escalate to itself too, which looks for blocks within the
+threshold in the same way. That left 7 of the 86 images over, not 9.
 
 Here's that whole workflow, as a viewer might run it on each texture it
 loads:
@@ -163,7 +169,7 @@ blocks over 16 at `Fastest`, but only 4 without its clear pixels' colour.
 holds a pixel whose alpha is 0 to the threshold in alpha alone, both in
 [`Report::over`](crate::bc7::Report::over) and for escalation. Across
 the 86 images, it took the textures with more than 1% of
-their blocks over 16 from 15 to 14 at `Fastest`, and from 8 to 7 when
+their blocks over 16 from 15 to 14 at `Fastest`, and from 7 to 6 when
 escalating to `Default`.
 
 It suits a viewer that premultiplies alpha, or that doesn't filter

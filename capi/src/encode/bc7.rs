@@ -80,8 +80,9 @@ pub struct pnblock_bc7_settings {
     /// A `pnblock_rdo`.
     pub rdo: u32,
     /// 0, or the `pnblock_effort` that encodes the blocks over the threshold
-    /// again: each new block is kept where its error is less. Without
-    /// `PNBLOCK_BC7_THRESHOLD` it changes nothing.
+    /// again: each new block is kept where it is within the threshold, or
+    /// where its error is less. Without `PNBLOCK_BC7_THRESHOLD` it changes
+    /// nothing.
     pub escalation: u32,
     /// With `PNBLOCK_BC7_THRESHOLD`, the most a channel may differ, 0 to 255.
     pub threshold: u32,
