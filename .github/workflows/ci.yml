@@ -451,6 +451,11 @@ jobs:
     timeout-minutes: 90
     permissions:
       contents: read
+    # The scalar fallback level, which the unit tests alone can ask for, left
+    # out of the library (Cargo.toml): with it, the release build takes rustc
+    # to 21 GB on x86-64, past the runner's 16.
+    env:
+      RUSTFLAGS: --cfg pnblock_without_fallback
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -462,11 +467,11 @@ jobs:
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       # On x86-64, where every instruction set's code is compiled, the
-      # library takes rustc to about 12 GB in release, built for the tests
-      # in `tests/`. That fits the runner's 16, but without much to spare,
-      # and a runner that runs out is shut down mid-build: the swap is
-      # headroom, which the builds below should not need. AArch64's build,
-      # of NEON's code alone, fits without it.
+      # library takes rustc to about 10 GB in release without the scalar
+      # level. That fits the runner's 16, and a runner that runs out is lost
+      # mid-build, with no log: the swap is headroom, which the builds below
+      # should not need. AArch64's build, of NEON's code alone, fits without
+      # it.
       - name: Add swap for the release build
         if: matrix.os == 'ubuntu-latest'
         run: |
@@ -490,9 +495,9 @@ jobs:
       # unoptimised. On x86-64 and on AArch64, whose NEON code is its own.
       #
       # These are integration tests, which build the library without its
-      # unit tests. Built in release with those, or with the measuring
-      # hooks, it takes rustc to 18 GB or more on x86-64, past the runner's
-      # 16: a long test belongs in `tests/` (CONTRIBUTING.md).
+      # unit tests. Built in release with those, it takes rustc past the
+      # runner's 16 GB on x86-64: a long test belongs in `tests/`
+      # (CONTRIBUTING.md).
       - run: cargo test --release --locked --test decode _at_length -- --ignored
       - run: cargo test --release --locked --features unstable-rdo --test encode _at_length -- --ignored
       # The fits of a plane against brute force, through the measuring
@@ -501,7 +506,7 @@ jobs:
       # hold how near a fit comes, not the code a program ships.
       - run: cargo test --profile ci --locked --features unstable-measure --test measure _at_length -- --ignored
         env:
-          RUSTFLAGS: --cfg pnblock_unstable
+          RUSTFLAGS: --cfg pnblock_unstable --cfg pnblock_without_fallback
       # The golden digests again, in the build a program ships: optimised,
       # with no debug assertions, every kernel inlined into its instruction
       # set's code. The test job holds them in the ci profile only, and the

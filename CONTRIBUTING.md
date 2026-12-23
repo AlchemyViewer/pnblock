@@ -304,17 +304,24 @@ code is compiled. CI's runner has 16 GB. At its peak, rustc takes about:
 
 | Build | Memory |
 |---|---|
-| The library's unit tests, in release | 20 GB |
-| The library with the measuring hooks, in release | 18 GB |
-| The library for the tests in `tests/`, in release | 12 GB |
+| The library's unit tests, in release | over 21 GB |
+| The library with the measuring hooks, in release | over 21 GB |
+| The library for the tests in `tests/`, in release | 21 GB |
+| The same, without the scalar fallback | 10 GB |
 | The library as a program that depends on pnblock builds it, in release | 6 GB |
 | The library with the measuring hooks, in the `ci` profile | 6 GB |
 
 So the plane fits' sweeps, which need the hooks, run in the `ci` profile,
-where they take seconds too. The tests' library is larger than a
-program's because the tests ask for the scalar fallback as well, which an
-x86-64 build otherwise leaves out. At 12 GB it fits the runner, but
-without much to spare, so the job still adds swap first.
+where they take seconds too. The tests' library is so large because the
+unit tests ask for the scalar fallback as well, which an x86-64 build
+otherwise leaves out. The tests in `tests/` can't ask for it, so the job
+builds them without it, by a cfg. To do the same:
+
+```
+RUSTFLAGS='--cfg pnblock_without_fallback' cargo test --release --test decode _at_length -- --ignored
+```
+
+That fits the runner, and the job still adds swap, for headroom.
 
 The same job runs the golden digests in a release build, with `std` and
 without. The `ci` profile has debug assertions on, so the tests there
