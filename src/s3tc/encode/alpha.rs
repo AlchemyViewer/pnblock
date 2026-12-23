@@ -7,7 +7,8 @@
 #[cfg(test)]
 mod tests;
 
-use fearless_simd::Level;
+use fearless_simd::prelude::*;
+use fearless_simd::{Level, dispatch, u8x16, u8x64, u16x32, u32x16};
 
 use super::Settings;
 use crate::encode::color::texels::Texels;
@@ -27,7 +28,7 @@ pub(super) fn encode<const BYTES: usize>(
 ) {
     let effort = settings.effort();
     match settings.format() {
-        Format::Bc2 => explicit(pixels, blocks),
+        Format::Bc2 => explicit(level, pixels, blocks),
         Format::Bc3 => {
             let exact = settings.exact_extremes();
             rgtc::encode::alpha(level, pixels, blocks, effort, exact);
@@ -37,16 +38,83 @@ pub(super) fn encode<const BYTES: usize>(
 }
 
 /// BC2's alpha of [`encode`].
-fn explicit<const BYTES: usize>(pixels: &Pixels<'_>, blocks: &mut [[u8; BYTES]]) {
-    for (n, block) in blocks.iter_mut().enumerate() {
-        let half = &mut block.as_chunks_mut::<8>().0[0];
-        *half = if pixels.format == PixelFormat::Rgb8 {
-            [0xFF; 8]
-        } else {
-            let texels = Texels::cut(pixels, 4 * n, 0);
-            Explicit(texels.rgba.map(|[.., alpha]| nearest(alpha))).pack()
-        };
+fn explicit<const BYTES: usize>(level: Level, pixels: &Pixels<'_>, blocks: &mut [[u8; BYTES]]) {
+    if pixels.format == PixelFormat::Rgb8 {
+        for block in blocks {
+            *half(block) = [0xFF; 8];
+        }
+        return;
     }
+    let (runs, rest) = blocks.as_chunks_mut::<LANES>();
+    let whole = if pixels.height < 4 {
+        0
+    } else {
+        pixels.width as usize / (4 * LANES)
+    };
+    dispatch!(level, simd => together(simd, pixels, &mut runs[..whole]));
+    let left = runs[whole..].as_flattened_mut().iter_mut().chain(rest);
+    for (n, block) in left.enumerate() {
+        let texels = Texels::cut(pixels, 4 * (whole * LANES + n), 0);
+        *half(block) = Explicit(texels.rgba.map(|[.., alpha]| nearest(alpha))).pack();
+    }
+}
+
+/// The half of a block that holds its alpha.
+#[inline(always)]
+fn half<const BYTES: usize>(block: &mut [u8; BYTES]) -> &mut [u8; 8] {
+    &mut block.as_chunks_mut::<8>().0[0]
+}
+
+/// The blocks fitted at once.
+const LANES: usize = 16;
+
+/// BC2's alpha of `runs` of sixteen blocks, all of whose pixels the image
+/// has, the first of them at its left.
+#[inline(always)]
+fn together<S: Simd, const BYTES: usize>(
+    simd: S,
+    pixels: &Pixels<'_>,
+    runs: &mut [[[u8; BYTES]; LANES]],
+) {
+    for (n, run) in runs.iter_mut().enumerate() {
+        let mut rows = [u32x16::splat(simd, 0); 4];
+        for (y, row) in rows.iter_mut().enumerate() {
+            let from = y * pixels.stride + 16 * LANES * n;
+            *row = quantized(simd, &pixels.data[from..][..16 * LANES]);
+        }
+        let first = rows[0] | (rows[1] << 16);
+        let second = rows[2] | (rows[3] << 16);
+        let (start, rest) = first.interleave(second);
+        let mut halves = [[0; 4 * LANES]; 2];
+        start.bitcast::<u8x64<S>>().store_array(&mut halves[0]);
+        rest.bitcast::<u8x64<S>>().store_array(&mut halves[1]);
+        for (block, own) in run.iter_mut().zip(halves.as_flattened().as_chunks().0) {
+            *half(block) = *own;
+        }
+    }
+}
+
+/// The alphas of the 64 pixels of `row`, each the [`nearest`] of sixteen: a
+/// block's four in the low bits of its lane, the first the lowest.
+#[inline(always)]
+fn quantized<S: Simd>(simd: S, row: &[u8]) -> u32x16<S> {
+    // Each block's four alphas, the highest bytes of its pixels, together.
+    const ALPHAS: [u8; 16] = [3, 7, 11, 15, 3, 7, 11, 15, 3, 7, 11, 15, 3, 7, 11, 15];
+    let alphas = u8x64::block_splat(u8x16::load_array_ref(simd, &ALPHAS));
+    let mut words = [u32x16::splat(simd, 0); 4];
+    for (words, chunk) in words.iter_mut().zip(row.as_chunks::<64>().0) {
+        let bytes = u8x64::load_array_ref(simd, chunk);
+        *words = bytes.swizzle_dyn_within_blocks(alphas).bitcast();
+    }
+    let [a, b, c, d] = words;
+    let four = a.unzip_low(b).unzip_low(c.unzip_low(d));
+    // A 17th, of numbers up to 263, is the product's high bits.
+    let (half, part) = (u16x32::splat(simd, 8), u16x32::splat(simd, 241));
+    let pairs = four.bitcast::<u16x32<S>>();
+    let even = (((pairs & u16x32::splat(simd, 0xFF)) + half) * part) >> 12;
+    let odd = (((pairs >> 8) + half) * part) >> 12;
+    let bytes = (even | (odd << 4)).bitcast::<u32x16<S>>();
+    (bytes | (bytes >> 8)) & u32x16::splat(simd, 0xFFFF)
 }
 
 /// The alpha of sixteen that decodes nearest to `alpha`, as 17 times itself.

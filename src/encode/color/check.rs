@@ -14,7 +14,7 @@
 //! every channel all the same.
 
 use fearless_simd::prelude::*;
-use fearless_simd::{Level, u8x16, u32x4};
+use fearless_simd::{Level, u8x16, u8x64, u32x4, u32x16};
 
 use super::source::Order;
 use super::texels::{Texels, bgra_rows, rgb_rows};
@@ -129,31 +129,115 @@ pub(crate) fn measure<const BLOCK: usize>(
         clear_color_ignored: false,
         cutoff: 0,
     };
+    let swapped = match Order::of(pixels) {
+        Order::Rgba => Some(false),
+        Order::Bgra => Some(true),
+        Order::Rgb => None,
+    };
+    // An opaque block may have weights of its own.
+    let alike = weigh.weights == weigh.opaque;
+    let (width, height) = (pixels.width as usize, pixels.height as usize);
     let mut decoded = [0u8; RUN * 64];
     let mut errors = [0; RUN];
     let (mut error, mut worst) = (0, 0);
     for (row, line) in blocks.chunks(across).enumerate() {
-        for (r, run) in line.chunks(RUN).enumerate() {
-            let at = (r * RUN, row);
-            let own = Some(&mut errors);
-            over(
-                level,
-                format,
-                pixels,
-                run,
-                at,
-                weigh,
-                limit,
-                own,
-                &mut decoded,
-            );
-            for &one in &errors[..run.len()] {
+        let mut column = 0;
+        while column < line.len() {
+            let run = &line[column..line.len().min(column + RUN)];
+            let inside = (width - 4 * column) / 4;
+            let whole = if alike && 4 * row + 4 <= height {
+                run.len().min(inside) / QUAD * QUAD
+            } else {
+                0
+            };
+            let taken = if let (Some(swapped), 1..) = (swapped, whole) {
+                let run = &run[..whole];
+                format.decode(level, run, &mut decoded);
+                let at = 4 * row * pixels.stride + 16 * column;
+                let own = (&pixels.data[at..], pixels.stride);
+                fearless_simd::dispatch!(level, simd => {
+                    apart(simd, own, swapped, &decoded, whole, &weigh.weights, &mut errors);
+                });
+                whole
+            } else {
+                let (at, own) = ((column, row), Some(&mut errors));
+                over(
+                    level,
+                    format,
+                    pixels,
+                    run,
+                    at,
+                    weigh,
+                    limit,
+                    own,
+                    &mut decoded,
+                );
+                run.len()
+            };
+            for &one in &errors[..taken] {
                 error += one;
                 worst = worst.max(one);
             }
+            column += taken;
         }
     }
     (error, worst)
+}
+
+/// The blocks whose rows a vector holds.
+const QUAD: usize = 4;
+
+/// Puts in `errors` the squared error of each of the first `count` blocks, a
+/// multiple of [`QUAD`], by `weights`: between the pixels of `own`, the first
+/// block's first at its start and its rows that many bytes apart, their red
+/// and blue `swapped` or not, and `decoded`, as [`Decode`] leaves it.
+#[inline(always)]
+fn apart<S: Simd>(
+    simd: S,
+    (own, stride): (&[u8], usize),
+    swapped: bool,
+    decoded: &[u8; RUN * 64],
+    count: usize,
+    weights: &[u32; 4],
+    errors: &mut [u64; RUN],
+) {
+    const SWAP: [u8; 16] = [2, 1, 0, 3, 6, 5, 4, 7, 10, 9, 8, 11, 14, 13, 12, 15];
+    let swap = u8x64::block_splat(u8x16::load_array_ref(simd, &SWAP));
+    for (quad, errors) in errors[..count]
+        .as_chunks_mut::<QUAD>()
+        .0
+        .iter_mut()
+        .enumerate()
+    {
+        // A block's four pixels of a row to a vector, their squares summed
+        // over its rows: under 2^18.
+        let mut sums = [u32x16::splat(simd, 0); QUAD];
+        for y in 0..4 {
+            let at = 16 * QUAD * quad;
+            let own = &own[y * stride + at..][..64];
+            let mut own = u8x64::from_slice(simd, own);
+            if swapped {
+                own = own.swizzle_dyn_within_blocks(swap);
+            }
+            let got = u8x64::from_slice(simd, &decoded[y * 16 * count + at..][..64]);
+            let off = own.saturating_sub(got) | got.saturating_sub(own);
+            let (first, last) = off.widen();
+            let (a, b) = (first * first).widen();
+            let (c, d) = (last * last).widen();
+            for (sum, squares) in sums.iter_mut().zip([a, b, c, d]) {
+                *sum += squares;
+            }
+        }
+        for (error, sum) in errors.iter_mut().zip(&sums) {
+            let mut lanes = [0; 16];
+            sum.store_array(&mut lanes);
+            *error = 0;
+            for (channel, &weight) in weights.iter().enumerate() {
+                let sum: u32 = (0..4).map(|pixel| lanes[4 * pixel + channel]).sum();
+                *error += u64::from(weight) * u64::from(sum);
+            }
+        }
+    }
 }
 
 /// The blocks of `run` over `limit`, a bit each from the lowest: those
