@@ -955,9 +955,10 @@ typedef struct pnblock_s3tc_settings {
  * They are in the metric's own unit: reports of different metrics do not
  * compare but by their `psnr`. Those of different efforts do.
  *
- * No function merges two reports. Those of an image's bands add up field by
- * field to the whole image's, but for `worst`, which is the greatest of
- * theirs, and `psnr`.
+ * No function merges two reports. The error and the counts of an image's
+ * bands add up to the whole image's, and its `worst` is the greatest of
+ * theirs. `psnr` doesn't add up, and `struct_size` and `counted` stay as they
+ * are in each.
  */
 typedef struct pnblock_s3tc_report {
   /**

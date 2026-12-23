@@ -568,7 +568,8 @@ any order or on threads of your own, where every band but the last is a
 multiple of 4 rows high.
 
 No function merges the bands' reports, as one does for BC7. Add up the
-fields yourself, and take the greatest `worst`. For the whole image's PSNR,
+error and the counts yourself, and take the greatest `worst`. Leave
+`struct_size` and `counted` as they are. For the whole image's PSNR,
 add up `(pixels - transparent) * pow(10, -psnr / 10)` over the bands, and
 divide that by the sum of `pixels - transparent`. The PSNR is then
 `-10 * log10` of the result. Where every pixel is transparent there is
@@ -642,8 +643,8 @@ multiple of 4 rows high.
 No function merges the bands' reports, as one does for BC7. The library
 adds up the error in whole numbers and rounds it once, to a `double`, so a
 sum of rounded errors can't always be the whole image's to the last digit.
-If you don't need that, add up the fields yourself, and take the greatest
-`worst`. The whole image's PSNR is then
+If you don't need that, add up the errors and the counts yourself, and
+take the greatest `worst`. The whole image's PSNR is then
 `10 * log10(range * range * values / error)`. `values` is `pixels`, or twice
 that for BC5, and `range` is 255 for 8-bit pixels, 65535 for 16-bit ones,
 and 254 and 65534 for signed ones.
