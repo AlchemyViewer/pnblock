@@ -113,9 +113,21 @@ impl Plan {
     pub(crate) const fn worth_gathering(&self) -> u32 {
         match (self.starts.len(), self.around.len()) {
             (0, _) => NEVER,
-            (_, 0) => 12,
+            (_, 0) => 8,
+            (_, 1..=4) => 6,
+            _ => 4,
+        }
+    }
+
+    /// How few of a batch's blocks must need the search in the second mode
+    /// for it to pay to gather them with other batches', and make it there:
+    /// fewer than this, and the more, the more the search costs.
+    pub(crate) const fn worth_leaving(&self) -> u32 {
+        match (self.starts.len(), self.around.len()) {
+            (0, _) => 0,
+            (_, 0) => 6,
             (_, 1..=4) => 10,
-            _ => 6,
+            _ => 12,
         }
     }
 
@@ -187,8 +199,11 @@ const BESIDE: [[f32; 2]; 8] = [
     [1.0, -1.0],
 ];
 
-/// Sixteen blocks as fitted.
+/// Sixteen blocks as fitted, aligned as the widest vectors are, and those
+/// first in the struct: a block read back from a vector that straddles two
+/// lines of the cache waits for it.
 #[derive(Clone, Debug)]
+#[repr(C, align(64))]
 pub(crate) struct Fits {
     /// The blocks' bytes, eight blocks and then the rest.
     halves: [[u8; 4 * LANES]; 2],
@@ -201,6 +216,58 @@ pub(crate) struct Fits {
     /// The blocks that were fitted, a bit each. The rest are to be fitted in
     /// another batch.
     pub(crate) done: u16,
+    /// Those of the rest that were searched in the first mode, a bit each,
+    /// and need only the second.
+    pub(crate) begun: u16,
+}
+
+/// What a batch's blocks still need, and which a fit may leave for another
+/// batch.
+#[derive(Debug)]
+pub(crate) enum Stage<'a> {
+    /// The whole search.
+    New {
+        /// Where this many of the blocks or more are exact by rule, those
+        /// alone are done, and the rest left for a batch of blocks that all
+        /// need the search.
+        exact: u32,
+        /// Where fewer of the blocks than this need the search in the second
+        /// mode, those are left for a batch of blocks that all do.
+        second: u32,
+        /// What the search in the first mode found of the blocks left so.
+        begun: &'a mut Begun,
+    },
+    /// The search in the second mode, all of them. The one in the first
+    /// found this.
+    Begun(&'a Begun),
+}
+
+/// The best pair of each of sixteen blocks in the first mode, and its error,
+/// as the search has them.
+#[derive(Clone, Copy, Debug, Default)]
+#[repr(C, align(64))]
+pub(crate) struct Begun {
+    low: [f32; LANES],
+    high: [f32; LANES],
+    error: [f32; LANES],
+}
+
+impl Begun {
+    /// Puts what `other` has of the block in its `lane` in the lane `to`.
+    #[inline(always)]
+    pub(crate) fn take(&mut self, to: usize, other: &Self, lane: usize) {
+        self.low[to] = other.low[lane];
+        self.high[to] = other.high[lane];
+        self.error[to] = other.error[lane];
+    }
+
+    /// Puts what the first lane has in every lane from `count` on.
+    pub(crate) fn fill(&mut self, count: usize) {
+        for lanes in [&mut self.low, &mut self.high, &mut self.error] {
+            let first = lanes[0];
+            lanes[count..].fill(first);
+        }
+    }
 }
 
 impl Fits {
@@ -212,7 +279,7 @@ impl Fits {
 }
 
 /// Sixteen blocks of one channel's values, ready for the fits.
-pub(crate) trait Batch: Sized {
+pub(crate) trait Batch: Copy {
     /// Sixteen blocks of nothing, their values to be of `source`.
     fn new(source: Source) -> Self;
 
@@ -247,10 +314,8 @@ pub(crate) trait Batch: Sized {
     /// A value that doesn't count takes the nearest of what the others gave
     /// the block, but where those are all one value: then every code is 0.
     ///
-    /// Where `least` of the blocks or more are exact by rule, those alone are
-    /// done, and the rest left for a batch of blocks that all need the
-    /// search.
-    fn blocks<S: Simd>(&self, simd: S, plan: &Plan, how: How, least: u32) -> Fits;
+    /// Some may be left for another batch, as `stage` says.
+    fn blocks<S: Simd>(&self, simd: S, plan: &Plan, how: How, stage: Stage<'_>) -> Fits;
 }
 
 /// What a fit does beside its plan.
@@ -311,12 +376,14 @@ trait Samples<S: Simd>: Copy {
 
     /// Each block between the endpoints of `pair`, equal only where a block
     /// is one value `alone`, and otherwise in the mode with seven parts
-    /// between them.
+    /// between them. `state` is what the [`Fits`] says of the blocks: which
+    /// are done, and which begun.
     fn eights<const WEIGHTED: bool, const MEASURED: bool>(
         &self,
         simd: S,
         pair: [F<S>; 2],
         alone: M<S>,
+        state: [u16; 2],
     ) -> Fits;
 
     /// Each block between the endpoints of `pair`, in the mode with the
@@ -329,6 +396,7 @@ trait Samples<S: Simd>: Copy {
         pair: [F<S>; 2],
         six: M<S>,
         alone: M<S>,
+        state: [u16; 2],
     ) -> Fits;
 }
 
@@ -545,6 +613,24 @@ impl<S: Simd> Pair<S> {
         self.put(error.simd_lt(self.error), &Pair { low, high, error });
     }
 
+    /// The pairs `begun` has.
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    fn load(simd: S, begun: &Begun) -> Self {
+        Self {
+            low: F::load_array_ref(simd, &begun.low),
+            high: F::load_array_ref(simd, &begun.high),
+            error: F::load_array_ref(simd, &begun.error),
+        }
+    }
+
+    /// Puts the pairs in `begun`.
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    fn store(&self, begun: &mut Begun) {
+        self.low.store_array(&mut begun.low);
+        self.high.store_array(&mut begun.high);
+        self.error.store_array(&mut begun.error);
+    }
+
     /// Takes `other` in the lanes of `which`.
     #[cfg_attr(not(debug_assertions), inline(always))]
     fn put(&mut self, which: M<S>, other: &Self) {
@@ -555,26 +641,32 @@ impl<S: Simd> Pair<S> {
 }
 
 /// The best pair `plan` finds for each of the blocks not `exact` whose values
-/// lie between `bounds`, and those it is in the second mode for.
+/// lie between `bounds`, and those it is in the second mode for; and the
+/// blocks left without the search in the second mode, as `stage` says, a bit
+/// each.
 #[cfg_attr(not(debug_assertions), inline(always))]
 fn searched<S: Simd, X: Samples<S>, const WEIGHTED: bool, const KEEP: bool>(
     simd: S,
     samples: &X,
     bounds: [F<S>; 2],
     exact: M<S>,
-    plan: &Plan,
-) -> (Pair<S>, M<S>) {
+    (plan, stage): (&Plan, Stage<'_>),
+) -> (Pair<S>, M<S>, u16) {
     let samples = &samples.ready(simd);
     let one = F::splat(simd, 1.0);
     let span = bounds[1] - bounds[0];
-    let mut striped = M::splat(simd, false);
-    if plan.striped {
-        striped = samples.maybe_striped(simd) & span.simd_gt(one) & !exact;
-        if striped.any_true() {
-            striped &= samples.striped::<WEIGHTED>(simd);
+    let mut best = if let Stage::Begun(begun) = stage {
+        Pair::load(simd, begun)
+    } else {
+        let mut striped = M::splat(simd, false);
+        if plan.striped {
+            striped = samples.maybe_striped(simd) & span.simd_gt(one) & !exact;
+            if striped.any_true() {
+                striped &= samples.striped::<WEIGHTED>(simd);
+            }
         }
-    }
-    let mut best = search::<S, X, false, WEIGHTED, KEEP>(simd, samples, bounds, striped, plan);
+        search::<S, X, false, WEIGHTED, KEEP>(simd, samples, bounds, striped, plan)
+    };
     // The blocks to search in the other mode too are those that come near
     // the channel's least or greatest value.
     let range = samples.range();
@@ -582,8 +674,15 @@ fn searched<S: Simd, X: Samples<S>, const WEIGHTED: bool, const KEEP: bool>(
     let between = [range[0] + margin, range[1] - margin];
     let near = bounds[0].simd_le(between[0]) | bounds[1].simd_ge(between[1]);
     let near = (near | span.simd_le(one)) & !exact;
-    if !near.any_true() {
-        return (best, M::splat(simd, false));
+    let need = near.to_bitmask() as u16;
+    if need == 0 {
+        return (best, M::splat(simd, false), 0);
+    }
+    if let Stage::New { second, begun, .. } = stage
+        && need.count_ones() < second
+    {
+        best.store(begun);
+        return (best, M::splat(simd, false), need);
     }
     let inside = samples.bounds::<WEIGHTED, true>(simd, between);
     // Those with one value left, or none.
@@ -592,7 +691,7 @@ fn searched<S: Simd, X: Samples<S>, const WEIGHTED: bool, const KEEP: bool>(
     let other = search::<S, X, true, WEIGHTED, KEEP>(simd, samples, inside, few, plan);
     let six = near & other.error.simd_lt(best.error);
     best.put(six, &other);
-    (best, six)
+    (best, six, 0)
 }
 
 /// [`searched`] by [`Plan::FASTEST`]: the pair each block starts from, or
@@ -664,37 +763,40 @@ fn or_least<S: Simd>(inside: [F<S>; 2], bounds: [F<S>; 2]) -> [F<S>; 2] {
 
 /// [`Batch::blocks`] of `samples`, `WEIGHTED` or not, with `KEEP` or not, by
 /// a plan that has starts to `SEARCH` from or none: the plan, whether the
-/// errors are measured, and the least blocks to leave the rest for.
+/// errors are measured, and what the blocks need.
 #[cfg_attr(not(debug_assertions), inline(always))]
 fn fitted<S: Simd, X: Samples<S>, const SEARCH: bool, const WEIGHTED: bool, const KEEP: bool>(
     simd: S,
     samples: X,
-    (plan, measured, least): (&Plan, bool, u32),
+    (plan, measured, stage): (&Plan, bool, Stage<'_>),
 ) -> Fits {
     let (bounds, rule) = ruled::<S, X, WEIGHTED>(simd, &samples);
     let Rule { exact, ends, alone } = rule;
     let done = exact.to_bitmask() as u16;
+    let least = match stage {
+        Stage::New { exact, .. } => exact,
+        Stage::Begun(_) => NEVER,
+    };
     if done == u16::MAX || done.count_ones() >= least {
         // Their error is 0, and needs no measuring.
-        return Fits {
-            done,
-            ..samples.eights::<WEIGHTED, false>(simd, ends, alone)
-        };
+        return samples.eights::<WEIGHTED, false>(simd, ends, alone, [done, 0]);
     }
-    let (best, six) = if SEARCH {
-        searched::<S, X, WEIGHTED, KEEP>(simd, &samples, bounds, exact, plan)
+    let (best, six, left) = if SEARCH {
+        searched::<S, X, WEIGHTED, KEEP>(simd, &samples, bounds, exact, (plan, stage))
     } else {
-        started::<S, X, WEIGHTED, KEEP>(simd, &samples, bounds, exact)
+        let (best, six) = started::<S, X, WEIGHTED, KEEP>(simd, &samples, bounds, exact);
+        (best, six, 0)
     };
     let pair = [
         exact.select(ends[0], best.low),
         exact.select(ends[1], best.high),
     ];
+    let state = [!left, left];
     match (six.any_true(), measured) {
-        (true, true) => samples.coded::<WEIGHTED, true>(simd, pair, six | alone, alone),
-        (true, false) => samples.coded::<WEIGHTED, false>(simd, pair, six | alone, alone),
-        (false, true) => samples.eights::<WEIGHTED, true>(simd, pair, alone),
-        (false, false) => samples.eights::<WEIGHTED, false>(simd, pair, alone),
+        (true, true) => samples.coded::<WEIGHTED, true>(simd, pair, six | alone, alone, state),
+        (true, false) => samples.coded::<WEIGHTED, false>(simd, pair, six | alone, alone, state),
+        (false, true) => samples.eights::<WEIGHTED, true>(simd, pair, alone, state),
+        (false, false) => samples.eights::<WEIGHTED, false>(simd, pair, alone, state),
     }
 }
 
