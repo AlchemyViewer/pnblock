@@ -370,6 +370,78 @@ fn a_cut_out_uses_the_mode_with_both_extremes() {
     }
 }
 
+/// How many times what the best blocks lose of `values` those fitted to each
+/// of `plans` do, all together.
+fn ratios<const N: usize>(values: &[Values], plans: [Plan; N]) -> [f64; N] {
+    let least: u64 = values.iter().map(|one| best(one, false).error).sum();
+    plans.map(|plan| {
+        let blocks = fitted(values, &plan, false);
+        let errors = values.iter().zip(&blocks);
+        let error: u64 = errors.map(|(values, block)| values.error(block)).sum();
+        error as f64 / least as f64
+    })
+}
+
+/// A gradient along one axis: four values, a row or a column of each, all
+/// but as far from one to the next. They are nearly exact between endpoints
+/// well outside them, and far off between any near the first and the last.
+#[test]
+fn a_gradient_along_an_axis_comes_near_the_best() {
+    let mut random = Random(fresh(543));
+    for source in SOURCES {
+        let step = source.scale().end / source.scale().value;
+        let values: Vec<Values> = (0..16 * LANES)
+            .map(|_| {
+                let first = between(&mut random, source, [70, 100]);
+                let apart = step * (4 + random.below(12) as i32);
+                let four = [0, 1, 2, 3].map(|n| first + n * apart + random.below(2) as i32);
+                let down = random.below(2) == 0;
+                let raw =
+                    core::array::from_fn(|pixel| four[if down { pixel / 4 } else { pixel % 4 }]);
+                Values::new(source, raw, [1; 16])
+            })
+            .collect();
+        // Values of 16 bits lose next to nothing in the best blocks, and
+        // endpoints a step off cost them the more for it.
+        let most = if source.whole() { 2.0 } else { 6.0 };
+        let ratios = ratios(&values, PLANS);
+        assert!(
+            ratios.iter().all(|&ratio| ratio < most),
+            "{source:?}: {ratios:?}"
+        );
+    }
+}
+
+/// Values at the channel's least or its greatest and close by, and one far
+/// from both: the second mode has the first and an endpoint for the last,
+/// so that its other endpoint is free for those close by.
+#[test]
+fn values_close_by_an_extreme_get_an_endpoint() {
+    let mut random = Random(fresh(544));
+    for source in SOURCES {
+        let step = source.scale().end / source.scale().value;
+        let values: Vec<Values> = (0..16 * LANES)
+            .map(|_| {
+                let [end, inwards] = match random.below(2) {
+                    0 => [least(source), step],
+                    _ => [source.top(), -step],
+                };
+                let raw = core::array::from_fn(|pixel| match pixel {
+                    0 => between(&mut random, source, [20, 236]),
+                    1..6 => end,
+                    _ => end + inwards * random.below(5) as i32,
+                });
+                Values::new(source, raw, [1; 16])
+            })
+            .collect();
+        let ratios = ratios(&values, [Plan::FAST, Plan::DEFAULT]);
+        assert!(
+            ratios.iter().all(|&ratio| ratio < 1.2),
+            "{source:?}: {ratios:?}"
+        );
+    }
+}
+
 /// A batch told to leave the blocks that aren't exact by rule leaves just
 /// those, and makes of the others what a fit of the whole batch does.
 #[test]

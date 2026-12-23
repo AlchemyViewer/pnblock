@@ -299,10 +299,10 @@ shader takes colours premultiplied by alpha, or its alpha test is set high.
 
 | `Effort` | BC4, AVX2 | BC4, AVX-512 | BC4 PSNR | BC5, AVX2 | BC5, AVX-512 | BC5 PSNR |
 |---|---|---|---|---|---|---|
-| `Fastest` | 3.2 ns | 2.1 ns | 51.4 dB | 6.3 ns | 3.9 ns | 54.8 dB |
-| `Faster` | 6.5 ns | 4.2 ns | 51.8 dB | 10.6 ns | 6.6 ns | 55.3 dB |
+| `Fastest` | 3.2 ns | 2.1 ns | 51.5 dB | 6.3 ns | 3.9 ns | 54.8 dB |
+| `Faster` | 6.5 ns | 4.2 ns | 51.9 dB | 10.6 ns | 6.6 ns | 55.3 dB |
 | `Fast` | 10.1 ns | 6.4 ns | 52.3 dB | 15.4 ns | 9.6 ns | 55.7 dB |
-| `Default` | 20.8 ns | 13.2 ns | 52.5 dB | 30.2 ns | 19.1 ns | 55.9 dB |
+| `Default` | 20.8 ns | 13.2 ns | 52.6 dB | 30.2 ns | 19.1 ns | 56.0 dB |
 | `Reference` | up to 0.3 ms | | | up to 0.6 ms | | |
 
 Times are per block, on one thread of the same machine and build as above.

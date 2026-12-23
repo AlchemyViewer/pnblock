@@ -299,6 +299,36 @@ impl<S: Simd> Samples<S> for Lanes<'_, S> {
     }
 
     #[cfg_attr(not(debug_assertions), inline(always))]
+    fn maybe_striped(&self, simd: S) -> M<S> {
+        let zero = u32x16::splat(simd, 0);
+        let first = u8x64::load_array_ref(simd, &self.batch.rows[0]);
+        let last = u8x64::load_array_ref(simd, &self.batch.rows[3]);
+        let down = (first ^ last).bitcast::<u32x16<S>>();
+        uneven(first).simd_eq(zero) | down.simd_eq(zero)
+    }
+
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    fn striped<const WEIGHTED: bool>(&self, simd: S) -> M<S> {
+        let zero = u32x16::splat(simd, 0);
+        let first = u8x64::load_array_ref(simd, &self.batch.rows[0]);
+        let (mut across, mut down) = (zero, zero);
+        for row in &self.batch.rows {
+            let x = u8x64::load_array_ref(simd, row);
+            across |= uneven(x);
+            down |= (x ^ first).bitcast::<u32x16<S>>();
+        }
+        let mut striped = across.simd_eq(zero) | down.simd_eq(zero);
+        if WEIGHTED {
+            let mut out = u8x64::splat(simd, 0);
+            for counts in &self.batch.counts {
+                out |= !u8x64::load_array_ref(simd, counts);
+            }
+            striped &= out.bitcast::<u32x16<S>>().simd_eq(zero);
+        }
+        striped
+    }
+
+    #[cfg_attr(not(debug_assertions), inline(always))]
     fn bounds<const WEIGHTED: bool, const INSIDE: bool>(
         &self,
         simd: S,
@@ -528,6 +558,13 @@ impl<S: Simd> Samples<S> for Lanes<'_, S> {
 #[cfg_attr(not(debug_assertions), inline(always))]
 fn along<S: Simd>(x: u8x64<S>, by: u32) -> u8x64<S> {
     (x.bitcast::<u32x16<S>>() >> by).bitcast()
+}
+
+/// 0 for each block whose four bytes of `x` are one value.
+#[cfg_attr(not(debug_assertions), inline(always))]
+fn uneven<S: Simd>(x: u8x64<S>) -> u32x16<S> {
+    // The last has none after it, and is dropped.
+    (x ^ along(x, 8)).bitcast::<u32x16<S>>() << 8
 }
 
 /// Each of `x`, whole numbers of a byte, as all four of a block's bytes in a

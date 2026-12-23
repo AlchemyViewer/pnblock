@@ -188,6 +188,33 @@ impl<S: Simd> Samples<S> for Lanes<'_, S> {
     }
 
     #[cfg_attr(not(debug_assertions), inline(always))]
+    fn maybe_striped(&self, simd: S) -> M<S> {
+        let first = self.x(simd, 0);
+        first.simd_eq(self.x(simd, 3)) | first.simd_eq(self.x(simd, 12))
+    }
+
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    fn striped<const WEIGHTED: bool>(&self, simd: S) -> M<S> {
+        let mut across = self.counts::<WEIGHTED>(simd, 0);
+        let mut down = across;
+        for pixel in 1..16 {
+            let x = self.x(simd, pixel);
+            if pixel % 4 != 0 {
+                across &= x.simd_eq(self.x(simd, pixel - 1));
+            }
+            if pixel >= 4 {
+                down &= x.simd_eq(self.x(simd, pixel - 4));
+            }
+            if WEIGHTED {
+                let counts = self.counts::<WEIGHTED>(simd, pixel);
+                across &= counts;
+                down &= counts;
+            }
+        }
+        across | down
+    }
+
+    #[cfg_attr(not(debug_assertions), inline(always))]
     fn bounds<const WEIGHTED: bool, const INSIDE: bool>(
         &self,
         simd: S,
