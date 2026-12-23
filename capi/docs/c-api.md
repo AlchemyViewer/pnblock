@@ -446,6 +446,9 @@ default. The times are for a 1024×1024 texture:
 | `PNBLOCK_EFFORT_FAST` | About 11 ms | 3.0 ms | 1.9 ms | 1.2 ms | Blocks written once and loaded many times |
 | `PNBLOCK_EFFORT_DEFAULT`, or 0 | About 30 ms | 4.9 ms | 3.4 ms | 2.4 ms | Build steps, where an asset is encoded once for everyone |
 
+BC2 takes up to half a millisecond more than BC1. BC3 takes up to 0.7 ms more
+than BC1 and BC4 together.
+
 These are for one thread of a Ryzen 9 9950X3D with AVX2. The README has
 [the full figures][efforts], with each effort's quality. A program that
 streams textures should name its effort, since 0 asks for the slowest.
