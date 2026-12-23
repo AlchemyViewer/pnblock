@@ -81,9 +81,9 @@ use core::hint::select_unpredictable;
 
 use crate::bc7::choice::Choice;
 
-use super::Tuning;
 use super::model::{Families, M1, M3, M7, Principal, pick, something};
 use super::stats::Stats;
+use super::{Holds, Tuning};
 use crate::bc7::block::Mode;
 use crate::bc7::encode::Report;
 use crate::encode::color::weigh::Weigh;
@@ -119,8 +119,8 @@ use whole::{whole_general, whole_lean};
 /// Encodes the image `pixels` into `blocks`, `across` a row, as
 /// [`Effort::Fast`](crate::Effort::Fast) encodes a block at a time, with
 /// the predictor's blocks and the fit's planes in the lanes of `level`'s
-/// vectors: see [`lanes`]. With `exact`, under its tuning with exact
-/// extremes ([`FAST_EXACT`](super::FAST_EXACT)).
+/// vectors: see [`lanes`]. Its blocks are held to what `holds` says: with
+/// exact extremes, under the tuning of [`FAST_EXACT`](super::FAST_EXACT).
 ///
 /// Never inlined, nor is any function here or in [`lean`](super::lean) that
 /// sets up working memory on the stack: inlined where the encoder chooses
@@ -133,10 +133,10 @@ pub(crate) fn encode_image(
     blocks: &mut [[u8; 16]],
     across: usize,
     weigh: &Weigh,
-    exact: bool,
+    holds: Holds,
 ) -> Report {
     let mut work = Work::new();
-    work.exact = exact;
+    work.hold(holds);
     fearless_simd::dispatch!(level, simd => lanes::stacked(simd, &mut work, pixels, blocks, across, weigh))
 }
 
@@ -150,9 +150,9 @@ pub(crate) fn encode_image_in(
     blocks: &mut [[u8; 16]],
     across: usize,
     weigh: &Weigh,
-    exact: bool,
+    holds: Holds,
 ) -> Report {
-    work.exact = exact;
+    work.hold(holds);
     fearless_simd::dispatch!(level, simd => match rooms.at(simd) {
         Some(rooms) => lanes::encode_at(simd, (work, rooms), pixels, blocks, across, weigh),
         None => lanes::stacked(simd, work, pixels, blocks, across, weigh),
@@ -200,9 +200,9 @@ fn told_at<S: fearless_simd::Simd>(
 /// Encodes the image `pixels` into `blocks`, `across` a row, as
 /// [`Effort::Default`](crate::Effort::Default) encodes a block at a time,
 /// with the predictor's blocks and the planes of the choices it checks in
-/// the lanes of `level`'s vectors: see [`lanes::listed`]. With `exact`,
-/// under its tuning with exact extremes
-/// ([`DEFAULT_EXACT`](super::DEFAULT_EXACT)).
+/// the lanes of `level`'s vectors: see [`lanes::listed`]. Its blocks are
+/// held to what `holds` says: with exact extremes, under the tuning of
+/// [`DEFAULT_EXACT`](super::DEFAULT_EXACT).
 /// Never inlined, for the reason [`encode_image`] gives.
 #[inline(never)]
 pub(crate) fn encode_listed(
@@ -211,10 +211,10 @@ pub(crate) fn encode_listed(
     blocks: &mut [[u8; 16]],
     across: usize,
     weigh: &Weigh,
-    exact: bool,
+    holds: Holds,
 ) -> Report {
     let mut work = Work::new();
-    work.exact = exact;
+    work.hold(holds);
     fearless_simd::dispatch!(level, simd => lanes::listed::stacked(
         simd,
         &mut work,
@@ -236,9 +236,9 @@ pub(crate) fn encode_listed_in(
     blocks: &mut [[u8; 16]],
     across: usize,
     weigh: &Weigh,
-    exact: bool,
+    holds: Holds,
 ) -> Report {
-    work.exact = exact;
+    work.hold(holds);
     fearless_simd::dispatch!(level, simd => match rooms.at(simd) {
         Some(rooms) => lanes::listed::encode_at(
             simd,

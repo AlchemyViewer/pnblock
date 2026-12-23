@@ -20,14 +20,16 @@ use super::super::model::Principal;
 #[cfg(doc)]
 use super::super::shows_better;
 use super::super::stats::{Moments, Stats};
-use super::super::{FAST, FAST_EXACT, Tuning};
+use super::super::{FAST, FAST_EXACT, Holds, Tuning};
 #[cfg(any(feature = "unstable-measure", test))]
 use crate::bc7::encode::visible::{Scales, Visible};
+use crate::encode::color::check::Limit;
 use crate::encode::color::weigh::Weigh;
 
 pub(in crate::bc7::encode::analytic) mod fit;
 #[cfg(any(feature = "unstable-measure", test))]
 pub(in crate::bc7::encode::analytic) mod scaled;
+pub(in crate::bc7::encode::analytic) mod within;
 use fit::Job;
 
 /// Planes a batch's choices can have: three a block at most for one
@@ -72,6 +74,9 @@ pub(crate) struct Work {
     /// Whether every pixel at 0 or 255 decodes to it, where alpha counts:
     /// the encode's own, which the effort's tuning follows ([`Work::fast`]).
     pub(crate) exact: bool,
+    /// What a block is looked for within where the one kept is over it
+    /// ([`within::held_to`]): the encode's own.
+    pub(in crate::bc7::encode::analytic) limit: Option<Limit>,
     /// How colour counts by what shows, where it does: an encode's own.
     #[cfg(any(feature = "unstable-measure", test))]
     pub(crate) visible: Option<Visible>,
@@ -121,6 +126,12 @@ impl Work {
         if self.exact { &FAST_EXACT } else { &FAST }
     }
 
+    /// Makes the work that of an encode that holds its blocks to `holds`.
+    pub(in crate::bc7::encode::analytic) fn hold(&mut self, holds: Holds) {
+        self.exact = holds.exact;
+        self.limit = holds.limit;
+    }
+
     pub(crate) const fn new() -> Self {
         Self {
             mask: [0; BATCH],
@@ -140,6 +151,7 @@ impl Work {
             second: [NOTHING; BATCH],
             held: [false; BATCH],
             exact: false,
+            limit: None,
             #[cfg(any(feature = "unstable-measure", test))]
             visible: None,
             #[cfg(any(feature = "unstable-measure", test))]

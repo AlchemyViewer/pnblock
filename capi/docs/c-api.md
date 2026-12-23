@@ -723,7 +723,8 @@ to the GPU gain nothing from it. It needs the library's
 | `PNBLOCK_BC7_EXACT_EXTREMES` | Keeps every alpha of 0 and 255 exact, for alpha testing. |
 
 **`escalation`** names an effort to encode the blocks over the threshold
-again at. It needs `PNBLOCK_BC7_THRESHOLD`.
+again at. Each new block is kept if it is within the threshold, or if its
+error is lower. It needs `PNBLOCK_BC7_THRESHOLD`.
 
 ### The report
 

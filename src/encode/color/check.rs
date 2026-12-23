@@ -57,6 +57,44 @@ pub(crate) struct Limit {
     pub(crate) cutoff: u8,
 }
 
+impl Limit {
+    /// What of the block `texels` can put it over, all ones in each channel
+    /// of a pixel that is looked at and nothing in the rest: those of non-zero
+    /// weight in `weights`.
+    pub(crate) fn looked_at(&self, texels: &Texels, weights: &[u32; 4]) -> [[u8; 4]; 16] {
+        let mut looked_at = [[0; 4]; 16];
+        for (p, (pixel, looked_at)) in texels.rgba.iter().zip(&mut looked_at).enumerate() {
+            let shown = texels.has(p) && pixel[3] >= self.cutoff;
+            let clear = self.clear_color_ignored && pixel[3] == 0;
+            for (c, looked_at) in looked_at.iter_mut().enumerate() {
+                if shown && weights[c] != 0 && !(clear && c < 3) {
+                    *looked_at = u8::MAX;
+                }
+            }
+        }
+        looked_at
+    }
+
+    /// Whether the block `texels` is over, its pixels as it decodes
+    /// `decoded`, and each channel of non-zero weight in `weights` looked at.
+    pub(crate) fn over(
+        &self,
+        texels: &Texels,
+        decoded: &[[u8; 4]; 16],
+        weights: &[u32; 4],
+    ) -> bool {
+        let looked_at = self.looked_at(texels, weights);
+        let bytes = texels
+            .rgba
+            .as_flattened()
+            .iter()
+            .zip(decoded.as_flattened());
+        bytes
+            .zip(looked_at.as_flattened())
+            .any(|((&pixel, &got), &looked_at)| pixel.abs_diff(got) & looked_at > self.threshold)
+    }
+}
+
 /// What a check counts.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Checks {
@@ -324,21 +362,18 @@ fn alone(
     let Some(limit) = limit else {
         return (false, 0);
     };
-    let (mut off, mut error) = (false, 0u64);
+    let mut got = [[0u8; 4]; 16];
+    for (p, got) in got.iter_mut().enumerate() {
+        let from = (p / 4) * stride + at + 4 * (p % 4);
+        got.copy_from_slice(&decoded[from..from + 4]);
+    }
+    let mut error = 0u64;
     let shown = |p: &usize| texels.has(*p) && texels.rgba[*p][3] >= limit.cutoff;
     for p in (0..16).filter(shown) {
-        let from = (p / 4) * stride + at + 4 * (p % 4);
-        let got = &decoded[from..from + 4];
-        let seen = if limit.clear_color_ignored && texels.rgba[p][3] == 0 {
-            3..4
-        } else {
-            0..4
-        };
         for c in 0..4 {
-            let d = texels.rgba[p][c].abs_diff(got[c]);
-            off |= weights[c] != 0 && d > limit.threshold && seen.contains(&c);
-            error += u64::from(weights[c]) * u64::from(d) * u64::from(d);
+            let d = u64::from(texels.rgba[p][c].abs_diff(got[p][c]));
+            error += u64::from(weights[c]) * d * d;
         }
     }
-    (off, error)
+    (limit.over(&texels, &got, weights), error)
 }

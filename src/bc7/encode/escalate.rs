@@ -18,6 +18,8 @@ struct Up<'a> {
 }
 
 impl Again<16> for Up<'_> {
+    const WITHIN: bool = true;
+
     fn encode(&mut self, strip: &Pixels<'_>, blocks: &mut [[u8; 16]]) {
         let (blocks, scratch) = (blocks.as_flattened_mut(), self.scratch.as_deref_mut());
         let encoded = self.encoder.encode_blocks(strip, None, blocks, scratch);
@@ -35,10 +37,10 @@ impl Again<16> for Up<'_> {
 impl Encoder {
     /// Encodes again with the settings' escalation the blocks of `blocks`,
     /// the image `pixels` as this encoder encoded them, that are over
-    /// `limit`, keeps each new block whose error is less, in `scratch`
-    /// where it is given, and makes `report` say of the blocks kept what it
-    /// said of those encoded: their error, the worst, their modes, and
-    /// those over the threshold.
+    /// `limit`, in `scratch` where it is given, keeps each new block that is
+    /// within the limit or whose error is less, and makes `report` say of
+    /// the blocks kept what it said of those encoded: their error, the worst,
+    /// their modes, and those over the threshold.
     pub(super) fn escalate(
         &self,
         pixels: &Pixels<'_>,
@@ -53,6 +55,7 @@ impl Encoder {
         let level = self.level.unwrap_or_else(crate::decode::best);
         let encoder = Encoder {
             level: Some(level),
+            limit: Some(limit),
             ..Encoder::new(Settings {
                 exact_extremes: self.settings.exact_extremes,
                 ..Settings::new(effort).with_metric(self.settings.metric)

@@ -6,9 +6,11 @@
 //! well. The blocks over are gathered, their pixels side by side in an
 //! image four pixels high, [`GATHERED`] at a time, and that image is
 //! encoded with the other effort ([`Again::encode`]). Each new block is
-//! held to the pixels at its own place and kept where its error is less. A
-//! block at the image's edge is gathered with the pixels it lacks repeated
-//! from those it has; its error, as always, is of those it has.
+//! held to the pixels at its own place and kept where its error is less, or,
+//! for a format whose encoder looks for one within the threshold
+//! ([`Again::WITHIN`]), where it is within it, whatever its error. A block at
+//! the image's edge is gathered with the pixels it lacks repeated from those
+//! it has; its error, as always, is of those it has.
 
 use fearless_simd::Level;
 
@@ -26,6 +28,12 @@ const GATHERED: usize = 64;
 /// What escalation asks of a format's encoder, whose blocks are `BLOCK`
 /// bytes.
 pub(crate) trait Again<const BLOCK: usize> {
+    /// Whether [`encode`](Self::encode) looks for blocks within the
+    /// threshold, at the cost of some error where the block of least error is
+    /// over it: such a block is then kept though its error is more than that
+    /// of the block it replaces, which was over.
+    const WITHIN: bool;
+
     /// Encodes `strip`, an image of RGBA8 one block high and a whole number
     /// across, into `blocks`, one for each, with the other effort.
     fn encode(&mut self, strip: &Pixels<'_>, blocks: &mut [[u8; BLOCK]]);
@@ -76,7 +84,8 @@ struct Escalation<'a, A, D, const BLOCK: usize> {
 }
 
 /// Encodes again with `again` the blocks of `blocks` that are over `limit`,
-/// and keeps each new block whose error is less.
+/// and keeps each new block whose error is less, or that is within the limit
+/// where `again` looks for those ([`Again::WITHIN`]).
 ///
 /// `blocks` are the image `pixels` as an encode of `error`, in all, left
 /// it, in the format of `format`, and their error is counted by `counted`.
@@ -151,7 +160,7 @@ pub(crate) fn escalate<const BLOCK: usize>(
 
 impl<A: Again<BLOCK>, D: Decode<BLOCK>, const BLOCK: usize> Escalation<'_, A, D, BLOCK> {
     /// Encodes the blocks gathered again, and keeps in `blocks` each new
-    /// one whose error is less.
+    /// one that [`escalate`] says is kept.
     fn encode(&mut self, blocks: &mut [[u8; BLOCK]]) {
         let len = self.len;
         if len == 0 {
@@ -192,7 +201,8 @@ impl<A: Again<BLOCK>, D: Decode<BLOCK>, const BLOCK: usize> Escalation<'_, A, D,
                 &mut self.decoded,
             );
             let after = self.errors[0];
-            let (error, over) = if after < before {
+            let within = A::WITHIN && over == 0;
+            let (error, over) = if after < before || within {
                 self.kept.error = self.kept.error.saturating_sub(before).saturating_add(after);
                 self.again.replaced(&blocks[n], &block);
                 blocks[n] = block;
