@@ -1,7 +1,7 @@
 # pnblock for JavaScript
 
 **[pnblock]'s BC texture decoders and encoders, compiled to WebAssembly.**
-It decodes every BC format, BC1 to BC7, and encodes BC1, BC4, BC5 and BC7,
+It decodes every BC format, BC1 to BC7, and encodes all of them but BC6H,
 with typed options and results.
 
 - **Textures on any device.** Decode BC textures where the GPU can't read
@@ -31,7 +31,7 @@ with typed options and results.
 
 | Module | What it holds | WebAssembly | Over brotli |
 |---|---|---|---|
-| `pnblock` | Everything: the decoders and the encoders. | 4.5 MiB | 677 KiB |
+| `pnblock` | Everything: the decoders and the encoders. | 4.6 MiB | 688 KiB |
 | `pnblock/decode` | The decoders alone, with the same API. | 519 KiB | 56 KiB |
 
 A page that only shows textures wants `pnblock/decode`, which leaves the
@@ -199,10 +199,12 @@ Choose the format by what the image holds:
 | `bc7-rgba-unorm` | Linear data in three or four channels | 16 |
 | `bc1-rgb-unorm-srgb` | Opaque colour, where size matters more than the last of the quality | 8 |
 | `bc1-rgba-unorm-srgb` | The same with cut-outs, such as leaves or a fence | 8 |
+| `bc3-rgba-unorm-srgb` | Colour with soft transparency, where BC7 can't be used | 16 |
+| `bc2-rgba-unorm-srgb` | Programs that need it: its alpha has 16 steps | 16 |
 | `bc5-rg-unorm`, `bc5-rg-snorm` | The X and Y of a normal map; the shader works out Z | 16 |
 | `bc4-r-unorm`, `bc4-r-snorm` | One channel: roughness, occlusion, a mask, a height map | 8 |
 
-The other formats have no encoder: BC2, BC3 and BC6H are decoded only.
+BC6H has no encoder: it is decoded only.
 
 Pixels are read as RGBA, a byte for each channel, as `ImageData` holds them.
 BC5 takes red and green from them, and BC4 takes red. Values are encoded as
@@ -234,6 +236,9 @@ These are for a 1024×1024 texture, on one thread, in Node 24 on a Ryzen 9
 normal map, for BC1 over colour textures and a cut-out, and for BC5 and BC4
 from a smooth map to a mask with sharp edges. A phone takes several times as
 long. If you name no effort you get `"default"`, as in the native library.
+
+BC3 takes about as long as BC1 and BC4 together, and BC2 about as long as
+BC1. At the two lowest efforts each takes a millisecond or so more.
 
 ### BC1
 
@@ -285,6 +290,47 @@ alpha, or draw only where the filtered alpha is high.
 
 A large image can be encoded a band of rows at a time, as [BC4 and
 BC5](#bc4-and-bc5) can.
+
+### BC2 and BC3
+
+Both hold colours as BC1 does, with an alpha of its own for every pixel, in
+as much memory as BC7. **BC7 is closer, so use it where you can.** These two
+are for where you can't:
+
+- **`bc3-rgba-unorm-srgb`** has a smooth alpha. It suits soft transparency on
+  a device or in a program that doesn't read BC7, such as WebGL without the
+  `EXT_texture_compression_bptc` extension.
+- **`bc2-rgba-unorm-srgb`** has an alpha of 16 steps, so a smooth fade shows
+  bands. It is for programs that need it.
+
+An image with no transparency wants BC1 instead, whose colours are as close
+in half the memory.
+
+```js
+const { blocks, report } = encodeBlocks("bc3-rgba-unorm-srgb", data, width, height, {
+  metric: "perceptual",
+  exactExtremes: true, // an alpha of 0 or 255 stays exactly that
+});
+console.log(`${report.psnr.toFixed(1)} dB`);
+```
+
+Colour and alpha are coded apart, so an image's alpha takes nothing from its
+colours. `effort`, `escalation`, `pixelFormat`, `stride` and `flipRows` are
+as for [BC1](#bc1), and these are the other options:
+
+| Option | What it does |
+|---|---|
+| `metric` | What counts as error, as for [BC7](#bc7). Alpha's weight changes no fit, and counts in the report's errors. |
+| `threshold` | Counts the blocks where any channel decodes further than this from what it was, 0 to 255, in `report.over`. BC2's alpha is up to 8 off by itself. |
+| `ignoreClearColor` | Leaves out the colour of pixels whose alpha is 0: out of the fit, the threshold, and the report's errors. The colours that show come out closer, and a clear pixel decodes to one of its block's colours. Use it for images whose clear pixels hold colours that mean nothing. Don't use it where colours are premultiplied by alpha, as a clear pixel must stay black there. |
+| `exactExtremes` | For `bc3-rgba-unorm` alone: keeps every alpha of 0 and 255 exact, for alpha testing. BC2's always are. |
+
+BC7 has an `ignoreClearColor` too, which does less: it affects the threshold,
+and leaves the fit as it is.
+
+**The report** is [BC1's](#bc1) without `transparent` and `modes`, and its
+errors and `psnr` count alpha too. BC3's also has `alphaModes`: how many
+blocks' alpha took each of BC4's two modes, `eight` and `six`.
 
 ### BC4 and BC5
 
@@ -364,7 +410,7 @@ These options say how to encode:
 | `metric` | What counts as error. `"uniform"`, the default, treats every channel alike, for normal maps, masks and other data. `"perceptual"` weighs colour as people see it, for colour textures. `[r, g, b, a]` weighs the channels as you say, with integers from 0 to 65535. |
 | `threshold` | Counts the blocks where any channel decodes further than this from what it was, 0 to 255, in `report.over`. |
 | `escalation` | An effort to encode those blocks again at. `"fastest"` that escalates to `"default"` leaves about as few blocks over as `"default"` does, in under a third of its time. |
-| `ignoreClearColor` | Holds a pixel whose alpha is 0 to the threshold in alpha alone. |
+| `ignoreClearColor` | Holds a pixel whose alpha is 0 to the threshold in alpha alone. Its colour still counts in the fit, unlike with [BC2 and BC3](#bc2-and-bc3)'s option of this name. |
 | `exactExtremes` | Keeps every alpha of 0 and 255 exact, for alpha testing. |
 | `alphaCounts` | Counts the clear, opaque and partly clear pixels, in `report.alpha`. |
 | `rdo` | Chooses blocks that pack smaller, for blocks you keep in a compressed cache: `"standard"`, or `"normalMap"` for normal maps. It needs a package built with `--unstable-rdo`; without that, it throws a `PnblockError` of code `"unsupported"`. |
@@ -414,7 +460,7 @@ worker.postMessage({ id, pixels, width, height }, [pixels.buffer]);
 
 `new Bc7Encoder` takes the options that say how to encode, and
 `encoder.encode` those that say how the pixels are laid out, after the
-height. BC1, BC4 and BC5 have nothing to keep, so `encodeBlocks` serves a
+height. The other formats have nothing to keep, so `encodeBlocks` serves a
 worker as it is.
 
 ### Caches

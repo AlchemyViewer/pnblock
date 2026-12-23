@@ -51,6 +51,11 @@ fn takes(format: Format) -> Option<Vec<&'static str>> {
         Format::Bc7 => Some(bc7::keys()),
         Format::Bc1Rgb => Some([&s3tc::KEYS[..], &[s3tc::BLACK]].concat()),
         Format::Bc1Rgba => Some([&s3tc::KEYS[..], &[s3tc::ALPHA_CUTOFF]].concat()),
+        Format::Bc2 => Some([&s3tc::KEYS[..], &[s3tc::CLEAR_COLOR]].concat()),
+        Format::Bc3 => {
+            let own = [s3tc::CLEAR_COLOR, s3tc::EXACT_EXTREMES];
+            Some([&s3tc::KEYS[..], &own].concat())
+        }
         Format::Bc4Unorm => Some([&rgtc::KEYS[..], &[rgtc::CHANNEL]].concat()),
         Format::Bc4Snorm | Format::Bc5Unorm | Format::Bc5Snorm => Some(rgtc::KEYS.to_vec()),
         _ => None,

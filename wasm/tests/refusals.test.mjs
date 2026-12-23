@@ -17,6 +17,8 @@ const {
 } = pnblock;
 
 const BC1 = "bc1-rgba-unorm";
+const BC2 = "bc2-rgba-unorm";
+const BC3 = "bc3-rgba-unorm";
 const BC7 = "bc7-rgba-unorm";
 const block = new Uint8Array(16);
 const pixels = new Uint8Array(4 * 4 * 4);
@@ -72,6 +74,10 @@ test("block formats without an encoder", () => {
     "bc1-rgb-unorm-srgb",
     "bc1-rgba-unorm",
     "bc1-rgba-unorm-srgb",
+    "bc2-rgba-unorm",
+    "bc2-rgba-unorm-srgb",
+    "bc3-rgba-unorm",
+    "bc3-rgba-unorm-srgb",
     "bc4-r-unorm",
     "bc4-r-snorm",
     "bc5-rg-unorm",
@@ -79,14 +85,7 @@ test("block formats without an encoder", () => {
     "bc7-rgba-unorm",
     "bc7-rgba-unorm-srgb",
   ].join(", ");
-  for (const format of [
-    "bc2-rgba-unorm",
-    "bc2-rgba-unorm-srgb",
-    "bc3-rgba-unorm",
-    "bc3-rgba-unorm-srgb",
-    "bc6h-rgb-ufloat",
-    "bc6h-rgb-float",
-  ]) {
+  for (const format of ["bc6h-rgb-ufloat", "bc6h-rgb-float"]) {
     const message = `^pnblock has no encoder for ${format} blocks, but for ${encoded}$`;
     refuses("unsupported", new RegExp(message), () => encodeBlocks(format, pixels, 4, 4));
   }
@@ -110,7 +109,7 @@ test("options that a block format does not take", () => {
     alphaCutoff: 128,
     black: false,
   };
-  const bc1 = [
+  const colors = [
     "effort",
     "metric",
     "threshold",
@@ -123,10 +122,14 @@ test("options that a block format does not take", () => {
   const others = ["channel", "alphaCutoff", "black"];
   const bc7 = Object.keys(every).filter((key) => !others.includes(key));
   for (const [format, given, known] of [
-    ["bc1-rgb-unorm", pixels, [...bc1, "black"]],
-    ["bc1-rgb-unorm-srgb", pixels, [...bc1, "black"]],
-    ["bc1-rgba-unorm", pixels, [...bc1, "alphaCutoff"]],
-    ["bc1-rgba-unorm-srgb", pixels, [...bc1, "alphaCutoff"]],
+    ["bc1-rgb-unorm", pixels, [...colors, "black"]],
+    ["bc1-rgb-unorm-srgb", pixels, [...colors, "black"]],
+    ["bc1-rgba-unorm", pixels, [...colors, "alphaCutoff"]],
+    ["bc1-rgba-unorm-srgb", pixels, [...colors, "alphaCutoff"]],
+    ["bc2-rgba-unorm", pixels, [...colors, "ignoreClearColor"]],
+    ["bc2-rgba-unorm-srgb", pixels, [...colors, "ignoreClearColor"]],
+    ["bc3-rgba-unorm", pixels, [...colors, "ignoreClearColor", "exactExtremes"]],
+    ["bc3-rgba-unorm-srgb", pixels, [...colors, "ignoreClearColor", "exactExtremes"]],
     ["bc4-r-unorm", pixels, [...channels, "channel"]],
     ["bc4-r-snorm", new Int8Array(16), channels],
     ["bc5-rg-unorm", pixels, channels],
@@ -189,6 +192,8 @@ test("pixels a block format is not encoded from", () => {
     [signedOne]: "an Int8Array or an Int16Array",
     [signedTwo]: "an Int8Array or an Int16Array",
     [BC1]: "a Uint8Array or a Uint8ClampedArray",
+    [BC2]: "a Uint8Array or a Uint8ClampedArray",
+    [BC3]: "a Uint8Array or a Uint8ClampedArray",
     [BC7]: "a Uint8Array or a Uint8ClampedArray",
   };
   for (const [format, array, pixelFormat, found] of [
@@ -199,6 +204,8 @@ test("pixels a block format is not encoded from", () => {
     [signedTwo, words, undefined, "a Uint16Array"],
     [BC1, words, undefined, "a Uint16Array"],
     [BC1, signed, undefined, "an Int8Array"],
+    [BC2, signed, "rgba8", "an Int8Array"],
+    [BC3, words, undefined, "a Uint16Array"],
     [BC7, words, undefined, "a Uint16Array"],
     [BC7, signed, "rgba8", "an Int8Array"],
   ]) {
@@ -213,6 +220,8 @@ test("pixels a block format is not encoded from", () => {
     [signedOne, signed, "rgba8", "r8, r16"],
     [signedTwo, signed, "bgra8", "rg8, rg16"],
     [BC1, bytes, "rg8", "rgba8, bgra8, rgb8"],
+    [BC2, bytes, "r8", "rgba8, bgra8, rgb8"],
+    [BC3, bytes, "rg8", "rgba8, bgra8, rgb8"],
     [BC7, bytes, "r8", "rgba8, bgra8, rgb8"],
   ]) {
     const message = `^${format} blocks are not encoded from ${pixelFormat} pixels, but from ${known}$`;
@@ -240,6 +249,8 @@ test("pixels to encode that are not the image's length", () => {
     ["bc5-rg-unorm", new Uint16Array(64), "64 bytes of rg16 pixels, not 128"],
     ["bc5-rg-snorm", new Int8Array(16), "32 bytes of rg8 pixels, not 16"],
     [BC1, new Uint8Array(60), "64 bytes of rgba8 pixels, not 60"],
+    [BC2, new Uint8Array(48), "64 bytes of rgba8 pixels, not 48"],
+    [BC3, new Uint8Array(65), "64 bytes of rgba8 pixels, not 65"],
     [BC7, new Uint8Array(63), "64 bytes of rgba8 pixels, not 63"],
     [BC7, new Uint8Array(80), "64 bytes of rgba8 pixels, not 80"],
   ]) {
@@ -345,7 +356,7 @@ test("bytes that are not in an array of bytes", () => {
     new DataView(buffer),
     new Float32Array(16),
   ]) {
-    for (const format of [BC1, "bc4-r-unorm", "bc5-rg-snorm", BC7]) {
+    for (const format of [BC1, BC3, "bc4-r-unorm", "bc5-rg-snorm", BC7]) {
       throws(TypeError, /^pixels must be a Uint8Array, .* or an Int16Array$/, () =>
         encodeBlocks(format, wrong, 4, 4),
       );
@@ -380,6 +391,8 @@ const construct = (options) => new Bc7Encoder(options);
 const encodeKept = (options) => new Bc7Encoder().encode(pixels, 4, 4, options);
 const encodeColors = (options) => encodeBlocks("bc1-rgb-unorm", pixels, 4, 4, options);
 const encodeCutOut = (options) => encodeBlocks(BC1, pixels, 4, 4, options);
+const encodeStepped = (options) => encodeBlocks(BC2, pixels, 4, 4, options);
+const encodeSmooth = (options) => encodeBlocks(BC3, pixels, 4, 4, options);
 const encodeOne = (options) => encodeBlocks("bc4-r-unorm", pixels, 4, 4, options);
 const encodeTwo = (options) => encodeBlocks("bc5-rg-unorm", pixels, 4, 4, options);
 const encodeAny = (options) => encodeBlocks(BC7, pixels, 4, 4, options);
@@ -395,6 +408,8 @@ test("options the package does not have", () => {
     encodeKept,
     encodeColors,
     encodeCutOut,
+    encodeStepped,
+    encodeSmooth,
     encodeOne,
     encodeTwo,
     encodeAny,
@@ -425,6 +440,8 @@ test("options that are not an object", () => {
     construct,
     encodeKept,
     encodeColors,
+    encodeStepped,
+    encodeSmooth,
     encodeOne,
     encodeTwo,
   ]) {
@@ -443,6 +460,9 @@ test("options of the wrong type", () => {
     [encodeOnce, "flipRows"],
     [encodeColors, "black"],
     [encodeCutOut, "flipRows"],
+    [encodeStepped, "ignoreClearColor"],
+    [encodeSmooth, "ignoreClearColor"],
+    [encodeSmooth, "exactExtremes"],
     [encodeOne, "flipRows"],
     [encodeTwo, "exactExtremes"],
     [construct, "ignoreClearColor"],
@@ -460,6 +480,8 @@ test("options of the wrong type", () => {
     [encodeOnce, "pixelFormat"],
     [encodeColors, "effort"],
     [encodeCutOut, "escalation"],
+    [encodeStepped, "effort"],
+    [encodeSmooth, "escalation"],
     [encodeOne, "pixelFormat"],
     [encodeOne, "channel"],
     [encodeTwo, "effort"],
@@ -470,7 +492,7 @@ test("options of the wrong type", () => {
     const message = new RegExp(`^options.${key} must be a string$`);
     throws(TypeError, message, () => call({ [key]: 1 }));
   }
-  for (const call of [construct, encodeColors]) {
+  for (const call of [construct, encodeColors, encodeStepped, encodeSmooth]) {
     throws(TypeError, /^options.metric must be a string or an array of 4 weights$/, () =>
       call({ metric: 1 }),
     );
@@ -498,6 +520,10 @@ test("options out of their range", () => {
     [encodeColors, "escalation", "reference", /not one of fastest, faster, fast, default$/],
     [encodeCutOut, "alphaCutoff", 256, /is 256, not an integer from 0 to 255$/],
     [encodeCutOut, "alphaCutoff", 0.5, /is 0.5/],
+    [encodeStepped, "metric", [1, 1, 1, 65536], /\[3\] is 65536, not an integer/],
+    [encodeStepped, "threshold", 256, /is 256, not an integer from 0 to 255$/],
+    [encodeSmooth, "effort", "reference", /not one of fastest, faster, fast, default$/],
+    [encodeSmooth, "threshold", -1, /is -1/],
     [encodeOne, "channel", "r", /"r", not one of red, green, blue, alpha$/],
     [encodeOne, "effort", "reference", /not one of fastest, faster, fast, default$/],
     [encodeTwo, "stride", 16.5, /is 16.5/],

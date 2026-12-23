@@ -1,5 +1,6 @@
-// `encodeBlocks`: BC1, BC4 and BC5 encodes, held to the Rust API's, and BC7
-// ones, held to `encodeBc7`'s. What only BC1 has is in encode-bc1.test.mjs.
+// `encodeBlocks`: BC1 to BC5 encodes, held to the Rust API's, and BC7 ones,
+// held to `encodeBc7`'s. What only BC1 has is in encode-bc1.test.mjs, and
+// what BC2 and BC3 have in encode-bc2-bc3.test.mjs.
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
@@ -28,14 +29,14 @@ const signed = (format) => format.endsWith("snorm");
 const pixelsOf = (format, pixelFormat) => converted(rgba, pixelFormat, signed(format));
 
 /** The formats of one or two channels. */
-const CHANNELS = Object.keys(SOURCES).filter((format) => !format.startsWith("bc1"));
+const CHANNELS = Object.keys(SOURCES).filter((format) => /^bc[45]-/.test(format));
 
 /** Every pair of a format, but for BC7, and what it encodes from. */
 const PAIRS = Object.entries(SOURCES).flatMap(([format, sources]) =>
   sources.map((pixelFormat) => [format, pixelFormat]),
 );
 
-test("every BC1, BC4 and BC5 encode makes the Rust API's blocks and report", () => {
+test("every BC1 to BC5 encode makes the Rust API's blocks and report", () => {
   let cases = 0;
   for (const [format, pixelFormat] of PAIRS) {
     const pixels = pixelsOf(format, pixelFormat);
@@ -227,7 +228,14 @@ test("pixels are read at an offset, at a stride and from the last row", () => {
     assert.deepEqual(pixels, pixelsOf(format, pixelFormat));
   }
   const clamped = new Uint8ClampedArray(rgba);
-  for (const format of ["bc1-rgba-unorm", "bc4-r-unorm", "bc5-rg-unorm", "bc7-rgba-unorm"]) {
+  for (const format of [
+    "bc1-rgba-unorm",
+    "bc2-rgba-unorm",
+    "bc3-rgba-unorm",
+    "bc4-r-unorm",
+    "bc5-rg-unorm",
+    "bc7-rgba-unorm",
+  ]) {
     const options = { effort: "fastest" };
     const whole = encodeBlocks(format, rgba, WIDTH, HEIGHT, options);
     assert.deepEqual(encodeBlocks(format, clamped, WIDTH, HEIGHT, options), whole);

@@ -204,7 +204,9 @@ export type Bc7Effort = BlockEffort;
  * - Four weights, integers from 0 to 65535: squared error, with red, green,
  *   blue and alpha counted by each. Only their ratios matter. BC7 encodes
  *   weights that add up to 255 or less faster, and its `rdo` needs them to.
- *   BC1 does not look at alpha's.
+ *   BC1 does not look at alpha's. BC2 and BC3 code alpha apart from the
+ *   colours, so its weight changes no fit of theirs, and counts in the error
+ *   alone.
  */
 export type BlockMetric =
   | "uniform" | "perceptual"
@@ -254,6 +256,9 @@ export interface Bc7Options {
   /**
    * Hold a pixel whose alpha is 0 to `threshold` in alpha alone, for images
    * drawn so that its colour never shows. Default `false`.
+   *
+   * Its colour still counts in the fit, and in the error. BC2 and BC3 have
+   * an option of this name that leaves it out of the fit too.
    */
   ignoreClearColor?: boolean;
   /**
@@ -446,6 +451,116 @@ export interface EncodedBc1 {
   report: Bc1Report;
 }
 
+/**
+ * How to encode `"bc2-rgba-unorm"` and its `-srgb` form: colours, and an
+ * alpha of 16 steps. Each pixel's alpha becomes the nearest of them, at
+ * every effort. The format is for programs that need it.
+ */
+export interface Bc2EncodeOptions {
+  /** How much work to do for the quality. Default `"default"`. */
+  effort?: BlockEffort;
+  /** What to count as error. Default `"uniform"`. */
+  metric?: BlockMetric;
+  /**
+   * Count the blocks where any channel of any pixel decodes further than
+   * this from what it was, 0 to 255, in the report's `over`. A channel of
+   * weight 0 is not looked at. BC2's alpha is up to 8 off by itself, at
+   * every effort. Not counted by default.
+   */
+  threshold?: number;
+  /**
+   * Encode the blocks over `threshold` again at this effort, and keep each
+   * new block that has less error. Without `threshold` it changes nothing.
+   */
+  escalation?: BlockEffort;
+  /**
+   * Leave out the colour of every pixel whose alpha is 0: out of the fit, of
+   * `threshold` and of the report's errors. The colours that show come out
+   * closer, and a clear pixel decodes to one of its block's colours. It suits
+   * images whose clear pixels hold colours that mean nothing. Don't use it
+   * where colours are premultiplied by alpha, as a clear pixel must stay
+   * black there. Default `false`.
+   *
+   * BC7's option of this name affects its `threshold` alone.
+   */
+  ignoreClearColor?: boolean;
+  /** The channels of a pixel. `"rgb8"` is opaque. Default `"rgba8"`. */
+  pixelFormat?: "rgba8" | "bgra8" | "rgb8";
+  /**
+   * The bytes from one row to the next, such as a WebGPU buffer's
+   * `bytesPerRow`. Default: a row of pixels, with no padding.
+   */
+  stride?: number;
+  /**
+   * Encode the last row first, as a texture read back from WebGL has it.
+   * Default `false`.
+   */
+  flipRows?: boolean;
+}
+
+/**
+ * How to encode `"bc3-rgba-unorm"` and its `-srgb` form: colours, and a
+ * smooth alpha. BC7 takes as many bytes and comes out closer, so BC3 is for
+ * where BC7 can't be used.
+ */
+export interface Bc3EncodeOptions extends Bc2EncodeOptions {
+  /**
+   * Decode every alpha of 0 or 255 to exactly that: for alpha testing, and
+   * for premultiplied edges. Other alphas in the same blocks may be a little
+   * further off. Default `false`.
+   */
+  exactExtremes?: boolean;
+}
+
+/** How closely BC2 blocks match their pixels. */
+export interface Bc2Report {
+  /**
+   * The squared error of every channel as the blocks decode, alpha too,
+   * summed over every pixel, in the metric's own unit. Errors of different
+   * metrics do not compare, but `psnr` does.
+   */
+  error: number;
+  /** The same of the block with the most. */
+  worst: number;
+  /**
+   * The peak signal-to-noise ratio in decibels, with each channel counted
+   * as the metric counts it: higher is closer. `Infinity` where every pixel
+   * is exact, which JSON writes as `null`.
+   */
+  psnr: number;
+  /** The pixels encoded. */
+  pixels: number;
+  /** The blocks encoded. */
+  blocks: number;
+  /** With `threshold`, the blocks that decode further than it. */
+  over?: number;
+}
+
+/** How closely BC3 blocks match their pixels. */
+export interface Bc3Report extends Bc2Report {
+  /** The blocks whose alpha is in each of the two modes it has, BC4's. */
+  alphaModes: {
+    /** Those with six alphas between their two endpoints. */
+    eight: number;
+    /** Those with four alphas between their endpoints, and 0 and 255. */
+    six: number;
+  };
+}
+
+/** BC2 blocks, and how closely they match the pixels. */
+export interface EncodedBc2 {
+  /** The blocks, 16 bytes each, in rows from the top. */
+  blocks: Uint8Array<ArrayBuffer>;
+  report: Bc2Report;
+}
+
+/** BC3 blocks, and how closely they match the pixels. */
+export interface EncodedBc3 {
+  /** The blocks, 16 bytes each, in rows from the top. */
+  blocks: Uint8Array<ArrayBuffer>;
+  report: Bc3Report;
+}
+
 /** The options that BC4 and BC5 share. */
 export interface ChannelsEncodeOptions {
   /** How much work to do for the quality. Default `"default"`. */
@@ -574,6 +689,26 @@ export interface BlockEncodes {
     options: Bc1RgbaEncodeOptions;
     encoded: EncodedBc1;
   };
+  "bc2-rgba-unorm": {
+    pixels: Uint8Array | Uint8ClampedArray;
+    options: Bc2EncodeOptions;
+    encoded: EncodedBc2;
+  };
+  "bc2-rgba-unorm-srgb": {
+    pixels: Uint8Array | Uint8ClampedArray;
+    options: Bc2EncodeOptions;
+    encoded: EncodedBc2;
+  };
+  "bc3-rgba-unorm": {
+    pixels: Uint8Array | Uint8ClampedArray;
+    options: Bc3EncodeOptions;
+    encoded: EncodedBc3;
+  };
+  "bc3-rgba-unorm-srgb": {
+    pixels: Uint8Array | Uint8ClampedArray;
+    options: Bc3EncodeOptions;
+    encoded: EncodedBc3;
+  };
   "bc4-r-unorm": {
     pixels: Uint8Array | Uint8ClampedArray | Uint16Array;
     options: Bc4EncodeOptions;
@@ -671,7 +806,7 @@ extern "C" {
     #[wasm_bindgen(typescript_type = "BlockEncodes[BlockEncodeFormat][\"options\"]")]
     pub type BlockEncodeOptions;
 
-    /// An `EncodedBc1`, an `EncodedChannels` or an `EncodedBc7` object.
+    /// What the block format's entry in `BlockEncodes` has as `encoded`.
     #[wasm_bindgen(typescript_type = "BlockEncodes[BlockEncodeFormat][\"encoded\"]")]
     pub type EncodedBlocks;
 
