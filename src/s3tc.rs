@@ -74,7 +74,7 @@
 //!
 //! Against [`Reference`], over 27 colour maps of materials, [`Default`] loses
 //! 0.13 dB of PSNR in the mean, [`Fast`] 0.27, [`Faster`] 0.65 and
-//! [`Fastest`] 2.2.
+//! [`Fastest`] 2.3.
 //!
 //! [`Fastest`]: crate::Effort::Fastest
 //! [`Faster`]: crate::Effort::Faster

@@ -43,7 +43,7 @@
 //!
 //! | Plan | Colour | Normals |
 //! |---|---|---|
-//! | [`Plan::FASTEST`] | 2.2 dB | 2.1 dB |
+//! | [`Plan::FASTEST`] | 2.3 dB | 2.1 dB |
 //! | [`Plan::FASTER`] | 0.65 dB | 0.7 dB |
 //! | [`Plan::FAST`] | 0.27 dB | 0.25 dB |
 //! | [`Plan::DEFAULT`] | 0.13 dB | 0.12 dB |
