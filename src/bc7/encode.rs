@@ -222,10 +222,10 @@ impl Settings {
     ///
     /// This suits a viewer that keeps a texture's pixels when too many of its
     /// blocks are over: the [guide](crate#re-encoding-the-worst-blocks) shows
-    /// how. [`Effort::Fastest`] escalating to [`Effort::Default`] leaves fewer
-    /// blocks over than [`Effort::Default`] alone, in under a third of its
-    /// time, because only the blocks over are encoded again. On the guide's
-    /// 44 textures, with a threshold of 16, that is about 1.5% of the blocks.
+    /// how. On its 44 textures, with a threshold of 16, [`Effort::Fastest`]
+    /// escalating to [`Effort::Default`] left fewer blocks over than
+    /// [`Effort::Default`] alone, in under a third of its time: only the
+    /// blocks over are encoded again, about 1.5% of all the blocks there.
     ///
     /// Some details:
     ///
