@@ -1,13 +1,14 @@
 # pnblock for JavaScript
 
 **[pnblock]'s BC texture decoders and encoders, compiled to WebAssembly.**
-It decodes every BC format, BC1 to BC7, and encodes BC4, BC5 and BC7, with
-typed options and results.
+It decodes every BC format, BC1 to BC7, and encodes BC1, BC4, BC5 and BC7,
+with typed options and results.
 
 - **Textures on any device.** Decode BC textures where the GPU can't read
   them, as on many phones, or to show what a DDS or KTX2 file holds.
-- **Textures from a page.** Encode a canvas, a photo or a render to BC7,
-  or a normal map to BC5, at a quarter of its memory, in a worker.
+- **Textures from a page.** In a worker, encode a canvas, a photo or a
+  render to BC7, or a normal map to BC5, at a quarter of its memory, or
+  colours to BC1 at an eighth.
 - **WebGPU's names.** A block format is the string `createTexture` takes,
   such as `"bc7-rgba-unorm"`.
 - **Same results.** It gives the native library's pixels and blocks, byte
@@ -30,7 +31,7 @@ typed options and results.
 
 | Module | What it holds | WebAssembly | Over brotli |
 |---|---|---|---|
-| `pnblock` | Everything: the decoders and the encoders. | 4.0 MiB | 612 KiB |
+| `pnblock` | Everything: the decoders and the encoders. | 4.5 MiB | 677 KiB |
 | `pnblock/decode` | The decoders alone, with the same API. | 519 KiB | 56 KiB |
 
 A page that only shows textures wants `pnblock/decode`, which leaves the
@@ -196,15 +197,17 @@ Choose the format by what the image holds:
 |---|---|---|
 | `bc7-rgba-unorm-srgb` | Colour, with alpha or without | 16 |
 | `bc7-rgba-unorm` | Linear data in three or four channels | 16 |
+| `bc1-rgb-unorm-srgb` | Opaque colour, where size matters more than the last of the quality | 8 |
+| `bc1-rgba-unorm-srgb` | The same with cut-outs, such as leaves or a fence | 8 |
 | `bc5-rg-unorm`, `bc5-rg-snorm` | The X and Y of a normal map; the shader works out Z | 16 |
 | `bc4-r-unorm`, `bc4-r-snorm` | One channel: roughness, occlusion, a mask, a height map | 8 |
 
-The other formats have no encoder: BC1, BC2, BC3 and BC6H are decoded only.
+The other formats have no encoder: BC2, BC3 and BC6H are decoded only.
 
 Pixels are read as RGBA, a byte for each channel, as `ImageData` holds them.
 BC5 takes red and green from them, and BC4 takes red. Values are encoded as
-they are, so BC7's two names give the same blocks: use the one the texture
-has.
+they are, so a name with `-srgb` gives the same blocks as the one without:
+use the one the texture has.
 
 A fifth argument holds the options. Every format takes `effort`:
 
@@ -219,18 +222,69 @@ const { blocks, report } = encodeBlocks("bc5-rg-unorm", data, width, height, {
 An encode runs to its end before anything else on its thread does, so the
 effort decides whether a page can wait for it:
 
-| `effort` | BC7 | BC5 | BC4 | Good for |
-|---|---|---|---|---|
-| `"fastest"` | 15 to 20 ms | 4 to 5 ms | 2 to 3 ms | Textures as they load, in a worker |
-| `"faster"` | 20 to 35 ms | 6 to 10 ms | 3 to 5 ms | The same, with a little time to spare |
-| `"fast"` | 25 to 45 ms | 8 to 16 ms | 5 to 8 ms | Blocks encoded once and kept, as in a cache |
-| `"default"` | 65 to 140 ms | 13 to 34 ms | 9 to 17 ms | Tools, where someone asked for the encode and waits for it |
+| `effort` | BC7 | BC1 | BC5 | BC4 | Good for |
+|---|---|---|---|---|---|
+| `"fastest"` | 15 to 20 ms | 2 to 3 ms | 4 to 5 ms | 2 to 3 ms | Textures as they load, in a worker |
+| `"faster"` | 20 to 35 ms | 3 to 5 ms | 6 to 10 ms | 3 to 5 ms | The same, with a little time to spare |
+| `"fast"` | 25 to 45 ms | 9 to 11 ms | 8 to 16 ms | 5 to 8 ms | Blocks encoded once and kept, as in a cache |
+| `"default"` | 65 to 140 ms | 14 to 20 ms | 13 to 34 ms | 9 to 17 ms | Tools, where someone asked for the encode and waits for it |
 
 These are for a 1024×1024 texture, on one thread, in Node 24 on a Ryzen 9
 9950X3D. Each is the least of 40 runs: for BC7 from a colour texture to a
-normal map, and for BC5 and BC4 from a smooth map to a mask with sharp
-edges. A phone takes several times as long. If you name no effort you get
-`"default"`, as in the native library.
+normal map, for BC1 over colour textures and a cut-out, and for BC5 and BC4
+from a smooth map to a mask with sharp edges. A phone takes several times as
+long. If you name no effort you get `"default"`, as in the native library.
+
+### BC1
+
+BC1 holds colours in half the memory of BC7, and less closely. Which of its
+names to use depends on the image's alpha:
+
+- **`bc1-rgb-unorm-srgb`** is for an opaque image. The pixels' alpha is not
+  looked at. WebGPU has no texture of this format, so create a
+  `bc1-rgba-unorm-srgb` one for its blocks: they are opaque there too, unless
+  they were encoded with `black`.
+- **`bc1-rgba-unorm-srgb`** is for a cut-out, such as leaves or a fence. Each
+  pixel becomes either opaque or transparent, by its alpha.
+
+```js
+const { blocks, report } = encodeBlocks("bc1-rgba-unorm-srgb", data, width, height, {
+  metric: "perceptual",
+  alphaCutoff: 64, // pixels with less alpha than this become transparent
+});
+console.log(`${report.psnr.toFixed(1)} dB, ${report.transparent} pixels transparent`);
+```
+
+**A transparent pixel is black**, as the format has no room for its colour.
+Where the texture is filtered, that black darkens the edges of what it
+shows. To avoid it, have the shader take the colours as premultiplied by
+alpha, or draw only where the filtered alpha is high.
+
+| Option | What it does |
+|---|---|
+| `effort` | How much work to do: the [table above](#which-effort). |
+| `metric` | What counts as error, as for [BC7](#bc7): `"uniform"`, the default, `"perceptual"` for colour textures, or four weights, of which alpha's is not looked at. |
+| `alphaCutoff` | For `bc1-rgba-unorm` alone: the alpha under which a pixel becomes transparent, 0 to 255. The default is 128. For a glTF material's `alphaCutoff`, give 255 times it, rounded up. |
+| `black` | For `bc1-rgb-unorm` alone: lets dark pixels take the black that a block of three colours has. It helps text, outlines and other images that mix black with colours. Most images take a few percent longer, and one that is dark all over up to seven times as long at `"fastest"`. Use it only where nothing reads the texture's alpha, which is 0 at that black in a `bc1-rgba-unorm` texture. |
+| `threshold` | Counts the blocks where red, green or blue decodes further than this from what it was, 0 to 255, in `report.over`. |
+| `escalation` | An effort to encode those blocks again at. |
+| `pixelFormat` | `"rgba8"`, the default, `"bgra8"` or `"rgb8"`. |
+| `stride` | The bytes from one row to the next, where rows are padded: the `bytesPerRow` of a buffer that WebGPU copied a texture to. |
+| `flipRows` | Encodes the last row first, for pixels that WebGL's `readPixels` gave. |
+
+**The report** says how closely the blocks match the pixels:
+
+| Field | What it is |
+|---|---|
+| `psnr` | The peak signal-to-noise ratio of the colours, in decibels. Higher is closer, and `Infinity` is exact. |
+| `error`, `worst` | The squared error of the image, and of its worst block, as the metric counts it. |
+| `pixels`, `blocks` | How many of each there were. |
+| `transparent` | How many pixels became transparent. The errors leave them out. |
+| `modes` | How many blocks have `four` colours, and how many `three` and black. |
+| `over` | How many blocks are over the `threshold`, where one was given. |
+
+A large image can be encoded a band of rows at a time, as [BC4 and
+BC5](#bc4-and-bc5) can.
 
 ### BC4 and BC5
 
@@ -360,8 +414,8 @@ worker.postMessage({ id, pixels, width, height }, [pixels.buffer]);
 
 `new Bc7Encoder` takes the options that say how to encode, and
 `encoder.encode` those that say how the pixels are laid out, after the
-height. BC4 and BC5 have nothing to keep, so `encodeBlocks` serves a worker
-as it is.
+height. BC1, BC4 and BC5 have nothing to keep, so `encodeBlocks` serves a
+worker as it is.
 
 ### Caches
 

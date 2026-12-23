@@ -15,15 +15,20 @@
 #[cfg(test)]
 mod tests;
 
-/// What a colour block's codes pick from.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Mode {
-    /// The endpoints and two colours between them, at thirds, where the
-    /// first endpoint is the greater as a number. BC2 and BC3 read every
-    /// block so, whatever its order.
+/// The two ways a block of BC1 holds its colours.
+///
+/// Each pixel picks one of four. The order of the block's two endpoint
+/// colours, as 16-bit numbers, says which four they are.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Mode {
+    /// The two endpoints, and two colours between them, a third and two
+    /// thirds of the way. The first endpoint is the greater. BC2 and BC3 read
+    /// every block so, whatever its order.
     Four,
-    /// The endpoints, the colour halfway, and black, where it is not. The
-    /// black is transparent in BC1 with alpha.
+    /// The two endpoints, the colour halfway between them, and black. The
+    /// first endpoint is not the greater. In BC1 with alpha the black is
+    /// transparent, and a block with a transparent pixel is always in this
+    /// mode.
     Three,
 }
 
@@ -113,9 +118,17 @@ impl Color {
 
 /// BC2's alpha block, as it is stored: each pixel's alpha, 0 to 15, in
 /// rows from the top left. It decodes to 17 times that.
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "for BC2's encoder: only the tests use it yet")
+)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Explicit(pub(crate) [u8; 16]);
 
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "for BC2's encoder: only the tests use it yet")
+)]
 impl Explicit {
     /// Reads the alphas of the block `bytes`.
     pub(crate) fn parse(bytes: &[u8; 8]) -> Self {

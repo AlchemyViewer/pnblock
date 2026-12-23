@@ -116,6 +116,7 @@ impl Encoder {
         let limit = self.settings.threshold.map(|threshold| Limit {
             threshold,
             clear_color_ignored: self.settings.clear_color_ignored,
+            cutoff: 0,
         });
         let checks = Checks {
             limit: limit.filter(|_| !again || rewrite),

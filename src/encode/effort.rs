@@ -4,8 +4,10 @@
 ///
 /// Each effort takes longer than the one before it, and [`Effort::Reference`]
 /// far longer than the rest. The [guide](crate#which-effort) compares their
-/// speed and quality, and [`bc7`](crate::bc7#how-each-effort-works) says how
-/// each one works on BC7.
+/// speed and quality on BC7. How each one works is in the docs of
+/// [`bc7`](crate::bc7#how-each-effort-works),
+/// [`rgtc`](crate::rgtc#how-each-effort-works) for BC4 and BC5, and
+/// [`s3tc`](crate::s3tc#how-each-effort-works) for BC1.
 ///
 /// Every effort writes the same bytes on every instruction set. All but
 /// [`Effort::Reference`] run as SIMD code, on the machine's best instruction
@@ -51,4 +53,19 @@ pub enum Effort {
     /// It shows what the format can do for a block. It is scalar code, and
     /// far too slow for anything but measuring.
     Reference = 8,
+}
+
+/// Whether this build has the searches of [`Effort::Reference`].
+///
+/// Every build has, but one with `--cfg pnblock_without_reference`. The
+/// JavaScript package is built so (`cargo xtask wasm`): it has no name for the
+/// effort, and the searches would be a part of what every page fetches. It is a
+/// flag of the whole build and no feature, as a feature that takes something
+/// away would take it from every crate that shares the library.
+pub(crate) const REFERENCE: bool = !cfg!(pnblock_without_reference);
+
+/// Where [`Effort::Reference`] is asked of a build without it.
+#[cold]
+pub(crate) fn no_reference() -> ! {
+    panic!("this pnblock was built without Effort::Reference (--cfg pnblock_without_reference)")
 }

@@ -1,6 +1,6 @@
 [package]
 name = "pnblock-capi"
-description = "C API of pnblock: decoders for BC1 to BC7, and encoders for BC4, BC5 and BC7"
+description = "C API of pnblock: decoders for BC1 to BC7, and encoders for BC1, BC4, BC5 and BC7"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -21,8 +21,8 @@ crate-type = ["lib", "staticlib", "cdylib"]
 [features]
 default = ["encode"]
 # The encoders: `pnblock_encode`, `pnblock_encodes_from`, and the functions
-# named `pnblock_bc7_`, `pnblock_rgtc_` and `pnblock_pool_`. A shared library
-# of the decoders alone is about a sixth of the size.
+# named `pnblock_s3tc_`, `pnblock_rgtc_`, `pnblock_bc7_` and `pnblock_pool_`.
+# A shared library of the decoders alone is about a sixth of the size.
 encode = []
 # RDO in the encoder (`pnblock_rdo`), which is still being tuned: outside
 # the API's promises, as pnblock's own feature of the name is. Without it,

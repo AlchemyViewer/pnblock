@@ -26,8 +26,8 @@ use fearless_simd::dispatch;
 use fearless_simd::prelude::*;
 
 use super::block::{Block, Mode};
-use crate::encode::Effort;
 use crate::encode::size::{Size, readable};
+use crate::encode::{Effort, REFERENCE, no_reference};
 use crate::error::Error;
 use crate::format::Format;
 use crate::level::Level;
@@ -410,8 +410,10 @@ impl Encoder {
                     fitted::<_, FloatBatch, _, _>(simd, pixels, slots, across, blocks, (&plan, how))
                 })
             }
-        } else {
+        } else if REFERENCE {
             searched(pixels, slots, across, blocks, keep)
+        } else {
+            no_reference()
         };
         let count = u64::from(pixels.width) * u64::from(pixels.height);
         report.of_image(count, CHANNELS as u64)

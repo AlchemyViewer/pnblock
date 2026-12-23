@@ -53,9 +53,11 @@ export const FORMATS = {
   "bc7-rgba-unorm": COLOR,
 };
 
-/** What each format of one or two channels is encoded from. */
+/** What each format that has an encoder, but for BC7, is encoded from. */
 export const COLORS = ["rgba8", "bgra8", "rgb8"];
 export const SOURCES = {
+  "bc1-rgb-unorm": COLORS,
+  "bc1-rgba-unorm": COLORS,
   "bc4-r-unorm": [...COLORS, "r8", "r16"],
   "bc4-r-snorm": ["r8", "r16"],
   "bc5-rg-unorm": [...COLORS, "rg8", "rg16"],
@@ -97,10 +99,27 @@ export const OPTIONS = Object.fromEntries(
 );
 
 /**
- * Every option that an encode of `format`, BC4 or BC5, takes from
- * `pixelFormat`, by the name digests.rs gives the case.
+ * Every option that an encode of `format`, one of `SOURCES`, takes from
+ * `pixelFormat`, by the name digests.rs gives the case. It holds none of
+ * BC1 by the perceptual metric.
  */
-export function channelOptions(format, pixelFormat) {
+export function blockOptions(format, pixelFormat) {
+  if (format.startsWith("bc1")) {
+    const metric = [30, 59, 11, 100];
+    const [name, own] =
+      format === "bc1-rgb-unorm"
+        ? ["black", { black: true }]
+        : ["alpha cutoff", { alphaCutoff: 200 }];
+    return {
+      plain: {},
+      "light weights": { metric },
+      "heavy weights": { metric: [299, 587, 114, 1000] },
+      threshold: { threshold: 8 },
+      escalation: { threshold: 8, escalation: "default" },
+      [name]: own,
+      "every option": { metric, threshold: 8, escalation: "fast", ...own },
+    };
+  }
   const options = { plain: {}, "exact extremes": { exactExtremes: true } };
   if (format === "bc4-r-unorm" && COLORS.includes(pixelFormat)) {
     for (const channel of ["green", "blue", "alpha"]) options[channel] = { channel };
@@ -238,10 +257,32 @@ export function converted(rgba, pixelFormat, signed = false) {
 }
 
 /**
- * BC4 or BC5 blocks and the report of their encode, as digests.rs lays them
- * out.
+ * The blocks of an encode to `format`, one of `SOURCES`, and its report, as
+ * digests.rs lays them out.
  */
-export function encodedChannelsBytes({ blocks, report }) {
+export function encodedBlocksBytes(format, encoded) {
+  return format.startsWith("bc1") ? encodedBc1Bytes(encoded) : encodedChannelsBytes(encoded);
+}
+
+function encodedBc1Bytes({ blocks, report }) {
+  const { error, worst, pixels, transparent, modes, over } = report;
+  const counts = [error, worst, pixels, transparent, report.blocks, modes.four, modes.three];
+  const bytes = new Uint8Array(blocks.length + 8 * (counts.length + 2) + 1);
+  const view = new DataView(bytes.buffer);
+  bytes.set(blocks);
+  let at = blocks.length;
+  view.setFloat64(at, report.psnr, true);
+  at += 8;
+  for (const count of counts) {
+    view.setBigUint64(at, BigInt(count), true);
+    at += 8;
+  }
+  view.setUint8(at, over === undefined ? 0 : 1);
+  view.setBigUint64(at + 1, BigInt(over ?? 0), true);
+  return bytes;
+}
+
+function encodedChannelsBytes({ blocks, report }) {
   const floats = [report.error, report.worst, report.psnr];
   const counts = [report.pixels, report.blocks, report.modes.eight, report.modes.six];
   const bytes = new Uint8Array(blocks.length + 8 * (floats.length + counts.length));
@@ -259,7 +300,7 @@ export function encodedChannelsBytes({ blocks, report }) {
   return bytes;
 }
 
-/** Blocks and the report of their encode, as digests.rs lays them out. */
+/** BC7 blocks and the report of their encode, as digests.rs lays them out. */
 export function encodedBytes({ blocks, report }) {
   const sums = [report.error, report.worst, report.pixels, ...report.modes];
   const counts = [

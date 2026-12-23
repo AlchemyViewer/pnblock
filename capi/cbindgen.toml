@@ -3,7 +3,7 @@ header = '''
 /* SPDX-License-Identifier: MIT OR Apache-2.0 */
 
 /*
- * pnblock: decoders for BC1 to BC7, and encoders for BC4, BC5 and BC7.
+ * pnblock: decoders for BC1 to BC7, and encoders for BC1, BC4, BC5 and BC7.
  *
  * ABI
  *   Check pnblock_abi_version() == PNBLOCK_ABI_VERSION once, before any
@@ -56,7 +56,8 @@ header = '''
  * The encoders
  *   A library built without its `encode` feature has the decoders alone. It
  *   has no pnblock_encode and no pnblock_encodes_from, and none of the
- *   functions named pnblock_bc7_, pnblock_rgtc_ or pnblock_pool_.
+ *   functions named pnblock_s3tc_, pnblock_rgtc_, pnblock_bc7_ or
+ *   pnblock_pool_.
  */'''
 autogen_warning = "/* Generated from capi/ by `cargo xtask header`; do not edit. */"
 include_guard = "PNBLOCK_H"

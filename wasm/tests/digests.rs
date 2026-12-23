@@ -18,6 +18,7 @@ use std::fs;
 
 use pnblock::bc7::{Encoder, Mode, Rdo, Report, Settings};
 use pnblock::rgtc::{self, Channel};
+use pnblock::s3tc;
 use pnblock::{Decoder, Effort, Format, Metric, PixelFormat, Pixels, PixelsMut, Profile};
 
 /// The images' size, whose last blocks reach past both edges.
@@ -51,7 +52,7 @@ const PIXEL_FORMATS: [(&str, PixelFormat); 10] = [
     ("rg32f", PixelFormat::Rg32f),
 ];
 
-/// The pixels that BC4 and BC5 are encoded from.
+/// The pixels that BC1, BC4 and BC5 are encoded from.
 const SOURCES: [(&str, PixelFormat); 7] = [
     ("rgba8", PixelFormat::Rgba8),
     ("bgra8", PixelFormat::Bgra8),
@@ -238,6 +239,59 @@ fn converted(image: &[u8], format: PixelFormat, signed: bool) -> Vec<u8> {
     image.iter().flat_map(convert).collect()
 }
 
+/// Every option an encode of BC1 takes, by the name `common.mjs` gives the
+/// case, but for the perceptual metric: its weights for BC1 are still to be
+/// tuned.
+fn s3tc_settings(plain: s3tc::Settings) -> [(&'static str, s3tc::Settings); 7] {
+    let light = Metric::Weights([30, 59, 11, 100]);
+    let heavy = Metric::Weights([299, 587, 114, 1000]);
+    let counted = plain.with_threshold(8);
+    let own = |settings: s3tc::Settings| match settings.format() {
+        Format::Bc1Rgb => settings.with_black(true),
+        _ => settings.with_alpha_cutoff(200),
+    };
+    [
+        ("plain", plain),
+        ("light weights", plain.with_metric(light)),
+        ("heavy weights", plain.with_metric(heavy)),
+        ("threshold", counted),
+        ("escalation", counted.with_escalation(Effort::Default)),
+        (
+            match plain.format() {
+                Format::Bc1Rgb => "black",
+                _ => "alpha cutoff",
+            },
+            own(plain),
+        ),
+        (
+            "every option",
+            own(counted)
+                .with_metric(light)
+                .with_escalation(Effort::Fast),
+        ),
+    ]
+}
+
+/// The `report` of a BC1 encode in bytes: its PSNR, its sums and counts,
+/// then the blocks over a threshold after a byte that says whether they
+/// were counted.
+fn s3tc_report_bytes(report: &s3tc::Report) -> Vec<u8> {
+    let counts = [
+        report.error(),
+        report.worst(),
+        report.pixels(),
+        report.transparent(),
+        report.blocks(),
+        report.blocks_of(s3tc::Mode::Four),
+        report.blocks_of(s3tc::Mode::Three),
+    ];
+    let mut bytes = report.psnr().to_le_bytes().to_vec();
+    bytes.extend(counts.into_iter().flat_map(u64::to_le_bytes));
+    bytes.push(u8::from(report.over().is_some()));
+    bytes.extend(report.over().unwrap_or(0).to_le_bytes());
+    bytes
+}
+
 /// Every option an encode of BC4 or BC5 takes, by the name `common.mjs`
 /// gives the case; those that choose a channel only where the pixels are of
 /// `colors`.
@@ -319,12 +373,24 @@ fn lines() -> String {
                 continue;
             }
             let image = converted(&image, source, format.is_signed());
+            let pixels = Pixels::packed(&image, WIDTH, HEIGHT, source);
             for (name, effort) in EFFORTS {
+                if let Some(plain) = s3tc::Settings::for_format(format, effort) {
+                    for (option, settings) in s3tc_settings(plain) {
+                        let (mut written, report) = s3tc::Encoder::new(settings)
+                            .encode_to_vec(pixels)
+                            .expect("sizes that agree");
+                        written.extend(s3tc_report_bytes(&report));
+                        add(
+                            &format!("encode {to} from {from}, {name}, {option}"),
+                            &written,
+                        );
+                    }
+                }
                 let Some(plain) = rgtc::Settings::for_format(format, effort) else {
                     continue;
                 };
                 for (option, settings) in rgtc_settings(plain, source.channels() > 2) {
-                    let pixels = Pixels::packed(&image, WIDTH, HEIGHT, source);
                     let (mut written, report) = rgtc::Encoder::new(settings)
                         .encode_to_vec(pixels)
                         .expect("sizes that agree");

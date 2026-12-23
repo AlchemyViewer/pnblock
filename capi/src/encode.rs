@@ -1,18 +1,20 @@
 //! Pixels to blocks: the encode to any format, and what every format's own
-//! encode shares: its efforts, the caller's image, and rows flipped as they
-//! are encoded.
+//! encode shares: its efforts and metrics, the caller's image, and rows
+//! flipped as they are encoded.
 
 mod bc7;
 mod rgtc;
+mod s3tc;
 
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
-use pnblock::{Effort, Format, PixelFormat, Pixels};
+use pnblock::{Effort, Format, Metric, PixelFormat, Pixels};
 
 #[cfg(test)]
 pub(crate) use bc7::renew;
 pub use bc7::*;
 pub use rgtc::*;
+pub use s3tc::*;
 
 use crate::ffi::{
     Plain, Result, apart, bytes, bytes_mut, guard, read_in, read_optional, status, versioned,
@@ -56,8 +58,35 @@ fn read_effort(value: u32) -> Result<Effort> {
     }
 }
 
-/// What `pnblock_encode` and `pnblock_rgtc_encode` take beside the image and
-/// its settings. Zeros are the defaults.
+/// How an encode counts error.
+#[repr(u32)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum pnblock_metric {
+    /// Squared error, every channel alike.
+    PNBLOCK_METRIC_UNIFORM = 0,
+    /// Squared error weighted as colour is seen, for colour textures. Data,
+    /// such as normal maps and masks, wants `PNBLOCK_METRIC_UNIFORM`.
+    PNBLOCK_METRIC_PERCEPTUAL = 1,
+    /// Squared error, each channel's by the `weights` of the settings.
+    PNBLOCK_METRIC_WEIGHTS = 2,
+}
+
+/// The metric a `pnblock_metric` names, by `weights` where it is one of
+/// weights.
+fn read_metric(value: u32, weights: [u16; 4]) -> Result<Metric> {
+    const UNIFORM: u32 = pnblock_metric::PNBLOCK_METRIC_UNIFORM as u32;
+    const PERCEPTUAL: u32 = pnblock_metric::PNBLOCK_METRIC_PERCEPTUAL as u32;
+    const WEIGHTS: u32 = pnblock_metric::PNBLOCK_METRIC_WEIGHTS as u32;
+    match value {
+        UNIFORM => Ok(Metric::Uniform),
+        PERCEPTUAL => Ok(Metric::Perceptual),
+        WEIGHTS => Ok(Metric::Weights(weights)),
+        _ => Err(PNBLOCK_INVALID_ARGUMENT),
+    }
+}
+
+/// What `pnblock_encode`, `pnblock_s3tc_encode` and `pnblock_rgtc_encode`
+/// take beside the image and its settings. Zeros are the defaults.
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub struct pnblock_encode_params {
@@ -111,11 +140,12 @@ unsafe fn read_params<'a>(
 /// Encodes `pixels` into `blocks` of `format`, a `pnblock_format`, at
 /// `effort`, a `pnblock_effort` or 0 for the default.
 ///
-/// It is the counterpart of `pnblock_decode`. The library encodes to BC4,
-/// BC5 and BC7, and the call returns `PNBLOCK_NO_ENCODER` for another
+/// It is the counterpart of `pnblock_decode`. The library encodes to BC1,
+/// BC4, BC5 and BC7, and the call returns `PNBLOCK_NO_ENCODER` for another
 /// format. `pnblock_encodes_from` says which pixel formats a format is
 /// encoded from. BC4 takes red from pixels with colours, and BC5 red and
-/// green.
+/// green. In BC1 with alpha, a pixel whose alpha is under 128 becomes
+/// transparent.
 ///
 /// The image can be of any width and height. `blocks_size` is exactly what
 /// `pnblock_blocks_size` gives for it. The same pixels and effort make the
@@ -126,9 +156,10 @@ unsafe fn read_params<'a>(
 /// a pool, the encode spreads over the pool's threads, and its blocks are
 /// the same as on the calling thread alone.
 ///
-/// The blocks are those that the format's own function, `pnblock_bc7_encode`
-/// or `pnblock_rgtc_encode`, writes at the effort with every other setting
-/// its default. Use that function for its settings, or for a report.
+/// The blocks are those that the format's own function, `pnblock_s3tc_encode`,
+/// `pnblock_rgtc_encode` or `pnblock_bc7_encode`, writes at the effort with
+/// every other setting its default. Use that function for its settings, or
+/// for a report.
 ///
 /// # Safety
 ///
@@ -164,6 +195,8 @@ pub unsafe extern "C" fn pnblock_encode(
             pnblock::encode(format, effort, image.pixels(), blocks).map_err(status)
         } else if let Some(settings) = pnblock::rgtc::Settings::for_format(format, effort) {
             rgtc::encode_image(settings, &image, flip, blocks, pool).map(drop)
+        } else if let Some(settings) = pnblock::s3tc::Settings::for_format(format, effort) {
+            s3tc::encode_image(settings, &image, flip, blocks, pool).map(drop)
         } else if format == Format::Bc7 {
             let settings = pnblock::bc7::Settings::new(effort);
             bc7::encode_image(settings, &image, flip, blocks, &[], None, pool).map(drop)

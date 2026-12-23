@@ -5,9 +5,9 @@ use std::ptr;
 #[cfg(feature = "unstable-rdo")]
 use pnblock::bc7::Rdo;
 use pnblock::bc7::{Encoder, Mode, Report, Scratch, Settings};
-use pnblock::{Effort, Format, Metric, Pixels};
+use pnblock::{Effort, Format, Pixels};
 
-use super::{Flip, Image, Share, read_effort};
+use super::{Flip, Image, Share, read_effort, read_metric};
 use crate::ffi::{
     Out, Plain, Result, apart, bytes, bytes_mut, guard, read_in, read_optional, status, versioned,
 };
@@ -18,19 +18,6 @@ use crate::types::{
     PNBLOCK_BAD_ABOVE_SIZE, PNBLOCK_FLIP_ROWS, PNBLOCK_INTERNAL, PNBLOCK_INVALID_ARGUMENT,
     PNBLOCK_TOO_LARGE, pnblock_pixels, pnblock_status,
 };
-
-/// How an encode counts error.
-#[repr(u32)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum pnblock_metric {
-    /// Squared error, every channel alike.
-    PNBLOCK_METRIC_UNIFORM = 0,
-    /// Squared error weighted as colour is seen, for colour textures. Data,
-    /// such as normal maps and masks, wants `PNBLOCK_METRIC_UNIFORM`.
-    PNBLOCK_METRIC_PERCEPTUAL = 1,
-    /// Squared error, each channel's by `pnblock_bc7_settings.weights`.
-    PNBLOCK_METRIC_WEIGHTS = 2,
-}
 
 /// Whether an encode chooses its blocks again for their size once a general
 /// compressor has packed them, for a disk cache, and at what trade.
@@ -63,7 +50,8 @@ pub const PNBLOCK_BC7_ALPHA_COUNTS: u32 = 1 << 2;
 /// to exactly that, for alpha testing.
 pub const PNBLOCK_BC7_EXACT_EXTREMES: u32 = 1 << 3;
 
-/// `pnblock_bc7_report.counted`: `over` was counted.
+/// `counted` of a `pnblock_bc7_report` and of a `pnblock_s3tc_report`: `over`
+/// was counted.
 pub const PNBLOCK_COUNTED_OVER: u32 = 1 << 0;
 /// `pnblock_bc7_report.counted`: the `alpha_` fields were counted.
 pub const PNBLOCK_COUNTED_ALPHA: u32 = 1 << 1;
@@ -197,9 +185,6 @@ unsafe impl Plain for pnblock_bc7_report {
 
 /// The settings a `pnblock_bc7_settings` asks for.
 fn read_settings(from: &pnblock_bc7_settings) -> Result<Settings> {
-    const UNIFORM: u32 = pnblock_metric::PNBLOCK_METRIC_UNIFORM as u32;
-    const PERCEPTUAL: u32 = pnblock_metric::PNBLOCK_METRIC_PERCEPTUAL as u32;
-    const WEIGHTS: u32 = pnblock_metric::PNBLOCK_METRIC_WEIGHTS as u32;
     const NONE: u32 = pnblock_rdo::PNBLOCK_RDO_NONE as u32;
     const STANDARD: u32 = pnblock_rdo::PNBLOCK_RDO_STANDARD as u32;
     const NORMAL_MAP: u32 = pnblock_rdo::PNBLOCK_RDO_NORMAL_MAP as u32;
@@ -211,14 +196,8 @@ fn read_settings(from: &pnblock_bc7_settings) -> Result<Settings> {
         return Err(PNBLOCK_INVALID_ARGUMENT);
     }
     let flag = |flag: u32| from.flags & flag != 0;
-    let metric = match from.metric {
-        UNIFORM => Metric::Uniform,
-        PERCEPTUAL => Metric::Perceptual,
-        WEIGHTS => Metric::Weights(from.weights),
-        _ => return Err(PNBLOCK_INVALID_ARGUMENT),
-    };
     let mut settings = Settings::new(read_effort(from.effort)?)
-        .with_metric(metric)
+        .with_metric(read_metric(from.metric, from.weights)?)
         .with_clear_color_ignored(flag(PNBLOCK_BC7_IGNORE_CLEAR_COLOR))
         .with_alpha_counts(flag(PNBLOCK_BC7_ALPHA_COUNTS))
         .with_exact_extremes(flag(PNBLOCK_BC7_EXACT_EXTREMES));

@@ -4,10 +4,10 @@ use js_sys::{Array, Object, Uint8Array};
 #[cfg(feature = "unstable-rdo")]
 use pnblock::bc7::Rdo;
 use pnblock::bc7::{Encoder, Mode, Report, Scratch, Settings};
-use pnblock::{Format, Metric, PixelFormat};
+use pnblock::{Format, PixelFormat};
 use wasm_bindgen::prelude::*;
 
-use super::{EFFORTS, Image, SOURCES};
+use super::{EFFORTS, Image, SOURCES, metric};
 use crate::js::{self, Options};
 use crate::types::{Bc7EncodeOptions, Bc7ImageOptions, Bc7Options, EncodedBc7, PixelBytes};
 
@@ -61,39 +61,6 @@ pub(super) fn encoder(options: &Options) -> Result<Encoder, JsValue> {
         settings = settings.with_escalation(effort);
     }
     Ok(Encoder::new(settings))
-}
-
-/// `options.metric`: a name, or the weights of red, green, blue and alpha.
-fn metric(options: &Options) -> Result<Metric, JsValue> {
-    const KEY: &str = "metric";
-    let Some(value) = options.value(KEY)? else {
-        return Ok(Metric::Uniform);
-    };
-    let name = js::name(KEY);
-    if let Some(weights) = value.dyn_ref::<Array>() {
-        if weights.length() != 4 {
-            return Err(js::range_error(&format!(
-                "{name} holds {} weights, not one for each of red, green, blue and alpha",
-                weights.length()
-            )));
-        }
-        let mut read = [0u16; 4];
-        for (i, weight) in (0u32..).zip(&mut read) {
-            let value = weights.get(i);
-            *weight = js::integer(&value, &format!("{name}[{i}]"), u16::MAX.into())? as u16;
-        }
-        return Ok(Metric::Weights(read));
-    }
-    if !value.is_string() {
-        return Err(js::type_error(&format!(
-            "{name} must be a string or an array of 4 weights"
-        )));
-    }
-    let names = [
-        ("uniform", Metric::Uniform),
-        ("perceptual", Metric::Perceptual),
-    ];
-    js::choice(&value, &name, &names)
 }
 
 /// The row of blocks above the image, `options.above`: empty where it is not

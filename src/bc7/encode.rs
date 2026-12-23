@@ -55,7 +55,7 @@ use crate::encode::color::texels::Texels;
 use crate::encode::color::weigh::Weigh;
 use crate::encode::color::{AlphaCounts, sum};
 use crate::encode::size::{Size, readable};
-use crate::encode::{Effort, Metric};
+use crate::encode::{Effort, Metric, REFERENCE, no_reference};
 use crate::error::Error;
 use crate::format::Format;
 use crate::pixels::Pixels;
@@ -1121,6 +1121,7 @@ impl Encoder {
         let limit = self.settings.threshold.map(|threshold| Limit {
             threshold,
             clear_color_ignored: self.settings.clear_color_ignored,
+            cutoff: 0,
         });
         if let (true, Some(limit)) = (again, limit) {
             let (blocks, _) = blocks.as_chunks_mut::<16>();
@@ -1348,6 +1349,9 @@ impl Encoder {
                         return self.fit_as(level, texels, choices[n]);
                     }
                     debug_assert!(reference, "only the reference effort's own choices");
+                    if !REFERENCE {
+                        no_reference();
+                    }
                     // What the block counts by: under a metric that
                     // weighs opaque blocks apart, by whether its pixels
                     // are.
@@ -1404,6 +1408,7 @@ impl Encoder {
                 let tuning = self.path.tuning();
                 analytic::fit_chosen_by(texels, &stats, choice, weigh, tuning)
             }
+            Path::Reference if !REFERENCE => no_reference(),
             Path::Reference => {
                 let exact = self.settings.exact_extremes;
                 let Some(fitted) = fit::fit(texels, choice, (&weigh.weights, exact), u64::MAX)

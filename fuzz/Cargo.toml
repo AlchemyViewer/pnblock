@@ -53,6 +53,13 @@ test = false
 doc = false
 bench = false
 
+[[bin]]
+name = "s3tc"
+path = "fuzz_targets/s3tc.rs"
+test = false
+doc = false
+bench = false
+
 [profile.release]
 debug-assertions = true
 overflow-checks = true

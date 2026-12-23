@@ -103,6 +103,7 @@ fn a_runs_mask_marks_the_blocks_over_and_no_other() {
                 let limit = Limit {
                     threshold,
                     clear_color_ignored: clear,
+                    cutoff: 0,
                 };
                 let mut want = vec![false; count];
                 let mut color_alone = vec![false; count];

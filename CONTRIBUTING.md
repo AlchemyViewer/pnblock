@@ -304,17 +304,24 @@ code is compiled. CI's runner has 16 GB. At its peak, rustc takes about:
 
 | Build | Memory |
 |---|---|
-| The library's unit tests, in release | 20 GB |
-| The library with the measuring hooks, in release | 18 GB |
-| The library for the tests in `tests/`, in release | 12 GB |
+| The library's unit tests, in release | over 21 GB |
+| The library with the measuring hooks, in release | over 21 GB |
+| The library for the tests in `tests/`, in release | 21 GB |
+| The same, without the scalar fallback | 10 GB |
 | The library as a program that depends on pnblock builds it, in release | 6 GB |
 | The library with the measuring hooks, in the `ci` profile | 6 GB |
 
 So the plane fits' sweeps, which need the hooks, run in the `ci` profile,
-where they take seconds too. The tests' library is larger than a
-program's because the tests ask for the scalar fallback as well, which an
-x86-64 build otherwise leaves out. At 12 GB it fits the runner, but
-without much to spare, so the job still adds swap first.
+where they take seconds too. The tests' library is so large because the
+unit tests ask for the scalar fallback as well, which an x86-64 build
+otherwise leaves out. The tests in `tests/` can't ask for it, so the job
+builds them without it, by a cfg. To do the same:
+
+```
+RUSTFLAGS='--cfg pnblock_without_fallback' cargo test --release --test decode _at_length -- --ignored
+```
+
+That fits the runner, and the job still adds swap, for headroom.
 
 The same job runs the golden digests in a release build, with `std` and
 without. The `ci` profile has debug assertions on, so the tests there
@@ -322,8 +329,8 @@ never see the optimised code a program ships, where every kernel is
 inlined. These runs hold that code to the same bytes, RDO's with `std`:
 
 ```
-cargo test --release --features unstable-rdo --test encode every_machine
-cargo test --release --no-default-features --test encode every_machine
+cargo test --release --features unstable-rdo --test encode --test rgtc --test s3tc every_machine
+cargo test --release --no-default-features --test encode --test rgtc --test s3tc every_machine
 ```
 
 ## Continuous integration
@@ -402,8 +409,8 @@ cargo nextest run --cargo-profile ci --features unstable-rdo
 cargo test --release --test decode _at_length -- --ignored
 cargo test --release --features unstable-rdo --test encode _at_length -- --ignored
 RUSTFLAGS='--cfg pnblock_unstable' cargo test --profile ci --features unstable-measure --test measure _at_length -- --ignored
-cargo test --release --features unstable-rdo --test encode every_machine
-cargo test --release --no-default-features --test encode every_machine
+cargo test --release --features unstable-rdo --test encode --test rgtc --test s3tc every_machine
+cargo test --release --no-default-features --test encode --test rgtc --test s3tc every_machine
 ```
 
 Record the run in the release's annotated tag: the commit, the machine's
@@ -479,13 +486,13 @@ order, with the new version in place of 0.2.0:
   to every pixel format, under every vendor profile.
 - **`encode`** encodes any pixels as BC7 with any settings, and holds the
   blocks to everything an encode promises.
-- **`rgtc`** does the same for BC4 and BC5.
+- **`rgtc`** does the same for BC4 and BC5, and **`s3tc`** for BC1.
 
 Each one runs the fast code at every instruction set the machine has and
 checks it against the reference, so the same target covers different code
 on x86-64 and on AArch64.
 
-A fifth target is in `fuzz/capi/`, a workspace of its own:
+Another target is in `fuzz/capi/`, a workspace of its own:
 
 - **`capi`** calls the C API with structs, sizes, strides, flags and
   pointers that may be wrong, and checks each call's status, its result
