@@ -363,7 +363,7 @@ These options say how to encode:
 | `effort` | How much work to do: the [table above](#which-effort). |
 | `metric` | What counts as error. `"uniform"`, the default, treats every channel alike, for normal maps, masks and other data. `"perceptual"` weighs colour as people see it, for colour textures. `[r, g, b, a]` weighs the channels as you say, with integers from 0 to 65535. |
 | `threshold` | Counts the blocks where any channel decodes further than this from what it was, 0 to 255, in `report.over`. |
-| `escalation` | An effort to encode those blocks again at. `"fastest"` that escalates to `"default"` leaves about as few blocks over as `"default"` does, in under a third of its time. |
+| `escalation` | An effort to encode those blocks again at. `"fastest"` that escalates to `"default"` leaves fewer blocks over than `"default"` alone, in under a third of its time. |
 | `ignoreClearColor` | Holds a pixel whose alpha is 0 to the threshold in alpha alone. |
 | `exactExtremes` | Keeps every alpha of 0 and 255 exact, for alpha testing. |
 | `alphaCounts` | Counts the clear, opaque and partly clear pixels, in `report.alpha`. |

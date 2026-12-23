@@ -44,6 +44,8 @@ struct Up<'a> {
 }
 
 impl Again<8> for Up<'_> {
+    const WITHIN: bool = false;
+
     fn encode(&mut self, strip: &Pixels<'_>, blocks: &mut [[u8; 8]]) {
         let across = blocks.len();
         self.encoder.fitted(strip, blocks, across, false);
