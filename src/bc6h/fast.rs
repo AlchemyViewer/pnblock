@@ -60,8 +60,7 @@
 //!
 //! The scalar part of the work (the rows a block reads, and its indices as
 //! a number of 64 bits) waits on one load after another, and
-//! [the walk](crate::decode::walk) does it a block ahead of the vector
-//! part.
+//! [the walk](crate::walk) does it a block ahead of the vector part.
 //!
 //! Only the scalar fallback runs the reference decoder instead
 //! ([`vectors`](crate::level::vectors)). At x86's SSE2, below SSE4.2, each
@@ -86,9 +85,9 @@ use super::reference;
 use super::tables::{FIELDS, MODES, PB};
 use crate::bptc;
 use crate::bptc::HIGH;
-use crate::decode::walk::{self, Kernel};
 use crate::level::vectors;
 use crate::pixels::PixelFormat;
+use crate::walk::{self, Kernel};
 
 /// The runs of bits each lane gathers.
 const SLOTS: usize = 4;

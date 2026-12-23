@@ -8,11 +8,11 @@
 //! sixteen alphas of four bits, BC3's an RGTC channel.
 
 use super::palette;
-use crate::decode::walk;
 use crate::format::Format;
 use crate::pixels::PixelFormat;
 use crate::profile::Profile;
 use crate::rgtc;
+use crate::walk;
 
 /// The sixteen pixels of the colour block `bytes`, RGBA, in rows from the
 /// top left: three-colour where its first endpoint is not the greater and

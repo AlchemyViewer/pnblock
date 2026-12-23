@@ -110,7 +110,7 @@ pub(crate) mod fast;
 pub(crate) mod palette;
 pub(crate) mod reference;
 
-use crate::decode::Profiled;
+use crate::profile::Profiled;
 
 pub use block::Mode;
 #[cfg(feature = "parallel")]

@@ -62,10 +62,10 @@ use fearless_simd::{Level, f32x8, i16x16, i32x8, u8x16, u8x32, u8x64, u16x16, u1
 use super::palette::{
     AMD_LOW, NVIDIA_WIDEN, Place, nvidia_step, nvidia_steps, place, signed_end, weight,
 };
-use crate::decode::walk::{Kernel, block8, run};
 use crate::format::Format;
 use crate::pixels::PixelFormat;
 use crate::profile::Profile;
+use crate::walk::{Kernel, block8, run};
 
 /// A channel's endpoints as a palette reads them, and its shape, as the
 /// scalar part of a block's decode reads them.

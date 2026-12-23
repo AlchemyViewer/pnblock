@@ -324,7 +324,7 @@ pub fn rdo(
     metric: Metric,
     rdo: &Rdo,
 ) -> Result<Tally, Error> {
-    rewrite(crate::decode::best(), pixels, blocks, metric, rdo)
+    rewrite(crate::level::best(), pixels, blocks, metric, rdo)
 }
 
 /// [`rdo`] held to `level`'s instruction set, which changes how fast it
@@ -344,7 +344,7 @@ pub fn rdo_at(
     metric: Metric,
     rdo: &Rdo,
 ) -> Option<Result<Tally, Error>> {
-    let level = level.within(crate::decode::best())?;
+    let level = level.within(crate::level::best())?;
     Some(rewrite(level, pixels, blocks, metric, rdo))
 }
 

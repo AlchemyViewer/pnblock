@@ -62,7 +62,7 @@ fn the_tally_is_the_blocks_error() {
             cap: Some(24),
             ..Rdo::new(lambda)
         };
-        let level = crate::decode::best();
+        let level = crate::level::best();
         let tally = rewrite(level, &pixels, &mut blocks, &Weigh::weights(weights), &rdo);
         let across = width.div_ceil(4);
         let (mut before, mut after) = (0, 0);
@@ -116,7 +116,7 @@ fn no_channel_passes_its_slack() {
                 ..Rdo::new(1e6)
             };
             let tally = rewrite(
-                crate::decode::best(),
+                crate::level::best(),
                 &pixels,
                 &mut blocks,
                 &Weigh::weights(weights),
@@ -182,7 +182,7 @@ fn no_block_passes_its_guard() {
                 ..Rdo::new(1e6)
             };
             let tally = rewrite(
-                crate::decode::best(),
+                crate::level::best(),
                 &pixels,
                 &mut blocks,
                 &Weigh::weights(weights),
@@ -241,7 +241,7 @@ fn the_cap_holds_only_what_a_threshold_counts() {
                 clear_color_ignored,
                 ..Rdo::new(1e6)
             };
-            let level = crate::decode::best();
+            let level = crate::level::best();
             let tally = rewrite(level, &pixels, &mut blocks, &Weigh::weights(weights), &rdo);
             assert!(
                 seed != PICTURE || tally.kinds[KEPT] < tally.blocks,
@@ -300,7 +300,7 @@ fn weights_alike_in_finer_units_choose_as_the_uniform_metric() {
         }),
         ..Rdo::new(0.25)
     };
-    let level = crate::decode::best();
+    let level = crate::level::best();
     let mut uniform = encoded(&pixels, Effort::Fast);
     let mut fine = uniform.clone();
     let a = rewrite(level, &pixels, &mut uniform, &Weigh::weights([1; 4]), &rdo);
@@ -327,7 +327,7 @@ fn opaque_blocks_count_by_their_own_weights() {
         let weigh = perceptual::weigh(Metric::Perceptual, effort);
         let mut blocks = encoded(&pixels, effort);
         let given = blocks.clone();
-        let level = crate::decode::best();
+        let level = crate::level::best();
         let tally = rewrite(level, &pixels, &mut blocks, &weigh, &Rdo::new(0.25));
         let (mut before, mut after, mut opaque) = (0, 0, 0);
         for (n, (old, new)) in given.iter().zip(&blocks).enumerate() {
@@ -383,7 +383,7 @@ fn every_level_writes_the_same_blocks() {
             },
         ] {
             let mut first: Option<std::vec::Vec<[u8; 16]>> = None;
-            for level in crate::decode::every_level() {
+            for level in crate::level::every_level() {
                 let mut blocks = encoded(&pixels, effort);
                 rewrite(
                     level,
@@ -410,7 +410,7 @@ fn a_rewrite_fits_half_a_main_threads_stack() {
     const HALF_MAIN_STACK: usize = 512 * 1024;
     let (width, height) = (21, 13);
     let data = image_of(PICTURE, width, height);
-    for level in crate::decode::every_level() {
+    for level in crate::level::every_level() {
         let fallback = matches!(level, fearless_simd::Level::Fallback(_));
         let data = &data;
         std::thread::scope(|scope| {
@@ -449,7 +449,7 @@ fn a_row_afresh_takes_nothing_from_the_row_before() {
             afresh,
             ..Rdo::new(1e6)
         };
-        let level = crate::decode::best();
+        let level = crate::level::best();
         let tally = rewrite(level, &pixels, &mut blocks, &Weigh::weights([1; 4]), &rdo);
         let from_left: u64 = left.iter().map(|&kind| tally.kinds[kind]).sum();
         assert_eq!(from_left == 0, afresh, "{tally:?}");
@@ -472,7 +472,7 @@ fn a_row_made_exact_is_left_as_it_is() {
             data[4 * (y * width + x)..][..4].copy_from_slice(&[120 + off, 64, 200, 255]);
         }
     }
-    let level = crate::decode::best();
+    let level = crate::level::best();
     let weigh = Weigh::weights([1; 4]);
     for noisy in [false, true] {
         if noisy {
@@ -517,7 +517,7 @@ fn a_block_beside_its_twin_repeats_it() {
     let pixels = Pixels::rgba8(&data, 8, 4, 32);
     let mut blocks = encoded(&pixels, Effort::Fast);
     assert_ne!(blocks[0], blocks[1]);
-    let level = crate::decode::best();
+    let level = crate::level::best();
     rewrite(
         level,
         &pixels,
@@ -588,7 +588,7 @@ fn tables_in_lanes_are_a_pixel_at_a_times() {
     let data = image(width, height);
     let pixels = Pixels::rgba8(&data, width as u32, height as u32, 4 * width);
     let across = width / 4;
-    for level in crate::decode::every_level() {
+    for level in crate::level::every_level() {
         fearless_simd::dispatch!(level, simd => {
             for effort in [Effort::Fastest, Effort::Fast, Effort::Default] {
                 for (n, given) in encoded(&pixels, effort).iter().enumerate() {
@@ -622,7 +622,7 @@ fn a_tables_error_is_the_decoders() {
         seed
     };
     let across = width / 4;
-    let level = crate::decode::best();
+    let level = crate::level::best();
     fearless_simd::dispatch!(level, simd => {
         for effort in [Effort::Fastest, Effort::Fast, Effort::Default] {
             for (n, given) in encoded(&pixels, effort).iter().enumerate() {
@@ -660,7 +660,7 @@ fn a_table_filled_again_reads_as_a_new_one() {
         seed
     };
     let across = width / 4;
-    for level in crate::decode::every_level() {
+    for level in crate::level::every_level() {
         fearless_simd::dispatch!(level, simd => {
             let (mut table, mut nearest) = (Table::empty(), Nearest::empty());
             for effort in [Effort::Fastest, Effort::Fast, Effort::Default] {
@@ -730,7 +730,7 @@ fn held_is_the_decoders() {
         seed ^= seed << 17;
         seed
     };
-    for level in crate::decode::every_level() {
+    for level in crate::level::every_level() {
         fearless_simd::dispatch!(level, simd => {
             for effort in [Effort::Fastest, Effort::Fast] {
                 for (n, given) in encoded(&pixels, effort).iter().enumerate() {
@@ -785,7 +785,7 @@ fn sizes_in_lanes_are_size() {
         (MOST_BITS, 1),
         (1, MOST_BITS),
     ];
-    for level in crate::decode::every_level() {
+    for level in crate::level::every_level() {
         for min_match in (0..=17).chain([31, 32, 33, 64, 200, u8::MAX]) {
             for (match_bits, literal_bits) in prices {
                 let rdo = Rdo {
@@ -851,7 +851,7 @@ fn refits_in_lanes_are_a_pixel_at_a_times() {
     let data = image(width, height);
     let pixels = Pixels::rgba8(&data, width as u32, height as u32, 4 * width);
     let across = width.div_ceil(4);
-    for level in crate::decode::every_level() {
+    for level in crate::level::every_level() {
         fearless_simd::dispatch!(level, simd => {
             for (effort, weights) in [(Effort::Fastest, [1; 4]), (Effort::Fast, [3, 1, 2, 5]), (Effort::Default, [1; 4])] {
                 let blocks = encoded(&pixels, effort);
@@ -883,7 +883,7 @@ fn refit_reaches_the_least_squares_of_exact_indices() {
     };
     let fitted = refit_ends(&block, &texels, &[1; 4]);
     assert_eq!(texels.error(&fitted.decode(), &[1; 4]), 0);
-    let level = crate::decode::best();
+    let level = crate::level::best();
     fearless_simd::dispatch!(level, simd => {
         let target = Target::new(simd, &texels, &[1; 4], 0, None);
         assert_eq!(refit(simd, &block, &target), fitted);

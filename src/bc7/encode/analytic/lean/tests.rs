@@ -115,7 +115,7 @@ fn every_level_alike() {
                 let baseline = Level::baseline();
                 let expected =
                     encode_by_block(baseline, &pixels, &mut first, across, &weights, lean);
-                for level in crate::decode::every_level() {
+                for level in crate::level::every_level() {
                     for by_block in [false, true] {
                         let mut blocks = vec![[0u8; 16]; count];
                         let report = if by_block {

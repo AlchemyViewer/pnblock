@@ -43,7 +43,7 @@
 //!
 //! The scalar part of the work (the rows a block reads, and its indices
 //! as two numbers of 64 bits) waits on one load after another, and
-//! [the walk](crate::decode::walk) does it a block ahead of the vector
+//! [the walk](crate::walk) does it a block ahead of the vector
 //! part: a block's vector part then starts on what is already there, and
 //! the processor has the next block's chain of loads to work on meanwhile.
 //!
@@ -74,9 +74,9 @@ use fearless_simd::{Level, dispatch, u8x16, u8x32, u8x64, u16x8, u16x16, u16x32,
 use crate::bc7::reference;
 use crate::bc7::tables::{LAYOUTS, MODES};
 use crate::bptc::{self, HIGH, shape_of};
-use crate::decode::walk::{self, Kernel};
 use crate::level::shuffles;
 use crate::pixels::PixelFormat;
+use crate::walk::{self, Kernel};
 
 /// What decoding a block of one mode takes. The vectors are four blocks
 /// of eight 16-bit lanes: a block a channel, red to alpha, and a lane an

@@ -27,8 +27,8 @@
 use super::fields::Fields;
 use super::tables::MODES;
 use crate::bptc;
-use crate::decode::walk;
 use crate::pixels::PixelFormat;
+use crate::walk;
 
 /// 1.0 as a half float: every pixel's alpha.
 pub(crate) const ONE: u16 = 0x3C00;
