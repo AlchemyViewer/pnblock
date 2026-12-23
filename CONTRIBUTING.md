@@ -322,8 +322,8 @@ never see the optimised code a program ships, where every kernel is
 inlined. These runs hold that code to the same bytes, RDO's with `std`:
 
 ```
-cargo test --release --features unstable-rdo --test encode every_machine
-cargo test --release --no-default-features --test encode every_machine
+cargo test --release --features unstable-rdo --test encode --test rgtc --test s3tc every_machine
+cargo test --release --no-default-features --test encode --test rgtc --test s3tc every_machine
 ```
 
 ## Continuous integration
@@ -402,8 +402,8 @@ cargo nextest run --cargo-profile ci --features unstable-rdo
 cargo test --release --test decode _at_length -- --ignored
 cargo test --release --features unstable-rdo --test encode _at_length -- --ignored
 RUSTFLAGS='--cfg pnblock_unstable' cargo test --profile ci --features unstable-measure --test measure _at_length -- --ignored
-cargo test --release --features unstable-rdo --test encode every_machine
-cargo test --release --no-default-features --test encode every_machine
+cargo test --release --features unstable-rdo --test encode --test rgtc --test s3tc every_machine
+cargo test --release --no-default-features --test encode --test rgtc --test s3tc every_machine
 ```
 
 Record the run in the release's annotated tag: the commit, the machine's

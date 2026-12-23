@@ -65,8 +65,9 @@ pub(crate) struct Fitted {
 /// may write different, better blocks.
 ///
 /// An encoder holds only its settings. It's small, can be copied, and can be
-/// shared between threads. An encode allocates nothing, and needs up to 40 KB
-/// of stack in an optimised x86-64 build.
+/// shared between threads. An encode allocates nothing, and needs up to 25 KB
+/// of stack in an optimised x86-64 build, or 160 KB at
+/// [`Effort::Reference`](crate::Effort::Reference).
 ///
 /// ```
 /// use pnblock::s3tc::{Encoder, Settings};

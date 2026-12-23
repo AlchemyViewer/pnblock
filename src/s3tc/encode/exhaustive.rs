@@ -88,8 +88,9 @@ struct Best {
 #[inline(always)]
 fn every(colors: &Colors, quick: &[Color], mut steps: u64) -> (Fitted, bool) {
     let mut best = first(colors, quick);
+    let mut tables = Tables::NONE;
     for &palette in colors.palettes() {
-        between(colors, palette, &mut best, &mut steps);
+        between(colors, palette, &mut tables, &mut best, &mut steps);
     }
     // The best of a search that ended first may yet have better endpoints.
     let (best, codes) = settled(colors, best.palette, best.ends);
@@ -199,21 +200,26 @@ struct Squares {
 }
 
 impl Squares {
-    /// The errors of `channel` of `colors`.
+    /// Those of nothing.
+    const NONE: Self = Self {
+        squares: [[0; 16]; 256],
+        weights: [0; 16],
+    };
+
+    /// Makes these the errors of `channel` of `colors`.
     #[inline(always)]
-    fn new(colors: &Colors, channel: usize) -> Self {
-        let (mut values, mut weights) = ([0; 16], [0; 16]);
+    fn read(&mut self, colors: &Colors, channel: usize) {
+        let mut values = [0; 16];
+        self.weights = [0; 16];
         for (pixel, color) in colors.counted() {
             values[pixel] = color[channel];
-            weights[pixel] = colors.weights()[channel];
+            self.weights[pixel] = colors.weights()[channel];
         }
-        let mut squares = [[0; 16]; 256];
-        for (value, squares) in (0..=u8::MAX).zip(&mut squares) {
+        for (value, squares) in (0..=u8::MAX).zip(&mut self.squares) {
             for pixel in 0..16 {
                 squares[pixel] = u16::from(value.abs_diff(values[pixel])).pow(2);
             }
         }
-        Self { squares, weights }
     }
 
     /// The errors of a pair's values, by code and pixel.
@@ -267,12 +273,11 @@ struct Pairs<const N: usize> {
 }
 
 impl<const N: usize> Pairs<N> {
-    const fn new() -> Self {
-        Self {
-            pairs: [Pair::NONE; N],
-            len: 0,
-        }
-    }
+    /// No pairs.
+    const NONE: Self = Self {
+        pairs: [Pair::NONE; N],
+        len: 0,
+    };
 
     #[inline(always)]
     fn push(&mut self, pair: Pair) {
@@ -284,8 +289,8 @@ impl<const N: usize> Pairs<N> {
         &self.pairs[..self.len]
     }
 
-    /// Fills it, empty, with the pairs of `channel` whose own error is under
-    /// `limit`, by that error: every one, or where `once`, one of the two
+    /// Makes these the pairs of `channel` whose own error is under `limit`, by
+    /// that error: every one, or where `once`, one of the two
     /// orders of each. Where the channel counts for nothing one pair is as
     /// good as all.
     #[inline(always)]
@@ -296,6 +301,7 @@ impl<const N: usize> Pairs<N> {
         once: bool,
         limit: u32,
     ) {
+        self.len = 0;
         let bits = BITS[channel];
         let count = if colors.weights()[channel] == 0 {
             1
@@ -334,16 +340,19 @@ struct Side {
 }
 
 impl Side {
+    /// The side of no colours.
+    const NONE: Self = Self {
+        squares: Squares::NONE,
+        own: Pairs::NONE,
+        shared: Pairs::NONE,
+    };
+
+    /// Makes this `channel`'s side of a search for `colors`.
     #[inline(always)]
-    fn new(colors: &Colors, palette: Palette, channel: usize, limit: u32) -> Self {
-        let squares = Squares::new(colors, channel);
-        let mut own = Pairs::new();
-        own.fill((colors, palette, channel), &squares, false, limit);
-        Self {
-            squares,
-            own,
-            shared: Pairs::new(),
-        }
+    fn read(&mut self, colors: &Colors, palette: Palette, channel: usize, limit: u32) {
+        self.squares.read(colors, channel);
+        let of = (colors, palette, channel);
+        self.own.fill(of, &self.squares, false, limit);
     }
 
     /// The least error of the channel alone, and more than any block's where
@@ -374,17 +383,45 @@ impl Side {
     }
 }
 
+/// The tables of a search, some 70 KB: made once, and filled where they lie.
+struct Tables {
+    squares: Squares,
+    greens: Pairs<{ 64 * 65 / 2 }>,
+    red: Side,
+    blue: Side,
+}
+
+impl Tables {
+    const NONE: Self = Self {
+        squares: Squares::NONE,
+        greens: Pairs::NONE,
+        red: Side::NONE,
+        blue: Side::NONE,
+    };
+}
+
 /// Tries every pair of endpoints of `palette` that may be better than
 /// `best`, and puts there what is, until `steps` run out.
 #[inline(always)]
-fn between(colors: &Colors, palette: Palette, best: &mut Best, steps: &mut u64) {
+fn between(
+    colors: &Colors,
+    palette: Palette,
+    tables: &mut Tables,
+    best: &mut Best,
+    steps: &mut u64,
+) {
+    let Tables {
+        squares,
+        greens,
+        red,
+        blue,
+    } = tables;
     // The two endpoints may change places, with their codes, so one order of
     // green's is enough.
-    let squares = Squares::new(colors, GREEN);
-    let mut greens = Pairs::<{ 64 * 65 / 2 }>::new();
-    greens.fill((colors, palette, GREEN), &squares, true, best.error);
-    let mut red = Side::new(colors, palette, RED, best.error);
-    let mut blue = Side::new(colors, palette, BLUE, best.error);
+    squares.read(colors, GREEN);
+    greens.fill((colors, palette, GREEN), squares, true, best.error);
+    red.read(colors, palette, RED, best.error);
+    blue.read(colors, palette, BLUE, best.error);
     let (least_red, least_blue) = (red.least(), blue.least());
     for &green in greens.as_slice() {
         if green.bound() + least_red + least_blue >= best.error {

@@ -510,8 +510,8 @@ jobs:
       # `std` the digests take the sweeps' build of the encoder's tests,
       # RDO's among them; without it, the target's instruction sets alone,
       # and no RDO.
-      - run: cargo test --release --locked --features unstable-rdo --test encode --test rgtc every_machine
-      - run: cargo test --release --locked --no-default-features --test encode --test rgtc every_machine
+      - run: cargo test --release --locked --features unstable-rdo --test encode --test rgtc --test s3tc every_machine
+      - run: cargo test --release --locked --no-default-features --test encode --test rgtc --test s3tc every_machine
 
   docs-rs:
     name: docs.rs
