@@ -26,7 +26,7 @@ const ACROSS: usize = 4 * LANES;
 /// read, a pixel whose alpha is under `cutoff` is to be transparent.
 ///
 /// The image has some pixel of each of them.
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 pub(crate) fn batch<S: Simd>(
     simd: S,
     pixels: &Pixels<'_>,
@@ -53,7 +53,7 @@ pub(crate) fn batch<S: Simd>(
 /// [`batch`] of pixels of `SIZE` bytes, whose channels are red, green and
 /// blue, or with `RED` of 2, blue, green and red; and with `ALPHA`, alpha
 /// after them.
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn of<S: Simd, const SIZE: usize, const RED: usize, const ALPHA: bool>(
     simd: S,
     pixels: &Pixels<'_>,
@@ -94,7 +94,7 @@ fn of<S: Simd, const SIZE: usize, const RED: usize, const ALPHA: bool>(
 
 /// Reads the row `y` of a batch from the first bytes of `from`, and gives its
 /// transparent pixels, both bits of each one's code.
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn row<S: Simd, const SIZE: usize, const RED: usize, const ALPHA: bool>(
     simd: S,
     from: &[u8],
@@ -130,7 +130,7 @@ fn row<S: Simd, const SIZE: usize, const RED: usize, const ALPHA: bool>(
 
 /// The 64 pixels of `row`, of four bytes each, a block's in the order of
 /// their channels: four words a block.
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn fours<S: Simd>(simd: S, row: &[u8]) -> [u32x16<S>; 4] {
     const BY_CHANNEL: [u8; 16] = [0, 4, 8, 12, 1, 5, 9, 13, 2, 6, 10, 14, 3, 7, 11, 15];
     let by_channel = u8x64::block_splat(u8x16::load_array_ref(simd, &BY_CHANNEL));
@@ -144,7 +144,7 @@ fn fours<S: Simd>(simd: S, row: &[u8]) -> [u32x16<S>; 4] {
 }
 
 /// The same of pixels of three bytes each, whose fourth channel is nothing.
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn threes<S: Simd>(simd: S, row: &[u8]) -> [u32x16<S>; 4] {
     const BY_CHANNEL: [u8; 16] = [0, 3, 6, 9, 1, 4, 7, 10, 2, 5, 8, 11, 0, 0, 0, 0];
     let by_channel = u8x16::load_array_ref(simd, &BY_CHANNEL);
