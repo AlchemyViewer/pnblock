@@ -140,12 +140,11 @@ unsafe fn read_params<'a>(
 /// Encodes `pixels` into `blocks` of `format`, a `pnblock_format`, at
 /// `effort`, a `pnblock_effort` or 0 for the default.
 ///
-/// It is the counterpart of `pnblock_decode`. The library encodes to BC1,
-/// BC4, BC5 and BC7, and the call returns `PNBLOCK_NO_ENCODER` for another
-/// format. `pnblock_encodes_from` says which pixel formats a format is
-/// encoded from. BC4 takes red from pixels with colours, and BC5 red and
-/// green. In BC1 with alpha, a pixel whose alpha is under 128 becomes
-/// transparent.
+/// It is the counterpart of `pnblock_decode`. The library encodes to every
+/// format but BC6H, for which the call returns `PNBLOCK_NO_ENCODER`.
+/// `pnblock_encodes_from` says which pixel formats a format is encoded from.
+/// BC4 takes red from pixels with colours, and BC5 red and green. In BC1
+/// with alpha, a pixel whose alpha is under 128 becomes transparent.
 ///
 /// The image can be of any width and height. `blocks_size` is exactly what
 /// `pnblock_blocks_size` gives for it. The same pixels and effort make the

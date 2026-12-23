@@ -1,6 +1,6 @@
 [package]
 name = "pnblock-capi"
-description = "C API of pnblock: decoders for BC1 to BC7, and encoders for BC1, BC4, BC5 and BC7"
+description = "C API of pnblock: decoders for BC1 to BC7, and encoders for BC1 to BC5 and BC7"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

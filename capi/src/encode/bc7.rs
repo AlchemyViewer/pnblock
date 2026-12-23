@@ -42,6 +42,9 @@ pub enum pnblock_rdo {
 pub const PNBLOCK_BC7_THRESHOLD: u32 = 1 << 0;
 /// `pnblock_bc7_settings.flags`: hold a pixel whose alpha is 0 to the
 /// threshold in alpha alone.
+///
+/// The blocks still hold its colour, and the report counts it. For BC2 and
+/// BC3, `PNBLOCK_S3TC_IGNORE_CLEAR_COLOR` leaves it out of those too.
 pub const PNBLOCK_BC7_IGNORE_CLEAR_COLOR: u32 = 1 << 1;
 /// `pnblock_bc7_settings.flags`: count the pixels by their alpha, in
 /// `pnblock_bc7_report`'s `alpha_` fields.

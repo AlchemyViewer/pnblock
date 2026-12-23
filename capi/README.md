@@ -1,8 +1,8 @@
 # pnblock-capi
 
 **The C and C++ API of [pnblock]:** fast, exact decoders for every BC
-texture format (BC1 to BC7), and encoders for BC1, BC4, BC5 and BC7. It
-builds a static and a shared library, with one header, `pnblock.h`.
+texture format (BC1 to BC7), and encoders for BC1 to BC5 and BC7. It builds
+a static and a shared library, with one header, `pnblock.h`.
 
 - **[The guide](docs/c-api.md)** shows how to build, link and use it, with
   an example of each task.
