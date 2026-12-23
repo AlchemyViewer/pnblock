@@ -188,14 +188,14 @@ fn package_json(version: &str) -> String {
         r#"{{
   "name": "pnblock",
   "version": "{version}",
-  "description": "Decoders for BC1 to BC7 textures, and encoders for BC4, BC5 and BC7, in WebAssembly",
+  "description": "Decoders for BC1 to BC7 textures, and encoders for BC1, BC4, BC5 and BC7, in WebAssembly",
   "license": "MIT OR Apache-2.0",
   "repository": {{
     "type": "git",
     "url": "git+https://github.com/AlchemyViewer/pnblock.git",
     "directory": "wasm"
   }},
-  "keywords": ["bcn", "bc7", "bc6h", "bc5", "bc4", "dxt", "dds", "texture", "webgpu", "wasm"],
+  "keywords": ["bcn", "bc7", "bc6h", "bc5", "bc4", "bc1", "dxt", "dds", "texture", "webgpu", "wasm"],
   "type": "module",
   "main": "./pnblock.js",
   "types": "./pnblock.d.ts",

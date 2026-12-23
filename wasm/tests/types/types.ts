@@ -13,6 +13,10 @@ import init, {
   pnblockVersion,
 } from "pnblock";
 import type {
+  Bc1EncodeOptions,
+  Bc1Report,
+  Bc1RgbEncodeOptions,
+  Bc1RgbaEncodeOptions,
   Bc7EncodeOptions,
   Bc4EncodeOptions,
   Bc5EncodeOptions,
@@ -22,9 +26,11 @@ import type {
   BlockEncodeFormat,
   BlockEncodes,
   BlockFormat,
+  BlockMetric,
   BlockPixelFormat,
   ChannelsReport,
   DecodedBlocks,
+  EncodedBc1,
   EncodedBc7,
   EncodedChannels,
   PnblockError,
@@ -184,6 +190,42 @@ export function encodesAny(canvas: ImageData, file: BlockFormat): void {
   void counted;
   void new Response(roughness.blocks);
 
+  // What both kinds of BC1 take, and what each adds.
+  const shared: Required<Bc1EncodeOptions> = {
+    effort: "fastest",
+    metric: [30, 59, 11, 0],
+    threshold: 16,
+    escalation: "default",
+    pixelFormat: "bgra8",
+    stride: 1024,
+    flipRows: true,
+  };
+  const opaque: Required<Bc1RgbEncodeOptions> = { ...shared, black: true };
+  const cutOut: Required<Bc1RgbaEncodeOptions> = { ...shared, alphaCutoff: 64 };
+  const wall = encodeBlocks("bc1-rgb-unorm-srgb", data, width, height, opaque);
+  same<typeof wall, EncodedBc1>(true);
+  same<typeof wall.report, Bc1Report>(true);
+  const { transparent, modes: colors } = wall.report;
+  const inModes: number = transparent + colors.four + colors.three;
+  void inModes;
+  void new Response(wall.blocks);
+  encodeBlocks("bc1-rgb-unorm", bytes, 4, 4, shared);
+  encodeBlocks("bc1-rgba-unorm", clamped, 4, 4, cutOut);
+  encodeBlocks("bc1-rgba-unorm-srgb", data, width, height, { metric: "perceptual" });
+  // @ts-expect-error: the count is there only where it was asked for.
+  const over: number = wall.report.over;
+  void over;
+  // @ts-expect-error: BC1 without alpha makes no pixel transparent.
+  encodeBlocks("bc1-rgb-unorm", data, width, height, { alphaCutoff: 64 });
+  // @ts-expect-error: with alpha, black is transparent.
+  encodeBlocks("bc1-rgba-unorm", data, width, height, { black: true });
+  // @ts-expect-error: BC1 is encoded from bytes.
+  encodeBlocks("bc1-rgba-unorm", new Uint16Array(64), 4, 4);
+  // @ts-expect-error: and from colours.
+  encodeBlocks("bc1-rgba-unorm", bytes, 4, 4, { pixelFormat: "r8" });
+  // @ts-expect-error: BC7's option.
+  encodeBlocks("bc1-rgba-unorm", data, width, height, { exactExtremes: true });
+
   encodeBlocks("bc4-r-unorm", new Uint16Array(16), 4, 4);
   encodeBlocks("bc4-r-snorm", new Int16Array(16), 4, 4, { pixelFormat: "r16" });
   encodeBlocks("bc5-rg-unorm", data, width, height, null);
@@ -207,7 +249,7 @@ export function encodesAny(canvas: ImageData, file: BlockFormat): void {
   // @ts-expect-error: a yardstick the package leaves out.
   encodeBlocks("bc4-r-unorm", data, width, height, { effort: "reference" });
   // @ts-expect-error: there is no encoder for it.
-  encodeBlocks("bc1-rgba-unorm", data, width, height);
+  encodeBlocks("bc3-rgba-unorm", data, width, height);
   // @ts-expect-error: nor for every format that a file may be in.
   encodeBlocks(file, data, width, height);
   same<Exclude<BlockEncodeFormat, BlockFormat>, never>(true);
@@ -219,6 +261,10 @@ export function encodesAny(canvas: ImageData, file: BlockFormat): void {
   same<typeof either, EncodedBc7 | EncodedChannels>(true);
   // @ts-expect-error: only one of the two has it.
   void either.report.psnr;
+  const metric: BlockMetric = "perceptual";
+  const small = width > 512 ? "bc1-rgb-unorm" : "bc7-rgba-unorm";
+  const colored = encodeBlocks(small, data, width, height, { effort, metric });
+  same<typeof colored, EncodedBc1 | EncodedBc7>(true);
   const options: BlockEncodes["bc5-rg-unorm"]["options"] = { flipRows: true };
   same<typeof options, Bc5EncodeOptions>(true);
 }

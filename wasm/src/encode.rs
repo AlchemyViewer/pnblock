@@ -3,9 +3,10 @@
 
 mod bc7;
 mod rgtc;
+mod s3tc;
 
-use js_sys::{Int8Array, Int16Array, JsString, Uint8Array, Uint8ClampedArray, Uint16Array};
-use pnblock::{Effort, Format, PixelFormat, Pixels};
+use js_sys::{Array, Int8Array, Int16Array, JsString, Uint8Array, Uint8ClampedArray, Uint16Array};
+use pnblock::{Effort, Format, Metric, PixelFormat, Pixels};
 use wasm_bindgen::prelude::*;
 
 pub use bc7::{Bc7Encoder, encode_bc7};
@@ -48,6 +49,8 @@ fn name(format: PixelFormat) -> &'static str {
 fn takes(format: Format) -> Option<Vec<&'static str>> {
     match format {
         Format::Bc7 => Some(bc7::keys()),
+        Format::Bc1Rgb => Some([&s3tc::KEYS[..], &[s3tc::BLACK]].concat()),
+        Format::Bc1Rgba => Some([&s3tc::KEYS[..], &[s3tc::ALPHA_CUTOFF]].concat()),
         Format::Bc4Unorm => Some([&rgtc::KEYS[..], &[rgtc::CHANNEL]].concat()),
         Format::Bc4Snorm | Format::Bc5Unorm | Format::Bc5Snorm => Some(rgtc::KEYS.to_vec()),
         _ => None,
@@ -84,7 +87,7 @@ pub fn encode_blocks(
     // Any format's options, so that one of another format's is told from a
     // misspelt one.
     let mut known = bc7::keys();
-    known.push(rgtc::CHANNEL);
+    known.extend([rgtc::CHANNEL, s3tc::ALPHA_CUTOFF, s3tc::BLACK]);
     let options = Options::new(options, &known)?;
     let to = block_format(format.unchecked_ref())?;
     let given = String::from(format.unchecked_ref::<JsString>());
@@ -108,12 +111,47 @@ pub fn encode_blocks(
     let image = || Image::new(&pixels.bytes, size, from, &options, true);
     if let Some(settings) = rgtc::settings(to, from, &options)? {
         rgtc::encode(settings, &image()?)
+    } else if let Some(settings) = s3tc::settings(to, &options)? {
+        s3tc::encode(settings, &image()?)
     } else {
         let encoder = bc7::encoder(&options)?;
         let above = bc7::above(&options)?;
         let encoded = bc7::encode(&encoder, &image()?, &above, None)?;
         Ok(encoded.unchecked_into())
     }
+}
+
+/// `options.metric`: a name, or the weights of red, green, blue and alpha.
+fn metric(options: &Options) -> Result<Metric, JsValue> {
+    const KEY: &str = "metric";
+    let Some(value) = options.value(KEY)? else {
+        return Ok(Metric::Uniform);
+    };
+    let name = js::name(KEY);
+    if let Some(weights) = value.dyn_ref::<Array>() {
+        if weights.length() != 4 {
+            return Err(js::range_error(&format!(
+                "{name} holds {} weights, not one for each of red, green, blue and alpha",
+                weights.length()
+            )));
+        }
+        let mut read = [0u16; 4];
+        for (i, weight) in (0u32..).zip(&mut read) {
+            let value = weights.get(i);
+            *weight = js::integer(&value, &format!("{name}[{i}]"), u16::MAX.into())? as u16;
+        }
+        return Ok(Metric::Weights(read));
+    }
+    if !value.is_string() {
+        return Err(js::type_error(&format!(
+            "{name} must be a string or an array of 4 weights"
+        )));
+    }
+    let names = [
+        ("uniform", Metric::Uniform),
+        ("perceptual", Metric::Perceptual),
+    ];
+    js::choice(&value, &name, &names)
 }
 
 /// The refusal to encode to the block format named `given`, which has no

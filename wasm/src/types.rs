@@ -195,19 +195,23 @@ export type BlockEffort = "fastest" | "faster" | "fast" | "default";
 export type Bc7Effort = BlockEffort;
 
 /**
- * What an encode counts as error.
+ * What an encode of colours counts as error.
  *
  * - `"uniform"`: squared error, every channel alike, for data such as
  *   normal maps and masks.
  * - `"perceptual"`: squared error weighted as colour is seen, for colour
  *   textures.
  * - Four weights, integers from 0 to 65535: squared error, with red, green,
- *   blue and alpha counted by each. Only their ratios matter. Weights that
- *   add up to 255 or less are encoded faster, and `rdo` needs them to.
+ *   blue and alpha counted by each. Only their ratios matter. BC7 encodes
+ *   weights that add up to 255 or less faster, and its `rdo` needs them to.
+ *   BC1 does not look at alpha's.
  */
-export type Bc7Metric =
+export type BlockMetric =
   | "uniform" | "perceptual"
   | readonly [red: number, green: number, blue: number, alpha: number];
+
+/** What a BC7 encode counts as error: any `BlockMetric`. */
+export type Bc7Metric = BlockMetric;
 
 /**
  * How `rdo` trades error for size: `"standard"` for any texture but a
@@ -333,6 +337,116 @@ export interface EncodedBc7 {
   report: Bc7Report;
 }
 
+/** The options that BC1 takes with alpha and without. */
+export interface Bc1EncodeOptions {
+  /** How much work to do for the quality. Default `"default"`. */
+  effort?: BlockEffort;
+  /** What to count as error. Default `"uniform"`. */
+  metric?: BlockMetric;
+  /**
+   * Count the blocks where red, green or blue of any pixel decodes further
+   * than this from what it was, 0 to 255, in the report's `over`. A pixel
+   * that became transparent is not looked at, nor a channel of weight 0. Not
+   * counted by default.
+   */
+  threshold?: number;
+  /**
+   * Encode the blocks over `threshold` again at this effort, and keep each
+   * new block that has less error. Without `threshold` it changes nothing.
+   */
+  escalation?: BlockEffort;
+  /** The channels of a pixel. Default `"rgba8"`. */
+  pixelFormat?: "rgba8" | "bgra8" | "rgb8";
+  /**
+   * The bytes from one row to the next, such as a WebGPU buffer's
+   * `bytesPerRow`. Default: a row of pixels, with no padding.
+   */
+  stride?: number;
+  /**
+   * Encode the last row first, as a texture read back from WebGL has it.
+   * Default `false`.
+   */
+  flipRows?: boolean;
+}
+
+/**
+ * How to encode `"bc1-rgb-unorm"` and its `-srgb` form: BC1 without alpha,
+ * which does not look at the pixels' own.
+ */
+export interface Bc1RgbEncodeOptions extends Bc1EncodeOptions {
+  /**
+   * Let dark pixels take the black that a block of three colours has, which
+   * leaves the three to its brighter pixels. It helps where blocks mix black
+   * with other colours, as in text, outlines and the dark background of an
+   * atlas. Blocks with dark pixels take up to three times as long. Default
+   * `false`.
+   *
+   * Use it only where nothing reads the texture's alpha: a texture of
+   * `"bc1-rgba-unorm"`, the only BC1 that WebGPU has, gives that black an
+   * alpha of 0.
+   */
+  black?: boolean;
+}
+
+/**
+ * How to encode `"bc1-rgba-unorm"` and its `-srgb` form: BC1 with alpha,
+ * whose pixels are either opaque or transparent. A transparent pixel is
+ * black, as the format has no room for its colour.
+ */
+export interface Bc1RgbaEncodeOptions extends Bc1EncodeOptions {
+  /**
+   * Make each pixel whose alpha is under this transparent, and every other
+   * opaque: 0 to 255, such as 255 times a glTF material's `alphaCutoff`,
+   * rounded up. With 0 none is transparent. Default 128.
+   */
+  alphaCutoff?: number;
+}
+
+/** How closely BC1 blocks match their pixels. */
+export interface Bc1Report {
+  /**
+   * The squared error of red, green and blue as the blocks decode, summed
+   * over every pixel but the transparent ones, in the metric's own unit.
+   * Errors of different metrics, or of `"perceptual"` at different efforts,
+   * do not compare. `psnr` does.
+   */
+  error: number;
+  /** The same of the block with the most. */
+  worst: number;
+  /**
+   * The peak signal-to-noise ratio in decibels, with each channel counted
+   * as the metric counts it: higher is closer. `Infinity` where every pixel
+   * is exact, which JSON writes as `null`.
+   */
+  psnr: number;
+  /** The pixels encoded. */
+  pixels: number;
+  /** Those that became transparent: 0 for BC1 without alpha. */
+  transparent: number;
+  /** The blocks encoded. */
+  blocks: number;
+  /** The blocks in each of the format's two modes. */
+  modes: {
+    /** Those of four colours: two endpoints, and two colours between them. */
+    four: number;
+    /**
+     * Those of three colours, two endpoints and the one halfway, and black.
+     * With alpha the black is transparent, and every block with a
+     * transparent pixel is one of these.
+     */
+    three: number;
+  };
+  /** With `threshold`, the blocks that decode further than it. */
+  over?: number;
+}
+
+/** BC1 blocks, and how closely they match the pixels. */
+export interface EncodedBc1 {
+  /** The blocks, 8 bytes each, in rows from the top. */
+  blocks: Uint8Array<ArrayBuffer>;
+  report: Bc1Report;
+}
+
 /** The options that BC4 and BC5 share. */
 export interface ChannelsEncodeOptions {
   /** How much work to do for the quality. Default `"default"`. */
@@ -441,6 +555,26 @@ export interface EncodedChannels {
  * arrays that its pixels come in, its options, and what an encode gives.
  */
 export interface BlockEncodes {
+  "bc1-rgb-unorm": {
+    pixels: Uint8Array | Uint8ClampedArray;
+    options: Bc1RgbEncodeOptions;
+    encoded: EncodedBc1;
+  };
+  "bc1-rgb-unorm-srgb": {
+    pixels: Uint8Array | Uint8ClampedArray;
+    options: Bc1RgbEncodeOptions;
+    encoded: EncodedBc1;
+  };
+  "bc1-rgba-unorm": {
+    pixels: Uint8Array | Uint8ClampedArray;
+    options: Bc1RgbaEncodeOptions;
+    encoded: EncodedBc1;
+  };
+  "bc1-rgba-unorm-srgb": {
+    pixels: Uint8Array | Uint8ClampedArray;
+    options: Bc1RgbaEncodeOptions;
+    encoded: EncodedBc1;
+  };
   "bc4-r-unorm": {
     pixels: Uint8Array | Uint8ClampedArray | Uint16Array;
     options: Bc4EncodeOptions;
@@ -484,7 +618,7 @@ export type BlockEncodeFormat = keyof BlockEncodes;
  * Bytes are read as RGBA, as `ImageData` holds them, unless
  * `options.pixelFormat` says otherwise. BC4 encodes red, or the channel
  * that `options.channel` names, and BC5 red and green. Values are encoded
- * as they are, so the two BC7 formats give the same blocks.
+ * as they are, so an `-srgb` format gives the blocks of its linear one.
  *
  * `pixels` is exactly as long as the image, with no padding between rows,
  * or is laid out as `options.stride` says. The same pixels and options make
@@ -538,7 +672,7 @@ extern "C" {
     #[wasm_bindgen(typescript_type = "BlockEncodes[BlockEncodeFormat][\"options\"]")]
     pub type BlockEncodeOptions;
 
-    /// An `EncodedChannels` or an `EncodedBc7` object.
+    /// An `EncodedBc1`, an `EncodedChannels` or an `EncodedBc7` object.
     #[wasm_bindgen(typescript_type = "BlockEncodes[BlockEncodeFormat][\"encoded\"]")]
     pub type EncodedBlocks;
 

@@ -1,5 +1,5 @@
-// `encodeBlocks`: BC4 and BC5 encodes, held to the Rust API's, and BC7
-// ones, held to `encodeBc7`'s.
+// `encodeBlocks`: BC1, BC4 and BC5 encodes, held to the Rust API's, and BC7
+// ones, held to `encodeBc7`'s. What only BC1 has is in encode-bc1.test.mjs.
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
@@ -10,12 +10,12 @@ import {
   OPTIONS,
   SOURCES,
   WIDTH,
+  blockOptions,
   bytesOf,
-  channelOptions,
   converted,
   digest,
   digests,
-  encodedChannelsBytes,
+  encodedBlocksBytes,
   flipped,
   image,
   load,
@@ -27,21 +27,24 @@ const rgba = image();
 const signed = (format) => format.endsWith("snorm");
 const pixelsOf = (format, pixelFormat) => converted(rgba, pixelFormat, signed(format));
 
-/** Every pair of a format of one or two channels and what it encodes from. */
+/** The formats of one or two channels. */
+const CHANNELS = Object.keys(SOURCES).filter((format) => !format.startsWith("bc1"));
+
+/** Every pair of a format, but for BC7, and what it encodes from. */
 const PAIRS = Object.entries(SOURCES).flatMap(([format, sources]) =>
   sources.map((pixelFormat) => [format, pixelFormat]),
 );
 
-test("every BC4 and BC5 encode makes the Rust API's blocks and report", () => {
+test("every BC1, BC4 and BC5 encode makes the Rust API's blocks and report", () => {
   let cases = 0;
   for (const [format, pixelFormat] of PAIRS) {
     const pixels = pixelsOf(format, pixelFormat);
     for (const effort of EFFORTS) {
-      for (const [name, options] of Object.entries(channelOptions(format, pixelFormat))) {
+      for (const [name, options] of Object.entries(blockOptions(format, pixelFormat))) {
         const label = `encode ${format} from ${pixelFormat}, ${effort}, ${name}`;
         const given = { effort, pixelFormat, ...options };
         const encoded = encodeBlocks(format, pixels, WIDTH, HEIGHT, given);
-        assert.equal(digest(encodedChannelsBytes(encoded)), digests.get(label), label);
+        assert.equal(digest(encodedBlocksBytes(format, encoded)), digests.get(label), label);
         cases++;
       }
     }
@@ -66,9 +69,9 @@ test("a BC7 encode is encodeBc7's, by either of BC7's names", () => {
 });
 
 test("the defaults are the default effort, and the pixels an array usually holds", () => {
-  for (const [format, sources] of Object.entries(SOURCES)) {
+  for (const format of CHANNELS) {
     // Colours for bytes, and the format's own channels for the rest.
-    const own = sources.filter((pixelFormat) => /^rg?(8|16)$/.test(pixelFormat));
+    const own = SOURCES[format].filter((pixelFormat) => /^rg?(8|16)$/.test(pixelFormat));
     const usual = signed(format) ? own : ["rgba8", own[1]];
     for (const pixelFormat of usual) {
       const pixels = pixelsOf(format, pixelFormat);
@@ -179,7 +182,7 @@ test("exact extremes keep every 0 and 255", () => {
 });
 
 test("pixels that decodeBlocks gave are encoded as they are", () => {
-  for (const format of Object.keys(SOURCES)) {
+  for (const format of CHANNELS) {
     const channels = format.startsWith("bc4") ? 1 : 2;
     for (const bits of [8, 16]) {
       const pixelFormat = `${"rg".slice(0, channels)}${bits}`;
@@ -224,7 +227,7 @@ test("pixels are read at an offset, at a stride and from the last row", () => {
     assert.deepEqual(pixels, pixelsOf(format, pixelFormat));
   }
   const clamped = new Uint8ClampedArray(rgba);
-  for (const format of ["bc4-r-unorm", "bc5-rg-unorm", "bc7-rgba-unorm"]) {
+  for (const format of ["bc1-rgba-unorm", "bc4-r-unorm", "bc5-rg-unorm", "bc7-rgba-unorm"]) {
     const options = { effort: "fastest" };
     const whole = encodeBlocks(format, rgba, WIDTH, HEIGHT, options);
     assert.deepEqual(encodeBlocks(format, clamped, WIDTH, HEIGHT, options), whole);
@@ -233,17 +236,17 @@ test("pixels are read at an offset, at a stride and from the last row", () => {
 });
 
 test("bands of four rows make the whole image's blocks", () => {
-  for (const format of Object.keys(SOURCES)) {
-    const pixelFormat = format.startsWith("bc4") ? "r16" : "rg16";
+  for (const [format, sources] of Object.entries(SOURCES)) {
+    const pixelFormat = sources.at(-1);
     const pixels = pixelsOf(format, pixelFormat);
     const row = pixels.length / HEIGHT;
-    const whole = encodeBlocks(format, pixels, WIDTH, HEIGHT);
+    const whole = encodeBlocks(format, pixels, WIDTH, HEIGHT, { pixelFormat });
     const bands = [];
     let blocks = 0;
     for (let top = 0; top < HEIGHT; top += 20) {
       const rows = Math.min(20, HEIGHT - top);
       const band = pixels.subarray(top * row, (top + rows) * row);
-      const encoded = encodeBlocks(format, band, WIDTH, rows);
+      const encoded = encodeBlocks(format, band, WIDTH, rows, { pixelFormat });
       bands.push(...encoded.blocks);
       blocks += encoded.report.blocks;
     }
