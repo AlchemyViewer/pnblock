@@ -14,10 +14,10 @@ use fearless_simd::Level;
 use rayon::Scope;
 
 use super::Pieces;
-use crate::bc7::encode::check::{self, Checks};
 use crate::bc7::encode::rdo::{self, Tables, Tally};
-use crate::bc7::encode::weigh::Weigh;
 use crate::bc7::encode::{Encoder, Report, Scratch};
+use crate::encode::color::check::Checks;
+use crate::encode::color::weigh::Weigh;
 use crate::encode::threads::{Threads, bands, lock};
 use crate::pixels::Pixels;
 
@@ -54,15 +54,7 @@ impl Encoder {
                     report.modes[block[0].trailing_zeros() as usize] += 1;
                 }
                 if checking {
-                    check::check(
-                        level,
-                        pixels,
-                        blocks,
-                        across,
-                        &self.counted,
-                        checks,
-                        &mut report,
-                    );
+                    self.check(level, pixels, blocks, across, checks, &mut report);
                 }
                 report
             };

@@ -10,7 +10,7 @@
 use fearless_simd::prelude::*;
 use fearless_simd::u8x16;
 
-use crate::bc7::encode::texels::Texels;
+use crate::encode::color::texels::Texels;
 
 use super::super::cut;
 use super::super::kernel::layout::{KIND_LIST, KINDS, LAYOUTS, Shape};
@@ -23,7 +23,7 @@ use super::super::stats::{Moments, Stats};
 use super::super::{FAST, FAST_EXACT, Tuning};
 #[cfg(any(feature = "unstable-measure", test))]
 use crate::bc7::encode::visible::{Scales, Visible};
-use crate::bc7::encode::weigh::Weigh;
+use crate::encode::color::weigh::Weigh;
 
 pub(in crate::bc7::encode::analytic) mod fit;
 #[cfg(any(feature = "unstable-measure", test))]

@@ -17,11 +17,12 @@
 //! the error an encode reports, which stays in the metric's own units.
 //!
 //! Under [`Metric::Perceptual`] a block whose pixels are all opaque is
-//! counted by weights of its own, each effort's in 32nds of the unit, and
-//! any other block every channel alike, 32 each: [`Weigh::at`] gives a
-//! block's. The two differ only in the colours, which count in both.
+//! counted by weights of its own, in 32nds of the unit, and any other block
+//! every channel alike, 32 each: [`Weigh::at`] gives a block's. The two
+//! differ only in the colours, which count in both. Each format tunes the
+//! opaque block's weights for its own efforts, and gives them.
 
-use super::{Effort, Metric};
+use crate::encode::Metric;
 
 /// How an effort counts error.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -42,15 +43,24 @@ pub(crate) struct Weigh {
 }
 
 impl Weigh {
-    /// How `metric` counts error at `effort`: the reference effort weighs
-    /// as [`Effort::Default`] does.
-    pub(crate) const fn of(metric: Metric, effort: Effort) -> Self {
+    /// How `metric` counts error, where [`Metric::Perceptual`] counts the
+    /// red, green and blue of an opaque block by `perceptual`, in 32nds of
+    /// the unit.
+    pub(crate) const fn of(metric: Metric, perceptual: [u32; 3]) -> Self {
         match metric {
             Metric::Uniform => Self::weights([1; 4]),
             Metric::Weights([red, green, blue, alpha]) => {
                 Self::normalised([red as u32, green as u32, blue as u32, alpha as u32])
             }
-            Metric::Perceptual => Self::perceptual(effort),
+            Metric::Perceptual => {
+                let [red, green, blue] = perceptual;
+                Self {
+                    weights: [32; 4],
+                    opaque: [red, green, blue, 32],
+                    shift: 5,
+                    factor: 1,
+                }
+            }
         }
     }
 
@@ -61,24 +71,6 @@ impl Weigh {
             weights,
             opaque: weights,
             shift: 0,
-            factor: 1,
-        }
-    }
-
-    /// [`Metric::Perceptual`] at `effort`: each effort's red, green and
-    /// blue in 32nds of the unit on an opaque block, tuned on whole colour
-    /// textures against every figure at once, and alpha, and every channel
-    /// of another block, at 32.
-    pub(crate) const fn perceptual(effort: Effort) -> Self {
-        let [red, green, blue] = match effort {
-            Effort::Faster => [24, 51, 21],
-            Effort::Fast => [30, 37, 29],
-            Effort::Fastest | Effort::Default | Effort::Reference => [21, 58, 17],
-        };
-        Self {
-            weights: [32; 4],
-            opaque: [red, green, blue, 32],
-            shift: 5,
             factor: 1,
         }
     }

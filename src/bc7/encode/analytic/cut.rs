@@ -9,9 +9,9 @@ use fearless_simd::u8x16;
 use crate::bc7::block::Mode;
 use crate::bc7::encode::Report;
 use crate::bc7::encode::grey::{self, Grey};
-use crate::bc7::encode::source::Order;
-use crate::bc7::encode::texels::Texels;
-use crate::bc7::encode::weigh::Weigh;
+use crate::encode::color::source::Order;
+use crate::encode::color::texels::Texels;
+use crate::encode::color::weigh::Weigh;
 use crate::pixels::Pixels;
 
 use super::stats::tied;
@@ -54,7 +54,7 @@ pub(super) fn block<S: Simd>(
     }
     // A whole block of RGB: its rows spread to RGBA, and then as RGBA's.
     if order == Order::Rgb && left + 4 <= width && top + 4 <= height {
-        let rows = crate::bc7::encode::texels::rgb_rows(simd, pixels, left, top);
+        let rows = crate::encode::color::texels::rgb_rows(simd, pixels, left, top);
         return whole_rows(simd, &rows, x);
     }
     let texels = Texels::cut(pixels, left, top);

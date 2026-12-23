@@ -86,7 +86,7 @@ use super::model::{Families, M1, M3, M7, Principal, pick, something};
 use super::stats::Stats;
 use crate::bc7::block::Mode;
 use crate::bc7::encode::Report;
-use crate::bc7::encode::weigh::Weigh;
+use crate::encode::color::weigh::Weigh;
 use crate::pixels::Pixels;
 
 mod bounds;

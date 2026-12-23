@@ -5,10 +5,11 @@ use std::vec::Vec;
 
 use fearless_simd::Level;
 
-use super::{Limit, RUN, over};
-use crate::bc7::encode::source::Order;
-use crate::bc7::encode::weigh::Weigh;
+use super::Bc7;
+use crate::bc7::encode::perceptual;
 use crate::bc7::encode::{AlphaCounts, Effort, Encoder, Metric, Settings};
+use crate::encode::color::check::{Limit, RUN, over};
+use crate::encode::color::source::Order;
 use crate::pixels::{PixelFormat, Pixels, PixelsMut};
 use crate::testing::standard_rdo;
 
@@ -76,7 +77,7 @@ fn a_runs_mask_marks_the_blocks_over_and_no_other() {
             (bgra8, Metric::Perceptual),
             (rgb8, Metric::Perceptual),
         ] {
-            let weigh = Weigh::of(metric, Effort::Fastest).counted();
+            let weigh = perceptual::weigh(metric, Effort::Fastest).counted();
             // The channels weighed, the same in a block of either kind.
             let weights = weigh.weights;
             let mut blocks = vec![0u8; 16 * count];
@@ -132,6 +133,7 @@ fn a_runs_mask_marks_the_blocks_over_and_no_other() {
                             let mut errors = [u64::MAX; RUN];
                             let mask = over(
                                 level,
+                                Bc7,
                                 &pixels,
                                 run,
                                 (r * RUN, row),
@@ -144,6 +146,7 @@ fn a_runs_mask_marks_the_blocks_over_and_no_other() {
                                 mask,
                                 over(
                                     level,
+                                    Bc7,
                                     &pixels,
                                     run,
                                     (r * RUN, row),

@@ -18,8 +18,8 @@
 
 use core::cell::OnceCell;
 
-use crate::bc7::encode::texels::Texels;
 use crate::bptc::{PARTITIONS2, PARTITIONS3};
+use crate::encode::color::texels::Texels;
 
 /// Which of a subset's ten sums of products is that of two channels: the
 /// upper triangle of a symmetric four by four matrix, row by row.

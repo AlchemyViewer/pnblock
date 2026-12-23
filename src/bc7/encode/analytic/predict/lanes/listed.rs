@@ -39,7 +39,7 @@ use fearless_simd::prelude::*;
 use crate::bc7::block::Mode;
 use crate::bc7::encode::Report;
 use crate::bc7::encode::fit::blockwise;
-use crate::bc7::encode::texels::Texels;
+use crate::encode::color::texels::Texels;
 use crate::pixels::Pixels;
 
 use super::super::super::bins::Estimates;
@@ -55,7 +55,7 @@ use super::Shown;
 use super::{BATCH, Binned, LANES, PLANES, Rooms, Work, extremes, fit_planes};
 #[cfg(all(debug_assertions, any(feature = "unstable-measure", test)))]
 use crate::bc7::encode::visible::Scales;
-use crate::bc7::encode::weigh::Weigh;
+use crate::encode::color::weigh::Weigh;
 
 /// The tuning's curves, laid out once.
 static FAMILIES: Families = Families::of(&Tuning::DEFAULT.model);

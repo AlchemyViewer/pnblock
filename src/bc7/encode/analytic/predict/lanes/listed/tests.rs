@@ -1,5 +1,7 @@
 use super::super::tests::image;
 use super::*;
+use crate::bc7::encode::perceptual;
+use crate::encode::Metric;
 use std::vec;
 
 /// The image `pixels` encoded as [`Effort::Default`](crate::Effort::Default)
@@ -79,8 +81,10 @@ fn every_level_alike() {
         ]
         .map(Weigh::normalised)
         .into_iter()
-        .chain([Weigh::perceptual(crate::Effort::Default)])
-        {
+        .chain([perceptual::weigh(
+            Metric::Perceptual,
+            crate::Effort::Default,
+        )]) {
             for (exact, tuning) in [(false, &DEFAULT), (true, &DEFAULT_EXACT)] {
                 let mut first = vec![[0u8; 16]; count];
                 let expected = by_block(&pixels, &mut first, across, (&weigh, tuning));

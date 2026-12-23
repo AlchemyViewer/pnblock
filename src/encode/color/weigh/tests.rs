@@ -1,23 +1,23 @@
 use super::*;
 
+/// Weights of an opaque block that no metric but the perceptual one reads.
+const UNREAD: [u32; 3] = [0; 3];
+
 #[test]
 fn weights_all_alike_are_the_uniform_metric_over_their_factor() {
     for k in [1, 2, 3, 7, 64, 255, 1000, 65_535] {
-        let weigh = Weigh::of(Metric::Weights([k; 4]), Effort::Fast);
+        let weigh = Weigh::of(Metric::Weights([k; 4]), UNREAD);
         assert_eq!(weigh.weights, [1; 4], "{k}");
         assert_eq!(weigh.shift, 0, "{k}");
         assert_eq!(weigh.factor, u32::from(k), "{k}");
     }
-    assert_eq!(
-        Weigh::of(Metric::Uniform, Effort::Fast),
-        Weigh::weights([1; 4])
-    );
+    assert_eq!(Weigh::of(Metric::Uniform, UNREAD), Weigh::weights([1; 4]));
 }
 
 #[test]
 fn the_unit_is_the_power_of_two_nearest_the_colors_mean() {
     let unit = |weights: [u16; 4]| {
-        let weigh = Weigh::of(Metric::Weights(weights), Effort::Default);
+        let weigh = Weigh::of(Metric::Weights(weights), UNREAD);
         (weigh.weights, weigh.shift, weigh.factor)
     };
     // Means of 1, 4/3, 5/3, 7/3 and 32, by the colours that count.
@@ -47,30 +47,14 @@ fn the_unit_is_the_power_of_two_nearest_the_colors_mean() {
 }
 
 #[test]
-fn perceptual_weighs_opaque_blocks_by_the_effort_and_others_alike() {
-    for effort in [
-        Effort::Fastest,
-        Effort::Faster,
-        Effort::Fast,
-        Effort::Default,
-        Effort::Reference,
-    ] {
-        let weigh = Weigh::of(Metric::Perceptual, effort);
-        // The colours' mean is the unit, in which alpha and every
-        // channel of a block with alpha are 1: as the uniform metric
-        // counts a grey error and alpha.
-        let [red, green, blue, alpha] = weigh.opaque;
-        assert_eq!((red + green + blue, alpha), (96, 32), "{effort:?}");
-        assert_eq!(weigh.weights, [32; 4], "{effort:?}");
-        assert_eq!((weigh.shift, weigh.factor), (5, 1), "{effort:?}");
-        let ones = weigh.at(false).floats().map(f32::to_bits);
-        assert_eq!(ones, [1f32.to_bits(); 4], "{effort:?}");
-        assert_eq!(weigh.at(true).weights, weigh.opaque, "{effort:?}");
-        assert_eq!(weigh.at(true).at(false), weigh.at(true), "{effort:?}");
-        assert!(weigh.sum() <= 255, "{effort:?}");
-    }
-    assert_eq!(
-        Weigh::of(Metric::Perceptual, Effort::Reference),
-        Weigh::of(Metric::Perceptual, Effort::Default)
-    );
+fn perceptual_weighs_opaque_blocks_as_it_is_given_and_others_alike() {
+    let weigh = Weigh::of(Metric::Perceptual, [21, 58, 17]);
+    assert_eq!(weigh.opaque, [21, 58, 17, 32]);
+    assert_eq!(weigh.weights, [32; 4]);
+    assert_eq!((weigh.shift, weigh.factor), (5, 1));
+    assert_eq!(weigh.at(true).weights, weigh.opaque);
+    assert_eq!(weigh.at(true).at(false), weigh.at(true));
+    // Every channel of a block with alpha counts as the uniform metric's.
+    let ones = weigh.at(false).floats().map(f32::to_bits);
+    assert_eq!(ones, [1f32.to_bits(); 4]);
 }

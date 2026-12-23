@@ -728,7 +728,7 @@ impl Plane<'_> {
     /// Each channel's weight in the uniform metric's units, as the
     /// predictor reads it: exact.
     fn floats(&self) -> [f32; 4] {
-        crate::bc7::encode::weigh::floats(&self.weight, self.shift)
+        crate::encode::color::weigh::floats(&self.weight, self.shift)
     }
 
     /// The values an index can take.

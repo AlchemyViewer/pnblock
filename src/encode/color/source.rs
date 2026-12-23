@@ -1,5 +1,5 @@
-//! The pixels BC7's encoder reads, RGBA8, BGRA8 and RGB8, and the order of
-//! their bytes.
+//! The pixels the colour formats are encoded from, RGBA8, BGRA8 and RGB8,
+//! and the order of their bytes.
 
 use crate::pixels::{PixelFormat, Pixels};
 

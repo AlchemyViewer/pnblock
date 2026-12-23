@@ -157,12 +157,13 @@ pub(crate) mod fast;
 pub(crate) mod reference;
 pub(crate) mod tables;
 
+pub use crate::encode::color::AlphaCounts;
 pub use block::{Block, Mode, PBits, PackError};
 pub use choice::Choice;
 #[cfg(feature = "unstable-rdo")]
 #[cfg_attr(docsrs, doc(cfg(feature = "unstable-rdo")))]
 pub use encode::Rdo;
-pub use encode::{AlphaCounts, Encoder, Job, Report, Scratch, Settings};
+pub use encode::{Encoder, Job, Report, Scratch, Settings};
 
 use crate::pixels::PixelFormat;
 use crate::profile::Profile;

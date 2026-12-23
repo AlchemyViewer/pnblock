@@ -6,6 +6,7 @@ use std::vec::Vec;
 
 use super::*;
 use crate::bc7::encode::{Encoder, Settings};
+use crate::encode::color::weigh::Weigh;
 use crate::{Decoder, PixelFormat, PixelsMut};
 
 /// An image of `width` by `height` RGBA pixels: a disc of colour on clear
@@ -260,7 +261,7 @@ fn every_level_alike() {
     let rgba = cut_out(width, height);
     let pixels = Pixels::rgba8(&rgba, width, height, 4 * width as usize);
     for metric in [Metric::Uniform, Metric::Perceptual] {
-        let weigh = Weigh::of(metric, Effort::Default);
+        let weigh = perceptual::weigh(metric, Effort::Default);
         for visible in [Visible::Linear, Visible::Root, Visible::Floor(8)] {
             let (blocks, report) = alike_at_every_level(&pixels, &weigh, visible, false);
             let (error, scaled) = error_by_decode(&pixels, &blocks, &weigh, visible);
@@ -293,7 +294,7 @@ fn exact_extremes_kept() {
     ] {
         let pixels = Pixels::rgba8(&rgba, width, height, 4 * width as usize);
         for metric in [Metric::Uniform, Metric::Perceptual] {
-            let weigh = Weigh::of(metric, Effort::Default);
+            let weigh = perceptual::weigh(metric, Effort::Default);
             for visible in [Visible::Linear, Visible::Root, Visible::Floor(8)] {
                 let (blocks, report) = alike_at_every_level(&pixels, &weigh, visible, true);
                 let (error, scaled) = error_by_decode(&pixels, &blocks, &weigh, visible);
@@ -434,7 +435,7 @@ fn a_nearly_flat_plane_is_counted_as_it_decodes() {
 }
 
 fn faint_pixel() {
-    let weigh = Weigh::of(Metric::Uniform, Effort::Default);
+    let weigh = perceptual::weigh(Metric::Uniform, Effort::Default);
     let mut wrong = Vec::new();
     for a in 0..=255u8 {
         let color = [a, 255 - a, a.wrapping_mul(7)];

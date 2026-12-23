@@ -1,5 +1,7 @@
 use super::*;
+use crate::bc7::encode::perceptual;
 use crate::bc7::encode::{Effort, Encoder, Settings};
+use crate::encode::Metric;
 use crate::testing::fresh;
 
 /// An image of soft gradients and noise, with an alpha of 0 and 255
@@ -322,7 +324,7 @@ fn opaque_blocks_count_by_their_own_weights() {
         Effort::Fast,
         Effort::Default,
     ] {
-        let weigh = Weigh::perceptual(effort);
+        let weigh = perceptual::weigh(Metric::Perceptual, effort);
         let mut blocks = encoded(&pixels, effort);
         let given = blocks.clone();
         let level = crate::decode::best();

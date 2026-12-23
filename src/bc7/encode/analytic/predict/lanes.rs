@@ -84,7 +84,7 @@ use super::super::{
     FAST, IN_ORDER, TWO_COLORS, Tuning, encode_by, exact_offers, fit_under, grey_kept,
 };
 use super::{Axes, Best, Candidate, Families, List, Model, threes};
-use crate::bc7::encode::weigh::Weigh;
+use crate::encode::color::weigh::Weigh;
 
 /// The most choices the tuning fits an opaque block: the first, and a
 /// second where it is predicted within [`Tuning::margin`] of the first.

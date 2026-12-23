@@ -63,12 +63,12 @@ mod tests;
 use core::ops::Range;
 
 use crate::bc7::encode::fit::{self, Measure as Form};
+use crate::bc7::encode::perceptual;
 use crate::bc7::encode::plane::weighed::float;
-use crate::bc7::encode::source::Order;
-use crate::bc7::encode::texels::Texels;
 use crate::bc7::encode::visible::Visible;
-use crate::bc7::encode::weigh::Weigh;
 use crate::bc7::encode::{Effort, Metric, Report, analytic, exhaustive};
+use crate::encode::color::source::Order;
+use crate::encode::color::texels::Texels;
 use crate::encode::size::readable;
 use crate::error::Error;
 use crate::format::Format;
@@ -440,7 +440,7 @@ pub fn encode_default(
     if across == 0 || pixels.height == 0 {
         return Ok(Report::default());
     }
-    let weigh = Weigh::of(metric, Effort::Default);
+    let weigh = perceptual::weigh(metric, Effort::Default);
     assert!(
         matches!(metric, Metric::Uniform | Metric::Perceptual),
         "a metric that counts a block with alpha every channel alike"

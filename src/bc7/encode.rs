@@ -35,23 +35,25 @@ pub mod measure;
 pub mod metrics;
 #[cfg(feature = "parallel")]
 mod parallel;
+mod perceptual;
 mod plane;
 #[cfg(feature = "unstable-rdo")]
 mod rdo;
 mod scalar;
 mod solid;
-mod source;
 #[cfg(test)]
 mod tests;
-mod texels;
 mod told;
 #[cfg(any(feature = "unstable-measure", test))]
 mod visible;
-mod weigh;
 
 use crate::bc7::block::Mode;
 use crate::bc7::choice::Choice;
 use crate::decode::Level;
+use crate::encode::color::check::{Checks, Limit};
+use crate::encode::color::texels::Texels;
+use crate::encode::color::weigh::Weigh;
+use crate::encode::color::{AlphaCounts, sum};
 use crate::encode::size::{Size, readable};
 use crate::encode::{Effort, Metric};
 use crate::error::Error;
@@ -59,7 +61,6 @@ use crate::format::Format;
 use crate::pixels::Pixels;
 use fit::Fitted;
 pub use job::Job;
-use texels::Texels;
 
 /// How RDO trades error for a smaller size once the blocks are compressed
 /// ([`Settings::with_rdo`]).
@@ -727,97 +728,6 @@ impl core::fmt::Debug for Report {
     }
 }
 
-/// How many of an image's pixels have alpha 0, alpha 255 and alpha in between
-/// ([`Report::alpha`]).
-///
-/// A texture with no pixels in between is a cutout, and one with none clear
-/// or in between is opaque.
-///
-/// ```
-/// use pnblock::bc7::{Encoder, Settings};
-/// use pnblock::{Effort, Pixels};
-///
-/// // A block of white pixels: two clear, one half clear, and 13 opaque.
-/// let mut pixels = [255u8; 4 * 4 * 4];
-/// pixels[3] = 0;
-/// pixels[7] = 0;
-/// pixels[11] = 128;
-/// let settings = Settings::new(Effort::Fastest).with_alpha_counts(true);
-/// let mut block = [0u8; 16];
-/// let report = Encoder::new(settings).encode(Pixels::rgba8(&pixels, 4, 4, 16), &mut block)?;
-///
-/// let alpha = report.alpha().expect("counted");
-/// assert_eq!((alpha.clear(), alpha.opaque(), alpha.partial()), (2, 13, 1));
-/// # Ok::<(), pnblock::Error>(())
-/// ```
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-pub struct AlphaCounts {
-    /// The pixels with alpha 0.
-    clear: u64,
-    /// The pixels with alpha 255.
-    opaque: u64,
-    /// The pixels with alpha 1 to 254.
-    partial: u64,
-}
-
-impl AlphaCounts {
-    /// The counts of no pixels.
-    const NONE: Self = Self {
-        clear: 0,
-        opaque: 0,
-        partial: 0,
-    };
-
-    /// Returns the number of clear pixels: those whose alpha is 0.
-    #[must_use]
-    pub const fn clear(&self) -> u64 {
-        self.clear
-    }
-
-    /// Returns the number of opaque pixels: those whose alpha is 255.
-    #[must_use]
-    pub const fn opaque(&self) -> u64 {
-        self.opaque
-    }
-
-    /// Returns the number of pixels whose alpha is in between: 1 to 254.
-    #[must_use]
-    pub const fn partial(&self) -> u64 {
-        self.partial
-    }
-
-    /// The counts of `self`'s pixels and `other`'s together.
-    const fn plus(self, other: Self) -> Self {
-        Self {
-            clear: self.clear + other.clear,
-            opaque: self.opaque + other.opaque,
-            partial: self.partial + other.partial,
-        }
-    }
-
-    /// These counts with more pixels added: clear, opaque and in between, in
-    /// that order.
-    const fn with(self, [clear, opaque, partial]: [u64; 3]) -> Self {
-        self.plus(Self {
-            clear,
-            opaque,
-            partial,
-        })
-    }
-}
-
-/// The count of two reports' blocks together, given `counts`, each
-/// report's, and `empty`, whether each has no blocks: their sum where both
-/// counted it, the one's where the other has no blocks, and none otherwise.
-fn sum<T>(counts: [Option<T>; 2], empty: [bool; 2], add: impl FnOnce(T, T) -> T) -> Option<T> {
-    match (counts, empty) {
-        ([Some(a), Some(b)], _) => Some(add(a, b)),
-        ([a, None], [_, true]) => a,
-        ([None, b], [true, _]) => b,
-        _ => None,
-    }
-}
-
 /// Working memory for the encoder's SIMD code, kept from one encode to the next
 /// ([`Job::scratch`]).
 ///
@@ -1008,10 +918,10 @@ impl core::fmt::Debug for Scratch {
 pub struct Encoder {
     settings: Settings,
     /// How the efforts count error.
-    weigh: weigh::Weigh,
+    weigh: Weigh,
     /// How the error reported and the checks are counted: the efforts' in
     /// the metric's own units.
-    counted: weigh::Weigh,
+    counted: Weigh,
     /// How its blocks are encoded, as its effort and exactness say.
     path: Path,
     /// The instruction set the vector code runs on where the encoder is
@@ -1025,8 +935,8 @@ impl Encoder {
     pub const fn new(settings: Settings) -> Self {
         Self {
             settings,
-            weigh: weigh::Weigh::of(settings.metric, settings.effort),
-            counted: weigh::Weigh::of(settings.metric, settings.effort).counted(),
+            weigh: perceptual::weigh(settings.metric, settings.effort),
+            counted: perceptual::weigh(settings.metric, settings.effort).counted(),
             path: Path::of(&settings),
             level: None,
         }
@@ -1208,7 +1118,7 @@ impl Encoder {
         // Encoding the blocks over again holds each to the pixels, and
         // counts those still over.
         let again = choices.is_none() && self.settings.escalation.is_some();
-        let limit = self.settings.threshold.map(|threshold| check::Limit {
+        let limit = self.settings.threshold.map(|threshold| Limit {
             threshold,
             clear_color_ignored: self.settings.clear_color_ignored,
         });
@@ -1230,7 +1140,7 @@ impl Encoder {
         }
         #[cfg(not(feature = "unstable-rdo"))]
         let rewrite = false;
-        let checks = check::Checks {
+        let checks = Checks {
             limit: limit.filter(|_| !again || rewrite),
             alpha: self.settings.alpha_counts,
         };
@@ -1238,15 +1148,7 @@ impl Encoder {
             let level = self.level.unwrap_or_else(crate::decode::best);
             let across = (pixels.width as usize).div_ceil(4);
             let (blocks, _) = blocks.as_chunks::<16>();
-            check::check(
-                level,
-                pixels,
-                blocks,
-                across,
-                &self.counted,
-                checks,
-                &mut report,
-            );
+            self.check(level, pixels, blocks, across, checks, &mut report);
         }
         Ok(report)
     }
