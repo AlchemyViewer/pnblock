@@ -39,6 +39,7 @@ use libfuzzer_sys::arbitrary::Unstructured;
 use libfuzzer_sys::fuzz_target;
 use pnblock::bc7::{Encoder, Mode, Rdo, Report, Settings};
 use pnblock::rgtc::{self, Channel};
+use pnblock::s3tc;
 use pnblock::{Decoder, Effort, Format, Metric, PixelFormat, Pixels, PixelsMut, Profile, Transfer};
 use pnblock_capi::*;
 
@@ -95,13 +96,14 @@ fuzz_target!(|data: &[u8]| {
     let mut pool = Pool(null_mut());
     for _ in 0..=choices.up_to(3) {
         choices.sound = choices.seldom(2);
-        match choices.up_to(11) {
+        match choices.up_to(13) {
             0..=2 => decode(&mut choices, content),
             3..=5 => encode(&mut choices, content, &mut scratch, &mut pool),
             6 => merge(&mut choices),
             7 => ask(&mut choices),
             8 | 9 => encode_any(&mut choices, content, &mut pool),
-            _ => encode_rgtc(&mut choices, content, &mut pool),
+            10 | 11 => encode_rgtc(&mut choices, content, &mut pool),
+            _ => encode_s3tc(&mut choices, content, &mut pool),
         }
     }
 });
@@ -367,6 +369,8 @@ structs!(
     pnblock_encode_params => 24,
     pnblock_rgtc_settings => 24,
     pnblock_rgtc_report => 64,
+    pnblock_s3tc_settings => 48,
+    pnblock_s3tc_report => 88,
 );
 
 /// A struct as a call is handed it.
@@ -740,21 +744,25 @@ fn effort(value: u32) -> Option<Effort> {
     }
 }
 
+/// The metric a `pnblock_metric` names, by `weights` where it takes them.
+fn metric(value: u32, weights: [u16; 4]) -> Option<Metric> {
+    match value {
+        0 => Some(Metric::Uniform),
+        1 => Some(Metric::Perceptual),
+        2 => Some(Metric::Weights(weights)),
+        _ => None,
+    }
+}
+
 /// The settings a struct asks for: none where a field asks for what the API
 /// does not have.
 fn settings(from: &pnblock_bc7_settings) -> Option<Settings> {
-    let metric = match from.metric {
-        0 => Metric::Uniform,
-        1 => Metric::Perceptual,
-        2 => Metric::Weights(from.weights),
-        _ => return None,
-    };
     if from.flags > 15 {
         return None;
     }
     let flag = |flag: u32| from.flags & flag != 0;
     let mut settings = Settings::new(effort(from.effort)?)
-        .with_metric(metric)
+        .with_metric(metric(from.metric, from.weights)?)
         .with_clear_color_ignored(flag(PNBLOCK_BC7_IGNORE_CLEAR_COLOR))
         .with_alpha_counts(flag(PNBLOCK_BC7_ALPHA_COUNTS))
         .with_exact_extremes(flag(PNBLOCK_BC7_EXACT_EXTREMES));
@@ -1028,8 +1036,8 @@ fn encode(choices: &mut Choices<'_>, content: &[u8], scratch: &mut Scratch, pool
     assert!(read.iter().all(|memory| memory.untouched()));
 }
 
-/// What `pnblock_encode` and `pnblock_rgtc_encode` both take: the image and
-/// its blocks, and the params.
+/// What `pnblock_encode`, `pnblock_rgtc_encode` and `pnblock_s3tc_encode`
+/// all take: the image and its blocks, and the params.
 struct Shared {
     buffers: Buffers,
     /// The image's bytes.
@@ -1159,11 +1167,11 @@ impl Shared {
 
 /// A call of `pnblock_encode`.
 fn encode_any(choices: &mut Choices<'_>, content: &[u8], pool: &mut Pool) {
-    // BC4, BC5 or BC7; or, as a fault, one with no encoder or none.
+    // BC1, BC4, BC5 or BC7; or, as a fault, one with no encoder or none.
     let format_value = if choices.fault(8) {
         choices.value(1, 11)
     } else {
-        [5, 6, 7, 8, 11][choices.up_to(4)]
+        [1, 2, 5, 6, 7, 8, 11][choices.up_to(6)]
     };
     let format = named(&FORMATS, format_value);
     // As small as in `encode`, where the blocks are BC7's.
@@ -1290,6 +1298,118 @@ fn encode_rgtc(choices: &mut Choices<'_>, content: &[u8], pool: &mut Pool) {
         assert!(report.memory.untouched(), "the report of a refused encode");
     }
     shared.check(want.as_deref(), "encode BC4 or BC5");
+    assert!(settings_given.memory.untouched());
+}
+
+/// The settings of `format` that a struct asks for: none where a field asks
+/// for what the API does not have, or `format` is not BC1.
+fn s3tc_settings(from: &pnblock_s3tc_settings, format: Format) -> Option<s3tc::Settings> {
+    const KNOWN: u32 = PNBLOCK_S3TC_THRESHOLD | PNBLOCK_S3TC_ALPHA_CUTOFF | PNBLOCK_S3TC_BLACK;
+    if from.flags & !KNOWN != 0 || from.reserved != 0 {
+        return None;
+    }
+    let flag = |flag: u32| from.flags & flag != 0;
+    let mut settings = s3tc::Settings::for_format(format, effort(from.effort)?)?
+        .with_metric(metric(from.metric, from.weights)?)
+        .with_black(flag(PNBLOCK_S3TC_BLACK));
+    if from.escalation != 0 {
+        settings = settings.with_escalation(effort(from.escalation)?);
+    }
+    if flag(PNBLOCK_S3TC_ALPHA_CUTOFF) {
+        settings = settings.with_alpha_cutoff(u8::try_from(from.alpha_cutoff).ok()?);
+    }
+    if flag(PNBLOCK_S3TC_THRESHOLD) {
+        settings = settings.with_threshold(u8::try_from(from.threshold).ok()?);
+    }
+    Some(settings)
+}
+
+/// A report that is none an encode makes, to tell one written.
+const STALE_S3TC: pnblock_s3tc_report = pnblock_s3tc_report {
+    struct_size: size_of::<pnblock_s3tc_report>(),
+    error: 0x11 << 56,
+    worst: 0x22 << 56,
+    psnr: -3.0,
+    pixels: 0x44 << 56,
+    transparent: 0x55 << 56,
+    blocks: 0x66 << 56,
+    blocks_four: 0x77 << 56,
+    blocks_three: 0x88 << 56,
+    over: 0x99 << 56,
+    counted: 0xAA << 24,
+    reserved: 0xBB << 24,
+};
+
+/// A call of `pnblock_s3tc_encode`.
+fn encode_s3tc(choices: &mut Choices<'_>, content: &[u8], pool: &mut Pool) {
+    // BC1; or, as a fault, any.
+    let format_value = if choices.fault(8) {
+        choices.value(1, 11)
+    } else {
+        choices.value(1, 2)
+    };
+    let format = named(&FORMATS, format_value);
+    let asked = pnblock_s3tc_settings {
+        struct_size: size_of::<pnblock_s3tc_settings>(),
+        format: format_value,
+        effort: choices.value(0, 4),
+        metric: choices.value(0, 2),
+        weights: std::array::from_fn(|_| choices.any() as u16),
+        alpha_cutoff: choices.value(0, 255),
+        escalation: choices.value(0, 4),
+        threshold: choices.value(0, 255),
+        flags: choices.value(0, 7),
+        reserved: choices.reserved(),
+    };
+    // Wide enough for the sixteen blocks that are fitted at once.
+    let shared = Shared::new(format, (80, 20), choices, content, pool);
+    let settings_given = Given::new(&asked, choices);
+    let report = Given::optional(&STALE_S3TC, choices);
+    let encodes = matches!(format_value, 1 | 2);
+    let settings = format.and_then(|format| s3tc_settings(&asked, format));
+
+    let mut faults = Faults::default();
+    shared.faults(format, encodes, &mut faults);
+    // With BC1 in place of a format that is neither of the two, only another
+    // field can be what is wrong.
+    let fields_wrong = s3tc_settings(&asked, Format::Bc1Rgb).is_none();
+    let wrong = settings_given.unreadable() || fields_wrong || (!report.null && report.wrong);
+    faults.when(wrong, PNBLOCK_INVALID_ARGUMENT);
+    // SAFETY: as in `encode`.
+    let status = unsafe {
+        pnblock_s3tc_encode(
+            settings_given.ptr(),
+            shared.image.ptr(),
+            shared.buffers.write.ptr,
+            shared.buffers.write.size,
+            shared.params.ptr(),
+            report.ptr(),
+        )
+    };
+    let want = faults.settle(status, "encode BC1").then(|| {
+        shared.want(|pixels, want| {
+            let encoder = s3tc::Encoder::new(settings.expect("settings"));
+            let done = encoder.encode(pixels, want);
+            let done = done.expect("what the C API encodes");
+            if !report.null {
+                let got: pnblock_s3tc_report = report.written();
+                assert_eq!([got.error, got.worst], [done.error(), done.worst()]);
+                assert_eq!(got.psnr, done.psnr());
+                assert_eq!((got.pixels, got.blocks), (done.pixels(), done.blocks()));
+                assert_eq!(got.transparent, done.transparent());
+                let modes = [s3tc::Mode::Four, s3tc::Mode::Three].map(|m| done.blocks_of(m));
+                assert_eq!([got.blocks_four, got.blocks_three], modes);
+                // A count that was not made is 0.
+                let counted = done.over().map_or(0, |_| PNBLOCK_COUNTED_OVER);
+                assert_eq!((got.counted, got.reserved), (counted, 0));
+                assert_eq!(got.over, done.over().unwrap_or(0));
+            }
+        })
+    });
+    if want.is_none() {
+        assert!(report.memory.untouched(), "the report of a refused encode");
+    }
+    shared.check(want.as_deref(), "encode BC1");
     assert!(settings_given.memory.untouched());
 }
 

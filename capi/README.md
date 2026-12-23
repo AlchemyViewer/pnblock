@@ -1,8 +1,8 @@
 # pnblock-capi
 
 **The C and C++ API of [pnblock]:** fast, exact decoders for every BC
-texture format (BC1 to BC7), and encoders for BC4, BC5 and BC7. It builds a
-static and a shared library, with one header, `pnblock.h`.
+texture format (BC1 to BC7), and encoders for BC1, BC4, BC5 and BC7. It
+builds a static and a shared library, with one header, `pnblock.h`.
 
 - **[The guide](docs/c-api.md)** shows how to build, link and use it, with
   an example of each task.
@@ -27,7 +27,7 @@ change what it holds:
 
 | Feature | What it adds |
 |---|---|
-| `encode` (on by default) | The encoders: `pnblock_encode`, `pnblock_encodes_from`, and the `pnblock_bc7_`, `pnblock_rgtc_` and `pnblock_pool_` functions. |
+| `encode` (on by default) | The encoders: `pnblock_encode`, `pnblock_encodes_from`, and the `pnblock_s3tc_`, `pnblock_rgtc_`, `pnblock_bc7_` and `pnblock_pool_` functions. |
 | `parallel` | Threads for a `pnblock_pool`, so that one encode can run on several. Without it, a pool's encodes run on the calling thread. |
 | `unstable-rdo` | RDO in the BC7 encoder (`pnblock_rdo`). It's still being tuned, so it isn't covered by the API's promises: the blocks it writes may change, or RDO may go, in any release. Without it, an encode that asks for RDO fails with `PNBLOCK_UNSUPPORTED`. |
 

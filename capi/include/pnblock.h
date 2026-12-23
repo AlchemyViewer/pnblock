@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: MIT OR Apache-2.0 */
 
 /*
- * pnblock: decoders for BC1 to BC7, and encoders for BC4, BC5 and BC7.
+ * pnblock: decoders for BC1 to BC7, and encoders for BC1, BC4, BC5 and BC7.
  *
  * ABI
  *   Check pnblock_abi_version() == PNBLOCK_ABI_VERSION once, before any
@@ -54,7 +54,8 @@
  * The encoders
  *   A library built without its `encode` feature has the decoders alone. It
  *   has no pnblock_encode and no pnblock_encodes_from, and none of the
- *   functions named pnblock_bc7_, pnblock_rgtc_ or pnblock_pool_.
+ *   functions named pnblock_s3tc_, pnblock_rgtc_, pnblock_bc7_ or
+ *   pnblock_pool_.
  */
 
 #ifndef PNBLOCK_H
@@ -104,7 +105,8 @@
 #define PNBLOCK_BC7_EXACT_EXTREMES (1 << 3)
 
 /**
- * `pnblock_bc7_report.counted`: `over` was counted.
+ * `counted` of a `pnblock_bc7_report` and of a `pnblock_s3tc_report`: `over`
+ * was counted.
  */
 #define PNBLOCK_COUNTED_OVER (1 << 0)
 
@@ -126,6 +128,34 @@
  * same blocks may be a little further off.
  */
 #define PNBLOCK_RGTC_EXACT_EXTREMES (1 << 0)
+
+/**
+ * `pnblock_s3tc_settings.flags`: count the blocks that decode further than
+ * `threshold` from the pixels, in `pnblock_s3tc_report.over`.
+ */
+#define PNBLOCK_S3TC_THRESHOLD (1 << 0)
+
+/**
+ * `pnblock_s3tc_settings.flags`: make the pixels whose alpha is under
+ * `alpha_cutoff` transparent, in place of those under 128.
+ */
+#define PNBLOCK_S3TC_ALPHA_CUTOFF (1 << 1)
+
+/**
+ * `pnblock_s3tc_settings.flags`: let dark pixels take the format's black,
+ * which leaves a block's three colours to its brighter pixels.
+ *
+ * It helps where blocks mix black with other colours: text, outlines, or
+ * the dark background of an atlas. Blocks with dark pixels take up to three
+ * times as long to encode.
+ *
+ * Use it only where nothing reads the texture's alpha: in BC1 with alpha
+ * the same black is transparent, and Direct3D has only BC1 with alpha.
+ *
+ * It applies to `PNBLOCK_FORMAT_BC1_RGB`, and changes nothing for
+ * `PNBLOCK_FORMAT_BC1_RGBA`.
+ */
+#define PNBLOCK_S3TC_BLACK (1 << 2)
 
 /**
  * `flags` of a decode and of an encode: the first row of pixels in memory
@@ -422,7 +452,7 @@ enum pnblock_metric
    */
   PNBLOCK_METRIC_PERCEPTUAL = 1,
   /**
-   * Squared error, each channel's by `pnblock_bc7_settings.weights`.
+   * Squared error, each channel's by the `weights` of the settings.
    */
   PNBLOCK_METRIC_WEIGHTS = 2,
 };
@@ -594,8 +624,8 @@ typedef struct pnblock_pixels {
 } pnblock_pixels;
 
 /**
- * What `pnblock_encode` and `pnblock_rgtc_encode` take beside the image and
- * its settings. Zeros are the defaults.
+ * What `pnblock_encode`, `pnblock_s3tc_encode` and `pnblock_rgtc_encode`
+ * take beside the image and its settings. Zeros are the defaults.
  */
 typedef struct pnblock_encode_params {
   /**
@@ -859,6 +889,135 @@ typedef struct pnblock_rgtc_report {
 } pnblock_rgtc_report;
 
 /**
+ * How to encode BC1, which is also known as DXT1, and as S3TC.
+ *
+ * `format` must be set. Zeros in the rest are the defaults:
+ * `PNBLOCK_EFFORT_DEFAULT`, every channel counted alike, pixels transparent
+ * where their alpha is under 128, and nothing counted but the error.
+ */
+typedef struct pnblock_s3tc_settings {
+  /**
+   * `sizeof(pnblock_s3tc_settings)`.
+   */
+  size_t struct_size;
+  /**
+   * The blocks' `pnblock_format`: `PNBLOCK_FORMAT_BC1_RGB`, which looks at
+   * no alpha, or `PNBLOCK_FORMAT_BC1_RGBA`, whose pixels are each opaque
+   * or transparent. A transparent pixel is black.
+   */
+  uint32_t format;
+  /**
+   * A `pnblock_effort`, or 0 for the default.
+   */
+  uint32_t effort;
+  /**
+   * A `pnblock_metric`.
+   */
+  uint32_t metric;
+  /**
+   * With `PNBLOCK_METRIC_WEIGHTS`, what a unit of squared error counts for
+   * in red, green, blue and alpha. Alpha's is not looked at.
+   */
+  uint16_t weights[4];
+  /**
+   * With `PNBLOCK_S3TC_ALPHA_CUTOFF`, the alpha under which a pixel of
+   * `PNBLOCK_FORMAT_BC1_RGBA` becomes transparent, 0 to 255. With 0, none
+   * does.
+   */
+  uint32_t alpha_cutoff;
+  /**
+   * 0, or the `pnblock_effort` that encodes the blocks over the threshold
+   * again: each new block is kept where its error is less. Without
+   * `PNBLOCK_S3TC_THRESHOLD` it changes nothing.
+   */
+  uint32_t escalation;
+  /**
+   * With `PNBLOCK_S3TC_THRESHOLD`, the most a channel may differ, 0 to 255.
+   */
+  uint32_t threshold;
+  /**
+   * `PNBLOCK_S3TC_THRESHOLD`, `PNBLOCK_S3TC_ALPHA_CUTOFF` and
+   * `PNBLOCK_S3TC_BLACK`, or 0.
+   */
+  uint32_t flags;
+  /**
+   * Zero.
+   */
+  uint32_t reserved;
+} pnblock_s3tc_settings;
+
+/**
+ * What an encode did.
+ *
+ * Errors are of red, green and blue, over the pixels that are not
+ * transparent, against what the blocks decode to by `PNBLOCK_PROFILE_EXACT`.
+ * They are in the metric's own unit: reports of different metrics, or of
+ * `PNBLOCK_METRIC_PERCEPTUAL` at different efforts, do not compare but by
+ * their `psnr`.
+ *
+ * No function merges two reports. Those of an image's bands add up field by
+ * field to the whole image's, but for `worst`, which is the greatest of
+ * theirs, and `psnr`.
+ */
+typedef struct pnblock_s3tc_report {
+  /**
+   * `sizeof(pnblock_s3tc_report)`.
+   */
+  size_t struct_size;
+  /**
+   * The squared error of the blocks as they decode, summed.
+   */
+  uint64_t error;
+  /**
+   * The same of the block with the most.
+   */
+  uint64_t worst;
+  /**
+   * The peak signal-to-noise ratio in decibels, of red, green and blue
+   * together, each counted by its weight: higher is closer. It is infinite
+   * where the error is 0.
+   */
+  double psnr;
+  /**
+   * The pixels encoded.
+   */
+  uint64_t pixels;
+  /**
+   * The pixels encoded as transparent, which the error leaves out. None is
+   * in `PNBLOCK_FORMAT_BC1_RGB`.
+   */
+  uint64_t transparent;
+  /**
+   * The blocks encoded.
+   */
+  uint64_t blocks;
+  /**
+   * The blocks whose pixels pick from their two endpoints and two colours
+   * between them.
+   */
+  uint64_t blocks_four;
+  /**
+   * The blocks whose pixels pick from their two endpoints, the colour
+   * halfway between them, and black. In `PNBLOCK_FORMAT_BC1_RGBA` the
+   * black is transparent.
+   */
+  uint64_t blocks_three;
+  /**
+   * With `PNBLOCK_COUNTED_OVER`, the blocks over the threshold.
+   */
+  uint64_t over;
+  /**
+   * Which counts were made: `PNBLOCK_COUNTED_OVER`, or 0. One not made is
+   * 0.
+   */
+  uint32_t counted;
+  /**
+   * Written zero; reserved for a later field.
+   */
+  uint32_t reserved;
+} pnblock_s3tc_report;
+
+/**
  * What a block format holds.
  */
 typedef struct pnblock_format_info {
@@ -965,8 +1124,8 @@ typedef struct pnblock_format_info {
 /**
  * The function called does not encode to the blocks' format.
  *
- * `pnblock_encode` encodes to BC4, BC5 and BC7, and `pnblock_rgtc_encode`
- * to BC4 and BC5.
+ * `pnblock_encode` encodes to BC1, BC4, BC5 and BC7, `pnblock_s3tc_encode`
+ * to BC1, and `pnblock_rgtc_encode` to BC4 and BC5.
  */
 #define PNBLOCK_NO_ENCODER 10
 
@@ -1029,11 +1188,12 @@ pnblock_status pnblock_decode(uint32_t format,
  * Encodes `pixels` into `blocks` of `format`, a `pnblock_format`, at
  * `effort`, a `pnblock_effort` or 0 for the default.
  *
- * It is the counterpart of `pnblock_decode`. The library encodes to BC4,
- * BC5 and BC7, and the call returns `PNBLOCK_NO_ENCODER` for another
+ * It is the counterpart of `pnblock_decode`. The library encodes to BC1,
+ * BC4, BC5 and BC7, and the call returns `PNBLOCK_NO_ENCODER` for another
  * format. `pnblock_encodes_from` says which pixel formats a format is
  * encoded from. BC4 takes red from pixels with colours, and BC5 red and
- * green.
+ * green. In BC1 with alpha, a pixel whose alpha is under 128 becomes
+ * transparent.
  *
  * The image can be of any width and height. `blocks_size` is exactly what
  * `pnblock_blocks_size` gives for it. The same pixels and effort make the
@@ -1044,9 +1204,10 @@ pnblock_status pnblock_decode(uint32_t format,
  * a pool, the encode spreads over the pool's threads, and its blocks are
  * the same as on the calling thread alone.
  *
- * The blocks are those that the format's own function, `pnblock_bc7_encode`
- * or `pnblock_rgtc_encode`, writes at the effort with every other setting
- * its default. Use that function for its settings, or for a report.
+ * The blocks are those that the format's own function, `pnblock_s3tc_encode`,
+ * `pnblock_rgtc_encode` or `pnblock_bc7_encode`, writes at the effort with
+ * every other setting its default. Use that function for its settings, or
+ * for a report.
  *
  * # Safety
  *
@@ -1177,6 +1338,44 @@ pnblock_status pnblock_rgtc_encode(const struct pnblock_rgtc_settings *settings,
                                    size_t blocks_size,
                                    const struct pnblock_encode_params *params,
                                    struct pnblock_rgtc_report *report);
+
+/**
+ * Encodes `pixels` into BC1 `blocks`, with alpha or without, as `settings`
+ * names.
+ *
+ * The pixels are RGBA8, BGRA8 or RGB8, whose alpha counts as 255, at any
+ * width and height. `blocks_size` is exactly what `pnblock_blocks_size`
+ * gives for them. The same pixels and settings make the same blocks on
+ * every machine, with one version of the library.
+ *
+ * `params` and `report` may each be NULL: for none of what it holds, and
+ * for no report. `settings` may not, as it names the format.
+ *
+ * With `PNBLOCK_FLIP_ROWS` the blocks are those of the image whose last row
+ * is the first in memory.
+ *
+ * With a pool in `params->pool`, the encode spreads over the pool's
+ * threads, and its blocks and report are the same as on the calling thread
+ * alone.
+ *
+ * No block depends on another. So an image can be encoded in bands of
+ * rows, in any order, where each but the last is a multiple of 4 rows.
+ *
+ * # Safety
+ *
+ * `settings` is NULL, or points to a `pnblock_s3tc_settings` whose
+ * `struct_size` is set, as `pixels`, `params` and `report` each are to
+ * theirs. `pixels->data` is NULL or `size` readable bytes, and `blocks` NULL
+ * or `blocks_size` writable bytes that nothing else uses during the call,
+ * which need not be initialised. `params->pool` is NULL, or a pool from
+ * `pnblock_pool_new` not yet freed.
+ */
+pnblock_status pnblock_s3tc_encode(const struct pnblock_s3tc_settings *settings,
+                                   const struct pnblock_pixels *pixels,
+                                   uint8_t *blocks,
+                                   size_t blocks_size,
+                                   const struct pnblock_encode_params *params,
+                                   struct pnblock_s3tc_report *report);
 
 /**
  * Writes what `format`, a `pnblock_format`, holds into `info`.

@@ -171,6 +171,30 @@ static pnblock_status encode_roughness(const pnblock_pixels *packed,
     return status;
 }
 
+/* Encodes a cut-out, such as leaves or a fence, to BC1 with alpha. `cutoff`
+ * is the material's alpha cutoff: a pixel shows where its alpha is at least
+ * that. Sets `*psnr` to how close the colours are, in decibels. */
+static pnblock_status encode_cutout(const pnblock_pixels *pixels,
+                                    uint8_t cutoff, uint8_t *blocks,
+                                    size_t blocks_size, double *psnr) {
+    pnblock_s3tc_settings settings;
+    memset(&settings, 0, sizeof settings);
+    settings.struct_size = sizeof settings;
+    settings.format = PNBLOCK_FORMAT_BC1_RGBA;
+    settings.metric = PNBLOCK_METRIC_PERCEPTUAL;
+    settings.flags = PNBLOCK_S3TC_ALPHA_CUTOFF;
+    settings.alpha_cutoff = cutoff;
+
+    pnblock_s3tc_report report;
+    memset(&report, 0, sizeof report);
+    report.struct_size = sizeof report;
+
+    pnblock_status status =
+        pnblock_s3tc_encode(&settings, pixels, blocks, blocks_size, NULL, &report);
+    *psnr = report.psnr;
+    return status;
+}
+
 /* Encodes a colour texture. Returns NULL if it can't. The caller frees the
  * blocks. */
 static uint8_t *encode_bc7(const uint8_t *rgba, uint32_t width,
@@ -385,7 +409,7 @@ static void test_formats(void) {
     CHECK(level_offset(PNBLOCK_FORMAT_NONE, 16, 4, 1, &offset) == PNBLOCK_INVALID_ARGUMENT);
 }
 
-/* Checks that `blocks` of `format`, `size` bytes, decode to within 6 of the
+/* Checks that `blocks` of `format`, `size` bytes, decode to within 8 of the
  * image in the channels named by the first `count` of `channels`. */
 static void check_close(uint32_t format, const uint8_t *blocks, size_t size,
                         uint32_t pixels, const int *channels, int count) {
@@ -407,7 +431,36 @@ static void check_close(uint32_t format, const uint8_t *blocks, size_t size,
     out.height = HEIGHT;
     out.format = pixels;
     CHECK(pnblock_decode(format, blocks, size, &out, NULL) == PNBLOCK_OK);
-    CHECK(furthest(own, decoded, (size_t)WIDTH * HEIGHT * count) <= 6);
+    CHECK(furthest(own, decoded, (size_t)WIDTH * HEIGHT * count) <= 8);
+}
+
+/* A cut-out keeps the pixels whose alpha is at least the cutoff. */
+static void test_cutout(void) {
+    static uint8_t cut[PIXELS], blocks[BLOCKS / 2];
+    pnblock_pixels pixels;
+    uint8_t *shown;
+    double psnr = 0;
+    size_t i;
+
+    memcpy(cut, image, sizeof cut);
+    for (i = 0; i < WIDTH * HEIGHT; i++) {
+        cut[4 * i + 3] = (uint8_t)(2 * (i % WIDTH));
+    }
+    memset(&pixels, 0, sizeof pixels);
+    pixels.struct_size = sizeof pixels;
+    pixels.data = cut;
+    pixels.size = sizeof cut;
+    pixels.width = WIDTH;
+    pixels.height = HEIGHT;
+    pixels.format = PNBLOCK_PIXELS_RGBA8;
+    CHECK(encode_cutout(&pixels, 50, blocks, sizeof blocks, &psnr) == PNBLOCK_OK);
+    CHECK(psnr > 35);
+    shown = decode_rgba8(PNBLOCK_FORMAT_BC1_RGBA, blocks, sizeof blocks, WIDTH, HEIGHT);
+    CHECK(shown != NULL);
+    for (i = 0; shown != NULL && i < WIDTH * HEIGHT; i++) {
+        CHECK(shown[4 * i + 3] == (cut[4 * i + 3] < 50 ? 0 : 255));
+    }
+    free(shown);
 }
 
 /* Every format the library encodes to, by the simple call, and BC4 of a
@@ -427,6 +480,10 @@ static void test_simple_encodes(void) {
     made = encode_rgba8(PNBLOCK_FORMAT_BC5_UNORM, image, WIDTH, HEIGHT, &size);
     CHECK(made != NULL && size == BLOCKS);
     check_close(PNBLOCK_FORMAT_BC5_UNORM, made, size, PNBLOCK_PIXELS_RG8, rgba, 2);
+    free(made);
+    made = encode_rgba8(PNBLOCK_FORMAT_BC1_RGB, image, WIDTH, HEIGHT, &size);
+    CHECK(made != NULL && size == BLOCKS / 2);
+    check_close(PNBLOCK_FORMAT_BC1_RGB, made, size, PNBLOCK_PIXELS_RGBA8, rgba, 4);
     free(made);
     made = encode_rgba8(PNBLOCK_FORMAT_BC4_UNORM, image, WIDTH, HEIGHT, &size);
     CHECK(made != NULL && size == BLOCKS / 2);
@@ -520,6 +577,7 @@ int main(void) {
     test_decodes();
     test_formats();
     test_simple_encodes();
+    test_cutout();
     test_encodes();
     if (failures) {
         fprintf(stderr, "%d checks of the guide's examples failed\n", failures);
