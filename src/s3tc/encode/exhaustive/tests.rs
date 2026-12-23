@@ -9,7 +9,10 @@ use fearless_simd::dispatch;
 use super::{STEPS, best, search};
 use crate::bc7::block::tests::Random;
 use crate::level::Level;
-use crate::s3tc::encode::colors::tests::{WEIGHTS, at_an_edge, blocks, decoded_error, format};
+use crate::s3tc::encode::black;
+use crate::s3tc::encode::colors::tests::{
+    WEIGHTS, at_an_edge, blocks, decoded_error, format, whole,
+};
 use crate::s3tc::encode::colors::{Colors, Palette, Palettes};
 use crate::s3tc::encode::fit::{Batch, How, Plan};
 use crate::s3tc::palette::{BITS, widen};
@@ -217,5 +220,38 @@ fn heavy_weights_find_the_block_of_light_ones_of_their_ratios() {
         });
         assert_eq!(heavy.block, light.block, "{texels:?}");
         assert_eq!(heavy.error, 256 * light.error, "{texels:?}");
+    }
+}
+
+/// Black given to dark pixels too: a search that ends early is no worse than
+/// a faster effort with it.
+#[test]
+fn a_search_that_ends_early_has_the_best_block_with_black() {
+    let mut random = Random(fresh(566));
+    let how = How {
+        weights: [1; 3],
+        palettes: Palettes::Black,
+        measured: true,
+    };
+    for _ in 0..40 {
+        // Noise over the whole range, a third of it as good as black.
+        let texels = whole(core::array::from_fn(|_| {
+            let most = if random.below(3) == 0 { 9 } else { 256 };
+            [(); 3].map(|()| random.below(most) as u8)
+        }));
+        let colors = Colors::new(&texels, [1; 3], Palettes::Black);
+        let mut batch = Batch::new();
+        batch.put([&colors]);
+        let quick = Plan::EVERY.map(|plan| {
+            let level = crate::level::best();
+            dispatch!(level, simd => black::blocks(simd, &batch, &plan, &how)).errors[0]
+        });
+        let least = *quick.iter().min().expect("four");
+        let (fitted, _) = search(crate::level::best(), &colors, 1);
+        assert!(
+            fitted.error <= least,
+            "{} over {least}: {texels:?}",
+            fitted.error
+        );
     }
 }

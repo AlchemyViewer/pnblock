@@ -23,7 +23,7 @@ const DARK: [u8; 2] = [8, 32];
 /// `batch` fitted to `plan`, its dark pixels black where a block is nearer
 /// so. Its errors are measured, whether or not `how` asks.
 #[inline(always)]
-pub(super) fn blocks<S: Simd>(simd: S, batch: &Batch, plan: &Plan, how: &How) -> Fits {
+pub(crate) fn blocks<S: Simd>(simd: S, batch: &Batch, plan: &Plan, how: &How) -> Fits {
     let how = &How {
         measured: true,
         ..*how

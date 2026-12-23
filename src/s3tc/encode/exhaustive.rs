@@ -37,9 +37,9 @@ use core::ops::{Add, Sub};
 
 use fearless_simd::dispatch;
 
-use super::colors::{Colors, Ends, Palette};
+use super::colors::{Colors, Ends, Palette, Palettes};
 use super::fit::{Batch, How, Plan};
-use super::{Fitted, solid};
+use super::{Fitted, black, solid};
 use crate::s3tc::block::Color;
 use crate::s3tc::palette::{BITS, fields, widen};
 
@@ -74,8 +74,15 @@ fn search(level: fearless_simd::Level, colors: &Colors, steps: u64) -> (Fitted, 
         palettes: colors.allowed(),
         measured: false,
     };
+    // With black where the block may have it, as the efforts themselves do.
+    let dark = how.palettes == Palettes::Black;
     let quick = dispatch!(level, simd => Plan::EVERY.map(|plan| {
-        Color::parse(batch.blocks(simd, &plan, &how).block(0))
+        let fits = if dark {
+            black::blocks(simd, &batch, &plan, &how)
+        } else {
+            batch.blocks(simd, &plan, &how)
+        };
+        Color::parse(fits.block(0))
     }));
     if Colors::light(colors.weights()) {
         dispatch!(level, _simd => every::<u32>(colors, &quick, steps))
