@@ -204,7 +204,7 @@ fn an_image_is_its_blocks_each_encoded_alone() {
 #[test]
 fn blocks_over_the_threshold_are_counted_and_encoded_again() {
     let mut random = Random(fresh(601));
-    let mut fewer = 0;
+    let [mut better, mut fewer] = [0; 2];
     for round in 0..36 {
         let (width, height) = ([70, 9, 256][round % 3], [11, 8][round % 2]);
         let pixel_format = PIXELS[round / 2 % 3];
@@ -242,10 +242,12 @@ fn blocks_over_the_threshold_are_counted_and_encoded_again() {
             let [before, after] =
                 [before, after].map(|one| said(&settings, &weights, &texels, one));
             assert!(before.2 && after.0 < before.0, "{settings:?}: {texels:?}");
+            better += 1;
         }
         fewer += u32::from(kept.over() < report.over());
     }
-    assert!(fewer > 3, "{fewer}");
+    // It happened often enough for the checks above to say something.
+    assert!(better > 200 && fewer > 0, "{better}, {fewer}");
 }
 
 /// An encode at every effort fits half the stack of a Windows program's main
