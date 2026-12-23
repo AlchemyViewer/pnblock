@@ -1,4 +1,4 @@
-//! BC1 encoded as a caller encodes it, and what it decodes to.
+//! BC1 to BC3 encoded as a caller encodes them, and what they decode to.
 
 #[path = "s3tc/input.rs"]
 mod input;
@@ -181,10 +181,10 @@ fn every_machine_makes_the_same_blocks() {
     assert_eq!(
         digests,
         [
-            0xc1e1_753c_9c8a_f60c,
-            0x6a24_e563_e525_b0de,
-            0x128f_d4d6_cd0f_a9f3,
-            0xde10_6107_2de8_b3f9,
+            0xb4e2_1e36_f8eb_30b2,
+            0x86ca_3586_c476_9efd,
+            0x8366_5e0a_73f4_10cf,
+            0xe7fa_933d_96c2_4d94,
         ]
     );
 }
@@ -204,10 +204,10 @@ fn every_machine_makes_the_same_blocks_with_alpha_apart() {
     assert_eq!(
         digests,
         [
-            0xf799_b71e_c137_8e4c,
-            0xf068_5046_22c7_1dcd,
-            0x3826_a5ca_8aed_3599,
-            0x3f04_5e34_13b8_1eef,
+            0x45b3_a715_09c6_a4df,
+            0x5b2b_f4f2_a56e_7c79,
+            0x1dee_fc59_a373_96ea,
+            0x9cba_97b3_edce_d490,
         ]
     );
 }
@@ -288,6 +288,30 @@ fn the_simple_calls_write_what_the_encoder_does() {
                 Ok(expected),
                 "{format:?}, {effort:?}"
             );
+        }
+    }
+}
+
+/// Red beside blue, whose green is the same in every pixel: each stays what it
+/// is, where a block that ran the two the wrong way would be one purple.
+#[test]
+fn red_and_blue_stay_apart() {
+    let rgba: Vec<u8> = (0..32 * 8)
+        .flat_map(|at| match (at + at / 32) % 2 {
+            0 => [255, 0, 0, 255],
+            _ => [0, 0, 255, 255],
+        })
+        .collect();
+    let pixels = Pixels::packed(&rgba, 32, 8, PixelFormat::Rgba8);
+    for effort in EFFORTS {
+        for settings in [
+            Settings::bc1(effort),
+            Settings::bc1_alpha(effort),
+            Settings::bc2(effort),
+            Settings::bc3(effort),
+        ] {
+            let (_, report) = encode(settings, pixels);
+            assert!(report.psnr() > 24.0, "{settings:?}: {}", report.psnr());
         }
     }
 }

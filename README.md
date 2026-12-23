@@ -229,7 +229,7 @@ For BC1:
 
 | `Effort` | Per block, AVX2 | Per block, AVX-512 | Median RGB PSNR |
 |---|---|---|---|
-| `Fastest` | 6.3 ns | 3.6 ns | 41.1 dB |
+| `Fastest` | 6.5 ns | 3.7 ns | 41.1 dB |
 | `Faster` | 17.1 ns | 10.2 ns | 41.9 dB |
 | `Fast` | 45.7 ns | 22.0 ns | 42.3 dB |
 | `Default` | 75.1 ns | 36.9 ns | 42.5 dB |

@@ -318,6 +318,98 @@ fn a_block_with_nothing_to_show_is_transparent() {
     }
 }
 
+/// Two colours far apart in two channels, and as good as the same in the
+/// third, whose noise says nothing of how the other two go together.
+#[test]
+fn a_flat_channel_has_no_say_in_how_the_others_go() {
+    let mut random = Random(fresh(229));
+    let mut given = Vec::new();
+    for round in 0..48 {
+        let (flat, against, noise) = (round % 3, round / 3 % 2 == 1, [0, 2, 6][round / 6 % 3]);
+        let mut colors = [[30; 3], [220; 3]];
+        if against {
+            let channel = (flat + 1) % 3;
+            (colors[0][channel], colors[1][channel]) = (220, 30);
+        }
+        let level = 8 + random.below(240) as i32;
+        colors[0][flat] = level;
+        colors[1][flat] = level;
+        let start = random.below(16) as usize;
+        let few = 1 + random.below(8) as usize;
+        let rgb = core::array::from_fn(|pixel| {
+            let color = colors[usize::from((pixel + start) % 16 < few)];
+            color.map(|value| (value + random.below(noise + 1) as i32).min(255) as u8)
+        });
+        given.push(Given {
+            texels: whole(rgb),
+            threshold: 0,
+        });
+    }
+    // Not by weights that leave the flat channel's noise all that counts.
+    let weights = [[1; 3], [3, 10, 1], [2, 0, 5], [299, 587, 114], [65_535; 3]];
+    for (palettes, weights) in weights.into_iter().flat_map(|w| EVERY.map(|p| (p, w))) {
+        for plan in &Plan::EVERY {
+            for (given, (block, error)) in given.iter().zip(fitted(&given, plan, weights, palettes))
+            {
+                // What the block's average leaves, which a line that runs the
+                // wrong way is hardly better than.
+                let mut apart = 0.0;
+                for (channel, weight) in weights.into_iter().enumerate() {
+                    let values = given.texels.rgba.map(|rgba| f64::from(rgba[channel]));
+                    let average = values.iter().sum::<f64>() / 16.0;
+                    let spread: f64 = values.iter().map(|x| (x - average).powi(2)).sum();
+                    apart += spread * f64::from(weight);
+                }
+                assert!(
+                    error as f64 * 8.0 <= apart,
+                    "{plan:?} {weights:?}: {error} of {apart}, {block:?} for {given:?}"
+                );
+            }
+        }
+    }
+}
+
+/// A block that once came out with its red and blue the wrong way: purple and
+/// black, whose green differs by a step or two and no way in particular.
+#[test]
+fn purple_on_black_is_near_its_best() {
+    let (purple, black) = ([174, 4, 240], [15, 4, 58]);
+    let off = [
+        [1, 2, 0],
+        [-1, -1, 0],
+        [0, 0, -1],
+        [-3, 0, -2],
+        [0, -1, 1],
+        [-1, 2, 1],
+        [1, -1, -1],
+        [0, 1, -1],
+        [-2, -2, 2],
+        [1, 2, 0],
+        [-3, -2, -1],
+        [-1, 1, 0],
+        [0, 2, -2],
+        [3, 0, 0],
+        [0, 1, 0],
+        [0, -1, 0],
+    ];
+    let dark = [4, 7, 9, 11, 13, 15];
+    let given = Given {
+        texels: whole(core::array::from_fn(|pixel| {
+            let color = if dark.contains(&pixel) { black } else { purple };
+            [0, 1, 2].map(|channel| (color[channel] + off[pixel][channel]) as u8)
+        })),
+        threshold: 0,
+    };
+    let least = best(best_level(), &given.colors([1; 3], Palettes::Either)).error;
+    assert_eq!(least, 88);
+    for (plan, most) in Plan::EVERY.iter().zip([6_000, 200, 200, 200]) {
+        let [(block, error)] = fitted(&[given], plan, [1; 3], Palettes::Either)[..] else {
+            unreachable!("one block was given");
+        };
+        assert!(error <= most, "{plan:?}: {error}, {block:?}");
+    }
+}
+
 /// How much of the best block's error each plan has over it, of blocks like
 /// those of an image, all together. The blocks are chosen ones: `Fast` doesn't
 /// try all that `Faster` does, and on a few blocks can come out behind it.

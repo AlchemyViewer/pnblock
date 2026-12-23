@@ -772,15 +772,21 @@ impl<'a, S: Simd, H: Halves<S>> Lanes<'a, S, H> {
         }
     }
 
-    /// The channels that fall as channel `WITH` rises: those whose covariance
-    /// with it is under 0, about the middle of the box between `bounds`. Half
-    /// of the pixels say so nearly as well as all: every other one, like the
-    /// black fields of a chessboard.
+    /// The channels that fall as green rises, by the signs of the channels'
+    /// covariances about the middle of the box between `bounds`. Half of the
+    /// pixels say so nearly as well as all: every other one, like the black
+    /// fields of a chessboard.
+    ///
+    /// The signs of three pairs of channels are one more than it takes, and
+    /// can contradict each other: a channel that is as good as flat goes with
+    /// either of the others by chance. The pair that varies together the
+    /// least then has no say. Nor has a channel that `weights` don't count.
     #[cfg_attr(not(debug_assertions), inline(always))]
-    fn falls<const WEIGHTED: bool, const WITH: usize>(
+    fn falling<const WEIGHTED: bool>(
         &self,
         simd: S,
         bounds: &[[W<S>; 2]; 3],
+        weights: [u32; 3],
     ) -> [M<S>; 3] {
         // Twice how far each colour is from there, which is a whole number.
         let middle = [
@@ -789,41 +795,49 @@ impl<'a, S: Simd, H: Halves<S>> Lanes<'a, S, H> {
             both(simd, bounds[2][0] + bounds[2][1]),
         ];
         let zero = W::splat(simd, 0);
-        let mut sums = [zero; 3];
+        let [mut red_green, mut green_blue, mut blue_red] = [zero; 3];
         for half in [0, 3, 4, 7] {
-            let x = self.halves.half(simd, WITH, half);
-            let mut with = (x + x) - middle[WITH];
+            let [red, green, blue] = [
+                self.halves.half(simd, 0, half),
+                self.halves.half(simd, 1, half),
+                self.halves.half(simd, 2, half),
+            ];
+            let red = (red + red) - middle[0];
+            let mut green = (green + green) - middle[1];
+            let mut blue = (blue + blue) - middle[2];
             if WEIGHTED {
-                with &= self.counts(simd, half);
+                let counts = self.counts(simd, half);
+                green &= counts;
+                blue &= counts;
             }
-            for channel in 0..3 {
-                if channel != WITH {
-                    let x = self.halves.half(simd, channel, half);
-                    let off = (x + x) - middle[channel];
-                    sums[channel] += off.pairwise_dot_product(with);
-                }
-            }
+            red_green += red.pairwise_dot_product(green);
+            green_blue += green.pairwise_dot_product(blue);
+            blue_red += red.pairwise_dot_product(blue);
         }
+        if weights[0] == 0 {
+            (red_green, blue_red) = (zero, zero);
+        }
+        if weights[1] == 0 {
+            (red_green, green_blue) = (zero, zero);
+        }
+        if weights[2] == 0 {
+            (green_blue, blue_red) = (zero, zero);
+        }
+        let red = red_green.simd_lt(zero);
+        let blue = green_blue.simd_lt(zero);
+        let odd = red ^ blue ^ blue_red.simd_lt(zero);
+        // How much each pair varies together, whichever way.
+        let red_green = red_green.max(zero - red_green);
+        let green_blue = green_blue.max(zero - green_blue);
+        let blue_red = blue_red.max(zero - blue_red);
+        let red_by_blue = red_green.simd_le(green_blue) & red_green.simd_lt(blue_red);
+        let blue_by_red = green_blue.simd_lt(red_green) & green_blue.simd_lt(blue_red);
         [
-            sums[0].simd_lt(zero),
-            sums[1].simd_lt(zero),
-            sums[2].simd_lt(zero),
+            red ^ (odd & red_by_blue),
+            // Green, by which the others go.
+            zero.simd_lt(zero),
+            blue ^ (odd & blue_by_red),
         ]
-    }
-
-    /// [`Lanes::falls`] with green, or with red where green doesn't count.
-    #[cfg_attr(not(debug_assertions), inline(always))]
-    fn falling<const WEIGHTED: bool>(
-        &self,
-        simd: S,
-        bounds: &[[W<S>; 2]; 3],
-        weights: [u32; 3],
-    ) -> [M<S>; 3] {
-        if weights[1] != 0 {
-            self.falls::<WEIGHTED, 1>(simd, bounds)
-        } else {
-            self.falls::<WEIGHTED, 0>(simd, bounds)
-        }
     }
 
     /// What least squares needs of the places between each of `ends`.
