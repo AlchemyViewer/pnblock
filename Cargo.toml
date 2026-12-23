@@ -26,7 +26,7 @@ wasm-bindgen = "0.2.130"
 
 [package]
 name = "pnblock"
-description = "Fast, exact decoders for every BC texture format (BC1 to BC7), and encoders for BC1, BC4, BC5 and BC7, in safe Rust with SIMD"
+description = "Fast, exact decoders for every BC texture format (BC1 to BC7), and encoders for BC1 to BC5 and BC7, in safe Rust with SIMD"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

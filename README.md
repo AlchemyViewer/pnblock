@@ -5,11 +5,11 @@
 [![Rust 1.89+](https://img.shields.io/badge/rust-1.89%2B-blue.svg)](#platform-support)
 [![MIT or Apache-2.0](https://img.shields.io/badge/licence-MIT%20or%20Apache--2.0-blue.svg)](#licence)
 
-**Fast, exact BC texture decoding, and BC1, BC4, BC5 and BC7 encoding, in
-safe Rust.**
+**Fast, exact BC texture decoding, and BC1 to BC5 and BC7 encoding, in safe
+Rust.**
 
 pnblock decodes every BC texture format, BC1 through BC7, and encodes
-BC1, BC4, BC5 and BC7. It's made for software that loads, streams or caches
+all of them but BC6H. It's made for software that loads, streams or caches
 GPU textures, such as viewers, game engines, asset pipelines and texture
 tools. It runs SIMD code on every modern CPU, and gives the same bytes on
 every machine.
@@ -31,7 +31,8 @@ every machine.
   what AMD, Apple, Intel or NVIDIA hardware produces.
 - **Encoders for colour, normal maps and masks.** BC7 for colour, BC1 for
   colour at half the size, BC5 for normal maps, and BC4 for roughness,
-  occlusion and masks, all with one call. Each has five efforts, from quick
+  occlusion and masks, all with one call. BC2 and BC3 are there for programs
+  that need them. Each has five efforts, from quick
   ones for textures as they stream in up to an exhaustive reference search.
 - **The same output everywhere.** Every decoder and every effort
   writes identical bytes whether it runs on AVX-512, AVX2, SSE4.2, NEON,
@@ -145,6 +146,8 @@ mapped GPU memory.
 |---|---|---|
 | `Bc1Rgb` | Opaque colour, at half the size of BC7 | `Rgba8`, `Bgra8`, `Rgb8` |
 | `Bc1Rgba` | Cut-outs, whose pixels are opaque or transparent | `Rgba8`, `Bgra8`, `Rgb8` |
+| `Bc2` | Colour with 16 steps of alpha, for programs that need it | `Rgba8`, `Bgra8`, `Rgb8` |
+| `Bc3` | Colour with smooth alpha, where BC7 can't be used | `Rgba8`, `Bgra8`, `Rgb8` |
 | `Bc4Unorm` | Roughness, metalness, occlusion, masks, heights | `R8`, `R16`; the red of `Rgba8`, `Bgra8` or `Rgb8` |
 | `Bc4Snorm` | Heights and offsets from -1 to 1 | `R8`, `R16`, signed |
 | `Bc5Unorm` | Normal maps: X and Y, with Z worked out in the shader | `Rg8`, `Rg16`; the red and green of `Rgba8`, `Bgra8` or `Rgb8` |
@@ -157,8 +160,8 @@ apart. `Format::encodes_from` tells you whether a format is encoded from a
 pixel format.
 
 Each format also has an encoder of its own, with settings and a report of
-how closely the blocks match: [`pnblock::s3tc`](#bc1) for BC1,
-[`pnblock::rgtc`](#bc4-and-bc5) for BC4 and BC5, and
+how closely the blocks match: [`pnblock::s3tc`](#bc1-bc2-and-bc3) for BC1,
+BC2 and BC3, [`pnblock::rgtc`](#bc4-and-bc5) for BC4 and BC5, and
 [`pnblock::bc7`](#encoder-settings) for BC7.
 
 The [API documentation](https://docs.rs/pnblock) has more examples. It
@@ -174,8 +177,8 @@ alpha-tested textures.
   compiled to WebAssembly, with TypeScript types. You build it from this
   repository, as [its README][wasm] shows.
 
-Both decode every format here, and encode BC1, BC4, BC5 and BC7 to the same
-bytes as the Rust crate.
+Both decode every format here, and encode BC1 to BC5 and BC7 to the same bytes
+as the Rust crate.
 
 ### Debug builds
 
@@ -220,7 +223,9 @@ few ways to code it, and fit each of those directly. All four process 16
 blocks at a time in SIMD code. `Reference` tries every way a block can be
 coded, and is the yardstick the other efforts are measured against.
 
-### BC1
+### BC1, BC2 and BC3
+
+For BC1:
 
 | `Effort` | Per block, AVX2 | Per block, AVX-512 | Median RGB PSNR |
 |---|---|---|---|
@@ -235,8 +240,14 @@ are 27 colour maps of materials, most of them 1024×1024 or 2048×2048. BC1
 has half the bits of BC7, so its PSNR is lower: on these maps BC7's
 `Default` gives 52.0 dB.
 
-BC1 is encoded by `pnblock::s3tc`. Its `Settings` start from the format,
-`Settings::bc1` without alpha or `Settings::bc1_alpha` with it, and choose:
+BC2 and BC3 hold a block of BC1's colours beside eight bytes of alpha: BC2 the
+nearest of 16 values for each pixel, and BC3 a block of BC4. So BC3 takes about
+the time of the two together. Use it for smooth alpha where BC7 can't be used:
+BC7 takes the same room, and is closer.
+
+All three are encoded by `pnblock::s3tc`. Its `Settings` start from the format:
+`Settings::bc1` without alpha, `Settings::bc1_alpha` with it, `Settings::bc2` or
+`Settings::bc3`. They choose:
 
 - **What counts as error** (`with_metric`). `Metric::Perceptual` suits colour
   textures, as it does for BC7.
@@ -245,9 +256,12 @@ BC1 is encoded by `pnblock::s3tc`. Its `Settings` start from the format,
 - **A quality threshold** (`with_threshold`, `with_escalation`), as BC7 has.
   Count the blocks that decode too far from their pixels, and encode those
   again at a slower effort.
-- **Black for dark pixels** (`with_black`). It gains up to 5 dB on textures
-  that mix black with other colours, such as text and outlines. Use it only
-  where nothing reads the texture's alpha.
+- **Black for dark pixels** (`with_black`), in BC1 without alpha. It gains up
+  to 5 dB on textures that mix black with other colours, such as text and
+  outlines. Use it only where nothing reads the texture's alpha.
+- **What becomes of alpha**, in BC2 and BC3. `with_exact_extremes` keeps every
+  0 and 255 of BC3's alpha exact. `with_clear_color_ignored` leaves out the
+  colour of pixels that don't show, so that those that do come out closer.
 
 ```rust
 use pnblock::s3tc::{Encoder, Settings};
@@ -434,8 +448,8 @@ Either way:
 - pnblock starts no threads itself, and nothing is threaded unless you
   call one of these. A small image stays on your thread.
 - Each of the pool's threads needs up to 230 KB of stack for BC7, or 50
-  KB for the other formats, in an optimised x86-64 build. BC1 at
-  `Effort::Reference` needs 160 KB. Rayon gives its threads 2 MB unless
+  KB for the other formats, in an optimised x86-64 build. BC1 to BC3 at
+  `Effort::Reference` need 160 KB. Rayon gives its threads 2 MB unless
   you ask for less. A `Scratch` given to the job is
   used by your thread.
 - RDO chooses each row of blocks after the row above, so on a narrow

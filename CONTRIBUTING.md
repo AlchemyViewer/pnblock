@@ -479,7 +479,7 @@ order, with the new version in place of 0.2.0:
   to every pixel format, under every vendor profile.
 - **`encode`** encodes any pixels as BC7 with any settings, and holds the
   blocks to everything an encode promises.
-- **`rgtc`** does the same for BC4 and BC5, and **`s3tc`** for BC1.
+- **`rgtc`** does the same for BC4 and BC5, and **`s3tc`** for BC1, BC2 and BC3.
 
 Each one runs the fast code at every instruction set the machine has and
 checks it against the reference, so the same target covers different code
