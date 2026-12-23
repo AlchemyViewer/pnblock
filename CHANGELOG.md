@@ -16,10 +16,17 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   channels, and the unsigned formats also encode from RGBA8, BGRA8 and
   RGB8. The report gives the exact error and the PSNR. With the `parallel`
   feature, an encode spreads over a thread pool as BC7's does.
+- An encoder for BC1, without alpha and with it, in `pnblock::s3tc`. It takes
+  all five efforts, and encodes RGBA8, BGRA8 and RGB8. `Settings::bc1` and
+  `bc1_alpha` start the settings. `with_alpha_cutoff` says which pixels are
+  transparent, `with_metric` what counts as error, and `with_black` lets dark
+  pixels have the format's own black. `with_threshold` and `with_escalation`
+  count the blocks too far from their pixels and encode them again, as BC7's
+  do. The report gives the exact error, the PSNR and the transparent pixels.
 - `pnblock::encode` encodes an image to any format pnblock has an encoder
-  for (BC4, BC5 and BC7) with one call, and `pnblock::encode_to_vec` does
-  so into a new buffer. `bc7::Encoder` and `rgtc::Encoder` have an
-  `encode_to_vec` too, which also returns the report.
+  for (BC1, BC4, BC5 and BC7) with one call, and `pnblock::encode_to_vec`
+  does so into a new buffer. `bc7::Encoder`, `rgtc::Encoder` and
+  `s3tc::Encoder` have an `encode_to_vec` too, which also returns the report.
 - `Pixels::packed` wraps an image whose rows have nothing between them. An
   encode refuses a buffer that isn't exactly the image's size, so an image
   given the wrong pixel format is an error.

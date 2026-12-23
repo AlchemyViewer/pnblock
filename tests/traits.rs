@@ -15,11 +15,11 @@ use pnblock::bc7::Rdo;
 use pnblock::bc7::{
     AlphaCounts, Block, Choice, Encoder, Job, Mode, PBits, PackError, Report, Scratch, Settings,
 };
-use pnblock::rgtc;
 use pnblock::{
     Decoder, Effort, Error, Format, Level, Metric, PixelFormat, Pixels, PixelsMut, Profile,
     Transfer,
 };
+use pnblock::{rgtc, s3tc};
 
 /// Builds where `T` can be sent to and shared with other threads, and
 /// moved when pinned.
@@ -69,6 +69,12 @@ fn every_public_type_has_its_auto_traits() {
     threads::<rgtc::Mode>();
     threads::<rgtc::Report>();
     threads::<rgtc::Settings>();
+    threads::<s3tc::Encoder>();
+    #[cfg(feature = "parallel")]
+    threads::<s3tc::Job<'static>>();
+    threads::<s3tc::Mode>();
+    threads::<s3tc::Report>();
+    threads::<s3tc::Settings>();
 
     unwinds::<Decoder>();
     unwinds::<Effort>();
@@ -97,12 +103,18 @@ fn every_public_type_has_its_auto_traits() {
     unwinds::<rgtc::Mode>();
     unwinds::<rgtc::Report>();
     unwinds::<rgtc::Settings>();
+    unwinds::<s3tc::Encoder>();
+    unwinds::<s3tc::Mode>();
+    unwinds::<s3tc::Report>();
+    unwinds::<s3tc::Settings>();
 
     // A mutable borrow isn't `UnwindSafe`, but is `RefUnwindSafe`.
     unwinds_shared::<PixelsMut<'static>>();
     unwinds_shared::<Job<'static>>();
     #[cfg(feature = "parallel")]
     unwinds_shared::<rgtc::Job<'static>>();
+    #[cfg(feature = "parallel")]
+    unwinds_shared::<s3tc::Job<'static>>();
 
     iterates(&Choice::all());
     iterates(&Choice::of_mode(Mode::new(6).expect("a mode")));

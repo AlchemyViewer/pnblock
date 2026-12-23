@@ -1,10 +1,11 @@
 
 # For viewers and games
 
-This guide is about colour textures kept as BC7. Material maps want other
-formats: BC5 for normal maps, and BC4, at half the size, for a single
-channel of roughness, occlusion or a mask. [`rgtc`](crate::rgtc) encodes
-both.
+This guide is about colour textures kept as BC7. BC1 takes half the memory,
+and shows its loss on smooth or finely coloured textures: [`s3tc`](crate::s3tc)
+encodes it. Material maps want other formats: BC5 for normal maps, and BC4,
+the size of BC1, for a single channel of roughness, occlusion or a mask.
+[`rgtc`](crate::rgtc) encodes both.
 
 If your program streams textures and keeps them as BC7, you have three
 decisions to make:

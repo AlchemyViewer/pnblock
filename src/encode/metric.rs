@@ -24,7 +24,9 @@ pub enum Metric {
     /// that has none.
     ///
     /// Some weights cost BC7's encoder speed or a feature:
-    /// [`bc7`](crate::bc7#heavy-weights) says which.
+    /// [`bc7`](crate::bc7#heavy-weights) says which. BC1's rounds the ratios
+    /// of heavy ones
+    /// ([`s3tc::Settings::with_metric`](crate::s3tc::Settings::with_metric)).
     Weights([u16; 4]),
     /// Squared error weighted for colour as the eye sees it. Use it for colour
     /// textures: base colour, albedo, diffuse and emission.

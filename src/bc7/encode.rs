@@ -1121,6 +1121,7 @@ impl Encoder {
         let limit = self.settings.threshold.map(|threshold| Limit {
             threshold,
             clear_color_ignored: self.settings.clear_color_ignored,
+            cutoff: 0,
         });
         if let (true, Some(limit)) = (again, limit) {
             let (blocks, _) = blocks.as_chunks_mut::<16>();

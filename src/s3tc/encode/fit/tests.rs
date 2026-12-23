@@ -180,11 +180,8 @@ fn the_errors_and_modes_reported_are_those_of_the_blocks() {
                     let coded = (format(palettes), &block);
                     let error = decoded_error(&given.texels, weights, given.threshold, coded);
                     assert_eq!(fits.errors[lane], error, "{plan:?}, {how:?}: {given:?}");
-                    // Endpoints that are the same are in neither's order.
-                    if block.ends[0] != block.ends[1] {
-                        let three = fits.three >> lane & 1 != 0;
-                        assert_eq!(block.mode() == Mode::Three, three, "{block:?}: {given:?}");
-                    }
+                    let three = fits.three >> lane & 1 != 0;
+                    assert_eq!(block.mode() == Mode::Three, three, "{block:?}: {given:?}");
                 }
             }
         }

@@ -1,0 +1,327 @@
+//! BC1 encoded as a caller encodes it, and what it decodes to.
+
+#[path = "s3tc/input.rs"]
+mod input;
+
+use pnblock::s3tc::{Encoder, Mode, Report, Settings};
+use pnblock::{Effort, Format, Level, Metric, PixelFormat, Pixels};
+use proptest::prelude::*;
+
+const EFFORTS: [Effort; 5] = [
+    Effort::Fastest,
+    Effort::Faster,
+    Effort::Fast,
+    Effort::Default,
+    Effort::Reference,
+];
+
+/// SplitMix64, for bytes that are the same in every run.
+struct Random(u64);
+
+impl Random {
+    fn next(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^ (z >> 31)
+    }
+}
+
+/// `count` pixels of RGBA8 in rows of `width`: smooth ramps between two
+/// colours, some with noise, flat patches, black beside bright colours, and
+/// noise, in tiles; most opaque, and some with alpha of every kind.
+fn image(count: usize, width: usize, seed: u64) -> Vec<u8> {
+    let mut random = Random(seed);
+    let mut bytes = Vec::new();
+    for at in 0..count {
+        let (x, y) = (at % width, at / width);
+        let noise = random.next().to_le_bytes();
+        let part = (5 * x + 3 * y) % 256;
+        let ramp = |a: usize, b: usize| ((a * (255 - part) + b * part) / 255) as u8;
+        let line = [ramp(30, 220), ramp(180, 90), ramp(60, 70)];
+        let color = match (x / 11 + 3 * (y / 9)) % 6 {
+            0 => line,
+            1 => [0, 1, 2].map(|c| line[c] ^ (noise[c] & 7)),
+            2 => [97, 180, 41],
+            3 if noise[0].is_multiple_of(3) => [noise[1] & 7, noise[2] & 3, noise[3] & 7],
+            3 => [255, 160 + (noise[1] >> 6), 20],
+            4 => [90, 90, 90].map(|v| v + (noise[3] & 3)),
+            _ => [noise[0], noise[1], noise[2]],
+        };
+        let alpha = match (x / 17 + y / 13) % 4 {
+            0 => noise[4],
+            1 => [0, 255][usize::from(noise[4] & 1)],
+            _ => 255,
+        };
+        bytes.extend_from_slice(&color);
+        bytes.push(alpha);
+    }
+    bytes
+}
+
+/// The blocks of `pixels` by `settings`, and their report. A build without
+/// `std` has no `encode_to_vec`, so there the buffer is made here.
+fn encode(settings: Settings, pixels: Pixels<'_>) -> (Vec<u8>, Report) {
+    let len = settings
+        .format()
+        .blocks_len(pixels.width(), pixels.height());
+    let mut blocks = vec![0; len.expect("a size")];
+    let report = Encoder::new(settings)
+        .encode(pixels, &mut blocks)
+        .expect("an image it encodes");
+    #[cfg(feature = "std")]
+    assert_eq!(
+        Encoder::new(settings).encode_to_vec(pixels),
+        Ok((blocks.clone(), report))
+    );
+    (blocks, report)
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(if cfg!(debug_assertions) { 80 } else { 800 }))]
+
+    /// The bytes of an image chosen by any header: of any values, and of
+    /// kinds that come out differently.
+    #[test]
+    fn every_encode_keeps_its_promises(
+        header in any::<[u8; input::HEADER]>(),
+        noise in any::<bool>(),
+        seed in any::<u64>(),
+    ) {
+        let mut data = header.to_vec();
+        if noise {
+            let mut random = Random(seed);
+            data.extend((0..600).flat_map(|_| random.next().to_le_bytes()));
+        } else {
+            data.extend(image(9_000, usize::from(header[2]) + 1, seed));
+        }
+        input::check(&data);
+    }
+
+    #[test]
+    fn no_effort_betters_the_best_blocks(
+        (width, height) in (1u32..9, 1u32..9),
+        alpha in any::<bool>(),
+        black in any::<bool>(),
+        seed in any::<u64>(),
+    ) {
+        let bytes = image((width * height) as usize, width as usize, seed);
+        let pixels = Pixels::packed(&bytes, width, height, PixelFormat::Rgba8);
+        let settings = |effort| if alpha {
+            Settings::bc1_alpha(effort)
+        } else {
+            Settings::bc1(effort).with_black(black)
+        };
+        let (_, best) = encode(settings(Effort::Reference), pixels);
+        for effort in &EFFORTS[..4] {
+            let (_, report) = encode(settings(*effort), pixels);
+            prop_assert!(report.error() >= best.error(), "{effort:?}");
+        }
+    }
+}
+
+/// What the format makes of an image at each effort, as digests: the same on
+/// every machine and at every instruction set, which the tests' runs on other
+/// architectures hold.
+#[test]
+fn every_machine_makes_the_same_blocks() {
+    /// FNV-1a.
+    fn digest(bytes: &[u8]) -> u64 {
+        bytes.iter().fold(0xCBF2_9CE4_8422_2325, |hash, &byte| {
+            (hash ^ u64::from(byte)).wrapping_mul(0x100_0000_01B3)
+        })
+    }
+    let (width, height) = (77, 38);
+    let bytes = image(77 * 38, 77, 7);
+    let pixels = Pixels::packed(&bytes, width, height, PixelFormat::Rgba8);
+    let mut digests = Vec::new();
+    for effort in &EFFORTS[..4] {
+        let mut all = Vec::new();
+        for settings in [
+            Settings::bc1(*effort),
+            Settings::bc1(*effort).with_black(true),
+            Settings::bc1_alpha(*effort),
+            Settings::bc1_alpha(*effort).with_alpha_cutoff(30),
+        ] {
+            for metric in [
+                Metric::Uniform,
+                Metric::Perceptual,
+                Metric::Weights([2, 0, 3, 1]),
+                Metric::Weights([299, 587, 114, 0]),
+            ] {
+                let settings = settings.with_metric(metric).with_threshold(24);
+                let (blocks, report) = encode(settings, pixels);
+                for level in Level::available() {
+                    let mut again = vec![0; blocks.len()];
+                    let encoder = Encoder::at(settings, level).expect("a level it has");
+                    assert_eq!(encoder.encode(pixels, &mut again), Ok(report));
+                    assert!(again == blocks, "{level:?}, {settings:?}");
+                }
+                all.extend_from_slice(&blocks);
+                for number in [
+                    report.error(),
+                    report.worst(),
+                    report.over().expect("counted"),
+                ] {
+                    all.extend_from_slice(&number.to_le_bytes());
+                }
+                all.extend_from_slice(&report.psnr().to_le_bytes());
+            }
+        }
+        digests.push(digest(&all));
+    }
+    assert_eq!(
+        digests,
+        [
+            0x90b6_70d3_cf6a_955f,
+            0xbf10_ce28_d835_e107,
+            0x4c21_0333_6290_49bb,
+            0x822f_076b_dc62_c122,
+        ]
+    );
+}
+
+#[test]
+fn the_order_of_the_channels_changes_nothing() {
+    let (width, height) = (67, 10);
+    let rgba = image(67 * 10, 67, 12);
+    let bgra: Vec<u8> = rgba
+        .chunks(4)
+        .flat_map(|p| [p[2], p[1], p[0], p[3]])
+        .collect();
+    let rgb: Vec<u8> = rgba.chunks(4).flat_map(|p| [p[0], p[1], p[2]]).collect();
+    let opaque: Vec<u8> = rgba
+        .chunks(4)
+        .flat_map(|p| [p[0], p[1], p[2], 255])
+        .collect();
+    for effort in &EFFORTS[..4] {
+        for settings in [Settings::bc1(*effort), Settings::bc1_alpha(*effort)] {
+            let of = |bytes, format| encode(settings, Pixels::packed(bytes, width, height, format));
+            let expected = of(&rgba, PixelFormat::Rgba8);
+            assert_eq!(of(&bgra, PixelFormat::Bgra8), expected);
+            // An image without alpha is opaque, and BC1 without alpha reads
+            // none.
+            let expected = of(&opaque, PixelFormat::Rgba8);
+            assert_eq!(of(&rgb, PixelFormat::Rgb8), expected);
+            assert_eq!(expected.1.transparent(), 0);
+            if settings.format() == Format::Bc1Rgb {
+                assert_eq!(of(&rgba, PixelFormat::Rgba8), expected);
+            }
+        }
+    }
+}
+
+#[test]
+fn bytes_between_rows_and_past_the_image_change_nothing() {
+    let (width, height) = (66u32, 7u32);
+    let packed = image(66 * 7, 66, 13);
+    let encoder = Encoder::new(Settings::bc1_alpha(Effort::Fast));
+    let (expected, report) = encode(
+        encoder.settings(),
+        Pixels::packed(&packed, width, height, PixelFormat::Rgba8),
+    );
+    for fill in [0, 255, 77] {
+        let mut data = vec![fill; 300 * 7 + 30];
+        for (row, from) in data.chunks_mut(300).zip(packed.chunks(264)) {
+            row[..264].copy_from_slice(from);
+        }
+        let pixels = Pixels::new(&data, width, height, 300, PixelFormat::Rgba8);
+        let mut blocks = vec![0; expected.len()];
+        assert_eq!(encoder.encode(pixels, &mut blocks), Ok(report));
+        assert_eq!(blocks, expected);
+    }
+}
+
+#[test]
+fn the_simple_calls_write_what_the_encoder_does() {
+    let rgba = image(37 * 18, 37, 14);
+    for effort in EFFORTS {
+        // The search takes a while over blocks of noise.
+        let (width, height) = if effort == Effort::Reference {
+            (6, 5)
+        } else {
+            (37, 18)
+        };
+        let len = 4 * (width * height) as usize;
+        let pixels = Pixels::packed(&rgba[..len], width, height, PixelFormat::Rgba8);
+        for settings in [Settings::bc1(effort), Settings::bc1_alpha(effort)] {
+            let format = settings.format();
+            let (expected, _) = encode(settings, pixels);
+            let mut blocks = vec![0; expected.len()];
+            let result = pnblock::encode(format, effort, pixels, &mut blocks);
+            assert_eq!(result, Ok(()));
+            assert_eq!(blocks, expected, "{format:?}, {effort:?}");
+            #[cfg(feature = "std")]
+            assert_eq!(
+                pnblock::encode_to_vec(format, effort, pixels),
+                Ok(expected),
+                "{format:?}, {effort:?}"
+            );
+        }
+    }
+}
+
+/// Bright colours of three kinds beside black: four colours can't hold them,
+/// and three and black can.
+#[test]
+fn black_leaves_three_colors_to_the_rest() {
+    let kinds = [[8u8, 8, 8], [240, 60, 30], [250, 200, 40], [245, 130, 35]];
+    let rgb: Vec<u8> = (0..16).flat_map(|at| kinds[at * 7 % 4]).collect();
+    let pixels = Pixels::packed(&rgb, 4, 4, PixelFormat::Rgb8);
+    for effort in EFFORTS {
+        let settings = Settings::bc1(effort);
+        assert!(!settings.black());
+        let (_, without) = encode(settings, pixels);
+        let (_, with) = encode(settings.with_black(true), pixels);
+        assert!(
+            4 * with.error() < without.error(),
+            "{effort:?}: {with:?}, {without:?}"
+        );
+        assert_eq!(with.blocks_of(Mode::Three), 1);
+        // It is BC1 without alpha's alone.
+        let alpha = Settings::bc1_alpha(effort);
+        let other = encode(alpha.with_black(true), pixels);
+        assert_eq!(other, encode(alpha, pixels));
+    }
+}
+
+#[test]
+fn settings_and_encoders_say_what_they_were_given() {
+    let settings = Settings::bc1_alpha(Effort::Fast)
+        .with_effort(Effort::Faster)
+        .with_metric(Metric::Perceptual)
+        .with_alpha_cutoff(77)
+        .with_black(true)
+        .with_threshold(9)
+        .with_escalation(Effort::Default);
+    assert_eq!(settings.format(), Format::Bc1Rgba);
+    assert_eq!(settings.effort(), Effort::Faster);
+    assert_eq!(settings.metric(), Metric::Perceptual);
+    assert_eq!(settings.alpha_cutoff(), 77);
+    assert!(settings.black());
+    assert_eq!(settings.threshold(), Some(9));
+    assert_eq!(settings.escalation(), Some(Effort::Default));
+    assert_eq!(settings.without_threshold().threshold(), None);
+    assert_eq!(settings.without_escalation().escalation(), None);
+    assert_eq!(Encoder::new(settings).settings(), settings);
+    assert_eq!(Encoder::new(settings).level(), Level::available().next());
+    for level in Level::available() {
+        let encoder = Encoder::at(settings, level).expect("a level it has");
+        assert_eq!(encoder.level(), Some(level));
+        let printed = format!("{encoder:?}");
+        assert!(printed.len() < 300, "{printed}");
+    }
+    let plain = Settings::bc1(Effort::Fast);
+    assert_eq!(plain.format(), Format::Bc1Rgb);
+    assert_eq!(
+        (plain.metric(), plain.alpha_cutoff()),
+        (Metric::Uniform, 128)
+    );
+    assert_eq!((plain.threshold(), plain.escalation()), (None, None));
+    assert_eq!(
+        Settings::for_format(Format::Bc1Rgb, Effort::Fast),
+        Some(plain)
+    );
+    assert_eq!(Settings::for_format(Format::Bc3, Effort::Fast), None);
+}

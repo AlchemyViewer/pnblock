@@ -27,7 +27,8 @@
 //! [`pnblock::encode`](fn@crate::encode) or `pnblock::encode_to_vec`.
 //!
 //! Each family of formats has its own types in a module of its own, as
-//! BC7's do here and BC4's and BC5's in [`rgtc`](crate::rgtc). Types that
+//! BC7's do here, BC4's and BC5's in [`rgtc`](crate::rgtc), and BC1's in
+//! [`s3tc`](crate::s3tc). Types that
 //! apply to every format live at the crate root:
 //! the [`Effort`](crate::Effort) and [`Metric`](crate::Metric) an encode
 //! takes, the [`Pixels`](crate::Pixels) it reads, the

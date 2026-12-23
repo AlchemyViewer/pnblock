@@ -33,7 +33,7 @@
 //! A block that may have three colours is searched so too, by plans that try
 //! both, and has them where they are nearer. One with transparent pixels
 //! can't have four. No opaque pixel takes the black that comes with three,
-//! whatever the [`Palettes`] allow.
+//! whatever the [`Palettes`] allow: [`black`](super::black) gives it to them.
 //!
 //! # How near the best
 //!
@@ -213,6 +213,39 @@ impl Batch {
         self.fill(count);
     }
 
+    /// Says that every pixel counts and none is transparent, of the blocks to
+    /// be put here next.
+    #[inline(always)]
+    pub(crate) fn all_count(&mut self) {
+        if self.weighted {
+            self.counts = [[255; 4 * LANES]; 4];
+            self.clear = [0; LANES];
+            self.weighted = false;
+        }
+    }
+
+    /// Says that of the row `y` of the first `count` blocks, the image has only
+    /// the first `there` pixels: the rest don't count, and aren't transparent.
+    pub(crate) fn absent(&mut self, y: usize, there: usize, count: usize) {
+        self.counts[y][there..4 * count].fill(0);
+        self.weighted |= there < 4 * count;
+        for (lane, clear) in self.clear.iter_mut().enumerate() {
+            let own = there.saturating_sub(4 * lane).min(4) as u32;
+            let absent = 0xFF & !((1u32 << (2 * own)) - 1);
+            *clear &= !(absent << (8 * y as u32));
+        }
+    }
+
+    /// How many pixels of the first `count` blocks are transparent.
+    #[inline(always)]
+    pub(crate) fn transparent(&self, count: usize) -> u32 {
+        if !self.weighted {
+            return 0;
+        }
+        let codes: u32 = self.clear[..count].iter().map(|c| c.count_ones()).sum();
+        codes / 2
+    }
+
     /// Puts the first block in every lane from `count` on.
     pub(crate) fn fill(&mut self, count: usize) {
         let rows = self.rows.iter_mut().flatten();
@@ -275,11 +308,37 @@ pub(crate) struct Fits {
     /// The weighted squared error of each, of the pixels that count; or 0
     /// where it isn't measured.
     pub(crate) errors: [u32; LANES],
-    /// The blocks of three colours, a bit each.
+    /// The blocks that BC1 reads in the mode of three colours, a bit each:
+    /// those whose first endpoint is not the greater, with those of equal
+    /// endpoints among them.
     pub(crate) three: u16,
 }
 
+/// Both bits of the code of each pixel of a row that `which` has at 255, and
+/// not at 0, in each block's lowest byte.
+#[cfg_attr(not(debug_assertions), inline(always))]
+pub(in crate::s3tc::encode) fn codes<S: Simd>(simd: S, which: u8x64<S>) -> u32x16<S> {
+    // Two bits to each of a block's four bytes, and then all of them in the
+    // highest: a sum of bits none of which meet.
+    const CODES: [u8; 16] = [
+        3, 12, 48, 192, 3, 12, 48, 192, 3, 12, 48, 192, 3, 12, 48, 192,
+    ];
+    let codes = which & u8x64::block_splat(u8x16::load_array_ref(simd, &CODES));
+    let codes = codes.bitcast::<u32x16<S>>() * u32x16::splat(simd, 0x0101_0101);
+    codes >> 24
+}
+
 impl Fits {
+    /// Takes the block in `lane` of `other`, of `error`, in place of its own.
+    #[inline(always)]
+    pub(crate) fn take(&mut self, lane: usize, other: &Self, error: u32) {
+        let block = *other.block(lane);
+        self.halves[lane / 8].as_chunks_mut::<8>().0[lane % 8] = block;
+        self.errors[lane] = error;
+        let bit = 1 << lane;
+        self.three = self.three & !bit | other.three & bit;
+    }
+
     /// The bytes of the block in `lane`.
     #[inline(always)]
     pub(crate) fn block(&self, lane: usize) -> &[u8; 8] {
@@ -1134,9 +1193,9 @@ impl<S: Simd> Coded<S> {
         let (first, second) = (number(&self.ends, 0), number(&self.ends, 1));
         // Endpoints in the other mode's order change places.
         let mut swap = first.simd_lt(second);
+        let same = first.simd_eq(second);
         if !PLAIN {
             // Endpoints that are the same have one colour, which is code 0.
-            let same = first.simd_eq(second);
             words = same.select(u32x16::splat(simd, 0), words);
             swap = (swap ^ three) & !same;
         }
@@ -1156,7 +1215,7 @@ impl<S: Simd> Coded<S> {
         let mut fits = Fits {
             halves: [[0; 4 * LANES]; 2],
             errors: [0; LANES],
-            three: three.to_bitmask() as u16,
+            three: (three | same).to_bitmask() as u16,
         };
         start.bitcast::<u8x64<S>>().store_array(&mut fits.halves[0]);
         rest.bitcast::<u8x64<S>>().store_array(&mut fits.halves[1]);

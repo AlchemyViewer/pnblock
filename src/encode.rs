@@ -19,7 +19,7 @@ pub use metric::Metric;
 use crate::error::Error;
 use crate::format::Format;
 use crate::pixels::Pixels;
-use crate::{bc7, rgtc};
+use crate::{bc7, rgtc, s3tc};
 
 /// Encodes the image `pixels` into `blocks` of `format`, at `effort`.
 ///
@@ -35,11 +35,15 @@ use crate::{bc7, rgtc};
 /// in the green of a packed map, use
 /// [`rgtc::Settings::with_channel`](crate::rgtc::Settings::with_channel).
 ///
+/// BC1 with alpha ([`Format::Bc1Rgba`]) makes a pixel transparent where its
+/// alpha is under 128, and opaque elsewhere.
+///
 /// The blocks are those the format's own encoder writes at that effort with
 /// its other settings at their defaults. Use that encoder for its settings,
 /// for a report of how closely the blocks match, or to spread the work over
-/// threads: [`bc7::Encoder`](crate::bc7::Encoder), or
-/// [`rgtc::Encoder`](crate::rgtc::Encoder) for BC4 and BC5.
+/// threads: [`bc7::Encoder`](crate::bc7::Encoder),
+/// [`rgtc::Encoder`](crate::rgtc::Encoder) for BC4 and BC5, or
+/// [`s3tc::Encoder`](crate::s3tc::Encoder) for BC1.
 ///
 /// ```
 /// use pnblock::{Effort, Format, PixelFormat, Pixels};
@@ -74,6 +78,8 @@ pub fn encode(
     if let Some(settings) = rgtc::Settings::for_format(format, effort) {
         // Nobody sees the report, so the blocks' error is not measured.
         rgtc::Encoder::new(settings).run(&pixels, blocks, false)?;
+    } else if let Some(settings) = s3tc::Settings::for_format(format, effort) {
+        s3tc::Encoder::new(settings).run(&pixels, blocks, false)?;
     } else if format == Format::Bc7 {
         bc7::Encoder::new(bc7::Settings::new(effort)).encode(pixels, blocks)?;
     } else {

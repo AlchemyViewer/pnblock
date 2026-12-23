@@ -389,8 +389,8 @@ fn a_mistake_says_what_it_is() {
         "Bc5Snorm blocks are not encoded from Rgba8 pixels"
     );
     assert_eq!(
-        say(Format::Bc1Rgb, &rgba, PixelFormat::Rgba8, 48),
-        "pnblock has no encoder for Bc1Rgb blocks"
+        say(Format::Bc3, &rgba, PixelFormat::Rgba8, 96),
+        "pnblock has no encoder for Bc3 blocks"
     );
     // Packed pixels are held to their length by each format's encoder too.
     let long = Pixels::packed(&rgba, 6, 6, PixelFormat::Rgba8);

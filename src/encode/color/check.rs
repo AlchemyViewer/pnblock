@@ -51,6 +51,10 @@ const LANE_CHANNEL_WEIGHT: u32 = 4096;
 pub(crate) struct Limit {
     pub(crate) threshold: u8,
     pub(crate) clear_color_ignored: bool,
+    /// The alpha under which the format makes a pixel transparent, whatever
+    /// it holds: such a pixel puts no block over, and no error is counted of
+    /// it. 0 where the format has no such rule.
+    pub(crate) cutoff: u8,
 }
 
 /// What a check counts.
@@ -174,6 +178,7 @@ fn run_in<S: Simd, const BLOCK: usize>(
         format.decode(level, run, decoded);
     }
     let clear_color_ignored = limit.is_some_and(|l| l.clear_color_ignored);
+    let cutoff = limit.map_or(0, |l| l.cutoff);
     let zero = u8x16::splat(simd, 0);
     // The weights a pixel's four channels take, of a block with alpha and
     // of an opaque one, where a block's sums fit 32-bit lanes.
@@ -247,8 +252,14 @@ fn run_in<S: Simd, const BLOCK: usize>(
             for (y, row) in rows.iter().enumerate() {
                 let at = y * 4 * wide + 16 * k;
                 let got = u8x16::from_slice(simd, &decoded[at..at + 16]);
-                let diff =
+                let mut diff =
                     simd.saturating_sub_u8x16(*row, got) | simd.saturating_sub_u8x16(got, *row);
+                if cutoff != 0 {
+                    let alpha = row.bitcast::<u32x4<S>>() >> 24;
+                    let shown = alpha.simd_ge(u32x4::splat(simd, u32::from(cutoff)));
+                    let none = u32x4::splat(simd, 0);
+                    diff = shown.select(diff.bitcast::<u32x4<S>>(), none).bitcast();
+                }
                 let mut beyond = diff.simd_gt(limit).to_bitmask();
                 if clear_color_ignored {
                     // Each clear pixel's alpha bit, moved down to its
@@ -314,7 +325,8 @@ fn alone(
         return (false, 0);
     };
     let (mut off, mut error) = (false, 0u64);
-    for p in (0..16).filter(|&p| texels.has(p)) {
+    let shown = |p: &usize| texels.has(*p) && texels.rgba[*p][3] >= limit.cutoff;
+    for p in (0..16).filter(shown) {
         let from = (p / 4) * stride + at + 4 * (p % 4);
         let got = &decoded[from..from + 4];
         let seen = if limit.clear_color_ignored && texels.rgba[p][3] == 0 {

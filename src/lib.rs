@@ -1,5 +1,5 @@
-//! Fast, exact decoders for every BC texture format, and encoders for BC4,
-//! BC5 and BC7.
+//! Fast, exact decoders for every BC texture format, and encoders for BC1,
+//! BC4, BC5 and BC7.
 //!
 //! The BC formats (also known as DXT, S3TC, RGTC and BPTC) store an image
 //! in blocks of 4×4 pixels ([`Format::block_size`]), each 8 or 16 bytes
@@ -39,9 +39,10 @@
 //!   time, and [`Decoder::with_profile`] sets the rounding for BC1 to BC5.
 //!   See [Decoding](#decoding).
 //! - **Encoding.** [`encode`](fn@encode) and `encode_to_vec` turn
-//!   [`Pixels`] into blocks of BC4, BC5 or BC7, at an [`Effort`]. For more
-//!   control, use a format's own encoder: [`rgtc::Encoder`] for BC4 and
-//!   BC5, and [`bc7::Encoder`] for BC7. See [Encoding](#encoding), and the
+//!   [`Pixels`] into blocks of BC1, BC4, BC5 or BC7, at an [`Effort`]. For
+//!   more control, use a format's own encoder: [`s3tc::Encoder`] for BC1,
+//!   [`rgtc::Encoder`] for BC4 and BC5, and [`bc7::Encoder`] for BC7. See
+//!   [Encoding](#encoding), and the
 //!   [guide for viewers and games](#for-viewers-and-games) for help
 //!   choosing BC7's settings.
 //! - **Single blocks.** [`bc7::Block`] holds one BC7 block's fields, with
@@ -188,7 +189,9 @@
 //!
 //! | [`Format`] | Good for | Encodes from |
 //! |---|---|---|
-//! | [`Bc4Unorm`](Format::Bc4Unorm) | Roughness, metalness, occlusion, masks, heights | [`R8`](PixelFormat::R8), [`R16`](PixelFormat::R16); the red of [`Rgba8`](PixelFormat::Rgba8), [`Bgra8`](PixelFormat::Bgra8) or [`Rgb8`](PixelFormat::Rgb8) |
+//! | [`Bc1Rgb`](Format::Bc1Rgb) | Opaque colour, at half the size of BC7 | [`Rgba8`](PixelFormat::Rgba8), [`Bgra8`](PixelFormat::Bgra8), [`Rgb8`](PixelFormat::Rgb8) |
+//! | [`Bc1Rgba`](Format::Bc1Rgba) | Cut-outs, whose pixels are opaque or transparent | `Rgba8`, `Bgra8`, `Rgb8` |
+//! | [`Bc4Unorm`](Format::Bc4Unorm) | Roughness, metalness, occlusion, masks, heights | [`R8`](PixelFormat::R8), [`R16`](PixelFormat::R16); the red of `Rgba8`, `Bgra8` or `Rgb8` |
 //! | [`Bc4Snorm`](Format::Bc4Snorm) | Heights and offsets from -1 to 1 | `R8`, `R16`, signed |
 //! | [`Bc5Unorm`](Format::Bc5Unorm) | Normal maps | [`Rg8`](PixelFormat::Rg8), [`Rg16`](PixelFormat::Rg16); the red and green of `Rgba8`, `Bgra8` or `Rgb8` |
 //! | [`Bc5Snorm`](Format::Bc5Snorm) | Normal maps stored from -1 to 1 | `Rg8`, `Rg16`, signed |
@@ -215,8 +218,17 @@
 //! [`Effort::Default`] those encoded once and kept, and
 //! [`Effort::Reference`] is the yardstick the others are measured against.
 //! How each one works, and how near it comes to the best blocks there are,
-//! is in the docs of [`rgtc`](rgtc#how-each-effort-works) and
+//! is in the docs of [`s3tc`](s3tc#how-each-effort-works),
+//! [`rgtc`](rgtc#how-each-effort-works) and
 //! [`bc7`](bc7#how-each-effort-works).
+//!
+//! ## BC1
+//!
+//! [`s3tc::Encoder`] encodes it, without alpha or with. Its
+//! [`Settings`](s3tc::Settings) start from the format, and choose what counts
+//! as error, which pixels are transparent, and whether blocks too far from
+//! their pixels are encoded again. Each encode returns a
+//! [`Report`](s3tc::Report), with the PSNR.
 //!
 //! ## BC4 and BC5
 //!
@@ -372,7 +384,7 @@ mod level;
 mod pixels;
 mod profile;
 pub mod rgtc;
-mod s3tc;
+pub mod s3tc;
 #[cfg(test)]
 mod testing;
 
