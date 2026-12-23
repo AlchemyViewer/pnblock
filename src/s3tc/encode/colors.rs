@@ -103,6 +103,19 @@ impl Colors {
         colors
     }
 
+    /// The same but for the pixels whose alpha in `texels` is 0, whose colour
+    /// doesn't count, and is black here whatever it is.
+    pub(crate) fn shown(texels: &Texels, weights: [u32; 3], palettes: Palettes) -> Self {
+        let mut colors = Self::new(texels, weights, palettes);
+        for (pixel, texel) in texels.rgba.iter().enumerate() {
+            if texel[3] == 0 {
+                colors.counted &= !(1 << pixel);
+                colors.rgb[pixel] = [0; 3];
+            }
+        }
+        colors
+    }
+
     /// The palettes a block for these colours may have.
     pub(crate) fn palettes(&self) -> &'static [Palette] {
         match self.palettes {

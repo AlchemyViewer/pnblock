@@ -1,9 +1,9 @@
-//! An encode to BC1 chosen by bytes, and every promise checked of it: the
+//! An encode to BC1, BC2 or BC3 chosen by bytes, and every promise checked of it: the
 //! encoder's tests run it on inputs they make up, and the fuzz target `s3tc`
 //! on the fuzzer's.
 
 use pnblock::s3tc::{Encoder, Mode, Report, Settings};
-use pnblock::{Effort, Error, Format, Level, Metric, PixelFormat, Pixels, PixelsMut};
+use pnblock::{Effort, Error, Format, Level, Metric, PixelFormat, Pixels, PixelsMut, rgtc};
 
 /// What the blocks hold before an encode, to see that one refused writes
 /// nothing.
@@ -35,9 +35,11 @@ const PIXELS: [PixelFormat; 4] = [
 /// Encodes the pixels of `data` as its header says, and holds the encode to
 /// what it promises. An input too short for a header is let be.
 ///
-/// The header is a byte each of: the format, whether dark pixels may be black,
-/// the effort and the metric; the pixel format, and whether the rows are
-/// packed, the blocks held to a threshold and those over it encoded again; the
+/// The header is a byte each of: which of two formats, whether dark pixels may
+/// be black, the effort and the metric; the pixel format, whether the rows are
+/// packed, the blocks held to a threshold and those over it encoded again,
+/// whether the formats are BC2 and BC3 and not the two of BC1, and of those
+/// whether extremes are exact and the colour of clear pixels ignored; the
 /// width less one; the height less one; the bytes past each row, with whether
 /// the buffer is a byte short; the alpha cutoff; and the threshold. Then the
 /// weights of red, green and blue, two bytes each.
@@ -66,15 +68,18 @@ pub(crate) fn check(data: &[u8]) {
     let past = if packed { 0 } else { usize::from(past & 31) };
     let short = usize::from(past >= 24);
 
-    let mut settings = if how & 1 == 0 {
-        Settings::bc1(effort)
-    } else {
-        Settings::bc1_alpha(effort)
+    let mut settings = match (from & 32 != 0, how & 1 != 0) {
+        (false, false) => Settings::bc1(effort),
+        (false, true) => Settings::bc1_alpha(effort),
+        (true, false) => Settings::bc2(effort),
+        (true, true) => Settings::bc3(effort),
     };
     settings = settings
         .with_metric(metric)
         .with_black(how & 2 != 0)
-        .with_alpha_cutoff(cutoff);
+        .with_alpha_cutoff(cutoff)
+        .with_exact_extremes(from & 64 != 0)
+        .with_clear_color_ignored(from & 128 != 0);
     if held {
         settings = settings.with_threshold(threshold);
     }
@@ -136,7 +141,10 @@ pub(crate) fn check(data: &[u8]) {
     };
     // Read as BC1 with alpha, no pixel is transparent that should not be, but
     // the black that the settings let dark pixels have.
-    let with_alpha = decode(Format::Bc1Rgba, &blocks, (width, height));
+    let with_alpha = match format {
+        Format::Bc1Rgb | Format::Bc1Rgba => decode(Format::Bc1Rgba, &blocks, (width, height)),
+        _ => Vec::new(),
+    };
     for (own, decoded) in texels.own.iter().zip(&with_alpha) {
         let clear = format == Format::Bc1Rgba && own[3] < cutoff;
         if clear {
@@ -160,20 +168,27 @@ impl Texels {
     /// Holds `report` to what the blocks decode to.
     fn held_to(&self, settings: &Settings, report: &Report, blocks: &[u8], what: &str) {
         let weights = match settings.metric() {
-            Metric::Uniform => Some([1; 3]),
-            Metric::Weights([red, green, blue, _]) => Some([red, green, blue].map(u64::from)),
+            Metric::Uniform => Some([1; 4]),
+            Metric::Weights(weights) => Some(weights.map(u64::from)),
             // The efforts' own.
             _ => None,
         };
-        let has_clear = settings.format() == Format::Bc1Rgba;
+        let format = settings.format();
+        let has_clear = format == Format::Bc1Rgba;
+        // BC2 and BC3 hold alpha apart, and their colours are always four.
+        let apart = matches!(format, Format::Bc2 | Format::Bc3);
+        let channels = if apart { 4 } else { 3 };
+        let bytes = if apart { 16 } else { 8 };
+        let mut alphas = [0; 2];
         let (mut error, mut worst, mut over, mut transparent) = (0, 0, 0, 0);
         let mut modes = [0; 2];
         let across = self.width.div_ceil(4);
-        for (n, block) in blocks.as_chunks::<8>().0.iter().enumerate() {
+        for (n, block) in blocks.chunks(bytes).enumerate() {
             let (left, top) = (4 * (n % across), 4 * (n / across));
             let places = (top..self.height.min(top + 4))
                 .flat_map(|y| (left..self.width.min(left + 4)).map(move |x| y * self.width + x));
-            let (mut own_error, mut furthest) = (0, 0);
+            let (mut own_error, mut furthest, mut furthest_color) = (0, 0, 0);
+            let mut alpha = Vec::new();
             let (mut shown, before) = (Vec::new(), transparent);
             for at in places {
                 let (own, decoded) = (self.own[at], self.decoded[at]);
@@ -181,21 +196,48 @@ impl Texels {
                     transparent += 1;
                     continue;
                 }
-                shown.push([own[0], own[1], own[2]]);
-                for channel in 0..3 {
+                let ignored = apart && settings.clear_color_ignored() && own[3] == 0;
+                if !ignored {
+                    shown.push([own[0], own[1], own[2]]);
+                }
+                for channel in 0..channels {
                     let off = u64::from(own[channel].abs_diff(decoded[channel]));
                     let weight = weights.map_or(1, |weights| weights[channel]);
                     own_error += weight * off * off;
-                    if weight != 0 {
+                    if weight != 0 && (channel == 3 || !ignored) {
                         furthest = furthest.max(off);
+                        if channel != 3 {
+                            furthest_color = furthest_color.max(off);
+                        }
                     }
                 }
+                if apart {
+                    alpha.push((own[3], decoded[3]));
+                }
+            }
+            for &(own, decoded) in &alpha {
+                let off = own.abs_diff(decoded);
+                if format == Format::Bc2 {
+                    assert!(off <= 8 && (own % 17 != 0 || off == 0), "{what}");
+                } else if settings.exact_extremes() && matches!(own, 0 | 255) {
+                    assert_eq!(off, 0, "{what}");
+                }
+            }
+            // Alphas within seven steps of each other are exact in BC3.
+            let (least, most) = alpha
+                .iter()
+                .fold((255, 0), |(a, b), &(own, _)| (own.min(a), own.max(b)));
+            if format == Format::Bc3 && most - least <= 7 {
+                assert!(alpha.iter().all(|&(own, decoded)| own == decoded), "{what}");
             }
             // One colour comes as near as the format has it.
             let one = shown.iter().all(|color| color == &shown[0]);
             if one && settings.metric() == Metric::Uniform {
                 let most = if transparent > before { 2 } else { 1 };
-                assert!(furthest <= most, "{shown:?} off by {furthest}: {what}");
+                assert!(
+                    furthest_color <= most,
+                    "{shown:?} off by {furthest_color}: {what}"
+                );
             }
             error += own_error;
             worst = worst.max(own_error);
@@ -204,8 +246,14 @@ impl Texels {
                     .threshold()
                     .is_some_and(|limit| furthest > limit.into()),
             );
-            let ends = [0, 2].map(|at| u16::from_le_bytes([block[at], block[at + 1]]));
-            modes[usize::from(ends[0] <= ends[1])] += 1;
+            let color = &block[bytes - 8..];
+            let ends = [0, 2].map(|at| u16::from_le_bytes([color[at], color[at + 1]]));
+            if apart {
+                let one = ends[0] == ends[1] && color[4..] == [0; 4];
+                assert!(ends[0] > ends[1] || one, "not in the order of four: {what}");
+            }
+            modes[usize::from(!apart && ends[0] <= ends[1])] += 1;
+            alphas[usize::from(block[0] <= block[1])] += 1;
         }
         if weights.is_some() {
             assert_eq!((report.error(), report.worst()), (error, worst), "{what}");
@@ -214,9 +262,16 @@ impl Texels {
         assert_eq!(report.over(), settings.threshold().map(|_| over), "{what}");
         assert_eq!(report.transparent(), transparent, "{what}");
         assert_eq!(report.pixels() as usize, self.own.len(), "{what}");
-        assert_eq!(report.blocks() as usize * 8, blocks.len(), "{what}");
+        assert_eq!(report.blocks() as usize * bytes, blocks.len(), "{what}");
         let counted = [Mode::Four, Mode::Three].map(|mode| report.blocks_of(mode));
         assert_eq!(counted, modes, "{what}");
+        let counted = [rgtc::Mode::Eight, rgtc::Mode::Six].map(|mode| report.alpha_blocks_of(mode));
+        let alphas = if format == Format::Bc3 {
+            alphas
+        } else {
+            [0; 2]
+        };
+        assert_eq!(counted, alphas, "{what}");
     }
 }
 

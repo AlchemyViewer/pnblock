@@ -44,7 +44,7 @@ use crate::{bc7, rgtc, s3tc};
 /// for a report of how closely the blocks match, or to spread the work over
 /// threads: [`bc7::Encoder`](crate::bc7::Encoder),
 /// [`rgtc::Encoder`](crate::rgtc::Encoder) for BC4 and BC5, or
-/// [`s3tc::Encoder`](crate::s3tc::Encoder) for BC1.
+/// [`s3tc::Encoder`](crate::s3tc::Encoder) for BC1, BC2 and BC3.
 ///
 /// ```
 /// use pnblock::{Effort, Format, PixelFormat, Pixels};

@@ -118,19 +118,12 @@ impl Color {
 
 /// BC2's alpha block, as it is stored: each pixel's alpha, 0 to 15, in
 /// rows from the top left. It decodes to 17 times that.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "for BC2's encoder: only the tests use it yet")
-)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Explicit(pub(crate) [u8; 16]);
 
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "for BC2's encoder: only the tests use it yet")
-)]
 impl Explicit {
     /// Reads the alphas of the block `bytes`.
+    #[cfg(test)]
     pub(crate) fn parse(bytes: &[u8; 8]) -> Self {
         let bits = u64::from_le_bytes(*bytes);
         Self(core::array::from_fn(|pixel| {

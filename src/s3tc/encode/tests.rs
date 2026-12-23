@@ -265,21 +265,26 @@ fn encodes_fit_a_main_threads_stack() {
             std::thread::Builder::new()
                 .stack_size(stack)
                 .spawn_scoped(scope, move || {
-                    let mut blocks = vec![0; 18 * 3 * 8];
+                    let mut blocks = vec![0; 18 * 3 * 16];
                     for (round, effort) in EFFORTS.into_iter().chain(EFFORTS).enumerate() {
-                        let settings = settings(effort, round + 1)
-                            .with_threshold(9)
-                            .with_escalation(Effort::Default);
-                        let mut encoder = Encoder::new(settings);
-                        encoder.level = Some(level);
-                        // The search takes as much stack for one block.
-                        let (width, height, count) = match effort {
-                            Effort::Reference => (4, 4, 1),
-                            _ => (70, 9, 18 * 3),
-                        };
-                        let pixels = Pixels::new(data, width, height, 280, PixelFormat::Rgba8);
-                        let blocks = &mut blocks[..8 * count];
-                        encoder.encode(pixels, blocks).expect("a size");
+                        for settings in [
+                            settings(effort, round + 1),
+                            Settings::bc2(effort),
+                            Settings::bc3(effort).with_exact_extremes(round % 2 == 0),
+                        ] {
+                            let settings =
+                                settings.with_threshold(9).with_escalation(Effort::Default);
+                            let mut encoder = Encoder::new(settings);
+                            encoder.level = Some(level);
+                            // The search takes as much stack for one block.
+                            let (width, height, count) = match effort {
+                                Effort::Reference => (4, 4, 1),
+                                _ => (70, 9, 18 * 3),
+                            };
+                            let pixels = Pixels::new(data, width, height, 280, PixelFormat::Rgba8);
+                            let size = settings.format().block_bytes() * count;
+                            encoder.encode(pixels, &mut blocks[..size]).expect("a size");
+                        }
                     }
                 })
                 .expect("a thread starts")
@@ -292,7 +297,7 @@ fn encodes_fit_a_main_threads_stack() {
 #[test]
 fn only_colors_of_eight_bits_are_encoded() {
     let data = [0; 16 * 16];
-    for format in [Format::Bc1Rgb, Format::Bc1Rgba] {
+    for format in [Format::Bc1Rgb, Format::Bc1Rgba, Format::Bc2, Format::Bc3] {
         let settings = Settings::for_format(format, Effort::Fastest).expect("one of these");
         assert_eq!(settings.format(), format);
         for pixels in [
@@ -304,15 +309,20 @@ fn only_colors_of_eight_bits_are_encoded() {
             PixelFormat::Rgba16f,
         ] {
             let image = Pixels::new(&data, 4, 4, 64, pixels);
-            let mut blocks = [0; 8];
-            let result = Encoder::new(settings).encode(image, &mut blocks);
+            let blocks = &mut [0; 16][..format.block_bytes()];
+            let result = Encoder::new(settings).encode(image, blocks);
             let reads = PIXELS.contains(&pixels);
             assert_eq!(result.is_ok(), reads, "{format:?}, {pixels:?}");
             assert_eq!(format.encodes_from(pixels), reads, "{format:?}, {pixels:?}");
             assert!(reads || result == Err(Error::Source { format, pixels }));
         }
     }
-    for format in [Format::Bc2, Format::Bc3, Format::Bc4Unorm, Format::Bc7] {
+    for format in [
+        Format::Bc4Unorm,
+        Format::Bc5Unorm,
+        Format::Bc6hUfloat,
+        Format::Bc7,
+    ] {
         assert_eq!(Settings::for_format(format, Effort::Fast), None);
     }
 }

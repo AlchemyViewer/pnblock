@@ -268,6 +268,17 @@ impl<'a> Pixels<'a> {
         Self::new(data, width, height, stride, PixelFormat::Rgb8)
     }
 
+    /// The pixels of the row of blocks `row`, which the image has: four rows,
+    /// or as many as are left.
+    pub(crate) fn block_row(&self, row: usize) -> Self {
+        let top = 4 * row;
+        Self {
+            data: &self.data[top * self.stride..],
+            height: (self.height - top as u32).min(4),
+            ..*self
+        }
+    }
+
     /// Returns the image's width in pixels.
     #[must_use]
     pub const fn width(&self) -> u32 {

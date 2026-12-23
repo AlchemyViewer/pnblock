@@ -1,5 +1,5 @@
-//! Fast, exact decoders for every BC texture format, and encoders for BC1,
-//! BC4, BC5 and BC7.
+//! Fast, exact decoders for every BC texture format, and encoders for BC1 to
+//! BC5 and BC7.
 //!
 //! The BC formats (also known as DXT, S3TC, RGTC and BPTC) store an image
 //! in blocks of 4×4 pixels ([`Format::block_size`]), each 8 or 16 bytes
@@ -39,9 +39,10 @@
 //!   time, and [`Decoder::with_profile`] sets the rounding for BC1 to BC5.
 //!   See [Decoding](#decoding).
 //! - **Encoding.** [`encode`](fn@encode) and `encode_to_vec` turn
-//!   [`Pixels`] into blocks of BC1, BC4, BC5 or BC7, at an [`Effort`]. For
+//!   [`Pixels`] into blocks of any format but BC6H, at an [`Effort`]. For
 //!   more control, use a format's own encoder: [`s3tc::Encoder`] for BC1,
-//!   [`rgtc::Encoder`] for BC4 and BC5, and [`bc7::Encoder`] for BC7. See
+//!   BC2 and BC3, [`rgtc::Encoder`] for BC4 and BC5, and [`bc7::Encoder`] for
+//!   BC7. See
 //!   [Encoding](#encoding), and the
 //!   [guide for viewers and games](#for-viewers-and-games) for help
 //!   choosing BC7's settings.
@@ -222,12 +223,12 @@
 //! [`rgtc`](rgtc#how-each-effort-works) and
 //! [`bc7`](bc7#how-each-effort-works).
 //!
-//! ## BC1
+//! ## BC1, BC2 and BC3
 //!
-//! [`s3tc::Encoder`] encodes it, without alpha or with. Its
+//! [`s3tc::Encoder`] encodes all three, and BC1 without alpha or with. Its
 //! [`Settings`](s3tc::Settings) start from the format, and choose what counts
-//! as error, which pixels are transparent, and whether blocks too far from
-//! their pixels are encoded again. Each encode returns a
+//! as error, what becomes of alpha, and whether blocks too far from their
+//! pixels are encoded again. Each encode returns a
 //! [`Report`](s3tc::Report), with the PSNR.
 //!
 //! ## BC4 and BC5

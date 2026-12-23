@@ -128,20 +128,38 @@ impl Encoder {
         let Some(across) = self.sized(pixels, blocks)? else {
             return Ok(self.of_nothing());
         };
-        let (blocks, _) = blocks.as_chunks_mut::<8>();
+        Ok(if self.settings.format().block_bytes() == 8 {
+            let (blocks, _) = blocks.as_chunks_mut::<8>();
+            self.spread(threads, spread, pixels, blocks, across)
+        } else {
+            let (blocks, _) = blocks.as_chunks_mut::<16>();
+            self.spread(threads, spread, pixels, blocks, across)
+        })
+    }
+
+    /// [`Encoder::run_spread`] into `blocks`, `across` a row, whose sizes are
+    /// checked.
+    fn spread<const BYTES: usize>(
+        &self,
+        threads: Threads<'_>,
+        spread: Spread,
+        pixels: &Pixels<'_>,
+        blocks: &mut [[u8; BYTES]],
+        across: usize,
+    ) -> Report {
         let rows = spread.rows(band_blocks(self.settings.effort()), across);
         if spread.workers <= 1 || blocks.len() <= rows * across {
-            return Ok(self.blocks(pixels, blocks, across, true));
+            return self.blocks(pixels, blocks, across, true);
         }
         let shape = (across, rows, spread.workers);
-        Ok(bands(
+        bands(
             threads,
             shape,
             pixels,
             blocks,
             None::<&mut ()>,
             &|pixels, blocks, _, _| self.blocks(pixels, blocks, across, true),
-        ))
+        )
     }
 }
 

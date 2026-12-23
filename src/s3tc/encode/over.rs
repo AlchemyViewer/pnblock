@@ -4,7 +4,8 @@
 
 use fearless_simd::Level;
 
-use super::{Encoder, Report};
+use super::settings::LeftOut;
+use super::{Encoder, Report, alpha};
 use crate::encode::color::check::{self, Checks, Decode, Limit, RUN};
 use crate::encode::color::escalate::{self, Again};
 use crate::format::Format;
@@ -12,21 +13,31 @@ use crate::pixels::{PixelFormat, Pixels};
 use crate::profile::Profile;
 use crate::s3tc::block::Color;
 
-/// BC1's blocks, as the check decodes them.
+/// A format's blocks, as the check decodes them.
 #[derive(Clone, Copy, Debug)]
-struct Bc1;
+pub(super) struct Stored(Format);
 
-impl Decode<8> for Bc1 {
+impl Stored {
+    /// Those of `format`. A pixel that BC1 makes transparent is not looked
+    /// at, so its blocks are read alike with alpha and without.
+    pub(super) const fn of(format: Format) -> Self {
+        Self(match format {
+            Format::Bc1Rgba => Format::Bc1Rgb,
+            _ => format,
+        })
+    }
+}
+
+impl<const BYTES: usize> Decode<BYTES> for Stored {
     #[inline(always)]
-    fn decode(self, level: Level, run: &[[u8; 8]], decoded: &mut [u8; RUN * 64]) {
+    fn decode(self, level: Level, run: &[[u8; BYTES]], decoded: &mut [u8; RUN * 64]) {
         let wide = 4 * run.len();
         let decoded = &mut decoded[..64 * run.len()];
-        let (format, pixels) = (Format::Bc1Rgb, PixelFormat::Rgba8);
         crate::s3tc::DECODERS.image(
             Some(level),
             Profile::Exact,
-            format,
-            pixels,
+            self.0,
+            PixelFormat::Rgba8,
             run.as_flattened(),
             wide,
             4,
@@ -43,15 +54,28 @@ struct Up<'a> {
     report: &'a mut Report,
 }
 
-impl Again<8> for Up<'_> {
-    fn encode(&mut self, strip: &Pixels<'_>, blocks: &mut [[u8; 8]]) {
+impl<const BYTES: usize> Again<BYTES> for Up<'_> {
+    fn encode(&mut self, strip: &Pixels<'_>, blocks: &mut [[u8; BYTES]]) {
         let across = blocks.len();
         self.encoder.fitted(strip, blocks, across, false);
     }
 
-    fn replaced(&mut self, before: &[u8; 8], after: &[u8; 8]) {
-        let [before, after] = [before, after].map(|block| Color::parse(block).mode());
-        self.report.recount(before, after);
+    fn replaced(&mut self, before: &[u8; BYTES], after: &[u8; BYTES]) {
+        match self.encoder.settings.format() {
+            Format::Bc3 => {
+                let [before, after] = [before, after].map(|&block| alpha::modes(&[block]));
+                self.report.recount_alpha(before, after);
+            }
+            // Its colours are four in every block, and its alpha has no modes.
+            Format::Bc2 => {}
+            _ => {
+                let [before, after] = [before, after].map(|block| {
+                    let halves = block.as_chunks::<8>().0;
+                    Color::parse(&halves[BYTES / 8 - 1]).mode()
+                });
+                self.report.recount(before, after);
+            }
+        }
     }
 }
 
@@ -60,10 +84,10 @@ impl Encoder {
     /// encoder encoded it, that are over the settings' threshold, if they have
     /// one; and first, where the settings have an escalation, encodes those
     /// again and keeps each new block whose error is less.
-    pub(super) fn hold(
+    pub(super) fn hold<const BYTES: usize>(
         &self,
         pixels: &Pixels<'_>,
-        blocks: &mut [[u8; 8]],
+        blocks: &mut [[u8; BYTES]],
         across: usize,
         report: &mut Report,
     ) {
@@ -72,16 +96,17 @@ impl Encoder {
         };
         let limit = Limit {
             threshold,
-            clear_color_ignored: false,
+            clear_color_ignored: self.settings.left_out() == Some(LeftOut::Clear),
             cutoff: self.settings.cutoff().unwrap_or(0),
         };
         let (level, own) = (self.vectors(), &self.counting.own);
+        let stored = Stored::of(self.settings.format());
         let Some(effort) = self.settings.escalation() else {
             let checks = Checks {
                 limit: Some(limit),
                 alpha: false,
             };
-            let counted = check::check(level, Bc1, pixels, blocks, across, own, checks);
+            let counted = check::check(level, stored, pixels, blocks, across, own, checks);
             *report = report.with_over(counted.over);
             return;
         };
@@ -94,7 +119,7 @@ impl Encoder {
             encoder,
             report: &mut *report,
         };
-        let kept = escalate::escalate(up, Bc1, level, pixels, blocks, (own, limit), error);
+        let kept = escalate::escalate(up, stored, level, pixels, blocks, (own, limit), error);
         *report = report
             .with_errors(kept.error, kept.worst)
             .with_over(kept.over);

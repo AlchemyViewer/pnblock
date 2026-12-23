@@ -179,8 +179,10 @@ impl Format {
             Self::Bc4Snorm => matches!(pixels, R8 | R16),
             Self::Bc5Unorm => matches!(pixels, Rg8 | Rg16 | Rgba8 | Bgra8 | Rgb8),
             Self::Bc5Snorm => matches!(pixels, Rg8 | Rg16),
-            Self::Bc1Rgb | Self::Bc1Rgba | Self::Bc7 => matches!(pixels, Rgba8 | Bgra8 | Rgb8),
-            Self::Bc2 | Self::Bc3 | Self::Bc6hUfloat | Self::Bc6hSfloat => false,
+            Self::Bc1Rgb | Self::Bc1Rgba | Self::Bc2 | Self::Bc3 | Self::Bc7 => {
+                matches!(pixels, Rgba8 | Bgra8 | Rgb8)
+            }
+            Self::Bc6hUfloat | Self::Bc6hSfloat => false,
         }
     }
 
@@ -190,6 +192,8 @@ impl Format {
             self,
             Self::Bc1Rgb
                 | Self::Bc1Rgba
+                | Self::Bc2
+                | Self::Bc3
                 | Self::Bc4Unorm
                 | Self::Bc4Snorm
                 | Self::Bc5Unorm

@@ -1,12 +1,19 @@
-//! BC1: its encoder.
+//! BC1, BC2 and BC3: their encoder.
 //!
-//! BC1 holds colour in blocks of 8 bytes, each 4×4 pixels: an eighth of the
-//! size of RGBA8, and half that of BC7. It comes without alpha, and with one
-//! bit of it, where a pixel is either opaque or fully transparent. It suits
-//! colour textures where size matters more than the last of the quality. It is
-//! also known as DXT1, and as S3TC, the name this module takes from the family
-//! it shares with BC2 and BC3. pnblock decodes those two and doesn't encode
-//! them yet.
+//! The three share one way to hold colour, in blocks of 4×4 pixels, and differ
+//! in their alpha. The family is also known as S3TC, the name this module
+//! takes, or DXT.
+//!
+//! | Format | Size | Alpha | Also known as |
+//! |---|---|---|---|
+//! | BC1 | 4 bits a pixel | None, or each pixel opaque or transparent | DXT1 |
+//! | BC2 | 8 bits a pixel | 16 steps | DXT3 |
+//! | BC3 | 8 bits a pixel | Smooth | DXT5 |
+//!
+//! BC1 is an eighth of the size of RGBA8, and half that of BC7. It suits colour
+//! textures where size matters more than the last of the quality, and cut-outs.
+//! BC3 suits soft transparency where BC7 can't be used: BC7 is the same size,
+//! and closer. BC2 is for files and programs that need it.
 //!
 //! To encode an image and choose nothing but an effort, use
 //! [`pnblock::encode`](crate::encode) or
@@ -14,7 +21,7 @@
 //! rest:
 //!
 //! - [`Settings`] picks the format, the effort, what counts as error, and
-//!   which pixels are transparent.
+//!   what becomes of alpha.
 //! - [`Encoder`] encodes with them, and each encode returns a [`Report`] of
 //!   how closely the blocks match the pixels.
 //! - `Job`, with the `parallel` feature, spreads an encode over a thread
@@ -46,6 +53,20 @@
 //! ```
 //!
 //! To decode images of BC1, BC2 and BC3, use [`decode`](crate::decode).
+//!
+//! # BC2 and BC3
+//!
+//! A block of either is two halves, coded apart: its alpha, and a block of
+//! BC1's colours. So neither takes room from the other, and an image's alpha
+//! never changes its colours.
+//!
+//! - **BC2's alpha** is each pixel's nearest value of 16, at every effort.
+//! - **BC3's alpha** is a block of BC4, the same that
+//!   [`rgtc::Encoder`](crate::rgtc::Encoder) writes for a channel at the same
+//!   effort. [`Settings::with_exact_extremes`] keeps every 0 and 255 exact.
+//! - **The colours** always have four to choose from, where BC1 has three as
+//!   well for some blocks. A texture that mixes black with other colours can
+//!   come out closer as BC1, with [`Settings::with_black`].
 //!
 //! # How each effort works
 //!

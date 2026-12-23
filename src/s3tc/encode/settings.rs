@@ -1,4 +1,4 @@
-//! How an encode of BC1 is made: [`Settings`].
+//! How an encode of BC1, BC2 or BC3 is made: [`Settings`].
 
 use super::colors::Palettes;
 use crate::encode::{Effort, Metric};
@@ -25,14 +25,26 @@ const CUTOFF: u8 = 128;
 // carries integers, never floats.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Settings {
-    /// One of the two [`Settings::for_format`] takes.
+    /// One of the four [`Settings::for_format`] takes.
     format: Format,
     effort: Effort,
     metric: Metric,
     alpha_cutoff: u8,
     black: bool,
+    exact_extremes: bool,
+    clear_color_ignored: bool,
     threshold: Option<u8>,
     escalation: Option<Effort>,
+}
+
+/// The pixels whose colour a fit leaves out, by their alpha.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum LeftOut {
+    /// Those whose alpha is under this, which the block makes transparent:
+    /// BC1 with alpha.
+    Transparent(u8),
+    /// Those whose alpha is 0, which their format keeps apart: BC2 and BC3.
+    Clear,
 }
 
 impl Settings {
@@ -44,6 +56,8 @@ impl Settings {
             metric: Metric::Uniform,
             alpha_cutoff: CUTOFF,
             black: false,
+            exact_extremes: false,
+            clear_color_ignored: false,
             threshold: None,
             escalation: None,
         }
@@ -78,11 +92,39 @@ impl Settings {
         Self::new(Format::Bc1Rgba, effort)
     }
 
-    /// Creates settings for `format`, or returns `None` if it isn't BC1.
+    /// Creates settings for BC2 ([`Format::Bc2`]): colour, and alpha in 16
+    /// steps, at 8 bits a pixel.
+    ///
+    /// Each pixel's alpha becomes the nearest of the 16, at every effort, so a
+    /// smooth fade shows bands. BC3 suits nearly every texture better, and BC2
+    /// is for files and programs that need it.
+    #[must_use]
+    pub const fn bc2(effort: Effort) -> Self {
+        Self::new(Format::Bc2, effort)
+    }
+
+    /// Creates settings for BC3 ([`Format::Bc3`]): colour and smooth alpha, at
+    /// 8 bits a pixel.
+    ///
+    /// It suits a texture with soft transparency where BC7 can't be used. BC7
+    /// takes the same room, and is closer to nearly every texture.
+    ///
+    /// The colours are encoded as BC1's are, but never with fewer than four to
+    /// a block, and the alpha as [`rgtc`](crate::rgtc) encodes a channel to
+    /// BC4.
+    #[must_use]
+    pub const fn bc3(effort: Effort) -> Self {
+        Self::new(Format::Bc3, effort)
+    }
+
+    /// Creates settings for `format`, or returns `None` if it isn't BC1, BC2
+    /// or BC3.
     #[must_use]
     pub const fn for_format(format: Format, effort: Effort) -> Option<Self> {
         match format {
-            Format::Bc1Rgb | Format::Bc1Rgba => Some(Self::new(format, effort)),
+            Format::Bc1Rgb | Format::Bc1Rgba | Format::Bc2 | Format::Bc3 => {
+                Some(Self::new(format, effort))
+            }
             _ => None,
         }
     }
@@ -97,9 +139,11 @@ impl Settings {
     /// Returns these settings with `metric`. The default is
     /// [`Metric::Uniform`], and [`Metric::Perceptual`] suits colour textures.
     ///
-    /// Alpha's weight is not looked at: a pixel is transparent or opaque by
-    /// its own alpha alone. [`Metric::Perceptual`] weighs the colours of every
-    /// block alike, those with transparent pixels too.
+    /// Alpha's weight changes no block. A pixel of BC1 is transparent or opaque
+    /// by its own alpha alone, and BC2 and BC3 hold alpha apart from the
+    /// colours. It counts in the error those two report.
+    /// [`Metric::Perceptual`] weighs the colours of every block alike,
+    /// those with transparent pixels too.
     ///
     /// Any [`Metric::Weights`] are fitted exactly as you give them.
     #[must_use]
@@ -149,13 +193,50 @@ impl Settings {
         self
     }
 
+    /// Returns these settings with exact extremes if `exact` is true: every
+    /// pixel whose alpha is 0 or 255 decodes to exactly that, at every effort.
+    ///
+    /// Use it when your renderer treats those pixels specially: for alpha
+    /// testing, for sorting clear pixels from opaque ones, or for premultiplied
+    /// edges. Without it, an effort may let such a pixel decode a little off
+    /// where that serves the block better. A block whose alpha is all one value
+    /// is exact either way.
+    ///
+    /// It applies to BC3 ([`Settings::bc3`]), and has no effect on the other
+    /// formats, whose 0 and 255 are always exact. It is off by default.
+    #[must_use]
+    pub const fn with_exact_extremes(mut self, exact: bool) -> Self {
+        self.exact_extremes = exact;
+        self
+    }
+
+    /// Returns these settings with the colour of every pixel whose alpha is 0
+    /// left out if `ignored` is true.
+    ///
+    /// The blocks' colours are then fitted to the pixels that show, which come
+    /// out closer, and a clear pixel decodes to any colour. It doesn't count
+    /// towards [`Settings::with_threshold`] either. The error the report sums
+    /// still counts every channel of every pixel, so it can grow.
+    ///
+    /// It suits a renderer that premultiplies alpha, or that doesn't filter
+    /// across pixels whose alpha is 0, so their colour never shows. One that
+    /// filters straight alpha shows that colour at the edges of what it draws.
+    ///
+    /// It applies to BC2 and BC3, and has no effect on BC1, whose transparent
+    /// pixels have no colour. It is off by default.
+    #[must_use]
+    pub const fn with_clear_color_ignored(mut self, ignored: bool) -> Self {
+        self.clear_color_ignored = ignored;
+        self
+    }
+
     /// Returns these settings with the blocks over `threshold` counted.
     ///
     /// After each encode, its blocks are decoded and compared with the pixels.
     /// [`Report::over`](super::Report::over) counts the blocks where any pixel
     /// of the image differs from its decode by more than `threshold`, in a
-    /// channel of colour the metric counts. Pixels that became transparent
-    /// aren't looked at, and neither is alpha.
+    /// channel the metric counts. In BC1, pixels that became transparent aren't
+    /// looked at, and neither is alpha.
     ///
     /// It doesn't change any block itself. An escalation
     /// ([`Settings::with_escalation`]) encodes the blocks over it again.
@@ -234,6 +315,20 @@ impl Settings {
         self.black
     }
 
+    /// Returns whether BC3's alpha keeps every 0 and 255 exact
+    /// ([`Settings::with_exact_extremes`]).
+    #[must_use]
+    pub const fn exact_extremes(&self) -> bool {
+        self.exact_extremes
+    }
+
+    /// Returns whether the colour of pixels whose alpha is 0 is left out
+    /// ([`Settings::with_clear_color_ignored`]).
+    #[must_use]
+    pub const fn clear_color_ignored(&self) -> bool {
+        self.clear_color_ignored
+    }
+
     /// Returns the threshold an encode counts the blocks over
     /// ([`Settings::with_threshold`]), or `None` if it counts none.
     #[must_use]
@@ -257,9 +352,24 @@ impl Settings {
         }
     }
 
+    /// The pixels whose colour the fits leave out, if any.
+    pub(super) const fn left_out(&self) -> Option<LeftOut> {
+        match self.format {
+            Format::Bc1Rgba => Some(LeftOut::Transparent(self.alpha_cutoff)),
+            Format::Bc2 | Format::Bc3 if self.clear_color_ignored => Some(LeftOut::Clear),
+            _ => None,
+        }
+    }
+
+    /// Whether the format's blocks hold alpha apart from their colours.
+    pub(super) const fn alpha_apart(&self) -> bool {
+        matches!(self.format, Format::Bc2 | Format::Bc3)
+    }
+
     /// The palettes the format's blocks may have.
     pub(super) const fn palettes(&self) -> Palettes {
         match self.format {
+            Format::Bc2 | Format::Bc3 => Palettes::Four,
             Format::Bc1Rgb if self.black => Palettes::Black,
             _ => Palettes::Either,
         }

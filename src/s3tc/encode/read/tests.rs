@@ -12,14 +12,21 @@ use crate::level::every_level;
 use crate::pixels::{PixelFormat, Pixels};
 use crate::s3tc::encode::colors::{Colors, Palettes};
 use crate::s3tc::encode::fit::{Batch, LANES};
+use crate::s3tc::encode::settings::LeftOut;
 
 /// The batch of the `count` blocks from `at` on, each cut alone.
-fn alone(pixels: &Pixels<'_>, [left, top]: [usize; 2], count: usize, cutoff: Option<u8>) -> Batch {
+fn alone(
+    pixels: &Pixels<'_>,
+    [left, top]: [usize; 2],
+    count: usize,
+    left_out: Option<LeftOut>,
+) -> Batch {
     let blocks: Vec<_> = (0..count)
         .map(|n| {
             let texels = Texels::cut(pixels, left + 4 * n, top);
-            match cutoff {
-                Some(cutoff) => Colors::cut_out(&texels, [1; 3], cutoff),
+            match left_out {
+                Some(LeftOut::Transparent(cutoff)) => Colors::cut_out(&texels, [1; 3], cutoff),
+                Some(LeftOut::Clear) => Colors::shown(&texels, [1; 3], Palettes::Four),
                 None => Colors::new(&texels, [1; 3], Palettes::Either),
             }
         })
@@ -38,16 +45,29 @@ fn blocks_read_together_as_each_alone() {
             let stride = width as usize * format.bytes_per_pixel() + past;
             // The last row ends with its pixels.
             let len = stride * height as usize - past;
-            let data: Vec<u8> = (0..len).map(|_| random.next() as u8).collect();
+            // An eighth of the alphas, and of the rest, are 0.
+            let data: Vec<u8> = (0..len)
+                .map(|_| random.next() as u8)
+                .map(|value| if value < 32 { 0 } else { value })
+                .collect();
             let pixels = Pixels::new(&data, width, height, stride, format);
-            for cutoff in [None, Some(0), Some(1), Some(128), Some(255)] {
+            let under = |cutoff| Some(LeftOut::Transparent(cutoff));
+            let each = [
+                None,
+                under(0),
+                under(1),
+                under(128),
+                under(255),
+                Some(LeftOut::Clear),
+            ];
+            for left_out in each {
                 for top in [0, 1, 4, 8] {
                     // Sixteen whole blocks, fewer, and those cut at an edge.
                     for (left, count) in
                         [(0, 16), (1, 16), (7, 16), (0, 3), (64, 2), (68, 1), (32, 9)]
                     {
                         let at = [left, top];
-                        let expected = alone(&pixels, at, count, cutoff);
+                        let expected = alone(&pixels, at, count, left_out);
                         for level in every_level() {
                             let mut found = Batch::new();
                             // What a batch at an edge leaves behind.
@@ -55,9 +75,9 @@ fn blocks_read_together_as_each_alone() {
                             found.clear[3] = 12;
                             found.weighted = true;
                             dispatch!(level, simd => {
-                                batch(simd, &pixels, at, count, cutoff, &mut found);
+                                batch(simd, &pixels, at, count, left_out, &mut found);
                             });
-                            let what = (level, at, count, cutoff, pixels);
+                            let what = (level, at, count, left_out, pixels);
                             // What lies in the lanes past the blocks is let be.
                             let own = |rows: &[[u8; 4 * LANES]; 4]| {
                                 rows.map(|row| row[..4 * count].to_vec())

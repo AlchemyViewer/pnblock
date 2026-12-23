@@ -1,0 +1,209 @@
+//! The halves of BC2's and BC3's blocks: the alpha against BC4's encoder and
+//! the nearest values, and the colours in the order of four.
+
+use crate::testing::fresh;
+use std::vec::Vec;
+
+use super::nearest;
+use crate::bc7::block::tests::Random;
+use crate::encode::Effort;
+use crate::pixels::{PixelFormat, Pixels};
+use crate::rgtc::{self, Channel};
+use crate::s3tc::block::{Color, Explicit, Mode};
+use crate::s3tc::{Encoder, Report, Settings};
+
+const EFFORTS: [Effort; 5] = [
+    Effort::Fastest,
+    Effort::Faster,
+    Effort::Fast,
+    Effort::Default,
+    Effort::Reference,
+];
+
+/// An image's width and height, neither a multiple of four, and a row of
+/// blocks more than one batch wide.
+const SIZE: (u32, u32) = (70, 7);
+
+/// RGBA of blocks smooth, flat and noisy, their alpha with many 0s and 255s.
+fn image(random: &mut Random, (width, height): (u32, u32)) -> Vec<u8> {
+    let mut rgba = Vec::new();
+    for y in 0..height {
+        for x in 0..width {
+            let spread = [1, 12, 256][(x / 4 % 3) as usize];
+            let near = |random: &mut Random, at: u32| (u64::from(at) + random.below(spread)) as u8;
+            let at = [40 + x, 90 + 3 * y, 200 - x, 2 * x + 9 * y];
+            let mut pixel = at.map(|at| near(random, at));
+            if x / 4 % 5 == 0 {
+                pixel[3] = [0, 255, pixel[3]][random.below(3) as usize];
+            }
+            rgba.extend(pixel);
+        }
+    }
+    rgba
+}
+
+fn encoded(settings: Settings, pixels: Pixels<'_>) -> (Vec<[u8; 16]>, Report) {
+    let count = pixels.width.div_ceil(4) * pixels.height.div_ceil(4);
+    let mut blocks = std::vec![[0; 16]; count as usize];
+    let encoder = Encoder::new(settings);
+    let report = encoder.encode(pixels, blocks.as_flattened_mut());
+    (blocks, report.expect("sizes"))
+}
+
+#[test]
+fn bc2s_alpha_is_the_nearest_of_sixteen() {
+    for alpha in 0..=255 {
+        let own = nearest(alpha);
+        let off = (own * 17).abs_diff(alpha);
+        assert!((0..16u8).all(|other| (other * 17).abs_diff(alpha) >= off));
+    }
+    let mut random = Random(fresh(620));
+    let rgba = image(&mut random, SIZE);
+    let pixels = Pixels::packed(&rgba, SIZE.0, SIZE.1, PixelFormat::Rgba8);
+    for effort in EFFORTS {
+        let (blocks, report) = encoded(Settings::bc2(effort), pixels);
+        for (n, block) in blocks.iter().enumerate() {
+            let alpha = Explicit::parse(block.as_chunks::<8>().0.first().expect("a half"));
+            let (left, top) = (4 * (n % 18), 4 * (n / 18));
+            for (pixel, &found) in alpha.0.iter().enumerate() {
+                let (x, y) = (left + pixel % 4, top + pixel / 4);
+                if x < SIZE.0 as usize && y < SIZE.1 as usize {
+                    let own = rgba[(y * SIZE.0 as usize + x) * 4 + 3];
+                    assert_eq!(found, nearest(own), "{effort:?}: block {n}, pixel {pixel}");
+                }
+            }
+        }
+        for mode in [rgtc::Mode::Eight, rgtc::Mode::Six] {
+            assert_eq!(report.alpha_blocks_of(mode), 0);
+        }
+    }
+}
+
+#[test]
+fn bc3s_alpha_is_what_bc4s_encoder_writes() {
+    let mut random = Random(fresh(621));
+    let rgba = image(&mut random, SIZE);
+    let grey: Vec<u8> = rgba.chunks(4).map(|pixel| pixel[3]).collect();
+    let bgra: Vec<u8> = rgba
+        .chunks(4)
+        .flat_map(|p| [p[2], p[1], p[0], p[3]])
+        .collect();
+    for effort in EFFORTS {
+        for exact in [false, true] {
+            let alone = rgtc::Settings::bc4(effort).with_exact_extremes(exact);
+            assert_eq!(alone.channel(), Channel::Red);
+            let grey = Pixels::packed(&grey, SIZE.0, SIZE.1, PixelFormat::R8);
+            let mut expected = std::vec![0; 18 * 2 * 8];
+            let own = rgtc::Encoder::new(alone).encode(grey, &mut expected);
+            let own = own.expect("sizes");
+            let settings = Settings::bc3(effort).with_exact_extremes(exact);
+            for (data, format) in [(&rgba, PixelFormat::Rgba8), (&bgra, PixelFormat::Bgra8)] {
+                let pixels = Pixels::packed(data, SIZE.0, SIZE.1, format);
+                let (blocks, report) = encoded(settings, pixels);
+                for (block, expected) in blocks.iter().zip(expected.as_chunks::<8>().0) {
+                    assert_eq!(&block[..8], expected, "{settings:?}, {format:?}");
+                }
+                for mode in [rgtc::Mode::Eight, rgtc::Mode::Six] {
+                    assert_eq!(report.alpha_blocks_of(mode), own.blocks_of(mode));
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn an_image_without_alpha_is_opaque() {
+    let mut random = Random(fresh(622));
+    let rgba = image(&mut random, SIZE);
+    let rgb: Vec<u8> = rgba
+        .chunks(4)
+        .flat_map(|pixel| [pixel[0], pixel[1], pixel[2]])
+        .collect();
+    let pixels = Pixels::packed(&rgb, SIZE.0, SIZE.1, PixelFormat::Rgb8);
+    for effort in EFFORTS {
+        for settings in [Settings::bc2(effort), Settings::bc3(effort)] {
+            let (blocks, _) = encoded(settings, pixels);
+            let bytes = blocks.as_flattened();
+            let mut decoded = std::vec![0; 72 * 8 * 4];
+            let into = crate::PixelsMut::new(&mut decoded, 72, 8, 72 * 4, PixelFormat::Rgba8);
+            crate::decode(settings.format(), bytes, into).expect("sizes");
+            assert!(
+                decoded.chunks(4).all(|pixel| pixel[3] == 255),
+                "{settings:?}"
+            );
+        }
+    }
+}
+
+/// Every decoder reads the colours of these formats as four, whatever the
+/// order of their endpoints, but one that reads them as BC1's does too.
+#[test]
+fn colors_are_in_the_order_of_four() {
+    let mut random = Random(fresh(623));
+    let rgba = image(&mut random, SIZE);
+    let pixels = Pixels::packed(&rgba, SIZE.0, SIZE.1, PixelFormat::Rgba8);
+    for effort in EFFORTS {
+        for settings in [Settings::bc2(effort), Settings::bc3(effort)] {
+            for ignored in [false, true] {
+                let settings = settings.with_clear_color_ignored(ignored);
+                let (blocks, report) = encoded(settings, pixels);
+                for block in &blocks {
+                    let color = Color::parse(&block.as_chunks::<8>().0[1]);
+                    let [first, second] = color.ends;
+                    let same = first == second && color.codes == [0; 16];
+                    assert!(first > second || same, "{settings:?}: {color:?}");
+                }
+                assert_eq!(report.blocks_of(Mode::Four), blocks.len() as u64);
+                assert_eq!(
+                    (report.blocks_of(Mode::Three), report.transparent()),
+                    (0, 0)
+                );
+            }
+        }
+    }
+}
+
+/// The colour of a clear pixel changes nothing where it is ignored, and the
+/// pixels that show come out no further off.
+#[test]
+fn the_color_of_clear_pixels_can_be_left_out() {
+    let mut random = Random(fresh(624));
+    let mut rgba = image(&mut random, SIZE);
+    for (n, pixel) in rgba.chunks_mut(4).enumerate() {
+        pixel[3] = if n % 3 == 0 { 0 } else { pixel[3].max(1) };
+    }
+    let mut other = rgba.clone();
+    for pixel in other.chunks_mut(4).filter(|pixel| pixel[3] == 0) {
+        for value in &mut pixel[..3] {
+            *value = random.next() as u8;
+        }
+    }
+    let [one, two] =
+        [&rgba, &other].map(|data| Pixels::packed(data, SIZE.0, SIZE.1, PixelFormat::Rgba8));
+    let shown = |settings: Settings| -> u64 {
+        let (blocks, _) = encoded(settings, one);
+        let mut decoded = std::vec![0; 72 * 8 * 4];
+        let into = crate::PixelsMut::new(&mut decoded, 72, 8, 72 * 4, PixelFormat::Rgba8);
+        crate::decode(settings.format(), blocks.as_flattened(), into).expect("sizes");
+        let mut error = 0;
+        for (n, own) in rgba.chunks(4).enumerate().filter(|(_, own)| own[3] != 0) {
+            let at = (n / 70 * 72 + n % 70) * 4;
+            for channel in 0..3 {
+                error += u64::from(own[channel].abs_diff(decoded[at + channel])).pow(2);
+            }
+        }
+        error
+    };
+    for effort in EFFORTS {
+        for settings in [Settings::bc2(effort), Settings::bc3(effort)] {
+            let ignoring = settings.with_clear_color_ignored(true);
+            assert_eq!(
+                encoded(ignoring, one).0,
+                encoded(ignoring, two).0,
+                "{ignoring:?}"
+            );
+            assert_ne!(encoded(settings, one).0, encoded(settings, two).0);
+            assert!(shown(ignoring) < shown(settings), "{settings:?}");
+        }
+    }
+}

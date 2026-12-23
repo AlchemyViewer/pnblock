@@ -112,6 +112,50 @@ pub(crate) fn check<const BLOCK: usize>(
     })
 }
 
+/// The squared error of `blocks`, the image `pixels` encoded `across` a row in
+/// the format of `format`, as they decode, counted by `weigh`; and that of the
+/// block with the most.
+pub(crate) fn measure<const BLOCK: usize>(
+    level: Level,
+    format: impl Decode<BLOCK>,
+    pixels: &Pixels<'_>,
+    blocks: &[[u8; BLOCK]],
+    across: usize,
+    weigh: &Weigh,
+) -> (u64, u64) {
+    // None is over this, and the errors are of every channel.
+    let limit = Limit {
+        threshold: u8::MAX,
+        clear_color_ignored: false,
+        cutoff: 0,
+    };
+    let mut decoded = [0u8; RUN * 64];
+    let mut errors = [0; RUN];
+    let (mut error, mut worst) = (0, 0);
+    for (row, line) in blocks.chunks(across).enumerate() {
+        for (r, run) in line.chunks(RUN).enumerate() {
+            let at = (r * RUN, row);
+            let own = Some(&mut errors);
+            over(
+                level,
+                format,
+                pixels,
+                run,
+                at,
+                weigh,
+                limit,
+                own,
+                &mut decoded,
+            );
+            for &one in &errors[..run.len()] {
+                error += one;
+                worst = worst.max(one);
+            }
+        }
+    }
+    (error, worst)
+}
+
 /// The blocks of `run` over `limit`, a bit each from the lowest: those
 /// with a pixel the image `pixels` has that decodes further than its
 /// threshold from it in a channel `weigh` counts, its colour left out
