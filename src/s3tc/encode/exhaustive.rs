@@ -19,14 +19,16 @@
 //!    whole, and then each blue pair's that is left, which is the block's.
 //!
 //! The better the block it begins with, the more it passes over. It begins
-//! from the line between the two colours furthest apart, and takes the best
+//! with the best of [the faster efforts'](super::fit), and takes the best
 //! endpoints for the codes and the nearest codes for the endpoints in turn,
-//! until neither changes the error.
+//! until neither changes the error. So no faster effort's block is ever
+//! better than this one's.
 //!
-//! That finds the best block of a texture in about a millisecond, and in
-//! tens where its colours lie near no line. A block of noise over the whole
-//! range has no block near it and a great many about as far, and would take
-//! seconds. So the search ends after [`STEPS`], with the best block so far.
+//! That finds the best block of a texture in about a millisecond or less,
+//! and in tens where its colours lie near no line. A block of noise over the
+//! whole range has no block near it and a great many about as far, and would
+//! take seconds. So the search ends after [`STEPS`], with the best block so
+//! far.
 
 #[cfg(test)]
 mod tests;
@@ -34,8 +36,10 @@ mod tests;
 use fearless_simd::dispatch;
 
 use super::colors::{Colors, Ends, Palette};
+use super::fit::{Batch, How, Plan};
 use super::{Fitted, solid};
-use crate::s3tc::palette::{BITS, widen};
+use crate::s3tc::block::Color;
+use crate::s3tc::palette::{BITS, fields, widen};
 
 /// The steps a search takes at most, each a pair of a channel's endpoints
 /// tried with another's.
@@ -59,7 +63,17 @@ fn search(level: fearless_simd::Level, colors: &Colors, steps: u64) -> (Fitted, 
     if let Some(color) = colors.one() {
         return (solid::block(colors, color), true);
     }
-    dispatch!(level, _simd => every(colors, steps))
+    let mut batch = Batch::new();
+    batch.put([colors]);
+    let how = How {
+        weights: colors.weights(),
+        palettes: colors.allowed(),
+        measured: false,
+    };
+    let quick = dispatch!(level, simd => Plan::EVERY.map(|plan| {
+        Color::parse(batch.blocks(simd, &plan, &how).block(0))
+    }));
+    dispatch!(level, _simd => every(colors, &quick, steps))
 }
 
 /// The best block so far.
@@ -70,10 +84,10 @@ struct Best {
     ends: Ends,
 }
 
-/// [`search`] for colours that differ.
+/// [`search`] for colours that differ, from the best of the blocks `quick`.
 #[inline(always)]
-fn every(colors: &Colors, mut steps: u64) -> (Fitted, bool) {
-    let mut best = first(colors);
+fn every(colors: &Colors, quick: &[Color], mut steps: u64) -> (Fitted, bool) {
+    let mut best = first(colors, quick);
     for &palette in colors.palettes() {
         between(colors, palette, &mut best, &mut steps);
     }
@@ -86,19 +100,19 @@ fn every(colors: &Colors, mut steps: u64) -> (Fitted, bool) {
     (fitted, steps > 0)
 }
 
-/// A good block to begin from.
+/// What the endpoints of the best of the blocks `quick` come to.
 #[inline(always)]
-fn first(colors: &Colors) -> Best {
-    let line = furthest_apart(colors);
-    // The endpoints of the line, as near as they can be stored.
-    let ends = core::array::from_fn(|channel| {
-        line.map(|color| nearest_stored(color[channel], BITS[channel]))
+fn first(colors: &Colors, quick: &[Color]) -> Best {
+    let every = quick.iter().flat_map(|block| {
+        let [a, b] = block.ends.map(fields);
+        let ends: Ends = core::array::from_fn(|channel| [a[channel] as u8, b[channel] as u8]);
+        let palettes = colors.palettes().iter();
+        palettes.map(move |&palette| (colors.nearest(palette, &ends).0, palette, ends))
     });
-    let palettes = colors.palettes().iter();
-    palettes
-        .map(|&palette| settled(colors, palette, ends).0)
-        .min_by_key(|best| best.error)
-        .expect("a format has a palette")
+    let (_, palette, ends) = every
+        .min_by_key(|&(error, ..)| error)
+        .expect("a format has a palette");
+    settled(colors, palette, ends).0
 }
 
 /// The block that `ends` come to, with its codes: the nearest codes and the
@@ -122,32 +136,6 @@ fn settled(colors: &Colors, palette: Palette, ends: Ends) -> (Best, [u8; 16]) {
         }
         (error, codes) = (less, nearer);
     }
-}
-
-/// The two colours that count the furthest from each other.
-fn furthest_apart(colors: &Colors) -> [[u8; 3]; 2] {
-    let mut furthest = (0, [[0; 3]; 2]);
-    for (pixel, one) in colors.counted() {
-        for (_, other) in colors.counted().take_while(|&(other, _)| other < pixel) {
-            let apart = (0..3)
-                .map(|channel| {
-                    let apart = u32::from(one[channel].abs_diff(other[channel]));
-                    colors.weights()[channel] * apart * apart
-                })
-                .sum();
-            if apart > furthest.0 {
-                furthest = (apart, [other, one]);
-            }
-        }
-    }
-    furthest.1
-}
-
-/// The endpoint of `bits` that decodes the nearest to `value`.
-fn nearest_stored(value: u8, bits: u32) -> u8 {
-    let ends = 0..1u8 << bits;
-    ends.min_by_key(|&end| widen(u32::from(end), bits).abs_diff(u32::from(value)))
-        .expect("there are endpoints")
 }
 
 /// The best endpoints of `palette` for `codes`, and of those as good, the

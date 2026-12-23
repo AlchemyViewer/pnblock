@@ -6,11 +6,12 @@
 //! exact, in whole numbers, against what the reference decoder makes of the
 //! block by the exact profile.
 //!
-//! [`solid`] looks up the best block of one colour, and [`exhaustive`]
-//! finds the best there is of any.
+//! [`solid`] looks up the best block of one colour, [`exhaustive`] finds the
+//! best there is of any, and [`fit`] a good one, for sixteen blocks at once.
 
 pub(crate) mod colors;
 pub(crate) mod exhaustive;
+pub(crate) mod fit;
 pub(crate) mod solid;
 
 use super::block::Color;

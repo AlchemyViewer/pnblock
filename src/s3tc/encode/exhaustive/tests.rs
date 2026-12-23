@@ -4,11 +4,14 @@
 use crate::testing::fresh;
 use std::vec::Vec;
 
-use super::{STEPS, best, first, search};
+use fearless_simd::dispatch;
+
+use super::{STEPS, best, search};
 use crate::bc7::block::tests::Random;
 use crate::level::Level;
 use crate::s3tc::encode::colors::tests::{WEIGHTS, at_an_edge, blocks, decoded_error, format};
 use crate::s3tc::encode::colors::{Colors, Palette, Palettes};
+use crate::s3tc::encode::fit::{Batch, How, Plan};
 use crate::s3tc::palette::{BITS, widen};
 
 const EVERY: [Palettes; 3] = [Palettes::Four, Palettes::Either, Palettes::Black];
@@ -169,8 +172,18 @@ fn a_search_that_ends_early_has_the_best_block_so_far() {
         if colors.one().is_some() {
             continue;
         }
-        let begun = first(&colors).error;
-        let mut last = begun;
+        // Even one that ends at once is no worse than a faster effort.
+        let how = How {
+            weights: [1; 3],
+            palettes: Palettes::Either,
+            measured: true,
+        };
+        let mut batch = Batch::new();
+        batch.put([&colors]);
+        let quick = Plan::EVERY.map(|plan| {
+            dispatch!(crate::level::best(), simd => batch.blocks(simd, &plan, &how)).errors[0]
+        });
+        let mut last = *quick.iter().min().expect("four");
         for steps in [1, 1 << 10, 1 << 14, STEPS >> 4] {
             let (fitted, _) = search(crate::level::best(), &colors, steps);
             assert!(fitted.error <= last, "{steps} steps: {texels:?}");

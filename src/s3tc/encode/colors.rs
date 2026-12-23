@@ -57,13 +57,13 @@ pub(crate) type Ends = [[u8; 2]; 3];
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Colors {
     /// Each pixel's red, green and blue.
-    rgb: [[u8; 3]; 16],
+    pub(super) rgb: [[u8; 3]; 16],
     /// A bit a pixel, the lowest the first: set where the pixel's colour
     /// counts.
     counted: u16,
     /// The same, set where the pixel is to be transparent. None of these
     /// counts.
-    clear: u16,
+    pub(super) clear: u16,
     /// What a unit of squared error counts for in each channel.
     weights: [u32; 3],
     palettes: Palettes,
@@ -109,6 +109,11 @@ impl Colors {
             Palettes::Either => &[Palette::Thirds, Palette::Half],
             Palettes::Black => &[Palette::Thirds, Palette::HalfAndBlack],
         }
+    }
+
+    /// The same, as they were given.
+    pub(crate) const fn allowed(&self) -> Palettes {
+        self.palettes
     }
 
     /// What a unit of squared error counts for in each channel.

@@ -69,13 +69,14 @@ fn no_endpoints_are_nearer_to_a_value() {
             }
             for value in 0..256 {
                 let found = &table[value];
-                let [a, b] = found.ends;
+                let [a, b] = found.ends(if top == 31 { 5 } else { 6 });
+                let off = usize::from(found.decoded).abs_diff(value) as u8;
                 assert_eq!(
-                    (found.off, found.furthest, a.abs_diff(b)),
+                    (off, found.furthest, a.abs_diff(b)),
                     least[value],
                     "{value} of {top}, four {four}"
                 );
-                assert_eq!(found.off, any[value], "another code is nearer to {value}");
+                assert_eq!(off, any[value], "another code is nearer to {value}");
             }
         }
     }
