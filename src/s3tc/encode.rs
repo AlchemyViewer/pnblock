@@ -38,7 +38,7 @@ use crate::error::Error;
 use crate::level::Level;
 use crate::pixels::Pixels;
 use colors::{Colors, Palettes};
-use fit::{Batch, How, LANES, Plan};
+use fit::{Batch, Fits, How, LANES, Plan};
 #[cfg(feature = "parallel")]
 pub use job::Job;
 pub use report::Report;
@@ -287,22 +287,37 @@ fn planned<S: Simd>(
 ) -> Report {
     let mut report = Report::default();
     let mut batch = Batch::new();
+    let mut fits = Fits::NONE;
     for (row, blocks) in blocks.chunks_mut(across).enumerate() {
         for (n, run) in blocks.chunks_mut(LANES).enumerate() {
             let (at, count) = ([4 * LANES * n, 4 * row], run.len());
             read::batch(simd, pixels, at, count, cutoff, &mut batch);
-            let fits = if how.palettes == Palettes::Black {
-                black::blocks(simd, &batch, plan, how)
+            if how.palettes == Palettes::Black {
+                fits = black::blocks(simd, &batch, plan, how);
             } else {
-                batch.blocks(simd, plan, how)
-            };
-            for (lane, block) in run.iter_mut().enumerate() {
-                *block = *fits.block(lane);
+                batch.blocks_into(simd, plan, how, &mut fits);
             }
-            report.count(&fits, count, batch.transparent(count));
+            put(&fits, run);
+            report.count(&fits, count, batch.transparent(count), how.measured);
         }
     }
     report
+}
+
+/// Puts the first blocks of `fits` in `run`, as many as it holds.
+#[inline(always)]
+fn put(fits: &Fits, run: &mut [[u8; 8]]) {
+    if let Ok(run) = <&mut [[u8; 8]; LANES]>::try_from(&mut *run) {
+        // All at once, as two vectors.
+        let (halves, _) = run.as_flattened_mut().as_chunks_mut::<{ 4 * LANES }>();
+        for (half, own) in halves.iter_mut().zip(fits.bytes()) {
+            *half = *own;
+        }
+        return;
+    }
+    for (lane, block) in run.iter_mut().enumerate() {
+        *block = *fits.block(lane);
+    }
 }
 
 #[cfg(feature = "std")]

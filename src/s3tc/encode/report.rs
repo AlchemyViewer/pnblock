@@ -150,12 +150,14 @@ impl Report {
     }
 
     /// Counts the first `count` blocks of `fits`, with `transparent` pixels
-    /// among them.
+    /// among them, and their errors where they are `measured`.
     #[inline(always)]
-    pub(super) fn count(&mut self, fits: &Fits, count: usize, transparent: u32) {
-        for &one in &fits.errors[..count] {
-            self.error += one;
-            self.worst = self.worst.max(one);
+    pub(super) fn count(&mut self, fits: &Fits, count: usize, transparent: u32, measured: bool) {
+        if measured {
+            for &one in &fits.errors[..count] {
+                self.error += one;
+                self.worst = self.worst.max(one);
+            }
         }
         let three = (fits.three & (u16::MAX >> (16 - count))).count_ones();
         self.modes[Mode::Three as usize] += u64::from(three);

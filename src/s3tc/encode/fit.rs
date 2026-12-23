@@ -271,42 +271,52 @@ impl Batch {
     /// Each block fitted to `plan`.
     #[inline(always)]
     pub(crate) fn blocks<S: Simd>(&self, simd: S, plan: &Plan, how: &How) -> Fits {
+        let mut fits = Fits::NONE;
+        self.blocks_into(simd, plan, how, &mut fits);
+        fits
+    }
+
+    /// The same into `fits`, whose errors are left as they are where `how`
+    /// doesn't measure them: for the quickest plan, making and moving them
+    /// is a part of the time.
+    #[inline(always)]
+    pub(crate) fn blocks_into<S: Simd>(&self, simd: S, plan: &Plan, how: &How, fits: &mut Fits) {
         if plan.starts.is_empty() {
-            self.boxes(simd, how)
+            self.boxes(simd, how, fits);
         } else {
-            self.searches(simd, plan, how)
+            self.searches(simd, plan, how, fits);
         }
     }
 
     /// [`Batch::blocks`] by the plan that searches nothing, and so needs far
     /// less of the stack than the rest.
     #[inline(never)]
-    fn boxes<S: Simd>(&self, simd: S, how: &How) -> Fits {
+    fn boxes<S: Simd>(&self, simd: S, how: &How, fits: &mut Fits) {
         simd.vectorize(
             #[inline(always)]
             || {
                 if self.weighted {
-                    boxed::<S, true>(simd, self, how)
+                    boxed::<S, true>(simd, self, how, fits);
                 } else {
-                    boxed::<S, false>(simd, self, how)
+                    boxed::<S, false>(simd, self, how, fits);
                 }
             },
-        )
+        );
     }
 
     /// [`Batch::blocks`] by a plan that searches.
     #[inline(never)]
-    fn searches<S: Simd>(&self, simd: S, plan: &Plan, how: &How) -> Fits {
+    fn searches<S: Simd>(&self, simd: S, plan: &Plan, how: &How, fits: &mut Fits) {
         simd.vectorize(
             #[inline(always)]
             || {
                 if self.weighted {
-                    fitted::<S, true>(simd, self, plan, how)
+                    fitted::<S, true>(simd, self, plan, how, fits);
                 } else {
-                    fitted::<S, false>(simd, self, plan, how)
+                    fitted::<S, false>(simd, self, plan, how, fits);
                 }
             },
-        )
+        );
     }
 }
 
@@ -339,6 +349,19 @@ pub(in crate::s3tc::encode) fn codes<S: Simd>(simd: S, which: u8x64<S>) -> u32x1
 }
 
 impl Fits {
+    /// Those of nothing.
+    pub(crate) const NONE: Self = Self {
+        halves: [[0; 4 * LANES]; 2],
+        errors: [0; LANES],
+        three: 0,
+    };
+
+    /// All sixteen blocks' bytes, eight blocks and then the rest.
+    #[inline(always)]
+    pub(crate) const fn bytes(&self) -> &[[u8; 4 * LANES]; 2] {
+        &self.halves
+    }
+
     /// Takes the block in `lane` of `other`, of `error`, in place of its own.
     #[inline(always)]
     pub(crate) fn take(&mut self, lane: usize, other: &Self, error: u64) {
@@ -1334,7 +1357,8 @@ impl<S: Simd> Coded<S> {
         colors: &Lanes<'_, S, H>,
         clear: u32x16<S>,
         (weights, measured): (&Weights, bool),
-    ) -> Fits {
+        fits: &mut Fits,
+    ) {
         let (three, alone) = if PLAIN {
             (M::splat(simd, false), M::splat(simd, false))
         } else {
@@ -1371,17 +1395,12 @@ impl<S: Simd> Coded<S> {
         }
         let front = swap.select(second, first) | (swap.select(first, second) << 16);
         let (start, rest) = front.bitcast::<u32x16<S>>().interleave(codes);
-        let mut fits = Fits {
-            halves: [[0; 4 * LANES]; 2],
-            errors: [0; LANES],
-            three: (three | same).to_bitmask() as u16,
-        };
+        fits.three = (three | same).to_bitmask() as u16;
         start.bitcast::<u8x64<S>>().store_array(&mut fits.halves[0]);
         rest.bitcast::<u8x64<S>>().store_array(&mut fits.halves[1]);
         if measured {
             fits.errors = self.error.numbers(weights);
         }
-        fits
     }
 }
 
@@ -1416,10 +1435,26 @@ fn kinds<S: Simd, const WEIGHTED: bool>(
     }
 }
 
+/// The endpoint of `channel` beside the one nearest to the middle of
+/// `bounds`, or that one again: the one that puts the value a third of the
+/// way to it nearest to the middle, or in the blocks of `must`, the value
+/// halfway.
+#[cfg_attr(not(debug_assertions), inline(always))]
+fn beside<S: Simd>(simd: S, channel: usize, bounds: &[W<S>; 2], must: M<S>) -> F<S> {
+    let unit = F::splat(simd, ROUND);
+    let middle = F::float_from(bounds[0] + bounds[1]) * F::splat(simd, TOP[channel] / 510.0);
+    let near = (middle + unit) - unit;
+    // Half a step off at most, whichever way it goes, so that three times
+    // that, or here a little less, is a step at most.
+    let parts = must.select(F::splat(simd, 2.0), F::splat(simd, 2.9));
+    let step = ((middle - near) * parts + unit) - unit;
+    decoded(simd, channel, near + step)
+}
+
 /// [`Batch::blocks`] of `batch`, `WEIGHTED` or not, by the plan that searches
 /// nothing.
 #[cfg_attr(not(debug_assertions), inline(always))]
-fn boxed<S: Simd, const WEIGHTED: bool>(simd: S, batch: &Batch, how: &How) -> Fits {
+fn boxed<S: Simd, const WEIGHTED: bool>(simd: S, batch: &Batch, how: &How, fits: &mut Fits) {
     let bounds = bounds::<S, WEIGHTED>(simd, batch);
     let (must, clear, apart) = kinds::<S, WEIGHTED>(simd, batch, &bounds);
     let colors = Lanes::of(simd, batch, batch, how.weights);
@@ -1427,22 +1462,15 @@ fn boxed<S: Simd, const WEIGHTED: bool>(simd: S, batch: &Batch, how: &How) -> Fi
     let falls = colors.falling::<WEIGHTED>(simd, &bounds, how.weights);
     let mut ends = drawn_in(simd, &diagonal(&bounds, falls));
     // Where the ends come out the same but the colours are not, the middle of
-    // the box is nearer to a colour between two others.
-    let differ = !ends[0][0].simd_eq(ends[0][1])
-        | !ends[1][0].simd_eq(ends[1][1])
-        | !ends[2][0].simd_eq(ends[2][1]);
-    if (apart & !differ).any_true() {
-        let one = W::splat(simd, 1);
-        let middle = [
-            (bounds[0][0] + bounds[0][1] + one) >> 1,
-            (bounds[1][0] + bounds[1][1] + one) >> 1,
-            (bounds[2][0] + bounds[2][1] + one) >> 1,
-        ];
-        let mut found = tabled::<S, false>(simd, &middle).ends;
-        if WEIGHTED && must.any_true() {
-            found = picked(must, &tabled::<S, true>(simd, &middle).ends, &found);
+    // the box is nearer to a colour between that end and the one beside it.
+    let same = ends[0][0].simd_eq(ends[0][1])
+        & ends[1][0].simd_eq(ends[1][1])
+        & ends[2][0].simd_eq(ends[2][1]);
+    if (same & apart).any_true() {
+        for channel in 0..3 {
+            let last = beside(simd, channel, &bounds[channel], must);
+            ends[channel][1] = same.select(last, ends[channel][1]);
         }
-        ends = picked(differ, &ends, &found);
     }
     let mut coded = Coded {
         ends,
@@ -1465,15 +1493,21 @@ fn boxed<S: Simd, const WEIGHTED: bool>(simd: S, batch: &Batch, how: &How) -> Fi
         coded.look_up::<WEIGHTED>(simd, batch, (&bounds, must), (how, weights));
     }
     if apart.all_true() && !coded.three.any_true() {
-        coded.packed::<_, true>(simd, &colors, clear, (weights, how.measured))
+        coded.packed::<_, true>(simd, &colors, clear, (weights, how.measured), fits);
     } else {
-        coded.packed::<_, false>(simd, &colors, clear, (weights, how.measured))
+        coded.packed::<_, false>(simd, &colors, clear, (weights, how.measured), fits);
     }
 }
 
 /// [`Batch::blocks`] of `batch`, `WEIGHTED` or not, by a plan that searches.
 #[cfg_attr(not(debug_assertions), inline(always))]
-fn fitted<S: Simd, const WEIGHTED: bool>(simd: S, batch: &Batch, plan: &Plan, how: &How) -> Fits {
+fn fitted<S: Simd, const WEIGHTED: bool>(
+    simd: S,
+    batch: &Batch,
+    plan: &Plan,
+    how: &How,
+    fits: &mut Fits,
+) {
     let zero = F::splat(simd, 0.0);
     let bounds = bounds::<S, WEIGHTED>(simd, batch);
     let (must, clear, apart) = kinds::<S, WEIGHTED>(simd, batch, &bounds);
@@ -1533,8 +1567,8 @@ fn fitted<S: Simd, const WEIGHTED: bool>(simd: S, batch: &Batch, plan: &Plan, ho
         coded.look_up::<WEIGHTED>(simd, batch, (&bounds, must), (how, weights));
     }
     if apart.all_true() && !coded.three.any_true() {
-        coded.packed::<_, true>(simd, &colors, clear, (weights, how.measured))
+        coded.packed::<_, true>(simd, &colors, clear, (weights, how.measured), fits);
     } else {
-        coded.packed::<_, false>(simd, &colors, clear, (weights, how.measured))
+        coded.packed::<_, false>(simd, &colors, clear, (weights, how.measured), fits);
     }
 }

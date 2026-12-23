@@ -174,7 +174,7 @@ fn every_machine_makes_the_same_blocks() {
     assert_eq!(
         digests,
         [
-            0xc574_5c41_aad7_7a7a,
+            0xc1e1_753c_9c8a_f60c,
             0x6a24_e563_e525_b0de,
             0x128f_d4d6_cd0f_a9f3,
             0xde10_6107_2de8_b3f9,
