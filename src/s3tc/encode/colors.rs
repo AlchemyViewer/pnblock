@@ -70,14 +70,17 @@ pub(crate) struct Colors {
 }
 
 impl Colors {
-    /// The greatest sum of a block's weights: the error of a block is then
-    /// below 2^28, and twice it still fits 32 bits.
-    pub(crate) const HEAVIEST: u32 = 255;
+    /// Whether `weights` sum to 255 at most: the error of a block is then
+    /// below 2^28, and twice it still fits 32 bits. By heavier ones, of 16
+    /// bits each, it is below 2^38.
+    pub(crate) const fn light(weights: [u32; 3]) -> bool {
+        weights[0] + weights[1] + weights[2] <= 255
+    }
 
     /// The colours of `texels`, the pixels the image has, by `weights`, for
     /// a block with one of `palettes`.
     pub(crate) fn new(texels: &Texels, weights: [u32; 3], palettes: Palettes) -> Self {
-        debug_assert!(weights.iter().sum::<u32>() <= Self::HEAVIEST, "{weights:?}");
+        debug_assert!(weights.iter().all(|&w| w >> 16 == 0), "{weights:?}");
         Self {
             rgb: texels.rgba.map(|[r, g, b, _]| [r, g, b]),
             counted: texels.mask,
@@ -144,7 +147,7 @@ impl Colors {
 
     /// The nearest code to each colour that counts of `palette` between
     /// `ends`, the least of those as near, 0 for the rest, and the error.
-    pub(crate) fn nearest(&self, palette: Palette, ends: &Ends) -> (u32, [u8; 16]) {
+    pub(crate) fn nearest(&self, palette: Palette, ends: &Ends) -> (u64, [u8; 16]) {
         let mut between = [[0; 3]; 4];
         for (channel, ends) in ends.iter().enumerate() {
             let [a, b] = ends.map(|end| widen(u32::from(end), BITS[channel]));
@@ -154,12 +157,12 @@ impl Colors {
         }
         let (mut error, mut codes) = (0, [0; 16]);
         for (pixel, color) in self.counted() {
-            let mut nearest = (u32::MAX, 0);
+            let mut nearest = (u64::MAX, 0);
             for (code, between) in (0..).zip(&between) {
                 let apart = (0..3)
                     .map(|channel| {
                         let apart = u32::from(color[channel]).abs_diff(between[channel]);
-                        self.weights[channel] * apart * apart
+                        u64::from(self.weights[channel]) * u64::from(apart * apart)
                     })
                     .sum();
                 if apart < nearest.0 {

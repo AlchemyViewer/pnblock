@@ -83,7 +83,7 @@ fn fitted(
     plan: &Plan,
     weights: [u32; 3],
     palettes: Palettes,
-) -> Vec<(Color, u32)> {
+) -> Vec<(Color, u64)> {
     let how = How {
         weights,
         palettes,
@@ -102,6 +102,9 @@ fn fitted(
     }
     fitted
 }
+
+/// The rounds that have every palette with every weight.
+const ROUNDS: usize = EVERY.len() * WEIGHTS.len();
 
 /// The palettes and the weights of `round`.
 fn kind(round: usize) -> (Palettes, [u32; 3]) {
@@ -127,7 +130,7 @@ fn every_effort_but_the_reference_has_a_plan() {
 #[test]
 fn every_level_makes_the_same_blocks() {
     let mut random = Random(fresh(570));
-    for round in 0..12 {
+    for round in 0..ROUNDS {
         let (palettes, weights) = kind(round);
         let given = some(&mut random, 4 * LANES, palettes == Palettes::Either);
         for given in given.chunks(LANES) {
@@ -160,7 +163,7 @@ fn every_level_makes_the_same_blocks() {
 #[test]
 fn the_errors_and_modes_reported_are_those_of_the_blocks() {
     let mut random = Random(fresh(571));
-    for round in 0..24 {
+    for round in 0..ROUNDS {
         let (palettes, weights) = kind(round);
         let given = some(&mut random, 8 * LANES, palettes == Palettes::Either);
         let how = How {
@@ -191,7 +194,7 @@ fn the_errors_and_modes_reported_are_those_of_the_blocks() {
 #[test]
 fn measuring_changes_no_block() {
     let mut random = Random(fresh(572));
-    for round in 0..24 {
+    for round in 0..ROUNDS {
         let (palettes, weights) = kind(round);
         let given = some(&mut random, LANES, palettes == Palettes::Either);
         let colors: Vec<_> = given
@@ -213,10 +216,32 @@ fn measuring_changes_no_block() {
     }
 }
 
+/// Errors by heavy weights are counted apart from those by light ones, and a
+/// weight 256 times another is the same but for its error.
+#[test]
+fn heavy_weights_make_the_blocks_of_light_ones_of_their_ratios() {
+    let mut random = Random(fresh(577));
+    for palettes in EVERY {
+        let given = some(&mut random, 16 * LANES, palettes == Palettes::Either);
+        for light in [[3, 10, 1], [1; 3], [2, 0, 5], [100, 100, 55]] {
+            let heavy = light.map(|weight| 256 * weight);
+            assert!(Colors::light(light) && !Colors::light(heavy));
+            for plan in &Plan::EVERY {
+                let [light, heavy] =
+                    [light, heavy].map(|weights| fitted(&given, plan, weights, palettes));
+                for ((light, heavy), given) in light.iter().zip(&heavy).zip(&given) {
+                    let expected = (light.0, 256 * light.1);
+                    assert_eq!(*heavy, expected, "{plan:?}: {given:?}");
+                }
+            }
+        }
+    }
+}
+
 #[test]
 fn a_block_is_the_same_whatever_lies_beside_it() {
     let mut random = Random(fresh(573));
-    for round in 0..12 {
+    for round in 0..ROUNDS {
         let (palettes, weights) = kind(round);
         let given = some(&mut random, LANES, palettes == Palettes::Either);
         for plan in &Plan::EVERY {
@@ -264,7 +289,7 @@ fn a_block_of_one_color_is_the_one_looked_up() {
             threshold: 0,
         })
         .collect();
-    for (palettes, weights) in (0..12).map(kind) {
+    for (palettes, weights) in (0..ROUNDS).map(kind) {
         for plan in &Plan::EVERY {
             for (given, found) in given.iter().zip(fitted(&given, plan, weights, palettes)) {
                 let [r, g, b, _] = given.texels.rgba[0];
@@ -313,13 +338,13 @@ fn each_effort_is_nearer_the_best_than_the_one_before() {
         .iter()
         .map(|one| {
             let colors = one.colors([1; 3], Palettes::Either);
-            u64::from(best(best_level(), &colors).error)
+            best(best_level(), &colors).error
         })
         .sum();
     let mut last = u64::MAX;
     for (plan, over) in Plan::EVERY.iter().zip([3.0, 1.5, 1.2, 1.1]) {
         let fitted = fitted(&given, plan, [1; 3], Palettes::Either);
-        let error: u64 = fitted.iter().map(|&(_, error)| u64::from(error)).sum();
+        let error: u64 = fitted.iter().map(|&(_, error)| error).sum();
         assert!(error >= least && error <= last, "{plan:?}: {error}, {last}");
         let share = error as f64 / least as f64;
         assert!(share < over, "{plan:?}: {share} times the least error");

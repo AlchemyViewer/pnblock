@@ -33,6 +33,8 @@
 #[cfg(test)]
 mod tests;
 
+use core::ops::{Add, Sub};
+
 use fearless_simd::dispatch;
 
 use super::colors::{Colors, Ends, Palette};
@@ -73,24 +75,132 @@ fn search(level: fearless_simd::Level, colors: &Colors, steps: u64) -> (Fitted, 
     let quick = dispatch!(level, simd => Plan::EVERY.map(|plan| {
         Color::parse(batch.blocks(simd, &plan, &how).block(0))
     }));
-    dispatch!(level, _simd => every(colors, &quick, steps))
+    if Colors::light(colors.weights()) {
+        dispatch!(level, _simd => every::<u32>(colors, &quick, steps))
+    } else {
+        // Seldom asked for, so one copy does for every level.
+        every::<f64>(colors, &quick, steps)
+    }
+}
+
+/// A number that the search counts errors in. By [light](Colors::light)
+/// weights 32 bits hold them all, and by heavier ones a double does, exactly.
+trait Number: Copy + PartialOrd + Add<Output = Self> + Sub<Output = Self> {
+    const NONE: Self;
+    /// More than the error of any block, or of a part of one.
+    const MOST: Self;
+
+    fn of(error: u64) -> Self;
+
+    /// What an error of `square` comes to by `weight`.
+    fn weighed(square: u16, weight: u32) -> Self;
+
+    fn number(self) -> u64;
+
+    /// The pair of a channel's endpoints whose `values` by code those are, by
+    /// this as its bound.
+    fn pair(self, values: [u8; 4]) -> Pair;
+
+    /// The bound `pair` has.
+    fn bound(pair: Pair) -> Self;
+
+    /// The values of `pair`, of `palette`.
+    fn values(pair: Pair, palette: Palette) -> [u8; 4];
+
+    /// The lesser of two.
+    #[inline(always)]
+    fn least(self, other: Self) -> Self {
+        if self < other { self } else { other }
+    }
+}
+
+impl Number for u32 {
+    const NONE: Self = 0;
+    const MOST: Self = 1 << 28;
+
+    #[inline(always)]
+    fn of(error: u64) -> Self {
+        error as Self
+    }
+
+    #[inline(always)]
+    fn weighed(square: u16, weight: u32) -> Self {
+        Self::from(square) * weight
+    }
+
+    #[inline(always)]
+    fn number(self) -> u64 {
+        u64::from(self)
+    }
+
+    #[inline(always)]
+    fn pair(self, values: [u8; 4]) -> Pair {
+        Pair(u64::from(self) << 32 | u64::from(Self::from_be_bytes(values)))
+    }
+
+    #[inline(always)]
+    fn bound(pair: Pair) -> Self {
+        (pair.0 >> 32) as Self
+    }
+
+    #[inline(always)]
+    fn values(pair: Pair, _: Palette) -> [u8; 4] {
+        (pair.0 as Self).to_be_bytes()
+    }
+}
+
+impl Number for f64 {
+    const NONE: Self = 0.0;
+    const MOST: Self = (1u64 << 38) as Self;
+
+    #[inline(always)]
+    fn of(error: u64) -> Self {
+        error as Self
+    }
+
+    #[inline(always)]
+    fn weighed(square: u16, weight: u32) -> Self {
+        Self::from(square) * Self::from(weight)
+    }
+
+    #[inline(always)]
+    fn number(self) -> u64 {
+        self as u64
+    }
+
+    #[inline(always)]
+    fn pair(self, [a, b, ..]: [u8; 4]) -> Pair {
+        // The bound has 40 bits at most, so the endpoints are all that fits.
+        Pair((self as u64) << 16 | u64::from(u16::from_be_bytes([a, b])))
+    }
+
+    #[inline(always)]
+    fn bound(pair: Pair) -> Self {
+        (pair.0 >> 16) as Self
+    }
+
+    #[inline(always)]
+    fn values(pair: Pair, palette: Palette) -> [u8; 4] {
+        let [a, b] = (pair.0 as u16).to_be_bytes().map(u32::from);
+        palette.values(a, b).map(|value| value as u8)
+    }
 }
 
 /// The best block so far.
 #[derive(Clone, Copy)]
 struct Best {
-    error: u32,
+    error: u64,
     palette: Palette,
     ends: Ends,
 }
 
 /// [`search`] for colours that differ, from the best of the blocks `quick`.
 #[inline(always)]
-fn every(colors: &Colors, quick: &[Color], mut steps: u64) -> (Fitted, bool) {
+fn every<N: Number>(colors: &Colors, quick: &[Color], mut steps: u64) -> (Fitted, bool) {
     let mut best = first(colors, quick);
     let mut tables = Tables::NONE;
     for &palette in colors.palettes() {
-        between(colors, palette, &mut tables, &mut best, &mut steps);
+        between::<N>(colors, palette, &mut tables, &mut best, &mut steps);
     }
     // The best of a search that ended first may yet have better endpoints.
     let (best, codes) = settled(colors, best.palette, best.ends);
@@ -178,16 +288,16 @@ fn refit(colors: &Colors, palette: Palette, codes: &[u8; 16]) -> Ends {
 }
 
 /// The squared error of each pixel by each code, a part of it or a sum.
-type Errors = [[u32; 16]; 4];
+type Errors<N> = [[N; 16]; 4];
 
 /// The least of a pixel's errors, and those of all the pixels together.
 #[inline(always)]
-fn least(errors: impl Fn(usize, usize) -> u32) -> u32 {
-    let mut sum = 0;
+fn least<N: Number>(errors: impl Fn(usize, usize) -> N) -> N {
+    let mut sum = N::NONE;
     for pixel in 0..16 {
-        let one = errors(0, pixel).min(errors(1, pixel));
-        let other = errors(2, pixel).min(errors(3, pixel));
-        sum += one.min(other);
+        let one = errors(0, pixel).least(errors(1, pixel));
+        let other = errors(2, pixel).least(errors(3, pixel));
+        sum = sum + one.least(other);
     }
     sum
 }
@@ -222,48 +332,27 @@ impl Squares {
         }
     }
 
-    /// The errors of a pair's values, by code and pixel.
+    /// The errors of a pair's `values`, by code and pixel.
     #[inline(always)]
-    fn of(&self, pair: Pair) -> Errors {
-        let rows = pair.values().map(|value| &self.squares[usize::from(value)]);
-        let mut errors = [[0; 16]; 4];
+    fn of<N: Number>(&self, values: [u8; 4]) -> Errors<N> {
+        let rows = values.map(|value| &self.squares[usize::from(value)]);
+        let mut errors = [[N::NONE; 16]; 4];
         for (errors, row) in errors.iter_mut().zip(rows) {
             for pixel in 0..16 {
-                errors[pixel] = u32::from(row[pixel]) * self.weights[pixel];
+                errors[pixel] = N::weighed(row[pixel], self.weights[pixel]);
             }
         }
         errors
     }
 }
 
-/// A pair of a channel's endpoints, as the four values its codes have, and
-/// before them in a number's order a bound on the error of a block with it.
+/// A pair of a channel's endpoints, as [`Number::pair`] puts them, and before
+/// them in a number's order a bound on the error of a block with it.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 struct Pair(u64);
 
 impl Pair {
     const NONE: Self = Self(0);
-
-    #[inline(always)]
-    fn new(bound: u32, values: [u8; 4]) -> Self {
-        Self(u64::from(bound) << 32 | u64::from(u32::from_be_bytes(values)))
-    }
-
-    #[inline(always)]
-    fn bound(self) -> u32 {
-        (self.0 >> 32) as u32
-    }
-
-    #[inline(always)]
-    fn values(self) -> [u8; 4] {
-        (self.0 as u32).to_be_bytes()
-    }
-
-    /// The endpoints as they are stored, of `bits`.
-    fn ends(self, bits: u32) -> [u8; 2] {
-        let [a, b, ..] = self.values();
-        [a, b].map(|end| end >> (8 - bits))
-    }
 }
 
 /// Pairs of a channel's endpoints, the least bound first.
@@ -294,12 +383,12 @@ impl<const N: usize> Pairs<N> {
     /// orders of each. Where the channel counts for nothing one pair is as
     /// good as all.
     #[inline(always)]
-    fn fill(
+    fn fill<E: Number>(
         &mut self,
         (colors, palette, channel): (&Colors, Palette, usize),
         squares: &Squares,
         once: bool,
-        limit: u32,
+        limit: E,
     ) {
         self.len = 0;
         let bits = BITS[channel];
@@ -312,10 +401,10 @@ impl<const N: usize> Pairs<N> {
             for b in if once { a } else { 0 }..count {
                 let values = palette.values(widen(a, bits), widen(b, bits));
                 let values = values.map(|value| value as u8);
-                let errors = squares.of(Pair::new(0, values));
+                let errors = squares.of::<E>(values);
                 let bound = least(|code, pixel| errors[code][pixel]);
                 if bound < limit {
-                    self.push(Pair::new(bound, values));
+                    self.push(bound.pair(values));
                 }
             }
         }
@@ -349,7 +438,7 @@ impl Side {
 
     /// Makes this `channel`'s side of a search for `colors`.
     #[inline(always)]
-    fn read(&mut self, colors: &Colors, palette: Palette, channel: usize, limit: u32) {
+    fn read<N: Number>(&mut self, colors: &Colors, palette: Palette, channel: usize, limit: N) {
         self.squares.read(colors, channel);
         let of = (colors, palette, channel);
         self.own.fill(of, &self.squares, false, limit);
@@ -358,25 +447,27 @@ impl Side {
     /// The least error of the channel alone, and more than any block's where
     /// it has no pair left.
     #[inline(always)]
-    fn least(&self) -> u32 {
-        self.own
-            .as_slice()
-            .first()
-            .map_or(1 << 28, |pair| pair.bound())
+    fn least<N: Number>(&self) -> N {
+        let first = self.own.as_slice().first();
+        first.map_or(N::MOST, |&pair| N::bound(pair))
     }
 
     /// Shares `green`, a pair's errors, with the channel's pairs whose own
     /// error is under `limit`, and returns how many.
     #[inline(always)]
-    fn share(&mut self, green: &Errors, limit: u32) -> u64 {
+    fn share<N: Number>(&mut self, palette: Palette, green: &Errors<N>, limit: N) -> u64 {
         self.shared.len = 0;
         for &pair in self.own.as_slice() {
-            if pair.bound() >= limit {
+            if N::bound(pair) >= limit {
                 break;
             }
-            let errors = self.squares.of(pair);
-            let bound = least(|code, pixel| green[code][pixel] + 2 * errors[code][pixel]);
-            self.shared.push(Pair::new(bound, pair.values()));
+            let values = N::values(pair, palette);
+            let errors = self.squares.of::<N>(values);
+            let bound = least(|code, pixel| {
+                let error = errors[code][pixel];
+                green[code][pixel] + (error + error)
+            });
+            self.shared.push(bound.pair(values));
         }
         self.shared.sort();
         self.shared.len as u64
@@ -403,7 +494,7 @@ impl Tables {
 /// Tries every pair of endpoints of `palette` that may be better than
 /// `best`, and puts there what is, until `steps` run out.
 #[inline(always)]
-fn between(
+fn between<N: Number>(
     colors: &Colors,
     palette: Palette,
     tables: &mut Tables,
@@ -418,48 +509,52 @@ fn between(
     } = tables;
     // The two endpoints may change places, with their codes, so one order of
     // green's is enough.
+    let mut most = N::of(best.error);
     squares.read(colors, GREEN);
-    greens.fill((colors, palette, GREEN), squares, true, best.error);
-    red.read(colors, palette, RED, best.error);
-    blue.read(colors, palette, BLUE, best.error);
-    let (least_red, least_blue) = (red.least(), blue.least());
+    greens.fill((colors, palette, GREEN), squares, true, most);
+    red.read(colors, palette, RED, most);
+    blue.read(colors, palette, BLUE, most);
+    let (least_red, least_blue) = (red.least::<N>(), blue.least::<N>());
     for &green in greens.as_slice() {
-        if green.bound() + least_red + least_blue >= best.error {
+        let own = N::bound(green);
+        if own + least_red + least_blue >= most {
             return;
         }
-        let whole = squares.of(green);
-        let left = best.error - green.bound();
-        *steps = steps.saturating_sub(red.share(&whole, left - least_blue));
-        *steps = steps.saturating_sub(blue.share(&whole, left - least_red));
-        let bluest = blue.shared.pairs[0].bound();
+        let whole = squares.of::<N>(N::values(green, palette));
+        let left = most - own;
+        *steps = steps.saturating_sub(red.share(palette, &whole, left - least_blue));
+        *steps = steps.saturating_sub(blue.share(palette, &whole, left - least_red));
+        let bluest = N::bound(blue.shared.pairs[0]);
         for &first in red.shared.as_slice() {
-            if first.bound() + bluest >= 2 * best.error {
+            if N::bound(first) + bluest >= most + most {
                 break;
             }
-            let mut two = red.squares.of(first);
+            let mut two = red.squares.of::<N>(N::values(first, palette));
             for (two, whole) in two.iter_mut().zip(&whole) {
                 for pixel in 0..16 {
-                    two[pixel] += whole[pixel];
+                    two[pixel] = two[pixel] + whole[pixel];
                 }
             }
-            if least(|code, pixel| two[code][pixel]) + least_blue >= best.error {
+            if least(|code, pixel| two[code][pixel]) + least_blue >= most {
                 continue;
             }
             let mut tried = 0;
             for &second in blue.shared.as_slice() {
-                if first.bound() + second.bound() >= 2 * best.error {
+                if N::bound(first) + N::bound(second) >= most + most {
                     break;
                 }
                 tried += 1;
-                let errors = blue.squares.of(second);
+                let errors = blue.squares.of::<N>(N::values(second, palette));
                 let error = least(|code, pixel| two[code][pixel] + errors[code][pixel]);
-                if error < best.error {
+                if error < most {
                     let mut ends = [[0; 2]; 3];
                     for (channel, pair) in [(RED, first), (GREEN, green), (BLUE, second)] {
-                        ends[channel] = pair.ends(BITS[channel]);
+                        let [a, b, ..] = N::values(pair, palette);
+                        ends[channel] = [a, b].map(|end| end >> (8 - BITS[channel]));
                     }
+                    most = error;
                     *best = Best {
-                        error,
+                        error: error.number(),
                         palette,
                         ends,
                     };

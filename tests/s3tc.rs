@@ -174,10 +174,10 @@ fn every_machine_makes_the_same_blocks() {
     assert_eq!(
         digests,
         [
-            0xb54f_938c_8b60_e86b,
-            0x9bcb_0ac6_afde_a658,
-            0x00ce_c89f_042c_2a5c,
-            0xd319_38ea_da28_1d7b,
+            0xc574_5c41_aad7_7a7a,
+            0x6a24_e563_e525_b0de,
+            0x128f_d4d6_cd0f_a9f3,
+            0xde10_6107_2de8_b3f9,
         ]
     );
 }

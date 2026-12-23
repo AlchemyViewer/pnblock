@@ -13,15 +13,20 @@ use crate::s3tc::block::Color;
 use crate::s3tc::palette::BITS;
 use crate::s3tc::reference;
 
-/// Weights of every kind: all alike, uneven, the heaviest, and with
-/// channels that count for nothing.
-pub(crate) const WEIGHTS: [[u32; 3]; 6] = [
+/// Weights of every kind: all alike, uneven, the heaviest of the light ones,
+/// with channels that count for nothing, and heavy.
+pub(crate) const WEIGHTS: [[u32; 3]; 11] = [
     [1; 3],
     [3, 10, 1],
     [85; 3],
     [253, 1, 1],
     [2, 0, 5],
     [0, 0, 1],
+    [299, 587, 114],
+    [65_535; 3],
+    [65_535, 1, 256],
+    [0, 65_535, 1],
+    [86, 85, 85],
 ];
 
 /// A block of pixels all there, each `rgb` and an alpha of 255.
@@ -78,7 +83,7 @@ pub(crate) fn decoded_error(
     weights: [u32; 3],
     threshold: u8,
     (format, block): (Format, &Color),
-) -> u32 {
+) -> u64 {
     let mut bytes = [0xFF; 16];
     bytes[8..].copy_from_slice(&block.pack());
     let bytes = if format.block_bytes() == 8 {
@@ -95,7 +100,7 @@ pub(crate) fn decoded_error(
         decoded[pixel][3] = 0;
     }
     let [r, g, b] = weights;
-    texels.error(&decoded, &[r, g, b, 0]) as u32
+    texels.error(&decoded, &[r, g, b, 0])
 }
 
 /// The format whose blocks have `palettes`.
@@ -115,7 +120,7 @@ fn the_error_is_what_the_reference_decoder_makes_of_the_block() {
         for texels in blocks(&mut random, 255) {
             let edge = at_an_edge(&mut random, texels);
             for texels in [texels, edge] {
-                let weights = WEIGHTS[random.below(6) as usize];
+                let weights = WEIGHTS[random.below(WEIGHTS.len() as u64) as usize];
                 for palettes in [Palettes::Four, Palettes::Either, Palettes::Black] {
                     let colors = Colors::new(&texels, weights, palettes);
                     for &palette in colors.palettes() {

@@ -41,7 +41,7 @@ pub(super) fn blocks<S: Simd>(simd: S, batch: &Batch, plan: &Plan, how: &How) ->
         last = tried.batch.clear;
         let found = tried.batch.blocks(simd, plan, how);
         for lane in 0..LANES {
-            let error = found.errors[lane] + tried.errors[lane];
+            let error = found.errors[lane] + u64::from(tried.errors[lane]);
             if tried.some >> lane & 1 != 0 && error < fits.errors[lane] {
                 fits.take(lane, &found, error);
             }
@@ -56,7 +56,8 @@ struct Darkened {
     batch: Batch,
     /// The blocks with a dark pixel, a bit each.
     some: u16,
-    /// What the dark pixels of each come to.
+    /// What the dark pixels of each come to: as dark as they are, no more
+    /// than 32 bits by any weights.
     errors: [u32; LANES],
 }
 

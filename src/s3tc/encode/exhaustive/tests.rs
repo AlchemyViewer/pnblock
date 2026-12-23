@@ -16,15 +16,13 @@ use crate::s3tc::palette::{BITS, widen};
 
 const EVERY: [Palettes; 3] = [Palettes::Four, Palettes::Either, Palettes::Black];
 
+/// Each pixel's errors by code.
+type Errors = [[u64; 4]; 16];
+
 /// Every pair of a channel's endpoints, one order of each where `once`:
 /// each pixel's errors by code, and the least of each summed, in its order.
-fn pairs(
-    colors: &Colors,
-    palette: Palette,
-    channel: usize,
-    once: bool,
-) -> Vec<(u32, [[u32; 4]; 16])> {
-    let (bits, weight) = (BITS[channel], colors.weights()[channel]);
+fn pairs(colors: &Colors, palette: Palette, channel: usize, once: bool) -> Vec<(u64, Errors)> {
+    let (bits, weight) = (BITS[channel], u64::from(colors.weights()[channel]));
     let mut pairs = Vec::new();
     for a in 0..1 << bits {
         for b in if once { a } else { 0 }..1 << bits {
@@ -32,7 +30,7 @@ fn pairs(
             let mut errors = [[0; 4]; 16];
             for (pixel, color) in colors.counted() {
                 errors[pixel] = values.map(|value| {
-                    let apart = value.abs_diff(u32::from(color[channel]));
+                    let apart = u64::from(value.abs_diff(u32::from(color[channel])));
                     weight * apart * apart
                 });
             }
@@ -47,21 +45,21 @@ fn pairs(
 }
 
 /// The least of each pixel's errors, summed.
-fn sum(errors: &[[u32; 4]; 16]) -> u32 {
+fn sum(errors: &Errors) -> u64 {
     errors
         .iter()
         .map(|errors| errors.iter().min().expect("four"))
         .sum()
 }
 
-fn added(one: &[[u32; 4]; 16], other: &[[u32; 4]; 16]) -> [[u32; 4]; 16] {
+fn added(one: &Errors, other: &Errors) -> Errors {
     core::array::from_fn(|pixel| core::array::from_fn(|code| one[pixel][code] + other[pixel][code]))
 }
 
 /// The least error of any block for `colors`, of those under `limit`: every
 /// pair of endpoints of each channel with every pair of the others', but
 /// where the channels' own errors come to as much.
-fn plainly(colors: &Colors, mut limit: u32) -> u32 {
+fn plainly(colors: &Colors, mut limit: u64) -> u64 {
     for &palette in colors.palettes() {
         let [red, green, blue] = [0, 1, 2].map(|c| pairs(colors, palette, c, c == 1));
         for (first, one) in &green {
@@ -93,7 +91,7 @@ fn no_block_at_all_is_better() {
         for texels in blocks(&mut random, 40) {
             let edge = at_an_edge(&mut random, texels);
             for texels in [texels, edge] {
-                let weights = WEIGHTS[random.below(6) as usize];
+                let weights = WEIGHTS[random.below(WEIGHTS.len() as u64) as usize];
                 let colors = Colors::new(&texels, weights, EVERY[round % 3]);
                 let (fitted, whole) = search(crate::level::best(), &colors, u64::MAX);
                 assert!(whole);
@@ -115,7 +113,7 @@ fn no_block_of_two_channels_is_better() {
     for palettes in EVERY {
         for texels in blocks(&mut random, 255) {
             let colors = Colors::new(&texels, [7, 0, 3], palettes);
-            let mut least = u32::MAX;
+            let mut least = u64::MAX;
             for &palette in colors.palettes() {
                 let reds = pairs(&colors, palette, 0, true);
                 let blues = pairs(&colors, palette, 2, false);
@@ -137,7 +135,7 @@ fn the_error_is_what_the_block_decodes_to() {
     let mut random = Random(fresh(562));
     for round in 0..12 {
         for mut texels in blocks(&mut random, 60) {
-            let weights = WEIGHTS[random.below(6) as usize];
+            let weights = WEIGHTS[random.below(WEIGHTS.len() as u64) as usize];
             let (colors, threshold, palettes) = if round % 4 == 3 {
                 for rgba in &mut texels.rgba {
                     rgba[3] = random.next() as u8;
@@ -198,11 +196,26 @@ fn a_search_that_ends_early_has_the_best_block_so_far() {
 fn every_level_finds_the_same_block() {
     let mut random = Random(fresh(564));
     for texels in blocks(&mut random, 90) {
-        let colors = Colors::new(&texels, [3, 10, 1], Palettes::Either);
-        let expected = best(crate::level::best(), &colors);
-        for level in Level::available() {
-            let level = level.within(crate::level::best()).expect("available");
-            assert_eq!(best(level, &colors), expected, "{texels:?}");
+        for weights in [[3, 10, 1], [299, 587, 114]] {
+            let colors = Colors::new(&texels, weights, Palettes::Either);
+            let expected = best(crate::level::best(), &colors);
+            for level in Level::available() {
+                let level = level.within(crate::level::best()).expect("available");
+                assert_eq!(best(level, &colors), expected, "{weights:?}: {texels:?}");
+            }
         }
+    }
+}
+
+#[test]
+fn heavy_weights_find_the_block_of_light_ones_of_their_ratios() {
+    let mut random = Random(fresh(565));
+    for texels in blocks(&mut random, 90) {
+        let [light, heavy] = [[3, 10, 1], [768, 2560, 256]].map(|weights| {
+            let colors = Colors::new(&texels, weights, Palettes::Either);
+            best(crate::level::best(), &colors)
+        });
+        assert_eq!(heavy.block, light.block, "{texels:?}");
+        assert_eq!(heavy.error, 256 * light.error, "{texels:?}");
     }
 }

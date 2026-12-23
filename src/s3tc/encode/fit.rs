@@ -76,6 +76,9 @@ const PLACES: u32 = 12;
 /// there is.
 const INSET: f32 = 1.0 / 16.0;
 
+/// How many of a heavy weight's bits, the lowest, an error's low part is by.
+const PART: u32 = 8;
+
 /// How much of the search a fit makes.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Plan {
@@ -160,8 +163,7 @@ const MOVES: [[f32; 2]; 4] = [[-1.0, 0.0], [0.0, 1.0], [1.0, 0.0], [0.0, -1.0]];
 /// What a fit does beside its plan.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct How {
-    /// What a unit of squared error counts for in each channel: at most
-    /// [`Colors::HEAVIEST`] together.
+    /// What a unit of squared error counts for in each channel, of 16 bits.
     pub(crate) weights: [u32; 3],
     /// The palettes a block may have. [`Palettes::Black`] is as
     /// [`Palettes::Either`] is.
@@ -315,7 +317,7 @@ pub(crate) struct Fits {
     halves: [[u8; 4 * LANES]; 2],
     /// The weighted squared error of each, of the pixels that count; or 0
     /// where it isn't measured.
-    pub(crate) errors: [u32; LANES],
+    pub(crate) errors: [u64; LANES],
     /// The blocks that BC1 reads in the mode of three colours, a bit each:
     /// those whose first endpoint is not the greater, with those of equal
     /// endpoints among them.
@@ -339,7 +341,7 @@ pub(in crate::s3tc::encode) fn codes<S: Simd>(simd: S, which: u8x64<S>) -> u32x1
 impl Fits {
     /// Takes the block in `lane` of `other`, of `error`, in place of its own.
     #[inline(always)]
-    pub(crate) fn take(&mut self, lane: usize, other: &Self, error: u32) {
+    pub(crate) fn take(&mut self, lane: usize, other: &Self, error: u64) {
         let block = *other.block(lane);
         self.halves[lane / 8].as_chunks_mut::<8>().0[lane % 8] = block;
         self.errors[lane] = error;
@@ -562,11 +564,133 @@ fn packed_places<S: Simd>(simd: S, even: I<S>, odd: I<S>) -> u32x16<S> {
     (pairs | (pairs >> 12)) & u32x16::splat(simd, 0xFF)
 }
 
+/// The channels' weights, as errors are counted by them.
+#[derive(Clone, Copy)]
+struct Weights {
+    /// The weights, or of heavy ones, the lowest bits, [`PART`] of them.
+    low: [u32; 3],
+    /// The bits over those, where a block's error by the weights may not fit
+    /// 32 bits.
+    high: Option<[u32; 3]>,
+}
+
+impl Weights {
+    fn of(weights: [u32; 3]) -> Self {
+        if Colors::light(weights) {
+            return Self {
+                low: weights,
+                high: None,
+            };
+        }
+        Self {
+            low: weights.map(|weight| weight & ((1 << PART) - 1)),
+            high: Some(weights.map(|weight| weight >> PART)),
+        }
+    }
+}
+
+/// The error of a block a lane, exact.
+///
+/// By light weights `low` is all of it. By heavy ones it is `low`, under
+/// 2^[`PART`], and `high` times that, so that neither is over 32 bits.
+#[derive(Clone, Copy)]
+struct Error<S: Simd> {
+    low: W<S>,
+    high: W<S>,
+}
+
+impl<S: Simd> Error<S> {
+    /// No error.
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    fn none(simd: S) -> Self {
+        let zero = W::splat(simd, 0);
+        Self {
+            low: zero,
+            high: zero,
+        }
+    }
+
+    /// The error `all`, by `weights` and in 32 bits.
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    fn small(simd: S, all: W<S>, weights: &Weights) -> Self {
+        let mut error = Self::none(simd);
+        error.low = all;
+        error.carried(simd, weights)
+    }
+
+    /// What the squared errors of the channels, `sums`, come to by `weights`.
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    fn of(simd: S, sums: &[W<S>; 3], weights: &Weights) -> Self {
+        // A sum is of sixteen squares, 20 bits, and eight more and two for
+        // the three of them still fit.
+        let mut error = Self::none(simd);
+        for channel in 0..3 {
+            error.low += sums[channel] * W::splat(simd, weights.low[channel] as i32);
+        }
+        if let Some(high) = weights.high {
+            for channel in 0..3 {
+                error.high += sums[channel] * W::splat(simd, high[channel] as i32);
+            }
+        }
+        error.carried(simd, weights)
+    }
+
+    /// The same error, by heavy weights with all of `low` that is over its
+    /// bits in `high`.
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    fn carried(mut self, simd: S, weights: &Weights) -> Self {
+        if weights.high.is_some() {
+            self.high += self.low >> PART;
+            self.low &= W::splat(simd, (1 << PART) - 1);
+        }
+        self
+    }
+
+    /// Where this is less than `other`, both by `weights`.
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    fn under(&self, other: &Self, weights: &Weights) -> M<S> {
+        let low = self.low.simd_lt(other.low);
+        if weights.high.is_some() {
+            self.high.simd_lt(other.high) | (self.high.simd_eq(other.high) & low)
+        } else {
+            low
+        }
+    }
+
+    /// This in the lanes of `which`, and `other` in the rest, both by
+    /// `weights`.
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    fn or(&self, which: M<S>, other: &Self, weights: &Weights) -> Self {
+        let mut error = *other;
+        error.low = which.select(self.low, other.low);
+        if weights.high.is_some() {
+            error.high = which.select(self.high, other.high);
+        }
+        error
+    }
+
+    /// The errors as numbers, by `weights`.
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    fn numbers(&self, weights: &Weights) -> [u64; LANES] {
+        let mut low = [0; LANES];
+        self.low.bitcast::<u32x16<S>>().store_array(&mut low);
+        let mut errors = low.map(u64::from);
+        if weights.high.is_some() {
+            let mut high = [0; LANES];
+            self.high.bitcast::<u32x16<S>>().store_array(&mut high);
+            for (error, high) in errors.iter_mut().zip(high) {
+                *error += u64::from(high) << PART;
+            }
+        }
+        errors
+    }
+}
+
 /// What a pair of endpoints comes to: its error, exact, and the places its
 /// pixels take, as [`Line::words`] gives them.
 #[derive(Clone, Copy)]
 struct Measured<S: Simd> {
-    error: W<S>,
+    error: Error<S>,
     words: u32x16<S>,
 }
 
@@ -793,7 +917,7 @@ impl<'a, S: Simd, H: Halves<S>> Lanes<'a, S, H> {
         &self,
         simd: S,
         ends: &[Ends<S>; N],
-        weights: [u32; 3],
+        weights: &Weights,
     ) -> [Measured<S>; N] {
         const BLOCKS: [u8; 16] = [0, 0, 0, 0, 4, 4, 4, 4, 8, 8, 8, 8, 12, 12, 12, 12];
         let lines = self.lines::<HALF, N>(simd, ends);
@@ -807,7 +931,7 @@ impl<'a, S: Simd, H: Halves<S>> Lanes<'a, S, H> {
         let zero = W::splat(simd, 0);
         let mut sums = [[zero; 3]; N];
         let mut measured = [Measured {
-            error: zero,
+            error: Error::none(simd),
             words: u32x16::splat(simd, 0),
         }; N];
         for row in 0..4 {
@@ -830,10 +954,7 @@ impl<'a, S: Simd, H: Halves<S>> Lanes<'a, S, H> {
             }
         }
         for n in 0..N {
-            for channel in 0..3 {
-                let weight = W::splat(simd, weights[channel] as i32);
-                measured[n].error += sums[n][channel] * weight;
-            }
+            measured[n].error = Error::of(simd, &sums[n], weights);
         }
         measured
     }
@@ -1031,7 +1152,7 @@ fn searched<S: Simd, H: Halves<S>, const HALF: bool, const WEIGHTED: bool>(
     colors: &Lanes<'_, S, H>,
     (line, totals, averages): (&Ends<S>, &Totals<S>, &[W<S>; 3]),
     (plan, must): (&Plan, M<S>),
-    (weights, measured): ([u32; 3], bool),
+    (weights, measured): (&Weights, bool),
 ) -> Found<S> {
     let Tabled { ends, values, .. } = tabled::<S, HALF>(simd, averages);
     // The average's error, less the block's own spread.
@@ -1066,7 +1187,7 @@ fn searched<S: Simd, H: Halves<S>, const HALF: bool, const WEIGHTED: bool>(
     let mut ends = found.ends;
     if !measured && moves.is_empty() {
         let none = Measured {
-            error: W::splat(simd, 0),
+            error: Error::none(simd),
             words: u32x16::splat(simd, 0),
         };
         return Found { ends, is: none };
@@ -1079,12 +1200,12 @@ fn searched<S: Simd, H: Halves<S>, const HALF: bool, const WEIGHTED: bool>(
         let (other, _, no_other) = colors.solved::<HALF, false>(simd, totals, &sums[1]);
         let tried = colors.measured::<HALF, WEIGHTED, 2>(simd, &[one, other], weights);
         for (found, tried, one_place) in [(one, tried[0], no_one), (other, tried[1], no_other)] {
-            let mut better = tried.error.simd_lt(is.error) & !one_place;
+            let mut better = tried.error.under(&is.error, weights) & !one_place;
             if HALF {
                 better &= must;
             }
             ends = picked(better, &found, &ends);
-            is.error = better.select(tried.error, is.error);
+            is.error = tried.error.or(better, &is.error, weights);
         }
     }
     Found { ends, is }
@@ -1141,7 +1262,7 @@ struct Coded<S: Simd> {
     three: M<S>,
     /// Those of one colour, at place 1.
     alone: M<S>,
-    error: W<S>,
+    error: Error<S>,
     /// The places of the pixels of the rest, two bits each, where they are
     /// known.
     words: Option<u32x16<S>>,
@@ -1158,13 +1279,14 @@ impl<S: Simd> Coded<S> {
         simd: S,
         batch: &Batch,
         (bounds, must): (&[[W<S>; 2]; 3], M<S>),
-        how: &How,
+        (how, weights): (&How, &Weights),
     ) {
         let colors = [bounds[0][1], bounds[1][1], bounds[2][1]];
         let four = tabled::<S, false>(simd, &colors);
         let half = tabled::<S, true>(simd, &colors);
         let zero = W::splat(simd, 0);
         // The error of a pixel by each, and the most that it is by a vendor's.
+        // They are a few steps off, which fits by any weights.
         let [mut four_off, mut half_off, mut four_most, mut half_most] = [zero; 4];
         for channel in 0..3 {
             let weight = W::splat(simd, how.weights[channel] as i32);
@@ -1196,7 +1318,8 @@ impl<S: Simd> Coded<S> {
                 n = (n * u32x16::splat(simd, 0x0101_0101)) >> 24;
             }
             let error = three.select(half_off, four_off) * n.bitcast::<W<S>>();
-            self.error = self.alone.select(error, self.error);
+            let error = Error::small(simd, error, weights);
+            self.error = error.or(self.alone, &self.error, weights);
         }
     }
 
@@ -1210,7 +1333,7 @@ impl<S: Simd> Coded<S> {
         simd: S,
         colors: &Lanes<'_, S, H>,
         clear: u32x16<S>,
-        measured: bool,
+        (weights, measured): (&Weights, bool),
     ) -> Fits {
         let (three, alone) = if PLAIN {
             (M::splat(simd, false), M::splat(simd, false))
@@ -1256,8 +1379,7 @@ impl<S: Simd> Coded<S> {
         start.bitcast::<u8x64<S>>().store_array(&mut fits.halves[0]);
         rest.bitcast::<u8x64<S>>().store_array(&mut fits.halves[1]);
         if measured {
-            let error = self.error.bitcast::<u32x16<S>>();
-            error.store_array(&mut fits.errors);
+            fits.errors = self.error.numbers(weights);
         }
         fits
     }
@@ -1301,6 +1423,7 @@ fn boxed<S: Simd, const WEIGHTED: bool>(simd: S, batch: &Batch, how: &How) -> Fi
     let bounds = bounds::<S, WEIGHTED>(simd, batch);
     let (must, clear, apart) = kinds::<S, WEIGHTED>(simd, batch, &bounds);
     let colors = Lanes::of(simd, batch, batch, how.weights);
+    let weights = &Weights::of(how.weights);
     let falls = colors.falling::<WEIGHTED>(simd, &bounds, how.weights);
     let mut ends = drawn_in(simd, &diagonal(&bounds, falls));
     // Where the ends come out the same but the colours are not, the middle of
@@ -1325,26 +1448,26 @@ fn boxed<S: Simd, const WEIGHTED: bool>(simd: S, batch: &Batch, how: &How) -> Fi
         ends,
         three: must,
         alone: !apart,
-        error: W::splat(simd, 0),
+        error: Error::none(simd),
         words: None,
     };
     if how.measured {
-        let [mut is] = colors.measured::<false, WEIGHTED, 1>(simd, &[ends], how.weights);
+        let [mut is] = colors.measured::<false, WEIGHTED, 1>(simd, &[ends], weights);
         if WEIGHTED && must.any_true() {
-            let [three] = colors.measured::<true, WEIGHTED, 1>(simd, &[ends], how.weights);
-            is.error = must.select(three.error, is.error);
+            let [three] = colors.measured::<true, WEIGHTED, 1>(simd, &[ends], weights);
+            is.error = three.error.or(must, &is.error, weights);
             is.words = must.select(three.words, is.words);
         }
         coded.error = is.error;
         coded.words = Some(is.words);
     }
     if !apart.all_true() {
-        coded.look_up::<WEIGHTED>(simd, batch, (&bounds, must), how);
+        coded.look_up::<WEIGHTED>(simd, batch, (&bounds, must), (how, weights));
     }
     if apart.all_true() && !coded.three.any_true() {
-        coded.packed::<_, true>(simd, &colors, clear, how.measured)
+        coded.packed::<_, true>(simd, &colors, clear, (weights, how.measured))
     } else {
-        coded.packed::<_, false>(simd, &colors, clear, how.measured)
+        coded.packed::<_, false>(simd, &colors, clear, (weights, how.measured))
     }
 }
 
@@ -1360,11 +1483,12 @@ fn fitted<S: Simd, const WEIGHTED: bool>(simd: S, batch: &Batch, plan: &Plan, ho
         split(simd, &batch.rows[2]),
     ]);
     let colors = Lanes::of(simd, batch, &split, how.weights);
+    let weights = &Weights::of(how.weights);
     let mut coded = Coded {
         ends: [[zero; 2]; 3],
         three: must,
         alone: !apart,
-        error: W::splat(simd, 0),
+        error: Error::none(simd),
         words: None,
     };
     if apart.any_true() {
@@ -1380,7 +1504,7 @@ fn fitted<S: Simd, const WEIGHTED: bool>(simd: S, batch: &Batch, plan: &Plan, ho
             averages[channel] = (totals.sums[channel] / n + half).to_int();
         }
         let from = (&line, &totals, &averages);
-        let measured = (how.weights, how.measured || plan.both);
+        let measured = (weights, how.measured || plan.both);
         let both = plan.both && how.palettes != Palettes::Four;
         let mut words = u32x16::splat(simd, 0);
         if !(WEIGHTED && must.all_true()) {
@@ -1393,10 +1517,10 @@ fn fitted<S: Simd, const WEIGHTED: bool>(simd: S, batch: &Batch, plan: &Plan, ho
             let found =
                 searched::<S, _, true, WEIGHTED>(simd, &colors, from, (plan, must), measured);
             if both {
-                coded.three |= found.is.error.simd_lt(coded.error);
+                coded.three |= found.is.error.under(&coded.error, weights);
             }
             coded.ends = picked(coded.three, &found.ends, &coded.ends);
-            coded.error = coded.three.select(found.is.error, coded.error);
+            coded.error = found.is.error.or(coded.three, &coded.error, weights);
             words = coded.three.select(found.is.words, words);
         }
         if measured.1 && plan.moves.is_empty() {
@@ -1406,11 +1530,11 @@ fn fitted<S: Simd, const WEIGHTED: bool>(simd: S, batch: &Batch, plan: &Plan, ho
     if !apart.all_true() {
         // Of a block the searches took, only this says how many colours it has.
         coded.three = (coded.three & apart) | must;
-        coded.look_up::<WEIGHTED>(simd, batch, (&bounds, must), how);
+        coded.look_up::<WEIGHTED>(simd, batch, (&bounds, must), (how, weights));
     }
     if apart.all_true() && !coded.three.any_true() {
-        coded.packed::<_, true>(simd, &colors, clear, how.measured)
+        coded.packed::<_, true>(simd, &colors, clear, (weights, how.measured))
     } else {
-        coded.packed::<_, false>(simd, &colors, clear, how.measured)
+        coded.packed::<_, false>(simd, &colors, clear, (weights, how.measured))
     }
 }

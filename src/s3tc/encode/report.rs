@@ -153,14 +153,10 @@ impl Report {
     /// among them.
     #[inline(always)]
     pub(super) fn count(&mut self, fits: &Fits, count: usize, transparent: u32) {
-        // Sixteen errors by the heaviest weights just fit 32 bits.
-        let (mut error, mut worst) = (0, 0);
         for &one in &fits.errors[..count] {
-            error += one;
-            worst = worst.max(one);
+            self.error += one;
+            self.worst = self.worst.max(one);
         }
-        self.error += u64::from(error);
-        self.worst = self.worst.max(u64::from(worst));
         let three = (fits.three & (u16::MAX >> (16 - count))).count_ones();
         self.modes[Mode::Three as usize] += u64::from(three);
         self.modes[Mode::Four as usize] += (count - three as usize) as u64;

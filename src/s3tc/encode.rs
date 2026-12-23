@@ -31,13 +31,11 @@ use fearless_simd::dispatch;
 use fearless_simd::prelude::*;
 
 use super::block::Color;
-use super::palette;
 use crate::encode::color::texels::Texels;
 use crate::encode::size::{Size, readable};
 use crate::error::Error;
 use crate::level::Level;
 use crate::pixels::Pixels;
-use crate::profile::Profile;
 use colors::{Colors, Palettes};
 use fit::{Batch, How, LANES, Plan};
 #[cfg(feature = "parallel")]
@@ -51,7 +49,7 @@ use weigh::Counting;
 pub(crate) struct Fitted {
     pub(crate) block: Color,
     /// The weighted squared error of the pixels that count.
-    pub(crate) error: u32,
+    pub(crate) error: u64,
 }
 
 /// An encoder of BC1 images.
@@ -233,11 +231,11 @@ impl Encoder {
         measured: bool,
     ) -> Report {
         let (settings, counting) = (&self.settings, &self.counting);
-        let mut report = if let Some(plan) = Plan::of(settings.effort()) {
+        let report = if let Some(plan) = Plan::of(settings.effort()) {
             let how = How {
                 weights: counting.fit,
                 palettes: settings.palettes(),
-                measured: measured && counting.factor.is_some(),
+                measured,
             };
             let cutoff = settings.cutoff();
             dispatch!(self.vectors(), simd => {
@@ -246,12 +244,8 @@ impl Encoder {
         } else {
             self.searched(pixels, blocks, across)
         };
-        if measured && counting.factor.is_none() {
-            let (error, worst) = self.measured(pixels, blocks, across);
-            report = report.with_errors(error, worst);
-        }
         let count = u64::from(pixels.width) * u64::from(pixels.height);
-        report.of_image(count, counting.sum(), counting.factor.unwrap_or(1))
+        report.of_image(count, counting.sum(), counting.factor)
     }
 
     /// The colours of `texels`, as the settings have them fitted.
@@ -273,27 +267,9 @@ impl Encoder {
             let best = exhaustive::best(level, &colors);
             *block = best.block.pack();
             let transparent = colors.clear.count_ones();
-            report.count_one(best.block.mode(), u64::from(best.error), transparent);
+            report.count_one(best.block.mode(), best.error, transparent);
         }
         report
-    }
-
-    /// The error of `blocks` by the metric's own weights, and that of the
-    /// block with the most, each decoded and measured alone.
-    fn measured(&self, pixels: &Pixels<'_>, blocks: &[[u8; 8]], across: usize) -> (u64, u64) {
-        let (mut error, mut worst) = (0, 0);
-        for (n, block) in blocks.iter().enumerate() {
-            let mut texels = Texels::cut(pixels, 4 * (n % across), 4 * (n / across));
-            texels.mask &= !self.colors(&texels).clear;
-            let block = Color::parse(block);
-            let [first, second] = block.ends;
-            let palette = palette::colors(Profile::Exact, first, second, first > second);
-            let decoded = block.codes.map(|code| palette[usize::from(code)]);
-            let one = texels.error(&decoded, &self.counting.own.weights);
-            error += one;
-            worst = worst.max(one);
-        }
-        (error, worst)
     }
 }
 

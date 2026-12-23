@@ -93,7 +93,7 @@ fn a_block_of_one_color_decodes_as_near_as_said() {
         let texels = whole([color; 16]);
         let edge = at_an_edge(&mut random, texels);
         for texels in [texels, edge] {
-            let weights = WEIGHTS[random.below(6) as usize];
+            let weights = WEIGHTS[random.below(WEIGHTS.len() as u64) as usize];
             let errors = [Palettes::Four, Palettes::Either, Palettes::Black].map(|palettes| {
                 let colors = Colors::new(&texels, weights, palettes);
                 let fitted = block(&colors, color);

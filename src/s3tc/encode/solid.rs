@@ -185,10 +185,11 @@ pub(crate) fn ends(
 /// The best block for `colors`, all of whose colours that count are
 /// `color`.
 pub(crate) fn block(colors: &Colors, color: [u8; 3]) -> Fitted {
+    // A few steps off at most, which fits 32 bits by any weights.
     let (palette, ends, error) = ends(colors.weights(), colors.palettes(), color);
     let counted = colors.counted().count() as u32;
     Fitted {
         block: colors.block(palette, &ends, [CODE; 16]),
-        error: counted * error,
+        error: u64::from(counted * error),
     }
 }

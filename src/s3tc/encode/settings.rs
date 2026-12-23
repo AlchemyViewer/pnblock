@@ -101,11 +101,7 @@ impl Settings {
     /// its own alpha alone. [`Metric::Perceptual`] weighs the colours of every
     /// block alike, those with transparent pixels too.
     ///
-    /// Any [`Metric::Weights`] encode at the same speed. If the weights of red,
-    /// green and blue, divided by their greatest common divisor, come to more
-    /// than 255 together, their ratios are rounded to fit. The error in the
-    /// report is by your own weights all the same, and then takes longer to
-    /// measure.
+    /// Any [`Metric::Weights`] are fitted exactly as you give them.
     #[must_use]
     pub const fn with_metric(mut self, metric: Metric) -> Self {
         self.metric = metric;

@@ -1,17 +1,14 @@
 //! How BC1's encodes count error under each metric ([`Counting`]), and the
 //! weights of [`Metric::Perceptual`] tuned for it.
 //!
-//! The fits count a block's error in 32-bit lanes, by weights that sum to
-//! [`Colors::HEAVIEST`] at most. A metric's weights are first taken over their
-//! greatest common divisor, and few that anyone uses are heavier then. Those
-//! that are, are scaled down to fit, and their ratios rounded. The error an
-//! encode reports is by the metric's own weights all the same: each block is
-//! then measured again by those.
+//! The fits count by the metric's weights over their greatest common divisor,
+//! and few that anyone uses are then too heavy for a block's error to fit 32
+//! bits ([`Colors::light`](super::colors::Colors::light)). By those that are,
+//! the fits count in two numbers of 32 bits, exact all the same.
 //!
 //! Alpha's weight is not looked at: of BC1's two alphas a pixel has the one
 //! its own says, whatever that costs.
 
-use super::colors::Colors;
 use crate::encode::Metric;
 use crate::encode::color::weigh::Weigh;
 
@@ -21,8 +18,8 @@ pub(crate) struct Counting {
     /// What a unit of squared error counts for in each channel, to the fits.
     pub(crate) fit: [u32; 3],
     /// What an error by those is multiplied by to be in the metric's own
-    /// units; none where they are not those of the metric but near it.
-    pub(crate) factor: Option<u32>,
+    /// units.
+    pub(crate) factor: u32,
     /// The metric's own weights, 0 for alpha.
     pub(crate) own: Weigh,
 }
@@ -45,33 +42,7 @@ impl Counting {
             let [red, green, blue, _] = over.weights;
             ([red, green, blue], over.factor)
         };
-        let sum = fit[0] as u64 + fit[1] as u64 + fit[2] as u64;
-        if sum <= Colors::HEAVIEST as u64 {
-            return Self {
-                fit,
-                factor: Some(factor),
-                own,
-            };
-        }
-        // Three weights rounded, and none of them to nothing, come to less
-        // than three over what they are scaled to.
-        let most = Colors::HEAVIEST as u64 - 3;
-        let mut scaled = [0; 3];
-        let mut channel = 0;
-        while channel < 3 {
-            let near = (fit[channel] as u64 * most + sum / 2) / sum;
-            scaled[channel] = if near == 0 && fit[channel] != 0 {
-                1
-            } else {
-                near as u32
-            };
-            channel += 1;
-        }
-        Self {
-            fit: scaled,
-            factor: None,
-            own,
-        }
+        Self { fit, factor, own }
     }
 
     /// The sum of the metric's own weights, of the channels that count.
