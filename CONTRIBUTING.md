@@ -365,6 +365,11 @@ A few things worth knowing:
   news about a dependency rather than a fault of the change. The weekly
   workflow does fail on one, and GitHub emails whoever last changed its
   schedule.
+- **The macOS tests don't block a pull request.** GitHub runs short of
+  macOS runners at times, and a job that never gets one ends without
+  running a test. In `ci.yml` the macOS job may fail without failing the
+  run, and merging doesn't wait for it. A green run therefore doesn't mean
+  macOS passed: look at `Test (macos-latest)` itself.
 - **Moving to a newer compiler** means changing `RUST_TOOLCHAIN` in
   `ci.yml` and fixing whatever new lints it brings in the same change. The
   weekly stable and beta jobs show what is coming.
