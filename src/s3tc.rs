@@ -57,8 +57,9 @@
 //! # BC2 and BC3
 //!
 //! A block of either is two halves, coded apart: its alpha, and a block of
-//! BC1's colours. So neither takes room from the other, and an image's alpha
-//! never changes its colours.
+//! BC1's colours. So neither takes room from the other. An image's alpha
+//! changes its colours only with [`Settings::with_clear_color_ignored`], which
+//! leaves out the colour of pixels whose alpha is 0.
 //!
 //! - **BC2's alpha** is each pixel's nearest value of 16, at every effort.
 //! - **BC3's alpha** is a block of BC4, the same that

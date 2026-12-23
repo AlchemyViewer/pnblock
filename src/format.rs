@@ -160,8 +160,8 @@ impl Format {
     /// Returns whether blocks of this format are encoded from `pixels`, that
     /// is, whether [`encode`](fn@crate::encode) accepts the pair.
     ///
-    /// It is false for every pixel format where pnblock has no encoder:
-    /// BC2, BC3 and BC6H.
+    /// For BC6H, which pnblock has no encoder for, it is false for every pixel
+    /// format.
     ///
     /// ```
     /// use pnblock::{Format, PixelFormat};
