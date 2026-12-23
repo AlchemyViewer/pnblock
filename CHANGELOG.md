@@ -23,8 +23,14 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   pixels have the format's own black. `with_threshold` and `with_escalation`
   count the blocks too far from their pixels and encode them again, as BC7's
   do. The report gives the exact error, the PSNR and the transparent pixels.
+- `pnblock::s3tc` encodes BC2 and BC3 too, with `Settings::bc2` and
+  `Settings::bc3`: BC1's colours beside alpha, which is each pixel's nearest of
+  16 values in BC2, and in BC3 what the encoder of BC4 writes.
+  `with_exact_extremes` keeps every 0 and 255 of BC3's alpha exact, and
+  `with_clear_color_ignored` leaves the colour of pixels whose alpha is 0 out
+  of the fit, the threshold and the report.
 - `pnblock::encode` encodes an image to any format pnblock has an encoder
-  for (BC1, BC4, BC5 and BC7) with one call, and `pnblock::encode_to_vec`
+  for (every one but BC6H) with one call, and `pnblock::encode_to_vec`
   does so into a new buffer. `bc7::Encoder`, `rgtc::Encoder` and
   `s3tc::Encoder` have an `encode_to_vec` too, which also returns the report.
 - `Pixels::packed` wraps an image whose rows have nothing between them. An
@@ -33,12 +39,12 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `Format::encodes_from` tells you whether a format is encoded from a pixel
   format. `Error::NoEncoder` is returned for a format with no encoder.
 - `pnblock-capi`, a C API: decodes of every format by every profile,
-  BC1, BC4, BC5 and BC7 encodes with every setting but
+  encodes to every format but BC6H with every setting but
   `Effort::Reference`, the sizes of buffers, and the codes containers
   name formats by. Rows can be flipped in a decode and in an encode.
-  `pnblock_encode` encodes to any of the four with one call, and
+  `pnblock_encode` encodes to any of them with one call, and
   `pnblock_encodes_from` says which pixels a format is encoded from.
-  `pnblock_s3tc_encode` has the settings of BC1, `pnblock_rgtc_encode`
+  `pnblock_s3tc_encode` has the settings of BC1 to BC3, `pnblock_rgtc_encode`
   those of BC4 and BC5, and `pnblock_bc7_encode` those of BC7. An encode
   to any other format fails with `PNBLOCK_NO_ENCODER`. The header
   is `include/pnblock.h`, and the guide, with an example of each task,
@@ -51,9 +57,9 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `parallel` feature, which is off by default.
 - `pnblock-wasm`, a JavaScript package built for WebAssembly with
   `cargo xtask wasm`, with TypeScript types. It decodes every format, named as
-  WebGPU names it, by every profile, and encodes BC1, BC4, BC5 and BC7
+  WebGPU names it, by every profile, and encodes all of them but BC6H
   with every setting but `Effort::Reference`, to the native library's
-  bytes. `encodeBlocks` encodes to any of the four. It holds two modules:
+  bytes. `encodeBlocks` encodes to any of them. It holds two modules:
   the whole, and the decoders alone, a tenth of its size. The `rdo` option
   needs a package built with `--unstable-rdo`: without it, an encode
   given `rdo` throws a `PnblockError` of code `"unsupported"`.

@@ -29,10 +29,10 @@ pub enum Metric {
     /// Squared error weighted for colour as the eye sees it. Use it for colour
     /// textures: base colour, albedo, diffuse and emission.
     ///
-    /// In a block whose pixels are all opaque, red, green and blue each have a
-    /// weight of their own: green the most and blue the least. In a block with
-    /// any alpha under 255, every channel counts alike, as under
-    /// [`Metric::Uniform`]. Data (normal maps, packed occlusion, roughness and
+    /// Red, green and blue each have a weight of their own: green the most and
+    /// blue the least. In a block of BC7 with any alpha under 255, every channel
+    /// counts alike, as under [`Metric::Uniform`]. The other formats weigh the
+    /// colours of every block so. Data (normal maps, packed occlusion, roughness and
     /// metal, grey masks and heights) wants [`Metric::Uniform`] instead.
     ///
     /// The weights are tuned for each format on whole colour textures, against
@@ -40,9 +40,8 @@ pub enum Metric {
     /// and the error in luma and in all the channels together, and BC7's
     /// against the error across the blocks' edges too. BC7's efforts each have
     /// their own, so the error an encode reports compares encodes made at one
-    /// effort, not at two. A grey error,
-    /// the same in red, green and blue, counts as it does under
-    /// [`Metric::Uniform`]. [`bc7`](crate::bc7#weights-and-the-error-reported)
+    /// effort, not at two. A grey error, the same in red, green and blue, counts
+    /// as it does under [`Metric::Uniform`]. [`bc7`](crate::bc7#weights-and-the-error-reported)
     /// gives the unit of the error for BC7.
     ///
     /// Alpha counts as under [`Metric::Uniform`], and colour counts even where

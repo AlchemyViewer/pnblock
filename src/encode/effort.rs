@@ -7,7 +7,7 @@
 /// speed and quality on BC7. How each one works is in the docs of
 /// [`bc7`](crate::bc7#how-each-effort-works),
 /// [`rgtc`](crate::rgtc#how-each-effort-works) for BC4 and BC5, and
-/// [`s3tc`](crate::s3tc#how-each-effort-works) for BC1.
+/// [`s3tc`](crate::s3tc#how-each-effort-works) for BC1, BC2 and BC3.
 ///
 /// Every effort writes the same bytes on every instruction set. All but
 /// [`Effort::Reference`] run as SIMD code, on the machine's best instruction

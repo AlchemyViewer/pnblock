@@ -485,6 +485,14 @@ static void test_simple_encodes(void) {
     CHECK(made != NULL && size == BLOCKS / 2);
     check_close(PNBLOCK_FORMAT_BC1_RGB, made, size, PNBLOCK_PIXELS_RGBA8, rgba, 4);
     free(made);
+    made = encode_rgba8(PNBLOCK_FORMAT_BC2, image, WIDTH, HEIGHT, &size);
+    CHECK(made != NULL && size == BLOCKS);
+    check_close(PNBLOCK_FORMAT_BC2, made, size, PNBLOCK_PIXELS_RGBA8, rgba, 4);
+    free(made);
+    made = encode_rgba8(PNBLOCK_FORMAT_BC3, image, WIDTH, HEIGHT, &size);
+    CHECK(made != NULL && size == BLOCKS);
+    check_close(PNBLOCK_FORMAT_BC3, made, size, PNBLOCK_PIXELS_RGBA8, rgba, 4);
+    free(made);
     made = encode_rgba8(PNBLOCK_FORMAT_BC4_UNORM, image, WIDTH, HEIGHT, &size);
     CHECK(made != NULL && size == BLOCKS / 2);
     check_close(PNBLOCK_FORMAT_BC4_UNORM, made, size, PNBLOCK_PIXELS_R8, rgba, 1);

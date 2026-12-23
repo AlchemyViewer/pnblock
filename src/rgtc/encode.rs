@@ -420,6 +420,26 @@ impl Encoder {
     }
 }
 
+/// Encodes the alpha of `pixels`, a row of blocks, into the first eight bytes
+/// of each of `blocks`, as BC4 encodes the same values at `effort` and with
+/// exact extremes or without: BC3's alpha.
+pub(crate) fn alpha<const BYTES: usize>(
+    level: fearless_simd::Level,
+    pixels: &Pixels<'_>,
+    blocks: &mut [[u8; BYTES]],
+    effort: Effort,
+    exact: bool,
+) {
+    const ALPHA: usize = 3;
+    let encoder = Encoder {
+        level: Some(level),
+        ..Encoder::new(Settings::bc4(effort).with_exact_extremes(exact))
+    };
+    let slots = read::slots::<1>(pixels.format, false, ALPHA);
+    let slots = slots.expect("pixels with colours, as the caller checked");
+    encoder.blocks(pixels, &slots, blocks.len(), blocks, false);
+}
+
 /// Where the channels encoded lie in a pixel.
 #[derive(Clone, Copy)]
 enum Slots {

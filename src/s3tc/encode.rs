@@ -1,10 +1,11 @@
-//! Encoding an image to BC1: [`Encoder`] reads a caller's pixels, and each
-//! block's colours are fitted to a colour block.
+//! Encoding an image to BC1, BC2 or BC3: [`Encoder`] reads a caller's pixels,
+//! and each block's colours are fitted to a colour block. That is all of a
+//! block of BC1, and the second half of the others', after their [`alpha`].
 //!
 //! Reading and fitting are apart. A fit takes a block's colours, which of them
 //! count and how much each channel does ([`colors::Colors`], or sixteen blocks
 //! of them in a [`fit::Batch`]), and never an image, so that one encoder of a
-//! colour block serves BC1 now, and the colour of BC2 and BC3 when they come.
+//! colour block serves all three.
 //! Its error is exact, in whole numbers, against what the reference decoder
 //! makes of the block by the exact profile.
 //!
@@ -12,6 +13,7 @@
 //! best there is of any, and [`fit`] a good one, for sixteen blocks at once.
 //! [`black`] gives dark pixels BC1's black where the settings allow it.
 
+mod alpha;
 mod black;
 pub(crate) mod colors;
 pub(crate) mod exhaustive;
@@ -31,17 +33,21 @@ use fearless_simd::dispatch;
 use fearless_simd::prelude::*;
 
 use super::block::Color;
+use crate::encode::color::check;
 use crate::encode::color::texels::Texels;
 use crate::encode::size::{Size, readable};
 use crate::encode::{REFERENCE, no_reference};
 use crate::error::Error;
+use crate::format::Format;
 use crate::level::Level;
 use crate::pixels::Pixels;
 use colors::{Colors, Palettes};
 use fit::{Batch, Fits, How, LANES, Plan};
 #[cfg(feature = "parallel")]
 pub use job::Job;
+use over::Stored;
 pub use report::Report;
+use settings::LeftOut;
 pub use settings::Settings;
 use weigh::Counting;
 
@@ -53,7 +59,7 @@ pub(crate) struct Fitted {
     pub(crate) error: u64,
 }
 
-/// An encoder of BC1 images.
+/// An encoder of BC1, BC2 and BC3 images.
 ///
 /// It turns [`Pixels`] of RGBA8, BGRA8 or RGB8 into blocks as its [`Settings`]
 /// say, and each encode returns a [`Report`]. For an encode that needs no
@@ -64,7 +70,7 @@ pub(crate) struct Fitted {
 /// may write different, better blocks.
 ///
 /// An encoder holds only its settings. It's small, can be copied, and can be
-/// shared between threads. An encode allocates nothing, and needs up to 25 KB
+/// shared between threads. An encode allocates nothing, and needs up to 31 KB
 /// of stack in an optimised x86-64 build, or 160 KB at
 /// [`Effort::Reference`](crate::Effort::Reference).
 ///
@@ -97,7 +103,7 @@ impl Encoder {
     pub const fn new(settings: Settings) -> Self {
         Self {
             settings,
-            counting: Counting::of(settings.metric()),
+            counting: Counting::of(settings.metric(), settings.alpha_apart()),
             level: None,
         }
     }
@@ -187,8 +193,13 @@ impl Encoder {
         let Some(across) = self.sized(pixels, blocks)? else {
             return Ok(self.of_nothing());
         };
-        let (blocks, _) = blocks.as_chunks_mut::<8>();
-        Ok(self.blocks(pixels, blocks, across, measured))
+        Ok(if self.settings.format().block_bytes() == 8 {
+            let (blocks, _) = blocks.as_chunks_mut::<8>();
+            self.blocks(pixels, blocks, across, measured)
+        } else {
+            let (blocks, _) = blocks.as_chunks_mut::<16>();
+            self.blocks(pixels, blocks, across, measured)
+        })
     }
 
     /// The blocks across the image `pixels`; none where it has no blocks. An
@@ -211,10 +222,10 @@ impl Encoder {
 
     /// Encodes `pixels`, an image of `across` blocks a row whose sizes are
     /// checked, into `blocks`, and holds them to the settings' threshold.
-    fn blocks(
+    fn blocks<const BYTES: usize>(
         &self,
         pixels: &Pixels<'_>,
-        blocks: &mut [[u8; 8]],
+        blocks: &mut [[u8; BYTES]],
         across: usize,
         measured: bool,
     ) -> Report {
@@ -224,51 +235,102 @@ impl Encoder {
     }
 
     /// [`Encoder::blocks`], but for the threshold.
-    fn fitted(
+    fn fitted<const BYTES: usize>(
         &self,
         pixels: &Pixels<'_>,
-        blocks: &mut [[u8; 8]],
+        blocks: &mut [[u8; BYTES]],
         across: usize,
         measured: bool,
     ) -> Report {
-        let (settings, counting) = (&self.settings, &self.counting);
-        let report = if let Some(plan) = Plan::of(settings.effort()) {
+        let counting = &self.counting;
+        let count = u64::from(pixels.width) * u64::from(pixels.height);
+        if BYTES == 8 {
+            let report = self.colored(pixels, blocks, across, measured);
+            return report.of_image(count, counting.sum(), counting.factor);
+        }
+        // Each row of blocks is made whole, its two halves and what they come
+        // to, while its pixels are at hand.
+        let mut report = Report::default();
+        // The pixels whose colour counts nowhere.
+        let mut unseen = 0;
+        for (row, blocks) in blocks.chunks_mut(across).enumerate() {
+            let pixels = &pixels.block_row(row);
+            alpha::encode(self.vectors(), &self.settings, pixels, blocks);
+            let mut own = self.colored(pixels, blocks, across, false).of_four();
+            if measured {
+                let stored = Stored::of(self.settings.format());
+                let weigh = &counting.own;
+                let shown = self.settings.left_out() == Some(LeftOut::Clear);
+                let level = self.vectors();
+                let (error, worst) =
+                    check::measure(level, stored, pixels, blocks, across, weigh, shown);
+                own = own.with_errors(error, worst);
+                if shown {
+                    unseen += alpha::clear(pixels);
+                }
+            }
+            if self.settings.format() == Format::Bc3 {
+                own = own.with_alpha(alpha::modes(blocks));
+            }
+            report.merge(&own);
+        }
+        let colors = counting.sum() - counting.own.weights[3];
+        report
+            .of_image(count, counting.sum(), 1)
+            .without(unseen, colors)
+    }
+
+    /// Fits the colours of [`Encoder::fitted`]'s blocks, into the last eight
+    /// bytes of each.
+    fn colored<const BYTES: usize>(
+        &self,
+        pixels: &Pixels<'_>,
+        blocks: &mut [[u8; BYTES]],
+        across: usize,
+        measured: bool,
+    ) -> Report {
+        let settings = &self.settings;
+        if let Some(plan) = Plan::of(settings.effort()) {
             let how = How {
-                weights: counting.fit,
+                weights: self.counting.fit,
                 palettes: settings.palettes(),
                 measured,
             };
-            let cutoff = settings.cutoff();
+            let left_out = settings.left_out();
             dispatch!(self.vectors(), simd => {
-                planned(simd, pixels, (blocks, across), (&plan, &how), cutoff)
+                planned(simd, pixels, (blocks, across), (&plan, &how), left_out)
             })
         } else if REFERENCE {
             self.searched(pixels, blocks, across)
         } else {
             no_reference()
-        };
-        let count = u64::from(pixels.width) * u64::from(pixels.height);
-        report.of_image(count, counting.sum(), counting.factor)
+        }
     }
 
     /// The colours of `texels`, as the settings have them fitted.
     fn colors(&self, texels: &Texels) -> Colors {
         let (settings, weights) = (&self.settings, self.counting.fit);
-        match settings.cutoff() {
-            Some(cutoff) => Colors::cut_out(texels, weights, cutoff),
+        match settings.left_out() {
+            Some(LeftOut::Transparent(cutoff)) => Colors::cut_out(texels, weights, cutoff),
+            Some(LeftOut::Clear) => Colors::shown(texels, weights, settings.palettes()),
             None => Colors::new(texels, weights, settings.palettes()),
         }
     }
 
-    /// [`Encoder::fitted`] by the exhaustive search, a block at a time.
-    fn searched(&self, pixels: &Pixels<'_>, blocks: &mut [[u8; 8]], across: usize) -> Report {
+    /// [`Encoder::colored`] by the exhaustive search, a block at a time.
+    fn searched<const BYTES: usize>(
+        &self,
+        pixels: &Pixels<'_>,
+        blocks: &mut [[u8; BYTES]],
+        across: usize,
+    ) -> Report {
         let mut report = Report::default();
         let level = self.vectors();
         for (n, block) in blocks.iter_mut().enumerate() {
             let texels = Texels::cut(pixels, 4 * (n % across), 4 * (n / across));
             let colors = self.colors(&texels);
             let best = exhaustive::best(level, &colors);
-            *block = best.block.pack();
+            *color_half(block) = best.block.pack();
             let transparent = colors.clear.count_ones();
             report.count_one(best.block.mode(), best.error, transparent);
         }
@@ -276,14 +338,14 @@ impl Encoder {
     }
 }
 
-/// [`Encoder::fitted`] by a plan, sixteen blocks at a time.
+/// [`Encoder::colored`] by a plan, sixteen blocks at a time.
 #[inline(always)]
-fn planned<S: Simd>(
+fn planned<S: Simd, const BYTES: usize>(
     simd: S,
     pixels: &Pixels<'_>,
-    (blocks, across): (&mut [[u8; 8]], usize),
+    (blocks, across): (&mut [[u8; BYTES]], usize),
     (plan, how): (&Plan, &How),
-    cutoff: Option<u8>,
+    left_out: Option<LeftOut>,
 ) -> Report {
     let mut report = Report::default();
     let mut batch = Batch::new();
@@ -291,7 +353,7 @@ fn planned<S: Simd>(
     for (row, blocks) in blocks.chunks_mut(across).enumerate() {
         for (n, run) in blocks.chunks_mut(LANES).enumerate() {
             let (at, count) = ([4 * LANES * n, 4 * row], run.len());
-            read::batch(simd, pixels, at, count, cutoff, &mut batch);
+            read::batch(simd, pixels, at, count, left_out, &mut batch);
             if how.palettes == Palettes::Black {
                 fits = black::blocks(simd, &batch, plan, how);
             } else {
@@ -304,10 +366,19 @@ fn planned<S: Simd>(
     report
 }
 
-/// Puts the first blocks of `fits` in `run`, as many as it holds.
+/// The half of a block that holds its colours: the last eight bytes, after
+/// the alpha of a format that has it apart.
 #[inline(always)]
-fn put(fits: &Fits, run: &mut [[u8; 8]]) {
-    if let Ok(run) = <&mut [[u8; 8]; LANES]>::try_from(&mut *run) {
+fn color_half<const BYTES: usize>(block: &mut [u8; BYTES]) -> &mut [u8; 8] {
+    let (halves, _) = block.as_chunks_mut::<8>();
+    &mut halves[BYTES / 8 - 1]
+}
+
+/// Puts the colours of the first blocks of `fits` in `run`, as many as it
+/// holds.
+#[inline(always)]
+fn put<const BYTES: usize>(fits: &Fits, run: &mut [[u8; BYTES]]) {
+    if BYTES == 8 && run.len() == LANES {
         // All at once, as two vectors.
         let (halves, _) = run.as_flattened_mut().as_chunks_mut::<{ 4 * LANES }>();
         for (half, own) in halves.iter_mut().zip(fits.bytes()) {
@@ -316,7 +387,7 @@ fn put(fits: &Fits, run: &mut [[u8; 8]]) {
         return;
     }
     for (lane, block) in run.iter_mut().enumerate() {
-        *block = *fits.block(lane);
+        *color_half(block) = *fits.block(lane);
     }
 }
 

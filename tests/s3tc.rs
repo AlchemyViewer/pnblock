@@ -124,8 +124,7 @@ proptest! {
 /// What the format makes of an image at each effort, as digests: the same on
 /// every machine and at every instruction set, which the tests' runs on other
 /// architectures hold.
-#[test]
-fn every_machine_makes_the_same_blocks() {
+fn digests(settings: impl Fn(Effort) -> Vec<Settings>) -> Vec<u64> {
     /// FNV-1a.
     fn digest(bytes: &[u8]) -> u64 {
         bytes.iter().fold(0xCBF2_9CE4_8422_2325, |hash, &byte| {
@@ -138,12 +137,7 @@ fn every_machine_makes_the_same_blocks() {
     let mut digests = Vec::new();
     for effort in &EFFORTS[..4] {
         let mut all = Vec::new();
-        for settings in [
-            Settings::bc1(*effort),
-            Settings::bc1(*effort).with_black(true),
-            Settings::bc1_alpha(*effort),
-            Settings::bc1_alpha(*effort).with_alpha_cutoff(30),
-        ] {
+        for settings in settings(*effort) {
             for metric in [
                 Metric::Uniform,
                 Metric::Perceptual,
@@ -171,6 +165,19 @@ fn every_machine_makes_the_same_blocks() {
         }
         digests.push(digest(&all));
     }
+    digests
+}
+
+#[test]
+fn every_machine_makes_the_same_blocks() {
+    let digests = digests(|effort| {
+        vec![
+            Settings::bc1(effort),
+            Settings::bc1(effort).with_black(true),
+            Settings::bc1_alpha(effort),
+            Settings::bc1_alpha(effort).with_alpha_cutoff(30),
+        ]
+    });
     assert_eq!(
         digests,
         [
@@ -178,6 +185,29 @@ fn every_machine_makes_the_same_blocks() {
             0x6a24_e563_e525_b0de,
             0x128f_d4d6_cd0f_a9f3,
             0xde10_6107_2de8_b3f9,
+        ]
+    );
+}
+
+#[test]
+fn every_machine_makes_the_same_blocks_with_alpha_apart() {
+    let digests = digests(|effort| {
+        vec![
+            Settings::bc2(effort),
+            Settings::bc2(effort).with_clear_color_ignored(true),
+            Settings::bc3(effort),
+            Settings::bc3(effort)
+                .with_exact_extremes(true)
+                .with_clear_color_ignored(true),
+        ]
+    });
+    assert_eq!(
+        digests,
+        [
+            0xf799_b71e_c137_8e4c,
+            0xf068_5046_22c7_1dcd,
+            0x3826_a5ca_8aed_3599,
+            0x3f04_5e34_13b8_1eef,
         ]
     );
 }
@@ -323,5 +353,48 @@ fn settings_and_encoders_say_what_they_were_given() {
         Settings::for_format(Format::Bc1Rgb, Effort::Fast),
         Some(plain)
     );
-    assert_eq!(Settings::for_format(Format::Bc3, Effort::Fast), None);
+    assert_eq!(Settings::for_format(Format::Bc4Unorm, Effort::Fast), None);
+    for (format, plain) in [
+        (Format::Bc2, Settings::bc2(Effort::Fast)),
+        (Format::Bc3, Settings::bc3(Effort::Fast)),
+    ] {
+        assert_eq!(plain.format(), format);
+        assert_eq!(Settings::for_format(format, Effort::Fast), Some(plain));
+        assert!(!plain.exact_extremes() && !plain.clear_color_ignored());
+        let both = plain
+            .with_exact_extremes(true)
+            .with_clear_color_ignored(true);
+        assert!(both.exact_extremes() && both.clear_color_ignored());
+        assert_eq!(Encoder::new(both).settings(), both);
+    }
+}
+
+/// The options of one format change nothing of another's blocks.
+#[test]
+fn an_option_of_another_format_changes_nothing() {
+    let rgba: Vec<u8> = (0..32 * 8 * 4).map(|n| (n * n / 7 % 256) as u8).collect();
+    for effort in EFFORTS {
+        // The search is slow, so it has two blocks alone.
+        let (width, height) = if effort == Effort::Reference {
+            (8, 4)
+        } else {
+            (32, 8)
+        };
+        let pixels = Pixels::new(&rgba, width, height, 32 * 4, PixelFormat::Rgba8);
+        for settings in [Settings::bc2(effort), Settings::bc3(effort)] {
+            let other = settings.with_black(true).with_alpha_cutoff(200);
+            assert_eq!(encode(other, pixels), encode(settings, pixels));
+        }
+        for settings in [Settings::bc1(effort), Settings::bc1_alpha(effort)] {
+            let other = settings
+                .with_exact_extremes(true)
+                .with_clear_color_ignored(true);
+            assert_eq!(encode(other, pixels), encode(settings, pixels));
+        }
+        let plain = Settings::bc2(effort);
+        assert_eq!(
+            encode(plain.with_exact_extremes(true), pixels),
+            encode(plain, pixels)
+        );
+    }
 }

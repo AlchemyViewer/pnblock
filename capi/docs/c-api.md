@@ -9,7 +9,7 @@ own.
 The library can:
 
 - **decode** BC1 to BC7 into 8-bit, 16-bit or floating-point pixels;
-- **encode** BC1, BC4, BC5 and BC7, on one thread or several;
+- **encode** every format but BC6H, on one thread or several;
 - **size buffers**, and translate the codes that KTX2 and DDS files name
   formats by.
 
@@ -21,7 +21,7 @@ The library can:
 - [Decoding](#decoding)
 - [Formats from files](#formats-from-files)
 - [Encoding](#encoding)
-- [Encoding to BC1](#encoding-to-bc1)
+- [Encoding to BC1, BC2 and BC3](#encoding-to-bc1-bc2-and-bc3)
 - [Encoding to BC4 and BC5](#encoding-to-bc4-and-bc5)
 - [Encoding to BC7](#encoding-to-bc7)
 - [Threads and stacks](#threads-and-stacks)
@@ -413,6 +413,8 @@ A `pnblock_pixels` has the fields of a `pnblock_pixels_mut`, and its
 | `BC7` | Colours, with or without alpha | `RGBA8`, `BGRA8`, `RGB8` |
 | `BC1_RGB` | Colours without alpha, in half the size of BC7 and at a lower quality | `RGBA8`, `BGRA8`, `RGB8` |
 | `BC1_RGBA` | Cut-outs, whose pixels are each opaque or transparent | `RGBA8`, `BGRA8`, `RGB8` |
+| `BC3` | Colours with soft transparency, where BC7 can't be used | `RGBA8`, `BGRA8`, `RGB8` |
+| `BC2` | Files and programs that need it | `RGBA8`, `BGRA8`, `RGB8` |
 | `BC5_UNORM` | The X and Y of a normal map | `RG8`, `RG16`, or the red and green of `RGBA8`, `BGRA8`, `RGB8` |
 | `BC5_SNORM` | The same, signed | `RG8`, `RG16` |
 | `BC4_UNORM` | One channel: roughness, occlusion, a mask or a height map | `R8`, `R16`, or the red of `RGBA8`, `BGRA8`, `RGB8` |
@@ -420,8 +422,13 @@ A `pnblock_pixels` has the fields of a `pnblock_pixels_mut`, and its
 
 - `pnblock_encodes_from` answers the same question as the table's last
   column.
-- The library doesn't encode BC2, BC3 or BC6H. An encode to one of them
-  returns `PNBLOCK_NO_ENCODER`.
+- Pick BC3 over BC7 only where BC7 can't be used, such as on older
+  hardware. The two are the same size, and BC7 is closer to nearly every
+  texture.
+- BC2 has only 16 steps of alpha, so a smooth fade shows bands. BC3 suits
+  nearly every texture better.
+- The library doesn't encode BC6H. An encode to it returns
+  `PNBLOCK_NO_ENCODER`.
 - Signed formats read their pixels in two's complement, and values of 16
   bits are little-endian.
 - BC4 and BC5 hold more than 8 bits per channel, so `R16` and `RG16` pixels
@@ -438,6 +445,9 @@ default. The times are for a 1024×1024 texture:
 | `PNBLOCK_EFFORT_FASTER` | About 8 ms | 1.1 ms | 1.4 ms | 0.9 ms | Re-encoding when there's time to spare |
 | `PNBLOCK_EFFORT_FAST` | About 11 ms | 3.0 ms | 1.9 ms | 1.2 ms | Blocks written once and loaded many times |
 | `PNBLOCK_EFFORT_DEFAULT`, or 0 | About 30 ms | 4.9 ms | 3.4 ms | 2.4 ms | Build steps, where an asset is encoded once for everyone |
+
+BC2 takes up to half a millisecond more than BC1. BC3 takes up to 0.7 ms more
+than BC1 and BC4 together.
 
 These are for one thread of a Ryzen 9 9950X3D with AVX2. The README has
 [the full figures][efforts], with each effort's quality. A program that
@@ -463,16 +473,24 @@ neither:
 
 `pnblock_encode` has no settings but the effort. The format's own function
 has the rest, and gives a report of how closely the blocks match. That is
-`pnblock_s3tc_encode` for [BC1](#encoding-to-bc1), `pnblock_rgtc_encode` for
-[BC4 and BC5](#encoding-to-bc4-and-bc5), and `pnblock_bc7_encode` for
-[BC7](#encoding-to-bc7).
+`pnblock_s3tc_encode` for [BC1, BC2 and BC3](#encoding-to-bc1-bc2-and-bc3),
+`pnblock_rgtc_encode` for [BC4 and BC5](#encoding-to-bc4-and-bc5), and
+`pnblock_bc7_encode` for [BC7](#encoding-to-bc7).
 
-## Encoding to BC1
+## Encoding to BC1, BC2 and BC3
 
-`pnblock_s3tc_encode` encodes BC1, which is also known as DXT1. The name is
-from S3TC, the family it belongs to. A block takes 8 bytes, half as many as
-in BC7. Its settings say whether the blocks have alpha, so they can't be
-NULL:
+`pnblock_s3tc_encode` encodes all three, which are also known as DXT1, DXT3
+and DXT5. The name is from S3TC, the family they belong to. They hold colour
+in the same way, and differ in their alpha:
+
+| Format | A block takes | Alpha |
+|---|---|---|
+| `BC1_RGB` | 8 bytes, half as many as in BC7 | None |
+| `BC1_RGBA` | 8 bytes | Each pixel is opaque or fully transparent |
+| `BC2` | 16 bytes, as many as in BC7 | 16 steps |
+| `BC3` | 16 bytes | Smooth |
+
+The settings say which of them to encode to, so they can't be NULL:
 
 ```c
 /* Encodes a cut-out, such as leaves or a fence, to BC1 with alpha. `cutoff`
@@ -501,36 +519,45 @@ static pnblock_status encode_cutout(const pnblock_pixels *pixels,
 ```
 
 The pixels can be `RGBA8`, `BGRA8` or `RGB8`, whose alpha counts as 255.
-`BC1_RGB` suits an opaque texture, and looks at no alpha. In `BC1_RGBA` each
-pixel is either opaque or fully transparent.
+`BC1_RGB` suits an opaque texture, and looks at no alpha.
 
-**A transparent pixel is black.** The format has no room for its colour. So
-where the texture is filtered, black bleeds into the edges of what it shows,
-unless your shader takes colours premultiplied by alpha, or draws only where
-the filtered alpha is high.
+**A transparent pixel of BC1 is black.** The format has no room for its
+colour. So where the texture is filtered, black bleeds into the edges of what
+it shows, unless your shader takes colours premultiplied by alpha, or draws
+only where the filtered alpha is high.
 
-### Settings for BC1
+BC2 and BC3 hold alpha apart from the colours, so neither takes quality from
+the other. BC3's alpha is a block of BC4, the same that
+[`pnblock_rgtc_encode`](#encoding-to-bc4-and-bc5) writes for the alpha
+channel at the same effort. BC2's is each pixel's nearest of the 16 steps, at
+every effort.
+
+### Settings for BC1, BC2 and BC3
 
 A `pnblock_s3tc_settings` holds:
 
-- **`format`**, which has no default: `PNBLOCK_FORMAT_BC1_RGB` or
-  `PNBLOCK_FORMAT_BC1_RGBA`.
+- **`format`**, which has no default: `PNBLOCK_FORMAT_BC1_RGB`, `_BC1_RGBA`,
+  `_BC2` or `_BC3`.
 - **`effort`**, as [above](#choosing-an-effort).
 - **`metric`** and **`weights`**, which say what counts as error, as they do
   [for BC7](#settings). Use `PNBLOCK_METRIC_PERCEPTUAL` for colour textures.
-  Alpha's weight is not looked at.
+  Alpha's weight changes no fit. It counts in the error that the report gives
+  for BC2 and BC3.
 - **`alpha_cutoff`**, the alpha under which a pixel of `BC1_RGBA` becomes
   transparent. It is read with the flag `PNBLOCK_S3TC_ALPHA_CUTOFF`, and is
   128 without. It works as a material's alpha cutoff does, in 255ths: for a
   glTF material's `alphaCutoff`, give 255 times it, rounded up.
 - **`threshold`** and **`escalation`**, which work [as BC7's do](#settings).
-- **`flags`**, which can be any of these together:
+- **`flags`**, which can be any of these together. One that doesn't apply to
+  the format changes nothing:
 
-| Flag | What it does |
-|---|---|
-| `PNBLOCK_S3TC_THRESHOLD` | Counts the blocks with a pixel that decodes more than `threshold` away from the image in some channel of its colour. |
-| `PNBLOCK_S3TC_ALPHA_CUTOFF` | Takes `alpha_cutoff` in place of 128. |
-| `PNBLOCK_S3TC_BLACK` | Lets dark pixels of `BC1_RGB` take the format's black, which leaves a block's three colours to its brighter pixels. |
+| Flag | Applies to | What it does |
+|---|---|---|
+| `PNBLOCK_S3TC_THRESHOLD` | Every format | Counts the blocks with a pixel that decodes more than `threshold` away from the image in some channel. For BC1, that leaves out alpha, and transparent pixels. BC2's alpha is up to 8 off by itself. |
+| `PNBLOCK_S3TC_ALPHA_CUTOFF` | `BC1_RGBA` | Takes `alpha_cutoff` in place of 128. |
+| `PNBLOCK_S3TC_BLACK` | `BC1_RGB` | Lets dark pixels take the format's black, which leaves a block's three colours to its brighter pixels. |
+| `PNBLOCK_S3TC_EXACT_EXTREMES` | `BC3` | Keeps every alpha of 0 and 255 exact, for alpha testing. BC2 always does. |
+| `PNBLOCK_S3TC_IGNORE_CLEAR_COLOR` | `BC2`, `BC3` | Leaves the colour of pixels whose alpha is 0 out of the blocks' colours, of the threshold and of the report. |
 
 `PNBLOCK_S3TC_BLACK` helps where a texture mixes black with other colours,
 such as text, outlines, or the dark background of an atlas. Most textures
@@ -542,24 +569,39 @@ BC1 with alpha the same black is transparent. Vulkan can sample a texture as
 BC1 without alpha, where it is opaque. Direct3D has only BC1 with alpha: a
 shader there gets the right colour, with an alpha of 0.
 
+`PNBLOCK_S3TC_IGNORE_CLEAR_COLOR` suits a texture whose clear pixels hold
+colours that mean nothing, as many image editors leave them. The pixels that
+show come out closer, and a clear pixel decodes to one of its block's colours.
+**Don't use it for a texture whose colours are premultiplied by alpha.** There
+a clear pixel must stay black, or its colour is added to what lies behind it.
+`PNBLOCK_BC7_IGNORE_CLEAR_COLOR` does less: it leaves the colour out of the
+threshold alone.
+
 The argument after the blocks, NULL here, is the same
 [`pnblock_encode_params`](#flipped-rows-and-threads) that `pnblock_encode`
 takes. There is no working memory to keep: the encoder needs none.
 
-### The report for BC1
+### The report for BC1, BC2 and BC3
 
-Pass a `pnblock_s3tc_report` to learn how closely the blocks match:
+Pass a `pnblock_s3tc_report` to learn how closely the blocks match. For BC1
+its errors are of the colours alone, and for BC2 and BC3 of alpha too.
+`PNBLOCK_S3TC_IGNORE_CLEAR_COLOR` leaves the colour of clear pixels out of
+them.
 
-- **`psnr`** is the peak signal-to-noise ratio of the colours in decibels,
-  and higher is closer. It is infinite where every pixel decodes exactly.
-- **`error`** is the squared error of the colours, summed, and **`worst`**
-  that of the worst block. They are in the metric's own unit, so compare
-  them only between encodes with the same metric and effort.
+- **`psnr`** is the peak signal-to-noise ratio in decibels, and higher is
+  closer. It is infinite where every pixel decodes exactly.
+- **`error`** is the squared error, summed, and **`worst`** that of the worst
+  block. They are in the metric's own unit, so compare them only between
+  encodes with the same metric.
 - **`pixels`** and **`blocks`** are how many were encoded, and
   **`transparent`** how many of the pixels became transparent. The error
-  leaves those out.
+  leaves those out. Only `BC1_RGBA` has any.
 - **`blocks_four`** and **`blocks_three`** are how many blocks took each of
-  BC1's two modes: four colours, or three and black.
+  BC1's two modes: four colours, or three and black. Every block of BC2 and
+  BC3 has four.
+- **`alpha_blocks_eight`** and **`alpha_blocks_six`** are how many blocks of
+  BC3 took each of BC4's two modes for their alpha. They are 0 for the other
+  formats.
 - **`over`** is how many blocks are over the threshold, where `counted` has
   `PNBLOCK_COUNTED_OVER`.
 
@@ -573,7 +615,9 @@ error and the counts yourself, and take the greatest `worst`. Leave
 add up `(pixels - transparent) * pow(10, -psnr / 10)` over the bands, and
 divide that by the sum of `pixels - transparent`. The PSNR is then
 `-10 * log10` of the result. Where every pixel is transparent there is
-nothing to divide by, and the PSNR is infinite.
+nothing to divide by, and the PSNR is infinite. With
+`PNBLOCK_S3TC_IGNORE_CLEAR_COLOR` the result is only near the whole image's,
+as a clear pixel then counts by its alpha alone.
 
 ## Encoding to BC4 and BC5
 
@@ -718,7 +762,7 @@ to the GPU gain nothing from it. It needs the library's
 | Flag | What it does |
 |---|---|
 | `PNBLOCK_BC7_THRESHOLD` | Counts the blocks with a pixel that decodes more than `threshold` away from the image in some channel. |
-| `PNBLOCK_BC7_IGNORE_CLEAR_COLOR` | Holds a pixel whose alpha is 0 to that threshold in alpha alone, where nothing shows its colour. |
+| `PNBLOCK_BC7_IGNORE_CLEAR_COLOR` | Holds a pixel whose alpha is 0 to that threshold in alpha alone, where nothing shows its colour. The blocks still hold the colour, and the report counts it, unlike with `PNBLOCK_S3TC_IGNORE_CLEAR_COLOR`. |
 | `PNBLOCK_BC7_ALPHA_COUNTS` | Counts the clear, opaque and partly clear pixels. |
 | `PNBLOCK_BC7_EXACT_EXTREMES` | Keeps every alpha of 0 and 255 exact, for alpha testing. |
 
@@ -913,7 +957,7 @@ small threads. These are for an optimised x86-64 build:
 
 | Encode | Stack it uses | Thread size to allow on Windows |
 |---|---|---|
-| BC1, BC4 or BC5 | Up to 50 KB | 128 KB |
+| BC1 to BC5 | Up to 50 KB | 128 KB |
 | BC7 with a scratch | Up to 50 KB | 128 KB |
 | BC7 without, at `FASTEST` or `FASTER` | 120 KB | 192 KB |
 | BC7 without, at `FAST` or `DEFAULT` | 220 KB | 256 KB |
@@ -936,7 +980,7 @@ one does. A pool's threads have room to spare, 2 MB each.
 | `PNBLOCK_TOO_LARGE` | The image is larger than memory can hold. |
 | `PNBLOCK_INTERNAL` | A bug in the library. |
 | `PNBLOCK_UNSUPPORTED` | The library was built without what the call asks for: RDO needs its [`unstable-rdo` feature](#rdo). |
-| `PNBLOCK_NO_ENCODER` | The function doesn't encode to that format. `pnblock_encode` takes BC1, BC4, BC5 and BC7, `pnblock_s3tc_encode` BC1, and `pnblock_rgtc_encode` BC4 and BC5. |
+| `PNBLOCK_NO_ENCODER` | The function doesn't encode to that format. `pnblock_encode` takes every format but BC6H, `pnblock_s3tc_encode` BC1, BC2 and BC3, and `pnblock_rgtc_encode` BC4 and BC5. |
 
 Blocks themselves are never wrong: any bytes decode to something.
 

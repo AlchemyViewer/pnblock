@@ -1,7 +1,8 @@
-//! What an encode of BC1 comes to: [`Report`].
+//! What an encode of BC1, BC2 or BC3 comes to: [`Report`].
 
 use super::fit::Fits;
 use crate::encode::color::sum;
+use crate::rgtc;
 use crate::s3tc::block::Mode;
 
 /// How closely an encode's blocks match its pixels, and how many it coded in
@@ -10,10 +11,13 @@ use crate::s3tc::block::Mode;
 /// # The error
 ///
 /// The error is exact: every pixel is compared with what its block decodes to
-/// under [`Profile::Exact`](crate::Profile::Exact), in red, green and blue,
-/// each channel counted by the encoder's [`Metric`](crate::Metric). It covers
-/// the image's own pixels and none past its edges. Of BC1 with alpha, it
-/// leaves out the pixels that became transparent, which have no colour.
+/// under [`Profile::Exact`](crate::Profile::Exact), each channel counted by
+/// the encoder's [`Metric`](crate::Metric): red, green and blue, and for BC2
+/// and BC3 alpha too. It covers the image's own pixels and none past its
+/// edges. It leaves out what no one sees: of BC1 with alpha, the pixels that
+/// became transparent, which have no colour, and the colour of clear pixels
+/// where the settings ignore it
+/// ([`Settings::with_clear_color_ignored`](super::Settings::with_clear_color_ignored)).
 ///
 /// Its unit is the metric's:
 ///
@@ -58,6 +62,8 @@ pub struct Report {
     /// The pixels the error is of, each by the sum of its channels' weights.
     weight: u64,
     modes: [u64; 2],
+    /// The blocks of BC3 by the mode of their alpha.
+    alpha: [u64; 2],
     /// The blocks over the settings' threshold; none without one.
     over: Option<u64>,
 }
@@ -80,7 +86,7 @@ impl Report {
     /// Returns the peak signal-to-noise ratio of the encode, in decibels:
     /// higher is closer.
     ///
-    /// It is that of red, green and blue together, over the pixels the error
+    /// It is that of the channels the error covers together, over the pixels it
     /// covers. Under a metric that weighs the channels apart, each counts in
     /// it by its weight. It is infinite where every pixel decodes exactly.
     #[must_use]
@@ -97,8 +103,8 @@ impl Report {
         self.pixels
     }
 
-    /// Returns the number of pixels encoded as transparent. It is 0 for BC1
-    /// without alpha.
+    /// Returns the number of pixels encoded as transparent. It is 0 for every
+    /// format but BC1 with alpha.
     #[must_use]
     pub const fn transparent(&self) -> u64 {
         self.transparent
@@ -114,6 +120,13 @@ impl Report {
     #[must_use]
     pub const fn blocks_of(&self, mode: Mode) -> u64 {
         self.modes[mode as usize]
+    }
+
+    /// Returns the number of blocks of BC3 whose alpha is coded in `mode`. It
+    /// is 0 for the other formats.
+    #[must_use]
+    pub const fn alpha_blocks_of(&self, mode: rgtc::Mode) -> u64 {
+        self.alpha[mode as usize]
     }
 
     /// Returns the number of blocks that decode further than the threshold
@@ -144,7 +157,8 @@ impl Report {
         self.pixels += other.pixels;
         self.transparent += other.transparent;
         self.weight = self.weight.saturating_add(other.weight);
-        for (count, other) in self.modes.iter_mut().zip(other.modes) {
+        let counts = self.modes.iter_mut().chain(&mut self.alpha);
+        for (count, other) in counts.zip(other.modes.into_iter().chain(other.alpha)) {
             *count += other;
         }
     }
@@ -180,6 +194,28 @@ impl Report {
         self.modes[after as usize] += 1;
     }
 
+    /// Counts a block whose alpha is by mode as `after` says in place of one
+    /// as `before` does.
+    pub(super) fn recount_alpha(&mut self, before: [u64; 2], after: [u64; 2]) {
+        for mode in 0..2 {
+            self.alpha[mode] = self.alpha[mode] - before[mode] + after[mode];
+        }
+    }
+
+    /// This report with every block's colours four, as BC2 and BC3 read them,
+    /// those between equal endpoints too.
+    pub(super) const fn of_four(mut self) -> Self {
+        self.modes[Mode::Four as usize] += self.modes[Mode::Three as usize];
+        self.modes[Mode::Three as usize] = 0;
+        self
+    }
+
+    /// This report with the blocks of `alpha` by the mode of their alpha.
+    pub(super) const fn with_alpha(mut self, alpha: [u64; 2]) -> Self {
+        self.alpha = alpha;
+        self
+    }
+
     /// This report with `error` for its blocks' error, and `worst` for the
     /// most of one.
     pub(super) const fn with_errors(mut self, error: u64, worst: u64) -> Self {
@@ -199,6 +235,14 @@ impl Report {
             weight: (pixels - self.transparent).saturating_mul(u64::from(weight)),
             ..self
         }
+    }
+
+    /// This report, where the error leaves out channels of `pixels` that weigh
+    /// `weight` together.
+    pub(super) const fn without(mut self, pixels: u64, weight: u32) -> Self {
+        let less = pixels.saturating_mul(weight as u64);
+        self.weight = self.weight.saturating_sub(less);
+        self
     }
 
     /// This report with `over` blocks over the threshold.

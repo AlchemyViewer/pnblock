@@ -160,8 +160,8 @@ impl Format {
     /// Returns whether blocks of this format are encoded from `pixels`, that
     /// is, whether [`encode`](fn@crate::encode) accepts the pair.
     ///
-    /// It is false for every pixel format where pnblock has no encoder:
-    /// BC2, BC3 and BC6H.
+    /// For BC6H, which pnblock has no encoder for, it is false for every pixel
+    /// format.
     ///
     /// ```
     /// use pnblock::{Format, PixelFormat};
@@ -179,8 +179,10 @@ impl Format {
             Self::Bc4Snorm => matches!(pixels, R8 | R16),
             Self::Bc5Unorm => matches!(pixels, Rg8 | Rg16 | Rgba8 | Bgra8 | Rgb8),
             Self::Bc5Snorm => matches!(pixels, Rg8 | Rg16),
-            Self::Bc1Rgb | Self::Bc1Rgba | Self::Bc7 => matches!(pixels, Rgba8 | Bgra8 | Rgb8),
-            Self::Bc2 | Self::Bc3 | Self::Bc6hUfloat | Self::Bc6hSfloat => false,
+            Self::Bc1Rgb | Self::Bc1Rgba | Self::Bc2 | Self::Bc3 | Self::Bc7 => {
+                matches!(pixels, Rgba8 | Bgra8 | Rgb8)
+            }
+            Self::Bc6hUfloat | Self::Bc6hSfloat => false,
         }
     }
 
@@ -190,6 +192,8 @@ impl Format {
             self,
             Self::Bc1Rgb
                 | Self::Bc1Rgba
+                | Self::Bc2
+                | Self::Bc3
                 | Self::Bc4Unorm
                 | Self::Bc4Snorm
                 | Self::Bc5Unorm

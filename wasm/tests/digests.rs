@@ -52,7 +52,7 @@ const PIXEL_FORMATS: [(&str, PixelFormat); 10] = [
     ("rg32f", PixelFormat::Rg32f),
 ];
 
-/// The pixels that BC1, BC4 and BC5 are encoded from.
+/// The pixels that BC1 to BC5 are encoded from.
 const SOURCES: [(&str, PixelFormat); 7] = [
     ("rgba8", PixelFormat::Rgba8),
     ("bgra8", PixelFormat::Bgra8),
@@ -239,52 +239,64 @@ fn converted(image: &[u8], format: PixelFormat, signed: bool) -> Vec<u8> {
     image.iter().flat_map(convert).collect()
 }
 
-/// Every option an encode of BC1 takes, by the name `common.mjs` gives the
-/// case, but for the perceptual metric: its weights for BC1 are still to be
-/// tuned.
-fn s3tc_settings(plain: s3tc::Settings) -> [(&'static str, s3tc::Settings); 7] {
+/// Every option an encode of BC1, BC2 or BC3 takes, by the name `common.mjs`
+/// gives the case, but for the perceptual metric: its weights may be tuned
+/// again.
+fn s3tc_settings(plain: s3tc::Settings) -> Vec<(&'static str, s3tc::Settings)> {
     let light = Metric::Weights([30, 59, 11, 100]);
     let heavy = Metric::Weights([299, 587, 114, 1000]);
     let counted = plain.with_threshold(8);
-    let own = |settings: s3tc::Settings| match settings.format() {
-        Format::Bc1Rgb => settings.with_black(true),
-        _ => settings.with_alpha_cutoff(200),
-    };
-    [
+    let every = counted.with_metric(light).with_escalation(Effort::Fast);
+    let mut settings = vec![
         ("plain", plain),
         ("light weights", plain.with_metric(light)),
         ("heavy weights", plain.with_metric(heavy)),
         ("threshold", counted),
         ("escalation", counted.with_escalation(Effort::Default)),
-        (
-            match plain.format() {
-                Format::Bc1Rgb => "black",
-                _ => "alpha cutoff",
-            },
-            own(plain),
-        ),
-        (
-            "every option",
-            own(counted)
-                .with_metric(light)
-                .with_escalation(Effort::Fast),
-        ),
-    ]
+    ];
+    let clear = ("clear colour ignored", plain.with_clear_color_ignored(true));
+    let every = match plain.format() {
+        Format::Bc1Rgb => {
+            settings.push(("black", plain.with_black(true)));
+            every.with_black(true)
+        }
+        Format::Bc1Rgba => {
+            settings.push(("alpha cutoff", plain.with_alpha_cutoff(200)));
+            every.with_alpha_cutoff(200)
+        }
+        Format::Bc2 => {
+            settings.push(clear);
+            every.with_clear_color_ignored(true)
+        }
+        _ => {
+            settings.push(clear);
+            settings.push(("exact extremes", plain.with_exact_extremes(true)));
+            every
+                .with_clear_color_ignored(true)
+                .with_exact_extremes(true)
+        }
+    };
+    settings.push(("every option", every));
+    settings
 }
 
-/// The `report` of a BC1 encode in bytes: its PSNR, its sums and counts,
-/// then the blocks over a threshold after a byte that says whether they
-/// were counted.
-fn s3tc_report_bytes(report: &s3tc::Report) -> Vec<u8> {
-    let counts = [
-        report.error(),
-        report.worst(),
-        report.pixels(),
-        report.transparent(),
-        report.blocks(),
-        report.blocks_of(s3tc::Mode::Four),
-        report.blocks_of(s3tc::Mode::Three),
-    ];
+/// The `report` of an encode to `format`, BC1, BC2 or BC3, in bytes: its
+/// PSNR, the sums and counts that the package gives of the format, then the
+/// blocks over a threshold after a byte that says whether they were counted.
+fn s3tc_report_bytes(format: Format, report: &s3tc::Report) -> Vec<u8> {
+    let bc1 = matches!(format, Format::Bc1Rgb | Format::Bc1Rgba);
+    let mut counts = vec![report.error(), report.worst(), report.pixels()];
+    if bc1 {
+        counts.push(report.transparent());
+    }
+    counts.push(report.blocks());
+    if bc1 {
+        counts.extend([s3tc::Mode::Four, s3tc::Mode::Three].map(|mode| report.blocks_of(mode)));
+    }
+    if format == Format::Bc3 {
+        let modes = [rgtc::Mode::Eight, rgtc::Mode::Six];
+        counts.extend(modes.map(|mode| report.alpha_blocks_of(mode)));
+    }
     let mut bytes = report.psnr().to_le_bytes().to_vec();
     bytes.extend(counts.into_iter().flat_map(u64::to_le_bytes));
     bytes.push(u8::from(report.over().is_some()));
@@ -380,7 +392,7 @@ fn lines() -> String {
                         let (mut written, report) = s3tc::Encoder::new(settings)
                             .encode_to_vec(pixels)
                             .expect("sizes that agree");
-                        written.extend(s3tc_report_bytes(&report));
+                        written.extend(s3tc_report_bytes(format, &report));
                         add(
                             &format!("encode {to} from {from}, {name}, {option}"),
                             &written,

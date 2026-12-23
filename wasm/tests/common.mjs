@@ -58,6 +58,8 @@ export const COLORS = ["rgba8", "bgra8", "rgb8"];
 export const SOURCES = {
   "bc1-rgb-unorm": COLORS,
   "bc1-rgba-unorm": COLORS,
+  "bc2-rgba-unorm": COLORS,
+  "bc3-rgba-unorm": COLORS,
   "bc4-r-unorm": [...COLORS, "r8", "r16"],
   "bc4-r-snorm": ["r8", "r16"],
   "bc5-rg-unorm": [...COLORS, "rg8", "rg16"],
@@ -98,26 +100,37 @@ export const OPTIONS = Object.fromEntries(
   Object.entries(EVERY_OPTION).filter(([, options]) => RDO || !("rdo" in options)),
 );
 
+/** The options that BC1, BC2 and BC3 do not share, by their cases' names. */
+const OWN_OPTIONS = {
+  "bc1-rgb-unorm": { black: { black: true } },
+  "bc1-rgba-unorm": { "alpha cutoff": { alphaCutoff: 200 } },
+  "bc2-rgba-unorm": { "clear colour ignored": { ignoreClearColor: true } },
+  "bc3-rgba-unorm": {
+    "clear colour ignored": { ignoreClearColor: true },
+    "exact extremes": { exactExtremes: true },
+  },
+};
+
 /**
  * Every option that an encode of `format`, one of `SOURCES`, takes from
  * `pixelFormat`, by the name digests.rs gives the case. It holds none of
- * BC1 by the perceptual metric.
+ * BC1, BC2 or BC3 by the perceptual metric.
  */
 export function blockOptions(format, pixelFormat) {
-  if (format.startsWith("bc1")) {
+  const own = OWN_OPTIONS[format];
+  if (own) {
     const metric = [30, 59, 11, 100];
-    const [name, own] =
-      format === "bc1-rgb-unorm"
-        ? ["black", { black: true }]
-        : ["alpha cutoff", { alphaCutoff: 200 }];
     return {
       plain: {},
       "light weights": { metric },
       "heavy weights": { metric: [299, 587, 114, 1000] },
       threshold: { threshold: 8 },
       escalation: { threshold: 8, escalation: "default" },
-      [name]: own,
-      "every option": { metric, threshold: 8, escalation: "fast", ...own },
+      ...own,
+      "every option": Object.assign(
+        { metric, threshold: 8, escalation: "fast" },
+        ...Object.values(own),
+      ),
     };
   }
   const options = { plain: {}, "exact extremes": { exactExtremes: true } };
@@ -261,12 +274,23 @@ export function converted(rgba, pixelFormat, signed = false) {
  * digests.rs lays them out.
  */
 export function encodedBlocksBytes(format, encoded) {
-  return format.startsWith("bc1") ? encodedBc1Bytes(encoded) : encodedChannelsBytes(encoded);
+  return format in OWN_OPTIONS ? encodedColorsBytes(encoded) : encodedChannelsBytes(encoded);
 }
 
-function encodedBc1Bytes({ blocks, report }) {
-  const { error, worst, pixels, transparent, modes, over } = report;
-  const counts = [error, worst, pixels, transparent, report.blocks, modes.four, modes.three];
+function encodedColorsBytes({ blocks, report }) {
+  const { error, worst, pixels, transparent, modes, alphaModes, over } = report;
+  // Those that the format's report has.
+  const counts = [
+    error,
+    worst,
+    pixels,
+    transparent,
+    report.blocks,
+    modes?.four,
+    modes?.three,
+    alphaModes?.eight,
+    alphaModes?.six,
+  ].filter((count) => count !== undefined);
   const bytes = new Uint8Array(blocks.length + 8 * (counts.length + 2) + 1);
   const view = new DataView(bytes.buffer);
   bytes.set(blocks);

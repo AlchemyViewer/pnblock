@@ -253,10 +253,12 @@ static void test_layouts(void) {
     LAYOUT_FIELD(pnblock_s3tc_report, blocks, 48);
     LAYOUT_FIELD(pnblock_s3tc_report, blocks_four, 56);
     LAYOUT_FIELD(pnblock_s3tc_report, blocks_three, 64);
-    LAYOUT_FIELD(pnblock_s3tc_report, over, 72);
-    LAYOUT_FIELD(pnblock_s3tc_report, counted, 80);
-    LAYOUT_FIELD(pnblock_s3tc_report, reserved, 84);
-    LAYOUT_END(pnblock_s3tc_report, 88);
+    LAYOUT_FIELD(pnblock_s3tc_report, alpha_blocks_eight, 72);
+    LAYOUT_FIELD(pnblock_s3tc_report, alpha_blocks_six, 80);
+    LAYOUT_FIELD(pnblock_s3tc_report, over, 88);
+    LAYOUT_FIELD(pnblock_s3tc_report, counted, 96);
+    LAYOUT_FIELD(pnblock_s3tc_report, reserved, 100);
+    LAYOUT_END(pnblock_s3tc_report, 104);
 }
 
 static void test_formats(void) {
@@ -648,26 +650,31 @@ static void test_rgtc(void) {
     CHECK(all_equal(blocks, sizeof blocks, 7));
 }
 
-/* BC1 of the image without alpha and with, at each effort, flipped and not,
- * with every setting and with each refusal. */
+/* BC1 of the image without alpha and with, BC2 and BC3, at each effort,
+ * flipped and not, with every setting and with each refusal. */
 static void test_s3tc(void) {
-    /* By effort, from PNBLOCK_EFFORT_FASTEST: without alpha, then with. The
-     * crate's test holds them too. */
-    static const uint64_t digests[4][2] = {
-        {DIGEST(0x4ec4dce8, 0x917d3d6c), DIGEST(0x4b10ba12, 0x6456db40)},
-        {DIGEST(0xbde709fb, 0xd6bc6bdf), DIGEST(0x1186639b, 0xbe95d00e)},
-        {DIGEST(0x754376e9, 0x5696c711), DIGEST(0xe5d6dff3, 0x4d53f401)},
-        {DIGEST(0x6aa40ecd, 0xdbebe976), DIGEST(0xb7d54937, 0x7de70d4d)},
+    /* By effort, from PNBLOCK_EFFORT_FASTEST, then by format, from
+     * PNBLOCK_FORMAT_BC1_RGB. The crate's test holds them too. */
+    static const uint64_t digests[4][4] = {
+        {DIGEST(0x4ec4dce8, 0x917d3d6c), DIGEST(0x4b10ba12, 0x6456db40),
+         DIGEST(0x02e087e6, 0x027251ec), DIGEST(0xf281177e, 0x42cc866c)},
+        {DIGEST(0xbde709fb, 0xd6bc6bdf), DIGEST(0x1186639b, 0xbe95d00e),
+         DIGEST(0x2f408c91, 0x2866952f), DIGEST(0xf4f8c6e1, 0x5bb4acaf)},
+        {DIGEST(0x754376e9, 0x5696c711), DIGEST(0xe5d6dff3, 0x4d53f401),
+         DIGEST(0x867ec6f1, 0x290adb32), DIGEST(0xd623c5a9, 0x2579a40e)},
+        {DIGEST(0x6aa40ecd, 0xdbebe976), DIGEST(0xb7d54937, 0x7de70d4d),
+         DIGEST(0xd55c57a2, 0x80792c76), DIGEST(0xd4b8fada, 0x977e37f2)},
     };
     static uint8_t image[PIXELS], turned[PIXELS], decoded[PIXELS];
-    static uint8_t blocks[BLOCKS / 2], other[BLOCKS / 2];
+    static uint8_t blocks[BLOCKS], other[BLOCKS];
     pnblock_s3tc_settings settings;
+    pnblock_rgtc_settings channel;
     pnblock_encode_params params;
     pnblock_s3tc_report report, flipped;
     pnblock_pixels pixels;
     pnblock_pixels_mut out;
-    uint32_t effort, alpha;
-    size_t i;
+    uint32_t effort, format;
+    size_t size, i;
 
     picture(image);
     flip(turned, image);
@@ -682,18 +689,21 @@ static void test_s3tc(void) {
     pixels.format = PNBLOCK_PIXELS_RGBA8;
 
     for (effort = PNBLOCK_EFFORT_FASTEST; effort <= PNBLOCK_EFFORT_DEFAULT; effort++) {
-        for (alpha = 0; alpha < 2; alpha++) {
-            settings.format = alpha ? PNBLOCK_FORMAT_BC1_RGBA : PNBLOCK_FORMAT_BC1_RGB;
+        for (format = PNBLOCK_FORMAT_BC1_RGB; format <= PNBLOCK_FORMAT_BC3; format++) {
+            settings.format = format;
             settings.effort = effort;
+            size = format < PNBLOCK_FORMAT_BC2 ? BLOCKS / 2 : BLOCKS;
             pixels.data = image;
-            CHECK_STATUS(pnblock_s3tc_encode(&settings, &pixels, blocks, sizeof blocks, NULL,
-                                             &report),
+            CHECK_STATUS(pnblock_s3tc_encode(&settings, &pixels, blocks, size, NULL, &report),
                          PNBLOCK_OK);
-            CHECK_DIGEST(blocks, sizeof blocks, digests[effort - 1][alpha]);
+            CHECK_DIGEST(blocks, size, digests[effort - 1][format - PNBLOCK_FORMAT_BC1_RGB]);
             CHECK(report.pixels == WIDTH * HEIGHT && report.blocks == BLOCKS / 16);
             CHECK(report.blocks_four + report.blocks_three == report.blocks);
+            CHECK(report.blocks_three == 0 || format < PNBLOCK_FORMAT_BC2);
+            CHECK(report.alpha_blocks_eight + report.alpha_blocks_six ==
+                  (format == PNBLOCK_FORMAT_BC3 ? report.blocks : 0));
             /* The picture's alpha is 125 at x = 25, and 130 at 26. */
-            CHECK(report.transparent == (alpha ? 26 * HEIGHT : 0));
+            CHECK(report.transparent == (format == PNBLOCK_FORMAT_BC1_RGBA ? 26 * HEIGHT : 0));
             CHECK(report.worst > 0 && report.error >= report.worst);
             CHECK(report.psnr > 20 && report.psnr < 80);
             CHECK(report.counted == 0 && report.over == 0);
@@ -702,16 +712,28 @@ static void test_s3tc(void) {
             pixels.data = turned;
             params.flags = PNBLOCK_FLIP_ROWS;
             START(flipped);
-            CHECK_STATUS(pnblock_s3tc_encode(&settings, &pixels, other, sizeof other, &params,
-                                             &flipped),
+            CHECK_STATUS(pnblock_s3tc_encode(&settings, &pixels, other, size, &params, &flipped),
                          PNBLOCK_OK);
-            CHECK(memcmp(other, blocks, sizeof blocks) == 0);
+            CHECK(memcmp(other, blocks, size) == 0);
             CHECK(memcmp(&flipped, &report, sizeof report) == 0);
         }
     }
 
+    /* The first half of each block of BC3, the last of those formats, is the
+     * BC4 of the alpha channel. */
+    START(channel);
+    channel.format = PNBLOCK_FORMAT_BC4_UNORM;
+    channel.channel = PNBLOCK_CHANNEL_ALPHA;
+    pixels.data = image;
+    CHECK_STATUS(pnblock_rgtc_encode(&channel, &pixels, other, BLOCKS / 2, NULL, NULL),
+                 PNBLOCK_OK);
+    for (i = 0; i < BLOCKS / 16; i++) {
+        CHECK(memcmp(blocks + 16 * i, other + 8 * i, 8) == 0);
+    }
+
     /* Every option at once: the pixels whose alpha is under the cutoff, and
      * no others, are transparent. */
+    settings.format = PNBLOCK_FORMAT_BC1_RGBA;
     settings.effort = PNBLOCK_EFFORT_FASTEST;
     settings.metric = PNBLOCK_METRIC_WEIGHTS;
     settings.weights[0] = 3;
@@ -720,9 +742,9 @@ static void test_s3tc(void) {
     settings.alpha_cutoff = 200;
     settings.threshold = 16;
     settings.escalation = PNBLOCK_EFFORT_DEFAULT;
-    settings.flags = PNBLOCK_S3TC_THRESHOLD | PNBLOCK_S3TC_ALPHA_CUTOFF | PNBLOCK_S3TC_BLACK;
-    pixels.data = image;
-    CHECK_STATUS(pnblock_s3tc_encode(&settings, &pixels, blocks, sizeof blocks, NULL, &report),
+    settings.flags = PNBLOCK_S3TC_THRESHOLD | PNBLOCK_S3TC_ALPHA_CUTOFF | PNBLOCK_S3TC_BLACK |
+                     PNBLOCK_S3TC_EXACT_EXTREMES | PNBLOCK_S3TC_IGNORE_CLEAR_COLOR;
+    CHECK_STATUS(pnblock_s3tc_encode(&settings, &pixels, blocks, BLOCKS / 2, NULL, &report),
                  PNBLOCK_OK);
     CHECK(report.counted == PNBLOCK_COUNTED_OVER && report.over <= report.blocks);
     START(out);
@@ -731,38 +753,52 @@ static void test_s3tc(void) {
     out.width = WIDTH;
     out.height = HEIGHT;
     out.format = PNBLOCK_PIXELS_RGBA8;
-    CHECK_STATUS(pnblock_decode(settings.format, blocks, sizeof blocks, &out, NULL), PNBLOCK_OK);
+    CHECK_STATUS(pnblock_decode(settings.format, blocks, BLOCKS / 2, &out, NULL), PNBLOCK_OK);
     for (i = 3; i < sizeof decoded; i += 4) {
         CHECK(decoded[i] == (image[i] < 200 ? 0 : 255));
     }
 
+    /* The same options with BC3, where the cutoff changes nothing, and every
+     * alpha of 0 or 255 stays exact. */
+    settings.format = PNBLOCK_FORMAT_BC3;
+    CHECK_STATUS(pnblock_s3tc_encode(&settings, &pixels, blocks, BLOCKS, NULL, &report),
+                 PNBLOCK_OK);
+    CHECK(report.counted == PNBLOCK_COUNTED_OVER && report.over <= report.blocks);
+    CHECK(report.transparent == 0);
+    CHECK_STATUS(pnblock_decode(settings.format, blocks, BLOCKS, &out, NULL), PNBLOCK_OK);
+    for (i = 3; i < sizeof decoded; i += 4) {
+        CHECK((image[i] != 0 && image[i] != 255) || decoded[i] == image[i]);
+    }
+
     /* Each refusal, with nothing written. */
     memset(blocks, 7, sizeof blocks);
-    CHECK_STATUS(pnblock_s3tc_encode(NULL, &pixels, blocks, sizeof blocks, NULL, NULL),
+    CHECK_STATUS(pnblock_s3tc_encode(NULL, &pixels, blocks, BLOCKS, NULL, NULL),
                  PNBLOCK_INVALID_ARGUMENT);
-    CHECK_STATUS(pnblock_s3tc_encode(&settings, NULL, blocks, sizeof blocks, NULL, NULL),
+    CHECK_STATUS(pnblock_s3tc_encode(&settings, NULL, blocks, BLOCKS, NULL, NULL),
                  PNBLOCK_INVALID_ARGUMENT);
-    CHECK_STATUS(pnblock_s3tc_encode(&settings, &pixels, NULL, sizeof blocks, NULL, NULL),
+    CHECK_STATUS(pnblock_s3tc_encode(&settings, &pixels, NULL, BLOCKS, NULL, NULL),
                  PNBLOCK_INVALID_ARGUMENT);
-    CHECK_STATUS(pnblock_s3tc_encode(&settings, &pixels, blocks, sizeof blocks - 8, NULL, NULL),
+    CHECK_STATUS(pnblock_s3tc_encode(&settings, &pixels, blocks, BLOCKS / 2, NULL, NULL),
                  PNBLOCK_BAD_BLOCKS_SIZE);
     settings.alpha_cutoff = 256;
-    CHECK_STATUS(pnblock_s3tc_encode(&settings, &pixels, blocks, sizeof blocks, NULL, NULL),
+    CHECK_STATUS(pnblock_s3tc_encode(&settings, &pixels, blocks, BLOCKS, NULL, NULL),
                  PNBLOCK_INVALID_ARGUMENT);
     settings.alpha_cutoff = 0;
     settings.metric = PNBLOCK_METRIC_WEIGHTS + 1;
-    CHECK_STATUS(pnblock_s3tc_encode(&settings, &pixels, blocks, sizeof blocks, NULL, NULL),
+    CHECK_STATUS(pnblock_s3tc_encode(&settings, &pixels, blocks, BLOCKS, NULL, NULL),
                  PNBLOCK_INVALID_ARGUMENT);
     settings.metric = PNBLOCK_METRIC_UNIFORM;
-    settings.format = PNBLOCK_FORMAT_BC3;
-    CHECK_STATUS(pnblock_s3tc_encode(&settings, &pixels, blocks, sizeof blocks, NULL, NULL),
+    settings.format = PNBLOCK_FORMAT_BC5_UNORM;
+    CHECK_STATUS(pnblock_s3tc_encode(&settings, &pixels, blocks, BLOCKS, NULL, NULL),
                  PNBLOCK_NO_ENCODER);
     settings.format = PNBLOCK_FORMAT_NONE;
-    CHECK_STATUS(pnblock_s3tc_encode(&settings, &pixels, blocks, sizeof blocks, NULL, NULL),
+    CHECK_STATUS(pnblock_s3tc_encode(&settings, &pixels, blocks, BLOCKS, NULL, NULL),
                  PNBLOCK_INVALID_ARGUMENT);
     settings.format = PNBLOCK_FORMAT_BC1_RGB;
+    CHECK_STATUS(pnblock_s3tc_encode(&settings, &pixels, blocks, BLOCKS, NULL, NULL),
+                 PNBLOCK_BAD_BLOCKS_SIZE);
     pixels.format = PNBLOCK_PIXELS_RG8;
-    CHECK_STATUS(pnblock_s3tc_encode(&settings, &pixels, blocks, sizeof blocks, NULL, NULL),
+    CHECK_STATUS(pnblock_s3tc_encode(&settings, &pixels, blocks, BLOCKS / 2, NULL, NULL),
                  PNBLOCK_BAD_PIXEL_FORMAT);
     CHECK(all_equal(blocks, sizeof blocks, 7));
 }
@@ -777,11 +813,14 @@ static void test_encode_any(void) {
     pnblock_encode_params params;
     pnblock_pixels pixels;
     uint32_t format;
+    size_t size;
 
     CHECK(pnblock_encodes_from(PNBLOCK_FORMAT_BC5_UNORM, PNBLOCK_PIXELS_RGBA8));
     CHECK(!pnblock_encodes_from(PNBLOCK_FORMAT_BC5_SNORM, PNBLOCK_PIXELS_RGBA8));
     CHECK(pnblock_encodes_from(PNBLOCK_FORMAT_BC1_RGB, PNBLOCK_PIXELS_RGB8));
-    CHECK(!pnblock_encodes_from(PNBLOCK_FORMAT_BC2, PNBLOCK_PIXELS_RGBA8));
+    CHECK(pnblock_encodes_from(PNBLOCK_FORMAT_BC2, PNBLOCK_PIXELS_BGRA8));
+    CHECK(pnblock_encodes_from(PNBLOCK_FORMAT_BC3, PNBLOCK_PIXELS_RGBA8));
+    CHECK(!pnblock_encodes_from(PNBLOCK_FORMAT_BC6H_UFLOAT, PNBLOCK_PIXELS_RGBA16F));
 
     picture(image);
     flip(turned, image);
@@ -823,16 +862,17 @@ static void test_encode_any(void) {
     pixels.data = image;
 
     START(s3tc);
-    s3tc.format = PNBLOCK_FORMAT_BC1_RGBA;
-    CHECK_STATUS(pnblock_s3tc_encode(&s3tc, &pixels, want, BLOCKS / 2, NULL, NULL), PNBLOCK_OK);
-    CHECK_STATUS(pnblock_encode(PNBLOCK_FORMAT_BC1_RGBA, 0, &pixels, blocks, BLOCKS / 2, NULL),
-                 PNBLOCK_OK);
-    CHECK(memcmp(blocks, want, BLOCKS / 2) == 0);
-    pixels.data = turned;
-    CHECK_STATUS(pnblock_encode(PNBLOCK_FORMAT_BC1_RGBA, 0, &pixels, blocks, BLOCKS / 2, &params),
-                 PNBLOCK_OK);
-    CHECK(memcmp(blocks, want, BLOCKS / 2) == 0);
-    pixels.data = image;
+    for (format = PNBLOCK_FORMAT_BC1_RGB; format <= PNBLOCK_FORMAT_BC3; format++) {
+        s3tc.format = format;
+        size = format < PNBLOCK_FORMAT_BC2 ? BLOCKS / 2 : BLOCKS;
+        CHECK_STATUS(pnblock_s3tc_encode(&s3tc, &pixels, want, size, NULL, NULL), PNBLOCK_OK);
+        CHECK_STATUS(pnblock_encode(format, 0, &pixels, blocks, size, NULL), PNBLOCK_OK);
+        CHECK(memcmp(blocks, want, size) == 0);
+        pixels.data = turned;
+        CHECK_STATUS(pnblock_encode(format, 0, &pixels, blocks, size, &params), PNBLOCK_OK);
+        CHECK(memcmp(blocks, want, size) == 0);
+        pixels.data = image;
+    }
 
     /* A format is encoded to from some pixels, or has no encoder. */
     memset(blocks, 7, sizeof blocks);
@@ -911,10 +951,11 @@ static void test_rgtc_pool(const pnblock_pool *pool) {
     }
 }
 
-/* The same of a BC1 encode. */
-static void test_s3tc_pool(const pnblock_pool *pool) {
+/* The same of an encode to `format`, BC1 with alpha or BC3. */
+static void test_s3tc_pool(const pnblock_pool *pool, uint32_t format) {
     enum { SIDE = 256 };
-    static uint8_t image[SIDE * SIDE * 4], alone[SIDE * SIDE / 2], pooled[SIDE * SIDE / 2];
+    static uint8_t image[SIDE * SIDE * 4], alone[SIDE * SIDE], pooled[SIDE * SIDE];
+    const size_t size = format == PNBLOCK_FORMAT_BC3 ? SIDE * SIDE : SIDE * SIDE / 2;
     pnblock_s3tc_settings settings;
     pnblock_encode_params params;
     pnblock_s3tc_report want, got;
@@ -931,7 +972,7 @@ static void test_s3tc_pool(const pnblock_pool *pool) {
         }
     }
     START(settings);
-    settings.format = PNBLOCK_FORMAT_BC1_RGBA;
+    settings.format = format;
     settings.threshold = 16;
     settings.flags = PNBLOCK_S3TC_THRESHOLD;
     START(params);
@@ -945,19 +986,18 @@ static void test_s3tc_pool(const pnblock_pool *pool) {
         params.flags = flags;
         params.pool = NULL;
         START(want);
-        CHECK_STATUS(pnblock_s3tc_encode(&settings, &pixels, alone, sizeof alone, &params, &want),
+        CHECK_STATUS(pnblock_s3tc_encode(&settings, &pixels, alone, size, &params, &want),
                      PNBLOCK_OK);
         params.pool = pool;
         START(got);
-        CHECK_STATUS(pnblock_s3tc_encode(&settings, &pixels, pooled, sizeof pooled, &params, &got),
+        CHECK_STATUS(pnblock_s3tc_encode(&settings, &pixels, pooled, size, &params, &got),
                      PNBLOCK_OK);
-        CHECK(memcmp(pooled, alone, sizeof alone) == 0);
+        CHECK(memcmp(pooled, alone, size) == 0);
         CHECK(memcmp(&got, &want, sizeof want) == 0);
         memset(pooled, 0, sizeof pooled);
-        CHECK_STATUS(pnblock_encode(settings.format, settings.effort, &pixels, pooled,
-                                    sizeof pooled, &params),
+        CHECK_STATUS(pnblock_encode(format, settings.effort, &pixels, pooled, size, &params),
                      PNBLOCK_OK);
-        CHECK(memcmp(pooled, alone, sizeof alone) == 0);
+        CHECK(memcmp(pooled, alone, size) == 0);
     }
 }
 
@@ -1012,7 +1052,8 @@ static void test_pool(void) {
         }
     }
     test_rgtc_pool(pool);
-    test_s3tc_pool(pool);
+    test_s3tc_pool(pool, PNBLOCK_FORMAT_BC1_RGBA);
+    test_s3tc_pool(pool, PNBLOCK_FORMAT_BC3);
 
     pnblock_pool_free(all);
     pnblock_pool_free(one);

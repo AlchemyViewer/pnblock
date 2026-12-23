@@ -191,9 +191,9 @@ fn the_structs_keep_their_layouts() {
             alpha_cutoff 28, escalation 32, threshold 36, flags 40, reserved 44
         );
         layout!(
-            pnblock_s3tc_report, 88, struct_size 0, error 8, worst 16, psnr 24, pixels 32,
-            transparent 40, blocks 48, blocks_four 56, blocks_three 64, over 72, counted 80,
-            reserved 84
+            pnblock_s3tc_report, 104, struct_size 0, error 8, worst 16, psnr 24, pixels 32,
+            transparent 40, blocks 48, blocks_four 56, blocks_three 64, alpha_blocks_eight 72,
+            alpha_blocks_six 80, over 88, counted 96, reserved 100
         );
     }
 }
@@ -1202,8 +1202,8 @@ mod encode {
     #[cfg_attr(miri, ignore = "minutes under Miri")]
     fn a_simple_encode_on_a_pool_is_the_callers_alone() {
         let pool = Pool::new(3);
-        // 4,420 blocks, which BC7 shares at its quickest, and BC1, BC4 and BC5
-        // at their slowest.
+        // 4,420 blocks, which BC7 shares at its quickest, and BC1 to BC5 at
+        // their slowest.
         let size = (260, 270);
         for (value, format) in (1..).zip(FORMATS) {
             let Some(at) = PIXELS.iter().position(|&p| format.encodes_from(p)) else {
@@ -1288,8 +1288,8 @@ mod encode {
         refused(bad, 0, 1, good, len);
         refused(bad, 12, 1, good, len);
         refused(bad, BC7, 5, good, len);
-        let bc2 = pnblock_format::PNBLOCK_FORMAT_BC2 as u32;
-        refused(PNBLOCK_NO_ENCODER, bc2, 1, good, len);
+        let bc6h = pnblock_format::PNBLOCK_FORMAT_BC6H_UFLOAT as u32;
+        refused(PNBLOCK_NO_ENCODER, bc6h, 1, good, len);
         for len in [0, len - 16, len + 16] {
             refused(PNBLOCK_BAD_BLOCKS_SIZE, BC7, 1, good, len);
         }

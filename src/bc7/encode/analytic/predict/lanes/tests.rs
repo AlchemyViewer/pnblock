@@ -76,6 +76,7 @@ pub(super) fn limit(threshold: u8, clear_color_ignored: bool) -> Option<Limit> {
     Some(Limit {
         threshold,
         clear_color_ignored,
+        error_of_shown: false,
         cutoff: 0,
     })
 }

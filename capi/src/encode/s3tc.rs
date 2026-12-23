@@ -1,7 +1,7 @@
-//! Pixels to BC1 blocks.
+//! Pixels to BC1, BC2 and BC3 blocks.
 
 use pnblock::s3tc::{Encoder, Mode, Report, Settings};
-use pnblock::{Effort, Pixels};
+use pnblock::{Effort, Pixels, rgtc};
 
 use super::{
     Image, PNBLOCK_COUNTED_OVER, Share, encode_flipped, pnblock_encode_params, read_effort,
@@ -17,6 +17,9 @@ use crate::types::{PNBLOCK_INVALID_ARGUMENT, PNBLOCK_NO_ENCODER, pnblock_pixels,
 pub const PNBLOCK_S3TC_THRESHOLD: u32 = 1 << 0;
 /// `pnblock_s3tc_settings.flags`: make the pixels whose alpha is under
 /// `alpha_cutoff` transparent, in place of those under 128.
+///
+/// It applies to `PNBLOCK_FORMAT_BC1_RGBA`, and changes nothing for the other
+/// formats.
 pub const PNBLOCK_S3TC_ALPHA_CUTOFF: u32 = 1 << 1;
 /// `pnblock_s3tc_settings.flags`: let dark pixels take the format's black,
 /// which leaves a block's three colours to its brighter pixels.
@@ -29,11 +32,39 @@ pub const PNBLOCK_S3TC_ALPHA_CUTOFF: u32 = 1 << 1;
 /// Use it only where nothing reads the texture's alpha: in BC1 with alpha
 /// the same black is transparent, and Direct3D has only BC1 with alpha.
 ///
-/// It applies to `PNBLOCK_FORMAT_BC1_RGB`, and changes nothing for
-/// `PNBLOCK_FORMAT_BC1_RGBA`.
+/// It applies to `PNBLOCK_FORMAT_BC1_RGB`, and changes nothing for the other
+/// formats.
 pub const PNBLOCK_S3TC_BLACK: u32 = 1 << 2;
+/// `pnblock_s3tc_settings.flags`: decode every pixel whose alpha is 0 or 255
+/// to exactly that, for alpha testing.
+///
+/// Without it, such a pixel may decode a little off where that serves its
+/// block better. With it, other alphas in the same blocks may be a little
+/// further off.
+///
+/// It applies to `PNBLOCK_FORMAT_BC3`, and changes nothing for the other
+/// formats, which always keep 0 and 255 exact.
+pub const PNBLOCK_S3TC_EXACT_EXTREMES: u32 = 1 << 3;
+/// `pnblock_s3tc_settings.flags`: leave the colour of every pixel whose alpha
+/// is 0 out of the blocks' colours, of the threshold and of the report.
+///
+/// The pixels that show come out closer, and a clear pixel decodes to one of
+/// its block's colours. It suits a texture whose clear pixels hold colours
+/// that mean nothing, as many image editors leave them.
+///
+/// Do not use it for a texture whose colours are premultiplied by alpha.
+/// There a clear pixel must stay black, or its colour is added to what lies
+/// behind it.
+///
+/// It does more than `PNBLOCK_BC7_IGNORE_CLEAR_COLOR`, which leaves the
+/// colour out of the threshold alone.
+///
+/// It applies to `PNBLOCK_FORMAT_BC2` and `PNBLOCK_FORMAT_BC3`, and changes
+/// nothing for BC1, whose transparent pixels have no colour.
+pub const PNBLOCK_S3TC_IGNORE_CLEAR_COLOR: u32 = 1 << 4;
 
-/// How to encode BC1, which is also known as DXT1, and as S3TC.
+/// How to encode BC1, BC2 or BC3, which are also known as DXT1, DXT3 and
+/// DXT5, and together as S3TC.
 ///
 /// `format` must be set. Zeros in the rest are the defaults:
 /// `PNBLOCK_EFFORT_DEFAULT`, every channel counted alike, pixels transparent
@@ -43,16 +74,22 @@ pub const PNBLOCK_S3TC_BLACK: u32 = 1 << 2;
 pub struct pnblock_s3tc_settings {
     /// `sizeof(pnblock_s3tc_settings)`.
     pub struct_size: usize,
-    /// The blocks' `pnblock_format`: `PNBLOCK_FORMAT_BC1_RGB`, which looks at
-    /// no alpha, or `PNBLOCK_FORMAT_BC1_RGBA`, whose pixels are each opaque
-    /// or transparent. A transparent pixel is black.
+    /// The blocks' `pnblock_format`:
+    ///
+    /// - `PNBLOCK_FORMAT_BC1_RGB`, which looks at no alpha;
+    /// - `PNBLOCK_FORMAT_BC1_RGBA`, whose pixels are each opaque or
+    ///   transparent, and black where they are transparent;
+    /// - `PNBLOCK_FORMAT_BC2`, whose alpha is each pixel's nearest of 16
+    ///   steps;
+    /// - `PNBLOCK_FORMAT_BC3`, whose alpha is smooth.
     pub format: u32,
     /// A `pnblock_effort`, or 0 for the default.
     pub effort: u32,
     /// A `pnblock_metric`.
     pub metric: u32,
     /// With `PNBLOCK_METRIC_WEIGHTS`, what a unit of squared error counts for
-    /// in red, green, blue and alpha. Alpha's is not looked at.
+    /// in red, green, blue and alpha. Alpha's changes no fit. BC1 does not
+    /// look at it, and for BC2 and BC3 it counts in the error.
     pub weights: [u16; 4],
     /// With `PNBLOCK_S3TC_ALPHA_CUTOFF`, the alpha under which a pixel of
     /// `PNBLOCK_FORMAT_BC1_RGBA` becomes transparent, 0 to 255. With 0, none
@@ -63,9 +100,13 @@ pub struct pnblock_s3tc_settings {
     /// `PNBLOCK_S3TC_THRESHOLD` it changes nothing.
     pub escalation: u32,
     /// With `PNBLOCK_S3TC_THRESHOLD`, the most a channel may differ, 0 to 255.
+    /// A channel the metric weighs 0 is not looked at. BC2's alpha is up to 8
+    /// off by itself.
     pub threshold: u32,
-    /// `PNBLOCK_S3TC_THRESHOLD`, `PNBLOCK_S3TC_ALPHA_CUTOFF` and
-    /// `PNBLOCK_S3TC_BLACK`, or 0.
+    /// `PNBLOCK_S3TC_THRESHOLD`, `PNBLOCK_S3TC_ALPHA_CUTOFF`,
+    /// `PNBLOCK_S3TC_BLACK`, `PNBLOCK_S3TC_EXACT_EXTREMES` and
+    /// `PNBLOCK_S3TC_IGNORE_CLEAR_COLOR`, or 0. One that does not apply to
+    /// the format changes nothing.
     pub flags: u32,
     /// Zero.
     pub reserved: u32,
@@ -73,8 +114,10 @@ pub struct pnblock_s3tc_settings {
 
 /// What an encode did.
 ///
-/// Errors are of red, green and blue, over the pixels that are not
-/// transparent, against what the blocks decode to by `PNBLOCK_PROFILE_EXACT`.
+/// Errors are against what the blocks decode to by `PNBLOCK_PROFILE_EXACT`.
+/// For BC1 they are of red, green and blue, over the pixels that are not
+/// transparent. For BC2 and BC3 they are of alpha too, over every pixel, but
+/// for the colours that `PNBLOCK_S3TC_IGNORE_CLEAR_COLOR` leaves out.
 /// They are in the metric's own unit: reports of different metrics do not
 /// compare but by their `psnr`. Those of different efforts do.
 ///
@@ -91,24 +134,31 @@ pub struct pnblock_s3tc_report {
     pub error: u64,
     /// The same of the block with the most.
     pub worst: u64,
-    /// The peak signal-to-noise ratio in decibels, of red, green and blue
-    /// together, each counted by its weight: higher is closer. It is infinite
-    /// where the error is 0.
+    /// The peak signal-to-noise ratio in decibels, of the channels the error
+    /// is of together, each counted by its weight: higher is closer. It is
+    /// infinite where the error is 0.
     pub psnr: f64,
     /// The pixels encoded.
     pub pixels: u64,
-    /// The pixels encoded as transparent, which the error leaves out. None is
-    /// in `PNBLOCK_FORMAT_BC1_RGB`.
+    /// The pixels encoded as transparent, which the error leaves out. It is 0
+    /// for every format but `PNBLOCK_FORMAT_BC1_RGBA`.
     pub transparent: u64,
     /// The blocks encoded.
     pub blocks: u64,
     /// The blocks whose pixels pick from their two endpoints and two colours
-    /// between them.
+    /// between them. Every block of BC2 and BC3 is one of these.
     pub blocks_four: u64,
     /// The blocks whose pixels pick from their two endpoints, the colour
     /// halfway between them, and black. In `PNBLOCK_FORMAT_BC1_RGBA` the
     /// black is transparent.
     pub blocks_three: u64,
+    /// The blocks of `PNBLOCK_FORMAT_BC3` whose alphas pick from their two
+    /// endpoints and six values between them. This and `alpha_blocks_six`
+    /// add up to `blocks` for BC3, and are 0 for the other formats.
+    pub alpha_blocks_eight: u64,
+    /// The blocks of `PNBLOCK_FORMAT_BC3` whose alphas pick from their two
+    /// endpoints, four values between them, 0 and 255.
+    pub alpha_blocks_six: u64,
     /// With `PNBLOCK_COUNTED_OVER`, the blocks over the threshold.
     pub over: u64,
     /// Which counts were made: `PNBLOCK_COUNTED_OVER`, or 0. One not made is
@@ -120,7 +170,7 @@ pub struct pnblock_s3tc_report {
 
 versioned!(
     pnblock_s3tc_settings => 48,
-    pnblock_s3tc_report => 88,
+    pnblock_s3tc_report => 104,
 );
 
 // SAFETY: integers alone.
@@ -132,7 +182,11 @@ unsafe impl Plain for pnblock_s3tc_settings {
 
 /// The settings a `pnblock_s3tc_settings` asks for.
 fn read_settings(from: &pnblock_s3tc_settings) -> Result<Settings> {
-    const KNOWN: u32 = PNBLOCK_S3TC_THRESHOLD | PNBLOCK_S3TC_ALPHA_CUTOFF | PNBLOCK_S3TC_BLACK;
+    const KNOWN: u32 = PNBLOCK_S3TC_THRESHOLD
+        | PNBLOCK_S3TC_ALPHA_CUTOFF
+        | PNBLOCK_S3TC_BLACK
+        | PNBLOCK_S3TC_EXACT_EXTREMES
+        | PNBLOCK_S3TC_IGNORE_CLEAR_COLOR;
     if from.flags & !KNOWN != 0 {
         return Err(PNBLOCK_INVALID_ARGUMENT);
     }
@@ -153,7 +207,9 @@ fn read_settings(from: &pnblock_s3tc_settings) -> Result<Settings> {
     let mut settings = Settings::for_format(format, effort)
         .ok_or(PNBLOCK_NO_ENCODER)?
         .with_metric(metric)
-        .with_black(flag(PNBLOCK_S3TC_BLACK));
+        .with_black(flag(PNBLOCK_S3TC_BLACK))
+        .with_exact_extremes(flag(PNBLOCK_S3TC_EXACT_EXTREMES))
+        .with_clear_color_ignored(flag(PNBLOCK_S3TC_IGNORE_CLEAR_COLOR));
     if let Some(cutoff) = cutoff {
         settings = settings.with_alpha_cutoff(cutoff);
     }
@@ -179,14 +235,16 @@ fn report_value(report: &Report) -> pnblock_s3tc_report {
         blocks: report.blocks(),
         blocks_four: report.blocks_of(Mode::Four),
         blocks_three: report.blocks_of(Mode::Three),
+        alpha_blocks_eight: report.alpha_blocks_of(rgtc::Mode::Eight),
+        alpha_blocks_six: report.alpha_blocks_of(rgtc::Mode::Six),
         over: over.unwrap_or(0),
         counted: over.map_or(0, |_| PNBLOCK_COUNTED_OVER),
         reserved: 0,
     }
 }
 
-/// Encodes `pixels` into BC1 `blocks`, with alpha or without, as `settings`
-/// names.
+/// Encodes `pixels` into BC1, BC2 or BC3 `blocks`, whichever format
+/// `settings` names.
 ///
 /// The pixels are RGBA8, BGRA8 or RGB8, whose alpha counts as 255, at any
 /// width and height. `blocks_size` is exactly what `pnblock_blocks_size`
