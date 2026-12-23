@@ -407,8 +407,7 @@ export interface Bc1Report {
   /**
    * The squared error of red, green and blue as the blocks decode, summed
    * over every pixel but the transparent ones, in the metric's own unit.
-   * Errors of different metrics, or of `"perceptual"` at different efforts,
-   * do not compare. `psnr` does.
+   * Errors of different metrics do not compare, but `psnr` does.
    */
   error: number;
   /** The same of the block with the most. */

@@ -75,9 +75,8 @@ pub struct pnblock_s3tc_settings {
 ///
 /// Errors are of red, green and blue, over the pixels that are not
 /// transparent, against what the blocks decode to by `PNBLOCK_PROFILE_EXACT`.
-/// They are in the metric's own unit: reports of different metrics, or of
-/// `PNBLOCK_METRIC_PERCEPTUAL` at different efforts, do not compare but by
-/// their `psnr`.
+/// They are in the metric's own unit: reports of different metrics do not
+/// compare but by their `psnr`. Those of different efforts do.
 ///
 /// No function merges two reports. Those of an image's bands add up field by
 /// field to the whole image's, but for `worst`, which is the greatest of

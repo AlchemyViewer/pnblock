@@ -432,12 +432,12 @@ A `pnblock_pixels` has the fields of a `pnblock_pixels_mut`, and its
 An effort trades time for quality. Every encode takes one, and 0 is the
 default. The times are for a 1024×1024 texture:
 
-| Effort | BC7 | BC5 | BC4 | Good for |
-|---|---|---|---|---|
-| `PNBLOCK_EFFORT_FASTEST` | About 5 ms | 0.9 ms | 0.5 ms | Textures as they stream in |
-| `PNBLOCK_EFFORT_FASTER` | About 8 ms | 1.4 ms | 0.9 ms | Re-encoding when there's time to spare |
-| `PNBLOCK_EFFORT_FAST` | About 11 ms | 1.9 ms | 1.2 ms | Blocks written once and loaded many times |
-| `PNBLOCK_EFFORT_DEFAULT`, or 0 | About 30 ms | 3.4 ms | 2.4 ms | Build steps, where an asset is encoded once for everyone |
+| Effort | BC7 | BC1 | BC5 | BC4 | Good for |
+|---|---|---|---|---|---|
+| `PNBLOCK_EFFORT_FASTEST` | About 5 ms | 0.4 ms | 0.9 ms | 0.5 ms | Textures as they stream in |
+| `PNBLOCK_EFFORT_FASTER` | About 8 ms | 1.1 ms | 1.4 ms | 0.9 ms | Re-encoding when there's time to spare |
+| `PNBLOCK_EFFORT_FAST` | About 11 ms | 3.0 ms | 1.9 ms | 1.2 ms | Blocks written once and loaded many times |
+| `PNBLOCK_EFFORT_DEFAULT`, or 0 | About 30 ms | 4.9 ms | 3.4 ms | 2.4 ms | Build steps, where an asset is encoded once for everyone |
 
 These are for one thread of a Ryzen 9 9950X3D with AVX2. The README has
 [the full figures][efforts], with each effort's quality. A program that
