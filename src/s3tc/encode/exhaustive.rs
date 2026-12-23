@@ -44,8 +44,10 @@ use crate::s3tc::block::Color;
 use crate::s3tc::palette::{BITS, fields, widen};
 
 /// The steps a search takes at most, each a pair of a channel's endpoints
-/// tried with another's.
-const STEPS: u64 = 1 << 22;
+/// tried with another's. A build for fuzzing takes a thousand times as long
+/// for each, and has fewer: a search that ends early keeps every promise but
+/// that no block is better.
+const STEPS: u64 = if cfg!(fuzzing) { 1 << 14 } else { 1 << 22 };
 
 const RED: usize = 0;
 const GREEN: usize = 1;
@@ -524,6 +526,9 @@ fn between<N: Number>(
         let left = most - own;
         *steps = steps.saturating_sub(red.share(palette, &whole, left - least_blue));
         *steps = steps.saturating_sub(blue.share(palette, &whole, left - least_red));
+        if *steps == 0 {
+            return;
+        }
         let bluest = N::bound(blue.shared.pairs[0]);
         for &first in red.shared.as_slice() {
             if N::bound(first) + bluest >= most + most {
