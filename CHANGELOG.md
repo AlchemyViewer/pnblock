@@ -33,13 +33,14 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `Format::encodes_from` tells you whether a format is encoded from a pixel
   format. `Error::NoEncoder` is returned for a format with no encoder.
 - `pnblock-capi`, a C API: decodes of every format by every profile,
-  BC4, BC5 and BC7 encodes with every setting but `Effort::Reference`,
-  the sizes of buffers, and the codes containers name formats by. Rows
-  can be flipped in a decode and in an encode. `pnblock_encode` encodes
-  to any of the three with one call, and `pnblock_encodes_from` says
-  which pixels a format is encoded from. `pnblock_rgtc_encode` has the
-  settings of BC4 and BC5, and `pnblock_bc7_encode` those of BC7. An
-  encode to any other format fails with `PNBLOCK_NO_ENCODER`. The header
+  BC1, BC4, BC5 and BC7 encodes with every setting but
+  `Effort::Reference`, the sizes of buffers, and the codes containers
+  name formats by. Rows can be flipped in a decode and in an encode.
+  `pnblock_encode` encodes to any of the four with one call, and
+  `pnblock_encodes_from` says which pixels a format is encoded from.
+  `pnblock_s3tc_encode` has the settings of BC1, `pnblock_rgtc_encode`
+  those of BC4 and BC5, and `pnblock_bc7_encode` those of BC7. An encode
+  to any other format fails with `PNBLOCK_NO_ENCODER`. The header
   is `include/pnblock.h`, and the guide, with an example of each task,
   is `docs/c-api.md`. Its `encode` feature, on by default, can be turned
   off for a library of the decoders alone. RDO needs its `unstable-rdo`
@@ -50,10 +51,10 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `parallel` feature, which is off by default.
 - `pnblock-wasm`, a JavaScript package built for WebAssembly with
   `cargo xtask wasm`, with TypeScript types. It decodes every format, named as
-  WebGPU names it, by every profile, and encodes BC4, BC5 and BC7 with
-  every setting but `Effort::Reference`, to the native library's bytes.
-  `encodeBlocks` encodes to any of the three. It holds two modules: the
-  whole, and the decoders alone, a tenth of its size. The `rdo` option
+  WebGPU names it, by every profile, and encodes BC1, BC4, BC5 and BC7
+  with every setting but `Effort::Reference`, to the native library's
+  bytes. `encodeBlocks` encodes to any of the four. It holds two modules:
+  the whole, and the decoders alone, a tenth of its size. The `rdo` option
   needs a package built with `--unstable-rdo`: without it, an encode
   given `rdo` throws a `PnblockError` of code `"unsupported"`.
 - `Profile::Apple` decodes as Apple's GPUs do. It matches an M1 and an M2
