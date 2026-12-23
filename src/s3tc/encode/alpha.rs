@@ -4,6 +4,7 @@
 //! BC2's is each pixel's nearest value of sixteen, by rule. BC3's is a block of
 //! BC4, and [BC4's encoder](crate::rgtc) makes it at the same effort.
 
+mod errors;
 #[cfg(test)]
 mod tests;
 
@@ -17,6 +18,7 @@ use crate::format::Format;
 use crate::pixels::{PixelFormat, Pixels};
 use crate::rgtc;
 use crate::s3tc::block::Explicit;
+pub(super) use errors::errors;
 
 /// Encodes the alpha of `pixels`, a row of blocks, into the first half of
 /// each of `blocks`, in the settings' format; or does nothing of a format whose
@@ -77,6 +79,29 @@ fn half<const BYTES: usize>(block: &mut [u8; BYTES]) -> &mut [u8; 8] {
 /// The blocks fitted at once.
 const LANES: usize = 16;
 
+/// The alphas of the pixels of sixteen blocks, as [the reader](super::read)
+/// leaves them: aligned as the widest vectors are.
+#[derive(Clone, Debug)]
+#[repr(C, align(64))]
+pub(super) struct Alphas {
+    /// The blocks' four rows, one block's four pixels after another's; 0 for
+    /// the pixels the image lacks.
+    pub(super) rows: [[u8; 4 * LANES]; 4],
+    /// How many of the image's own are 0, where the colour of some pixels is
+    /// left out.
+    pub(super) clear: u32,
+}
+
+impl Alphas {
+    /// Those of opaque blocks, as pixels without an alpha are.
+    pub(super) const fn new() -> Self {
+        Self {
+            rows: [[255; 4 * LANES]; 4],
+            clear: 0,
+        }
+    }
+}
+
 /// BC2's alpha of `runs` of sixteen blocks, all of whose pixels the image
 /// has, the first of them at its left.
 #[inline(always)]
@@ -121,23 +146,6 @@ fn quantized<S: Simd>(simd: S, row: &[u8]) -> u32x16<S> {
 /// The alpha of sixteen that decodes nearest to `alpha`, as 17 times itself.
 const fn nearest(alpha: u8) -> u8 {
     ((alpha as u16 + 8) / 17) as u8
-}
-
-/// The pixels of `pixels` whose alpha is 0.
-pub(super) fn clear(pixels: &Pixels<'_>) -> u64 {
-    if pixels.format == PixelFormat::Rgb8 {
-        return 0;
-    }
-    let wide = 4 * pixels.width as usize;
-    let rows = pixels
-        .data
-        .chunks(pixels.stride)
-        .take(pixels.height as usize);
-    let count = |row: &[u8]| {
-        let (pixels, _) = row[..wide].as_chunks::<4>();
-        pixels.iter().filter(|pixel| pixel[3] == 0).count() as u64
-    };
-    rows.map(count).sum()
 }
 
 /// The blocks of BC3 whose alpha is in each mode, each at its place in a

@@ -243,9 +243,9 @@ has half the bits of BC7, so its PSNR is lower: on these maps BC7's
 BC2 and BC3 hold a block of BC1's colours beside eight bytes of alpha: BC2 the
 nearest of 16 values for each pixel, and BC3 a block of BC4. So BC3 takes about
 the time of the two together, and BC2 little more than BC1. The report that
-`Encoder::encode` gives adds up to 10 ns a block to either, and
-`pnblock::encode` leaves it out. Use BC3 for smooth alpha where BC7 can't be
-used: BC7 takes the same room, and is closer.
+`Encoder::encode` gives adds up to 4 ns a block, and `pnblock::encode` leaves it
+out. Use BC3 for smooth alpha where BC7 can't be used: BC7 takes the same room,
+and is closer.
 
 All three are encoded by `pnblock::s3tc`. Its `Settings` start from the format:
 `Settings::bc1` without alpha, `Settings::bc1_alpha` with it, `Settings::bc2` or

@@ -237,12 +237,21 @@ impl Report {
         }
     }
 
-    /// This report, where the error leaves out channels of `pixels` that weigh
-    /// `weight` together.
-    pub(super) const fn without(mut self, pixels: u64, weight: u32) -> Self {
-        let less = pixels.saturating_mul(weight as u64);
-        self.weight = self.weight.saturating_sub(less);
-        self
+    /// [`Report::of_image`] of a format that has alpha apart from its colours,
+    /// counted in the units it is to be in. The channels weigh `weight`
+    /// together, and the `colors` of them. No pixel is transparent: those
+    /// counted so are the ones whose colour the error leaves out.
+    pub(super) fn of_image_apart(self, pixels: u64, weight: u32, colors: u32) -> Self {
+        let unseen = self.transparent.saturating_mul(u64::from(colors));
+        let opaque = Self {
+            transparent: 0,
+            ..self
+        };
+        let report = opaque.of_image(pixels, weight, 1);
+        Self {
+            weight: report.weight.saturating_sub(unseen),
+            ..report
+        }
     }
 
     /// This report with `over` blocks over the threshold.
