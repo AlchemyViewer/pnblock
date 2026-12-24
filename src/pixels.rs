@@ -188,8 +188,8 @@ impl<'a> PixelsMut<'a> {
     /// Returns this buffer with the image's rows the other way up: its last
     /// row first, as OpenGL has a texture's. Flipping it again undoes it.
     ///
-    /// A decode writes each row once, in its place, and reads none back, so
-    /// the buffer may be mapped GPU memory here too.
+    /// A decode writes each row in its place and never reads the buffer, so
+    /// it may be mapped GPU memory here too.
     ///
     /// ```
     /// use pnblock::{Format, PixelFormat, PixelsMut};
