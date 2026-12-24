@@ -205,6 +205,12 @@ mod encodes {
             .filter(move |&effort| effort != Effort::Reference || size == (5, 3))
     }
 
+    /// The levels to encode at: each the machine has, and none given, as a
+    /// build without `std` may have none of them.
+    fn levels() -> impl Iterator<Item = Option<Level>> {
+        Level::available().map(Some).chain([None])
+    }
+
     #[test]
     fn a_flipped_encode_to_bc1_to_bc5_is_the_turned_images() {
         let mut random = Random(2);
@@ -213,16 +219,22 @@ mod encodes {
                 for format in FORMATS {
                     if let Some(settings) = s3tc::Settings::for_format(format, effort) {
                         let settings = settings.with_threshold(12).with_escalation(Effort::Fast);
-                        for level in Level::available() {
-                            let encoder = s3tc::Encoder::at(settings, level).expect("a level");
+                        for level in levels() {
+                            let encoder = match level {
+                                Some(level) => s3tc::Encoder::at(settings, level).expect("a level"),
+                                None => s3tc::Encoder::new(settings),
+                            };
                             let what = format!("{encoder:?}");
                             holds(format, &mut random, size, &what, |pixels, blocks| {
                                 encoder.encode(pixels, blocks).expect("sizes that agree")
                             });
                         }
                     } else if let Some(settings) = rgtc::Settings::for_format(format, effort) {
-                        for level in Level::available() {
-                            let encoder = rgtc::Encoder::at(settings, level).expect("a level");
+                        for level in levels() {
+                            let encoder = match level {
+                                Some(level) => rgtc::Encoder::at(settings, level).expect("a level"),
+                                None => rgtc::Encoder::new(settings),
+                            };
                             let what = format!("{encoder:?}");
                             holds(format, &mut random, size, &what, |pixels, blocks| {
                                 encoder.encode(pixels, blocks).expect("sizes that agree")
@@ -248,8 +260,11 @@ mod encodes {
                 #[cfg(feature = "unstable-rdo")]
                 let every = every.with_rdo(bc7::Rdo::Standard);
                 for settings in [plain, every] {
-                    for level in Level::available() {
-                        let encoder = bc7::Encoder::at(settings, level).expect("a level");
+                    for level in levels() {
+                        let encoder = match level {
+                            Some(level) => bc7::Encoder::at(settings, level).expect("a level"),
+                            None => bc7::Encoder::new(settings),
+                        };
                         let what = format!("{encoder:?}");
                         holds(Format::Bc7, &mut random, size, &what, |pixels, blocks| {
                             encoder.encode(pixels, blocks).expect("sizes that agree")
