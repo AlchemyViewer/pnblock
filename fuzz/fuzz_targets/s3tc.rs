@@ -1,8 +1,8 @@
-//! Encoding any pixels as BC1, with any settings, either refuses pixels it
-//! doesn't read or that are too short and writes nothing, or writes blocks
-//! that keep every promise an encode makes of them, the same at every
-//! instruction set the machine has, and reports exactly how far they decode
-//! from the pixels.
+//! Encoding any pixels as BC1, BC2 or BC3, with any settings, either refuses
+//! pixels it doesn't read or that are too short and writes nothing, or
+//! writes blocks that keep every promise an encode makes of them, the same
+//! at every instruction set the machine has and over threads, and reports
+//! exactly how far they decode from the pixels.
 //!
 //! The checks, and the layout of the input's bytes that choose the encode,
 //! are `tests/s3tc/input.rs`'s, which the encoder's tests run on inputs they

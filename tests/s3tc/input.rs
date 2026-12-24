@@ -2,6 +2,10 @@
 //! encoder's tests run it on inputs they make up, and the fuzz target `s3tc`
 //! on the fuzzer's.
 
+#[cfg(feature = "parallel")]
+#[path = "../threads/mod.rs"]
+mod threads;
+
 use pnblock::s3tc::{Encoder, Mode, Report, Settings};
 use pnblock::{Effort, Error, Format, Level, Metric, PixelFormat, Pixels, PixelsMut, rgtc};
 
@@ -131,6 +135,17 @@ pub(crate) fn check(data: &[u8]) {
         assert_eq!(encoder.encode(image, &mut again), Ok(report), "{what}");
         assert!(again == blocks, "{level:?}: {what}");
     }
+
+    // And so do threads. Where the crate is fuzzed, each row of blocks is a
+    // band of its own; elsewhere the reference effort alone spreads an image
+    // this small.
+    #[cfg(feature = "parallel")]
+    {
+        let mut again = vec![UNTOUCHED; count];
+        let job = encoder.job(image, &mut again).parallel_in(threads::pool());
+        assert_eq!(job.encode(), Ok(report), "{what}");
+        assert!(again == blocks, "threads: {what}");
+    };
     if again {
         let mut first = vec![UNTOUCHED; count];
         let before = Encoder::new(without).encode(image, &mut first);

@@ -2,6 +2,10 @@
 //! the encoder's tests run it on inputs they make up, and the fuzz target
 //! `rgtc` on the fuzzer's.
 
+#[cfg(feature = "parallel")]
+#[path = "../threads/mod.rs"]
+mod threads;
+
 use pnblock::rgtc::{Channel, Encoder, Mode, Settings};
 use pnblock::{Effort, Error, Format, Level, PixelFormat, Pixels, PixelsMut};
 
@@ -12,9 +16,10 @@ const UNTOUCHED: u8 = 0xA5;
 /// The bytes of an input that choose the encode; the rest are the pixels.
 pub(crate) const HEADER: usize = 5;
 
-/// The most pixels of an image encoded by the exhaustive search, which takes
-/// a third of a millisecond a block optimised.
-const SEARCHED: u32 = 64;
+/// The most pixels across and down of an image encoded by the exhaustive
+/// search, which takes a third of a millisecond a block optimised, and tens of
+/// milliseconds fuzzed: two blocks by two.
+const SEARCHED: [u32; 2] = [5, 8];
 
 const FORMATS: [Format; 4] = [
     Format::Bc4Unorm,
@@ -63,9 +68,10 @@ pub(crate) fn check(data: &[u8]) {
     let pixels = PIXELS[usize::from(from & 7)];
     let exact = from & 8 != 0;
     let packed = from & 16 != 0;
-    let (width, mut height) = (u32::from(width) + 1, u32::from(height) % 32 + 1);
+    let (mut width, mut height) = (u32::from(width) + 1, u32::from(height) % 32 + 1);
     if effort == Effort::Reference {
-        height = height.min(SEARCHED.div_ceil(width));
+        width = (width - 1) % SEARCHED[0] + 1;
+        height = (height - 1) % SEARCHED[1] + 1;
     }
     let past = if packed { 0 } else { usize::from(past & 31) };
     let short = usize::from(past >= 24);
@@ -109,6 +115,17 @@ pub(crate) fn check(data: &[u8]) {
         assert_eq!(encoder.encode(image, &mut again), Ok(report), "{what}");
         assert!(again == blocks, "{level:?}: {what}");
     }
+
+    // And so do threads. Where the crate is fuzzed, each row of blocks is a
+    // band of its own; elsewhere the reference effort alone spreads an image
+    // this small.
+    #[cfg(feature = "parallel")]
+    {
+        let mut again = vec![UNTOUCHED; count];
+        let job = encoder.job(image, &mut again).parallel_in(threads::pool());
+        assert_eq!(job.encode(), Ok(report), "{what}");
+        assert!(again == blocks, "threads: {what}");
+    };
 
     // The report is of what the blocks decode to.
     let signed = format.is_signed();

@@ -4,15 +4,24 @@
 #
 #     fuzz/run.sh [SECONDS [LIBFUZZER_OPTION...]]
 #
-# Each target mutates for SECONDS (45 unless given) from its corpus,
-# fuzz/corpus/<target>, which it adds to, and from the inputs kept in
-# fuzz/regressions/<target>, which it runs first. Options after SECONDS go
-# to libFuzzer as they are.
+# Each target first runs the inputs it has: its corpus,
+# fuzz/corpus/<target>, which it adds to, and those kept in
+# fuzz/regressions/<target>. Then it mutates them for SECONDS (45 unless
+# given). The decoders' targets, bc7 and blocks, take DECODE_SECONDS where
+# it is set: they are quick, and have found nearly all there is to reach.
+# Options after SECONDS go to libFuzzer as they are.
+#
+# The seconds are of new inputs alone. libFuzzer's own limit,
+# -max_total_time, counts from its start, and an encoder's corpus can take
+# minutes to run: a shorter limit passed with nothing new tried. So the
+# script waits for the corpus to end, and stops libFuzzer itself, by a file
+# it looks for (-stop_file).
 #
 # Every target takes the same seed: SEED where it is set, otherwise a
 # random one, which the output names. FUZZ_JOBS targets run at once, the
 # machine's processors unless set, on the toolchain FUZZ_TOOLCHAIN names,
-# nightly unless set, as fuzzing needs a nightly compiler. A
+# nightly unless set, as fuzzing needs a nightly compiler, with the
+# packages' features FUZZ_FEATURES names besides their own: unstable-rdo. A
 # target's output goes to fuzz/logs/<target>.log and is printed once every
 # target is done; an input that fails a target is kept in
 # artifacts/<target> of the target's package.
@@ -34,6 +43,7 @@ if (($# > 0)); then
   shift
 fi
 options=("$@")
+decode_seconds=${DECODE_SECONDS:-$seconds}
 seed=${SEED:-$(($(od -An -N4 -tu4 /dev/urandom) % 2147483646 + 1))}
 parallel=${FUZZ_JOBS:-$(nproc)}
 toolchain=+${FUZZ_TOOLCHAIN:-nightly}
@@ -63,9 +73,20 @@ build_options() {
     named+=(--no-include-main-msvc)
   fi
   build=("${named[@]}" --target "$host" --target-dir fuzz/target)
+  if [[ -n ${FUZZ_FEATURES:-} ]]; then
+    build+=(--features "$FUZZ_FEATURES")
+  fi
 }
 
-echo "Fuzzing ${targets[*]} for $seconds s each, $parallel at once, on ${toolchain#+}, with -seed=$seed"
+# The seconds a target mutates for.
+seconds_of() {
+  case $1 in
+    bc7 | blocks) echo "$decode_seconds" ;;
+    *) echo "$seconds" ;;
+  esac
+}
+
+echo "Fuzzing ${targets[*]} for $seconds s each, bc7 and blocks for $decode_seconds s, $parallel at once, on ${toolchain#+}, with -seed=$seed"
 for package in fuzz fuzz/capi; do
   build_options "$package"
   cargo "$toolchain" fuzz build "${build[@]}"
@@ -76,8 +97,14 @@ rm -rf "$logs"
 mkdir -p "$logs"
 
 # Fuzzes one target, leaving its output and its exit status in $logs.
+#
+# -len_control=0 lets inputs be as long as they may be from the first.
+# libFuzzer otherwise lengthens them only once it has found nothing new for
+# a while, which an encoder's target, at tens of runs a second, never comes
+# to: its inputs stayed shorter than one block's pixels.
 fuzz() {
-  local target=$1 status=0
+  local target=$1 status=0 run end
+  local log=$logs/$target.log stop=$logs/$target.stop
   local corpora=("fuzz/corpus/$target")
   mkdir -p "fuzz/corpus/$target"
   if [[ -d fuzz/regressions/$target ]]; then
@@ -85,8 +112,20 @@ fuzz() {
   fi
   build_options "${package_of[$target]}"
   cargo "$toolchain" fuzz run "${build[@]}" "$target" "${corpora[@]}" -- \
-    -max_total_time="$seconds" -seed="$seed" -timeout=60 -rss_limit_mb=4096 \
-    -print_final_stats=1 "${options[@]}" > "$logs/$target.log" 2>&1 || status=$?
+    -stop_file="$stop" -seed="$seed" -timeout=60 -rss_limit_mb=4096 \
+    -len_control=0 -print_final_stats=1 "${options[@]}" > "$log" 2>&1 &
+  run=$!
+  # INITED is what libFuzzer prints once it has run the corpus. It may end
+  # before then, or before its time, where an input fails.
+  until grep -qs $'\tINITED ' "$log" || ! kill -0 "$run" 2> /dev/null; do
+    sleep 1
+  done
+  end=$((SECONDS + $(seconds_of "$target")))
+  while ((SECONDS < end)) && kill -0 "$run" 2> /dev/null; do
+    sleep 1
+  done
+  echo stop > "$stop"
+  wait "$run" || status=$?
   echo "$status" > "$logs/$target.status"
 }
 
@@ -104,8 +143,8 @@ final() {
 }
 
 failed=()
-table="| Target | Result | Runs | Runs a second | New inputs | Peak memory (MB) |"$'\n'
-table+="|---|---|---|---|---|---|"$'\n'
+table="| Target | Result | Corpus runs | New runs | Seconds | Kept | Longest input | Peak memory (MB) |"$'\n'
+table+="|---|---|---|---|---|---|---|---|"$'\n'
 for target in "${targets[@]}"; do
   status=$(cat "$logs/$target.status" 2> /dev/null || echo "none")
   if [[ $status == 0 ]]; then
@@ -124,17 +163,24 @@ for target in "${targets[@]}"; do
     echo "::endgroup::"
   fi
   runs=$(final number_of_executed_units)
-  speed=$(final average_exec_per_sec)
   added=$(final new_units_added)
   memory=$(final peak_rss_mb)
-  table+="| \`$target\` | $result | ${runs:--} | ${speed:--} | ${added:--} | ${memory:--} |"$'\n'
+  # The runs the corpus took, and what came after.
+  replayed=$(sed -n $'s/^#\\([0-9]*\\)\tINITED .*/\\1/p' "$logs/$target.log" | tail -n 1)
+  tried=
+  if [[ -n $runs && -n $replayed ]]; then
+    tried=$((runs - replayed))
+  fi
+  longest=$(find "fuzz/corpus/$target" -type f -printf '%s\n' | sort -n | tail -n 1)
+  table+="| \`$target\` | $result | ${replayed:--} | ${tried:--} | $(seconds_of "$target") | ${added:--} | ${longest:--} | ${memory:--} |"$'\n'
+  echo "$target: $result, ${replayed:-no} runs of the corpus, then ${tried:-no} new ones in $(seconds_of "$target") s"
 done
 
 if [[ -n ${GITHUB_STEP_SUMMARY:-} ]]; then
   {
     echo "### Fuzzing on $host"
     echo
-    echo "Each target for $seconds s with \`-seed=$seed\`."
+    echo "With \`-seed=$seed\`, each target for its seconds after its corpus."
     echo
     printf '%s' "$table"
   } >> "$GITHUB_STEP_SUMMARY"
