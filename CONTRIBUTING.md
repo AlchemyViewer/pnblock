@@ -283,15 +283,16 @@ cargo +1.89 check --package pnblock-wasm --all-targets --features unstable-rdo
 The long sweeps check the fast decoders against the reference on
 millions of blocks, of every format and at every `Level` the machine has;
 the reference encoder over made-up images of every kind; and the encoder
-with random settings and images. They also run the encoder's property
+with random settings and images. They also run the encoders' property
 tests at their full release case counts, and check how near the fits of a
 plane come to brute force. They take about a minute, and far too long
-unoptimised. CI runs them on x86-64 and on AArch64, the encoder's with
-RDO among its random settings:
+unoptimised. CI runs them on x86-64 and on AArch64, BC7's with RDO among
+its random settings:
 
 ```
 cargo test --release --test decode _at_length -- --ignored
 cargo test --release --features unstable-rdo --test encode _at_length -- --ignored
+cargo test --release --features unstable-rdo --test rgtc --test s3tc -- every_encode no_effort
 RUSTFLAGS='--cfg pnblock_unstable' cargo test --profile ci --features unstable-measure --test measure _at_length -- --ignored
 ```
 
@@ -535,18 +536,32 @@ Windows):
 bash fuzz/run.sh 60
 ```
 
-It builds the targets, then runs each one for the number of seconds given
-(45 if you leave it out), as many at once as the machine has processors.
-It prints the seed it used and each target's output, and fails if any
-target failed. Set `FUZZ_JOBS`, `SEED` or `FUZZ_TOOLCHAIN` to change how
-many run at once, the seed, or the toolchain (`nightly` by default).
-Arguments after the number of seconds go straight to libFuzzer.
+It builds the targets, as many running at once as the machine has
+processors. Each target first runs the inputs already in its corpus, and
+then tries new ones for the number of seconds given (45 if you leave it
+out). It prints the seed it used, each target's output and how many new
+inputs it tried, and fails if any target failed. Arguments after the
+number of seconds go straight to libFuzzer. These variables change the
+rest:
+
+| Variable | What it sets |
+|---|---|
+| `DECODE_SECONDS` | The seconds for `bc7` and `blocks` alone, which are quick and have found most of what they can reach |
+| `FUZZ_JOBS` | How many targets run at once |
+| `FUZZ_FEATURES` | Features to add to the targets' own: `unstable-rdo` |
+| `SEED` | libFuzzer's seed |
+| `FUZZ_TOOLCHAIN` | The toolchain, `nightly` by default |
 
 To run a single target:
 
 ```
-cargo +nightly fuzz run blocks -- -timeout=60 -rss_limit_mb=4096
+cargo +nightly fuzz run blocks -- -timeout=60 -rss_limit_mb=4096 -len_control=0
 ```
+
+`-len_control=0` matters for the encoders. Without it, libFuzzer only
+tries longer inputs once shorter ones stop finding anything new. The
+encoders' targets run tens of inputs a second and never get that far, so
+their inputs would stay shorter than one block's pixels.
 
 The C API's target is named with its folder. On Windows, add
 `--no-include-main-msvc`: the C API's crate builds a DLL beside its
@@ -554,7 +569,7 @@ library, and it doesn't link with the `/include:main` that cargo fuzz
 otherwise hands to every link (`fuzz/capi/build.rs`):
 
 ```
-cargo +nightly fuzz run --fuzz-dir fuzz/capi capi -- -timeout=60 -rss_limit_mb=4096
+cargo +nightly fuzz run --fuzz-dir fuzz/capi capi -- -timeout=60 -rss_limit_mb=4096 -len_control=0
 ```
 
 On Windows, the targets need AddressSanitizer's runtime,
@@ -566,13 +581,21 @@ would otherwise save it.
 
 ### Fuzzing in CI
 
-On every change, `ci.yml` runs each target for 45 seconds on x86-64 and
-on AArch64; the AArch64 run is the only one that reaches the NEON code.
-Each run starts from the corpus the last passing run left in GitHub's
-cache and adds what it finds, so runs build on each other rather than
-cover the same ground. Each week, `weekly.yml` runs every target for 20
-minutes and then minimises the corpus with `cargo fuzz cmin`, so it stays
-small.
+On every change, `ci.yml` runs every target on x86-64 and on AArch64; the
+AArch64 run is the only one that reaches the NEON code. Each week,
+`weekly.yml` runs them for longer:
+
+| Targets | Every change | Weekly |
+|---|---|---|
+| `bc7`, `blocks` | 45 seconds | 20 minutes |
+| `encode`, `rgtc`, `s3tc`, `capi` | 10 minutes | 1 hour |
+
+That is the time spent on new inputs. Each run starts from the corpus the
+last passing run left in GitHub's cache and adds what it finds, so runs
+build on each other rather than cover the same ground, and running that
+corpus comes first and isn't counted. The run's summary shows both, so a
+target that tries nothing new stands out. The weekly run then minimises
+the corpus with `cargo fuzz cmin`, so it stays small.
 
 When a target fails, the run's summary names it and the seed, and the
 input it failed on is uploaded as an artifact of the run
