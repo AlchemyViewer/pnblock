@@ -173,7 +173,9 @@ fn a_search_that_ends_early_has_the_best_block_so_far() {
         if colors.one().is_some() {
             continue;
         }
-        // Even one that ends at once is no worse than a faster effort.
+        // Even one that ends at once is no worse than a faster effort. But one
+        // of more steps may be worse than one of fewer: the better block it
+        // found can gain less from the last turn at its endpoints.
         let how = How {
             weights: [1; 3],
             palettes: Palettes::Either,
@@ -184,11 +186,10 @@ fn a_search_that_ends_early_has_the_best_block_so_far() {
         let quick = Plan::EVERY.map(|plan| {
             dispatch!(crate::level::best(), simd => batch.blocks(simd, &plan, &how)).errors[0]
         });
-        let mut last = *quick.iter().min().expect("four");
+        let least = *quick.iter().min().expect("four");
         for steps in [1, 1 << 10, 1 << 14, STEPS >> 4] {
             let (fitted, _) = search(crate::level::best(), &colors, steps);
-            assert!(fitted.error <= last, "{steps} steps: {texels:?}");
-            last = fitted.error;
+            assert!(fitted.error <= least, "{steps} steps: {texels:?}");
             let coded = (format(Palettes::Either), &fitted.block);
             assert_eq!(decoded_error(&texels, [1; 3], 0, coded), fitted.error);
         }
