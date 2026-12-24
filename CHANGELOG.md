@@ -102,6 +102,12 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   alpha that `Effort::Fastest` tries. It could leave one out, and score
   below `Effort::Fastest` on some textures, one of them by 8.5 dB. No
   block's error grows, and encodes without exact extremes are unchanged.
+- `Effort::Fastest` and `Effort::Faster` try an opaque block in every mode
+  under a metric that gives alpha no weight, such as
+  `Metric::Weights([1, 1, 1, 0])`. They coded it as one with alpha. At the
+  median, colour textures gain 0.6 to 0.9 dB of PSNR and normal maps weighed
+  `[1, 1, 0, 0]` almost 6 dB, and an encode takes 20 to 40% less time.
+  Encodes that weigh alpha are unchanged.
 - `Effort::Fast` fits a block with alpha the three ways it predicts best,
   where it fitted two at most. It could score below `Effort::Faster` on
   textures with alpha, by up to 5.1 dB. Now it does on few, by 0.15 dB at

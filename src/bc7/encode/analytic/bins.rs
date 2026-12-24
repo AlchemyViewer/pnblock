@@ -9,7 +9,8 @@ use super::kernel::{BATCH, LANES};
 
 const _: () = assert!(BATCH.is_power_of_two(), "a count masked by BATCH - 1");
 
-/// How a block's alpha is coded: held at 255, held at 0, or free.
+/// What a block's alpha is: 255 in every pixel, 0 in every pixel and held
+/// there, or anything else.
 #[derive(Clone, Copy)]
 pub(super) enum Bin {
     Held = 0,
@@ -50,7 +51,8 @@ impl Bins {
 
 /// A family's estimates of a group of blocks, kept in its `Work`: of the
 /// whole blocks, and of the partitions of those the whole blocks leave
-/// open; of blocks whose alpha is held where `HELD`, at 0 where `CLEAR`.
+/// open; of opaque blocks where `HELD`, or of those whose alpha is held at 0
+/// where `CLEAR` too.
 /// Their arrays of lanes are written in its `Room`, set up once an encode.
 pub(super) trait Estimates {
     /// Where the family's estimates and fits keep their numbers.
@@ -82,7 +84,7 @@ pub(super) trait Estimates {
 }
 
 /// The estimates of every block in `bins`, a bin at a time, in the units
-/// `held_wf` where alpha is held at 255 and `wf` otherwise.
+/// `held_wf` for opaque blocks and `wf` for the others.
 #[cfg_attr(not(debug_assertions), inline(always))]
 pub(super) fn estimate<S: Simd, E: Estimates>(
     simd: S,

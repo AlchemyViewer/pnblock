@@ -115,10 +115,10 @@ pub(crate) struct Lean {
     /// 0, is estimated best at it is fitted as, the one whose error is the
     /// least kept: 1 to 3.
     pub(crate) checks_alpha: u8,
-    /// Where an opaque block whose alpha is held has its second choice
-    /// estimated at no more than this many times its first, both are fitted
-    /// and the one whose error is the less kept, the first of two alike;
-    /// nothing past the first is fitted at 0.
+    /// Where an opaque block has its second choice estimated at no more than
+    /// this many times its first, both are fitted and the one whose error is
+    /// the less kept, the first of two alike; nothing past the first is
+    /// fitted at 0.
     pub(crate) margin: f32,
     /// What it costs, in squared error, for a pixel whose alpha is 0 or 255
     /// to decode to anything else: each such pixel is moved to the level
@@ -640,11 +640,13 @@ fn block_own<S: Simd>(
     // In the uniform metric's units, which the estimates' thresholds are
     // in.
     let wf = weigh.floats();
-    let held = opaque(stats) && weights[3] != 0;
-    let clear = !held && clear(stats) && weights[3] != 0;
+    // An opaque block is estimated as one whether its alpha counts, and is
+    // held, or not.
+    let opaque = opaque(stats);
+    let clear = !opaque && clear(stats) && weights[3] != 0;
     let mut known = Known::NONE;
     let six = choice(6, 0, 0, false);
-    let (choice, more) = if held {
+    let (choice, more) = if opaque {
         let best = decide_held(simd, stats, &xf, &wf, lean, false, &mut known);
         let (second, cost) = best.next[0];
         let within = lean.margin > 0.0 && cost <= lean.margin * best.cost;
@@ -659,7 +661,7 @@ fn block_own<S: Simd>(
     // modes 5 or 4, where there is room.
     let mut more = more;
     if six_too
-        && held
+        && opaque
         && matches!(choice.mode().number(), 4 | 5)
         && stats.whole.tied() != 0
         && choice != six
@@ -676,7 +678,7 @@ fn block_own<S: Simd>(
         listed[count] = more.bits();
         count += 1;
     }
-    let kept = !held && !clear && weights[3] != 0 && super::extreme(stats);
+    let kept = !opaque && !clear && weights[3] != 0 && super::extreme(stats);
     let (offers, offered) = if lean.price == UNLIMITED && kept {
         super::offers_within(lean.exact_room(), &listed[..count])
     } else {
@@ -705,9 +707,10 @@ fn subset<S: Simd>(stats: &Stats, xf: &[f32x16<S>; 4], mask: u16) -> Moments {
     stats.subset(mask)
 }
 
-/// The choice estimated best for an opaque block whose alpha is held at
-/// 255: mode 6, mode 5's rotations (and mode 4's where asked), and modes 1
-/// and 3 by one partition, then 0 and 2, where mode 6 does not settle it.
+/// The choice estimated best for an opaque block: mode 6, its alpha held
+/// where it counts and free where it has no weight, mode 5's rotations (and
+/// mode 4's where asked), and modes 1 and 3 by one partition, then 0 and 2,
+/// where mode 6 does not settle it.
 /// For a block whose alpha is held at 0 (`clear`), which the modes that
 /// store no alpha would decode to 255: mode 4's as on a block with alpha,
 /// and mode 7 by the one partition, its subsets three channels of five
@@ -733,7 +736,9 @@ fn decide_held<S: Simd>(
     let six = outline_in::<3>(&entries, colors, wf, lean.turns);
     known.whole = Some(six.axis);
     let read = reading(&six, count, mean);
-    let mut best = Best::of(FAMILIES.six.costs::<false>(count.n, read)[0]);
+    // With alpha held, or free where it has no weight.
+    let free = usize::from(wf[3].to_bits() == 0);
+    let mut best = Best::of(FAMILIES.six.costs::<false>(count.n, read)[free]);
     let settled = best.cost < lean.settle;
     // Rotation 0's colours are mode 6's, and its lone channel the alpha
     // held.
@@ -799,10 +804,9 @@ fn decide_held<S: Simd>(
     best
 }
 
-/// The choice estimated best for a block with alpha, or whose alpha is
-/// free: mode 6 in four channels, mode 5 with alpha alone (and the other
-/// rotations, and mode 4, where asked), and mode 7 by one partition where
-/// mode 6 does not settle it.
+/// The choice estimated best for a block with alpha: mode 6 in four
+/// channels, mode 5 with alpha alone (and the other rotations, and mode 4,
+/// where asked), and mode 7 by one partition where mode 6 does not settle it.
 #[cfg(test)]
 #[cfg_attr(not(debug_assertions), inline(always))]
 fn decide_alpha<S: Simd>(
