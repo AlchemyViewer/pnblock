@@ -21,13 +21,17 @@ use super::stats::tied;
 /// image lacks at nothing.
 pub(super) struct Cut<S: Simd> {
     pub(super) mask: u16,
+    /// The pixels whose alpha is 0, a bit each, where the planes have it at
+    /// 255 as it doesn't count; none where it does.
+    pub(super) clear: u16,
     pub(super) solid: Option<[u8; 4]>,
     pub(super) planes: [u8x16<S>; 4],
 }
 
 /// Cuts the block whose top left pixel is `left` across and `top` down in
-/// `pixels`, as [`Texels::cut`] cuts it. A block not of one colour has its
-/// planes stored in `x` too; one of one colour leaves `x` as it was.
+/// `pixels`, as [`Texels::cut`] cuts it, and where `alpha` doesn't count, as
+/// [`Texels::weighed`] has it then. A block not of one colour has its planes
+/// stored in `x` too; one of one colour may leave `x` as it was.
 ///
 /// A whole block is read as four rows of the image and parted into its
 /// channels in vectors: a block's bytes that went through memory again
@@ -35,6 +39,54 @@ pub(super) struct Cut<S: Simd> {
 #[cfg_attr(debug_assertions, inline(never))]
 #[cfg_attr(not(debug_assertions), inline(always))]
 pub(super) fn block<S: Simd>(
+    simd: S,
+    pixels: &Pixels<'_>,
+    left: usize,
+    top: usize,
+    alpha: bool,
+    x: &mut [[u8; 16]; 4],
+) -> Cut<S> {
+    let mut cut = with_alpha(simd, pixels, left, top, x);
+    if !alpha && cut.solid.is_none() {
+        // An opaque block, as most are that are encoded so, has nothing to
+        // leave out.
+        let opaque = cut.planes[3].simd_eq(u8x16::splat(simd, 255));
+        if opaque.to_bitmask() as u16 | !cut.mask != u16::MAX {
+            (cut.clear, cut.solid) = without_alpha(x, cut.mask);
+            cut.planes[3] = u8x16::from_slice(simd, &x[3]);
+        }
+    }
+    cut
+}
+
+/// Puts the alpha of a block not of one colour, whose planes are `x` and whose
+/// pixels the image has are `mask`, at 255 on every one of those. The pixels
+/// whose alpha was 0, and the block's one colour where only its alpha varied.
+///
+/// Out of line, as few encodes give alpha no weight, and given none of the
+/// planes in vectors: an address taken of them would put every encode's
+/// through memory.
+#[inline(never)]
+fn without_alpha(x: &mut [[u8; 16]; 4], mask: u16) -> (u16, Option<[u8; 4]>) {
+    let [red, green, blue, alpha] = x;
+    // A block's first pixel is always the image's.
+    let first = [red[0], green[0], blue[0]];
+    let (mut clear, mut one) = (0, true);
+    for pixel in 0..16 {
+        if mask >> pixel & 1 == 0 {
+            continue;
+        }
+        clear |= u16::from(alpha[pixel] == 0) << pixel;
+        alpha[pixel] = 255;
+        one &= [red[pixel], green[pixel], blue[pixel]] == first;
+    }
+    let [red, green, blue] = first;
+    (clear, one.then_some([red, green, blue, 255]))
+}
+
+/// [`block`] with its alpha as the image has it.
+#[cfg_attr(not(debug_assertions), inline(always))]
+fn with_alpha<S: Simd>(
     simd: S,
     pixels: &Pixels<'_>,
     left: usize,
@@ -62,6 +114,7 @@ pub(super) fn block<S: Simd>(
     if let Some(color) = texels.solid() {
         return Cut {
             mask,
+            clear: 0,
             solid: Some(color),
             planes: [u8x16::splat(simd, 0); 4],
         };
@@ -75,6 +128,7 @@ pub(super) fn block<S: Simd>(
     }
     Cut {
         mask,
+        clear: 0,
         solid: None,
         planes,
     }
@@ -97,6 +151,7 @@ fn whole_rows<S: Simd>(simd: S, rows: &[u8x16<S>; 4], x: &mut [[u8; 16]; 4]) -> 
         let top: [u8; 16] = rows[0].into();
         return Cut {
             mask: u16::MAX,
+            clear: 0,
             solid: Some([top[0], top[1], top[2], top[3]]),
             planes: [u8x16::splat(simd, 0); 4],
         };
@@ -122,13 +177,14 @@ fn whole_rows<S: Simd>(simd: S, rows: &[u8x16<S>; 4], x: &mut [[u8; 16]; 4]) -> 
     }
     Cut {
         mask: u16::MAX,
+        clear: 0,
         solid: None,
         planes,
     }
 }
 
 /// The planes `x` of a block of the one colour `color` whose pixels the
-/// image has are `mask`, which [`block`] leaves unwritten: the colour, and
+/// image has are `mask`, which [`block`] may leave unwritten: the colour, and
 /// nothing where the image lacks the pixel. For a block told a choice that
 /// is fitted.
 pub(super) fn of_one_color(x: &mut [[u8; 16]; 4], mask: u16, color: [u8; 4]) {

@@ -221,8 +221,7 @@ static UNDER_SEVEN: Under = under(&[M7]);
 /// Every partition into two of the blocks of `group`, which mode 6 does not
 /// settle, predicted and offered to each block's list in the predictor's
 /// order: in modes 1 and 3 for opaque blocks (`HELD`), and in mode 7 for
-/// others. Where alpha has no weight, every block's subsets are in its
-/// colours alone, as the predictor reads them.
+/// others.
 ///
 /// The group's pixels and each pixel's products of two channels are arrays
 /// of this frame's own, which the encode's room (a scratch's, [`Rooms`])
@@ -242,16 +241,7 @@ pub(super) fn partitions<S: Simd, const HELD: bool>(
     let mut x = [[zero; 16]; 4];
     let mut pairs = [[zero; 16]; 10];
     let leasts = &mut rooms.leasts;
-    if !HELD && wf[3].to_bits() == 0 {
-        colors_partitions(
-            simd,
-            work,
-            channels(&mut x),
-            (&mut pairs, leasts),
-            group,
-            wf,
-        );
-    } else if HELD {
+    if HELD {
         let x = channels::<_, 3>(&mut x);
         let (_, n) = gather_in::<S, 3>(simd, (&work.x, &work.mask), group, x);
         partitions_of::<S, 3, false>(simd, work, group, wf, x, (&mut pairs, leasts), n);
@@ -303,40 +293,6 @@ pub(in super::super) fn threes_apart<S: Simd>(
     );
 }
 
-/// [`partitions`] of blocks with alpha where alpha has no weight, their
-/// subsets in their colours alone, in mode 7: a function of its own, made
-/// for `simd`'s instruction set, so that the code of the encodes that weigh
-/// alpha is not made larger by it.
-#[inline(never)]
-fn colors_partitions<S: Simd>(
-    simd: S,
-    work: &mut Work,
-    x: &mut [[F<S>; 16]; 3],
-    room: (&mut [[F<S>; 16]; 10], &mut [F<S>; 64]),
-    group: &[u8],
-    wf: &[f32; 4],
-) {
-    simd.vectorize(
-        #[inline(always)]
-        || colors_partitions_in(simd, work, x, room, group, wf),
-    );
-}
-
-/// [`colors_partitions`], made in the place it is called.
-#[cfg_attr(debug_assertions, inline(never))]
-#[cfg_attr(not(debug_assertions), inline(always))]
-fn colors_partitions_in<S: Simd>(
-    simd: S,
-    work: &mut Work,
-    x: &mut [[F<S>; 16]; 3],
-    room: (&mut [[F<S>; 16]; 10], &mut [F<S>; 64]),
-    group: &[u8],
-    wf: &[f32; 4],
-) {
-    let (_, n) = gather_in::<S, 3>(simd, (&work.x, &work.mask), group, x);
-    partitions_of::<S, 3, true>(simd, work, group, wf, x, room, n);
-}
-
 /// What a partition's subsets are outlined and predicted from, for sixteen
 /// blocks in their first `C` channels: each block's pixels, each pixel's
 /// products of two channels, those two where they were written, and the
@@ -353,8 +309,7 @@ struct Block<'a, S: Simd, const C: usize> {
 }
 
 /// [`partitions`] of the blocks of `group` in `C` channels, three where
-/// they are opaque or alpha has no weight, in mode 7 where `SEVEN` and in
-/// modes 1 and 3 otherwise: their pixels `x`, of which there are `n`, each
+/// they are opaque, in mode 7 where `SEVEN` and in modes 1 and 3 otherwise: their pixels `x`, of which there are `n`, each
 /// pixel's products of two channels written in `pairs` and each partition's
 /// least in `leasts`.
 ///

@@ -21,7 +21,9 @@ pub enum Metric {
     /// weights' own units.
     ///
     /// A weight of 0 on alpha means alpha isn't looked at, as with an image
-    /// that has none.
+    /// that has none. BC7's blocks then don't hold the image's alpha
+    /// ([`bc7`](crate::bc7#weights-and-the-error-reported)). BC2's and BC3's
+    /// always do.
     ///
     /// Some weights cost BC7's encoder speed or a feature:
     /// [`bc7`](crate::bc7#heavy-weights) says which.

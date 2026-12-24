@@ -136,6 +136,19 @@ impl Texels {
             .map(|pixel| &self.rgba[pixel])
     }
 
+    /// The pixels as an encode that counts error by `weights` sees them:
+    /// opaque where alpha has no weight, as an image without alpha has them.
+    /// But a block of one colour keeps its alpha, which it can hold exactly.
+    pub(crate) fn weighed(&self, weights: &[u32; 4]) -> Self {
+        let mut texels = *self;
+        if weights[3] == 0 && self.solid().is_none() {
+            for pixel in (0..16).filter(|&pixel| self.has(pixel)) {
+                texels.rgba[pixel][3] = 255;
+            }
+        }
+        texels
+    }
+
     /// Whether every pixel the image has is opaque, its alpha 255.
     pub(crate) fn opaque(&self) -> bool {
         self.present().all(|texel| texel[3] == 255)

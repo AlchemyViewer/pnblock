@@ -24,9 +24,8 @@
 //!
 //! The planes are fitted as many blocks at a time as their places hold. A
 //! block of one colour is coded by rule. Under a metric that gives some
-//! colour no weight, the image is encoded a block at a time; alpha of none
-//! is left out of the predictor's planes in the lanes, as a block at a
-//! time. Under one whose weights sum to more than the fit's lanes hold,
+//! colour no weight, the image is encoded a block at a time; where alpha has
+//! none, every block is cut as opaque. Under one whose weights sum to more than the fit's lanes hold,
 //! each block's choices are fitted a block at a time ([`fitted_alone`]). A
 //! block the image has only some pixels of is predicted a block at a time,
 //! over the pixels it has ([`listed_alone`]), and its planes are fitted in
@@ -684,7 +683,7 @@ fn check(
     weigh: &Weigh,
     made: ([u8; 16], u64),
 ) {
-    let texels = &super::texels_of(work, at);
+    let texels = &super::own_texels_of(work, at);
     let (mut stats, tuning) = (Stats::EMPTY, default_of(work));
     let limit = work.limit;
     let fitted = encode_within(level, &mut stats, texels, weigh, tuning, &FAMILIES, limit);

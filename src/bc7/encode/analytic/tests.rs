@@ -712,8 +712,9 @@ fn an_encode_keeps_its_promises() {
     ];
     for kind in 0..120 {
         let texels = made(kind, &mut random);
-        let stats = Stats::of(&texels);
         for weights in [[1u32; 4], [1, 1, 1, 0], [2, 3, 1, 4]] {
+            // The pixels as an encode by these weights sees them.
+            let seen = texels.weighed(&weights);
             let floor = plain(&texels, &Stats::of(&texels), &weights, u64::MAX).expect("no bound");
             for (at, tuning) in tunings.iter().enumerate() {
                 let fitted = encode(&texels, &weights, tuning);
@@ -721,12 +722,12 @@ fn an_encode_keeps_its_promises() {
                     panic!("an encode's block has a choice");
                 };
                 check(&texels, choice, &fitted.block, &weights, fitted.error);
-                // Modes 0 to 3 only for opaque blocks, and only the modes
-                // asked for or a rule's own.
+                // Modes 0 to 3 only for opaque blocks where alpha counts, and
+                // only the modes asked for or a rule's own.
                 let mode = choice.mode().number();
-                assert!(texels.opaque() || mode >= 4, "kind {kind}: mode {mode}");
+                assert!(seen.opaque() || mode >= 4, "kind {kind}: mode {mode}");
                 assert!(
-                    allowed(&texels, tuning, mode),
+                    allowed(&seen, tuning, mode),
                     "kind {kind}, tuning {at}: mode {mode}"
                 );
                 // No worse than the floor where it holds, and the fit of
@@ -735,8 +736,8 @@ fn an_encode_keeps_its_promises() {
                 if tuning.floor {
                     assert!(fitted.error <= floor.error, "kind {kind}, tuning {at}");
                 }
-                if tuning.exact_indices && tuning.check_p && Grey::of(&texels).is_none() {
-                    let again = fit(&texels, &stats, choice, &weights, tuning);
+                if tuning.exact_indices && tuning.check_p && Grey::of(&seen).is_none() {
+                    let again = fit(&seen, &Stats::of(&seen), choice, &weights, tuning);
                     assert_eq!(again.block, fitted.block, "kind {kind}, tuning {at}");
                 }
                 // More choices of the same list fitted are never worse.
@@ -1022,6 +1023,7 @@ fn every_lead_keeps_the_encoders_promises() {
     for kind in 0..120 {
         let texels = made(kind, &mut random);
         for weights in [[1u32; 4], [1, 1, 1, 0], [2, 3, 1, 4]] {
+            let seen = texels.weighed(&weights);
             let floor = plain(&texels, &Stats::of(&texels), &weights, u64::MAX).expect("no bound");
             for (at, tuning) in leads.iter().enumerate() {
                 let fitted = encode(&texels, &weights, tuning);
@@ -1030,9 +1032,9 @@ fn every_lead_keeps_the_encoders_promises() {
                 };
                 check(&texels, choice, &fitted.block, &weights, fitted.error);
                 let mode = choice.mode().number();
-                assert!(texels.opaque() || mode >= 4, "kind {kind}: mode {mode}");
+                assert!(seen.opaque() || mode >= 4, "kind {kind}: mode {mode}");
                 assert!(
-                    allowed(&texels, tuning, mode),
+                    allowed(&seen, tuning, mode),
                     "lead {at}: mode {mode} of {texels:?}"
                 );
                 if tuning.floor {

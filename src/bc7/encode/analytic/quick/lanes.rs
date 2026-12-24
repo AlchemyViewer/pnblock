@@ -56,6 +56,9 @@ pub(crate) struct Work {
     /// Whether each block has alpha and pixels of at most two colours
     /// ([`Tuning::two_colors`]).
     pub(in crate::bc7::encode::analytic) two: [bool; BATCH],
+    /// Each block's pixels whose alpha is 0 where the planes don't say so
+    /// ([`Cut::clear`](super::cut::Cut::clear)).
+    pub(in crate::bc7::encode::analytic) clear: [u16; BATCH],
     /// Each block's colours equal to another on every pixel
     /// ([`Moments::tied`]).
     pub(in crate::bc7::encode::analytic) tied: [u8; BATCH],
@@ -139,6 +142,7 @@ impl Work {
             ruled: [false; BATCH],
             grey: [u64::MAX; BATCH],
             two: [false; BATCH],
+            clear: [0; BATCH],
             tied: [0; BATCH],
             whole: [Principal {
                 trace: 0.0,
@@ -609,4 +613,15 @@ pub(in crate::bc7::encode::analytic) fn group_of<S: Simd, const EDGE: bool>(
 #[cfg_attr(not(debug_assertions), inline(always))]
 pub(in crate::bc7::encode::analytic) fn texels_of(work: &Work, at: usize) -> Texels {
     cut::texels_of(&work.x[at], work.mask[at])
+}
+
+/// [`texels_of`] with the alpha of the clear pixels as the image has it, where
+/// the planes leave alpha out: what a limit looks at.
+pub(in crate::bc7::encode::analytic) fn own_texels_of(work: &Work, at: usize) -> Texels {
+    let mut texels = texels_of(work, at);
+    let clear = work.clear[at];
+    for pixel in (0..16).filter(|&pixel| clear >> pixel & 1 != 0) {
+        texels.rgba[pixel][3] = 0;
+    }
+    texels
 }

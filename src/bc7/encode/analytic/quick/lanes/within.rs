@@ -14,7 +14,7 @@ use fearless_simd::u8x16;
 
 use super::super::super::grey_kept;
 use super::super::super::kernel::layout::LAYOUTS;
-use super::{Work, texels_of};
+use super::{Work, own_texels_of};
 use crate::encode::color::check::Limit;
 use crate::encode::color::weigh::Weigh;
 
@@ -119,7 +119,7 @@ impl<S: Simd> Held<S> {
     /// weight in `weights`.
     #[cfg_attr(not(debug_assertions), inline(always))]
     fn of(simd: S, work: &Work, at: usize, weights: &[u32; 4], limit: Limit) -> Self {
-        let texels = texels_of(work, at);
+        let texels = own_texels_of(work, at);
         let looked_at = limit.looked_at(&texels, weights);
         let zero = u8x16::splat(simd, 0);
         let mut held = Self {

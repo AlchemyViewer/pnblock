@@ -108,6 +108,13 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   median, colour textures gain 0.6 to 0.9 dB of PSNR and normal maps weighed
   `[1, 1, 0, 0]` almost 6 dB, and an encode takes 20 to 40% less time.
   Encodes that weigh alpha are unchanged.
+- BC7's encoder doesn't look at alpha where the metric gives it no weight, at
+  any effort: an image makes the blocks it would without its alpha. An alpha
+  under 255 still kept a block out of the modes that store none. Textures
+  whose alpha means nothing gain 0.4 to 1.0 dB of PSNR at the median, by
+  effort, and a few lose some. `Effort::Default` takes up to 80% longer on
+  them, as long as on an opaque image, and the quicker efforts take less
+  time. Only blocks whose pixels are not all opaque change.
 - `Effort::Fast` fits a block with alpha the three ways it predicts best,
   where it fitted two at most. It could score below `Effort::Faster` on
   textures with alpha, by up to 5.1 dB. Now it does on few, by 0.15 dB at
