@@ -2,8 +2,10 @@ name: Weekly
 
 # What changes when the code does not: new advisories against the
 # dependencies, the next compilers, and ground the short fuzz runs on each
-# change never reach. A failure here blocks nothing; GitHub mails it to
-# whoever last changed this file's schedule. Any branch can be run by hand.
+# change never reach. And what takes too long to build for each change: the
+# C API's library in release on every system. A failure here blocks
+# nothing; GitHub mails it to whoever last changed this file's schedule.
+# Any branch can be run by hand.
 on:
   schedule:
     - cron: "17 4 * * 1"
@@ -84,6 +86,34 @@ jobs:
       - run: cargo nextest run --locked --no-fail-fast --cargo-profile ci --features unstable-rdo
       - run: cargo test --doc --locked --profile ci --features unstable-rdo
       - run: cargo nextest run --lib --locked --no-fail-fast --features unstable-rdo -E 'test(/main_threads_stack$/)'
+
+  # The C programs linked to the C API's static library as a release builds
+  # it, on the systems where CI links them to the `ci` profile's alone.
+  # Windows takes 35 minutes over the three builds.
+  c-api:
+    name: C API in release (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 75
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-rust
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      # With RDO, then with pools' threads too, then the decoders alone.
+      - run: cargo --locked xtask c-test
+      - run: cargo --locked xtask c-test --parallel
+      - run: cargo --locked xtask c-test --decoders
 
   fuzz:
     name: Fuzz (${{ matrix.os }})

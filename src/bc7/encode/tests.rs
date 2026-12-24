@@ -81,7 +81,7 @@ fn lean_encodes_fit_a_main_threads_stack() {
         })
         .collect();
     for level in crate::decode::every_level() {
-        let fallback = matches!(level, fearless_simd::Level::Fallback(_));
+        let fallback = level.is_fallback();
         let rgba = &rgba;
         std::thread::scope(|scope| {
             std::thread::Builder::new()

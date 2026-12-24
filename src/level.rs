@@ -59,21 +59,18 @@ pub(crate) fn named(token: fearless_simd::Level) -> Option<Level> {
 }
 
 /// Every instruction set the vector code can run here, as it names them:
-/// the scalar fallback, the build's baseline, and each level the machine
-/// has. What the tests hold to the same results.
+/// the scalar fallback, where the build has it, the build's baseline, and
+/// each level the machine has. What the tests hold to the same results.
 #[cfg(test)]
 pub(crate) fn every_level() -> impl Iterator<Item = fearless_simd::Level> {
     let best = best();
-    [
-        fearless_simd::Level::fallback(),
-        fearless_simd::Level::baseline(),
-    ]
-    .into_iter()
-    .chain(
-        LEVELS
-            .into_iter()
-            .filter_map(move |level| level.within(best)),
-    )
+    crate::testing::fallback()
+        .chain([fearless_simd::Level::baseline()])
+        .chain(
+            LEVELS
+                .into_iter()
+                .filter_map(move |level| level.within(best)),
+        )
 }
 
 /// Whether `level` has the shuffle of bytes as an instruction: every level

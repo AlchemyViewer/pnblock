@@ -17,6 +17,16 @@ pub(crate) const fn standard_rdo(settings: Settings) -> Settings {
     settings
 }
 
+/// The scalar fallback, which a target without SIMD runs, for the tests that
+/// hold every level to the same results. None where the build leaves it out
+/// with `--cfg pnblock_without_fallback` (Cargo.toml).
+pub(crate) fn fallback() -> impl Iterator<Item = fearless_simd::Level> {
+    #[cfg(not(pnblock_without_fallback))]
+    return std::iter::once(fearless_simd::Level::fallback());
+    #[cfg(pnblock_without_fallback)]
+    std::iter::empty()
+}
+
 /// A seed for a test's random numbers, another every run, so that the runs
 /// together try ever more of what a test claims of any input: `own`, which
 /// tells a run's tests apart, and the run's.

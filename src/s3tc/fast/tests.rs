@@ -1,7 +1,7 @@
 //! The fast decoder against the reference, at every instruction set the
 //! host has, for every format, pixel format and profile.
 
-use crate::testing::fresh;
+use crate::testing::{fallback, fresh};
 use std::vec;
 use std::vec::Vec;
 
@@ -33,7 +33,7 @@ const PROFILES: [Profile; 5] = [
 ];
 
 /// Every instruction set level this host can run, best first, down to the
-/// scalar fallback, which a target without SIMD runs.
+/// scalar fallback, which a target without SIMD runs, where the build has it.
 fn host_levels() -> Vec<Level> {
     let best = Level::try_detect().unwrap_or(Level::baseline());
     let mut all = vec![best];
@@ -45,7 +45,7 @@ fn host_levels() -> Vec<Level> {
         all.extend(best.as_sse2().map(Level::Sse2));
     };
     all.push(Level::baseline());
-    all.push(Level::fallback());
+    all.extend(fallback());
     all
 }
 

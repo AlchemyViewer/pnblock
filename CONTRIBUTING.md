@@ -100,10 +100,13 @@ it and checks every struct's layout. `cargo xtask c-test` compiles it as C
 and as C++ with the platform's compiler, links it to a release build of
 the static library with RDO and runs it, and fails if the header declares a
 function it doesn't call. `--parallel` builds the library with threads for
-its pools too:
+its pools too. `--ci` builds it in the `ci` profile, not release, and uses
+the build that the C API's tests made with the same features, so after
+those tests it takes seconds rather than minutes:
 
 ```
 cargo xtask header --check
+cargo xtask c-test --ci --parallel
 cargo xtask c-test
 cargo xtask c-test --parallel
 cargo xtask c-test --decoders
@@ -296,7 +299,9 @@ The decoders' vector code also runs at two levels that `Level` doesn't
 name, so the sweeps can't ask for them: the scalar fallback, and SSE2 on
 x86. The unit tests check both against the reference on every run of
 `cargo nextest run`: on fewer random blocks, on every mode and partition
-of BC6H and BC7, and on the palettes of BC1 to BC5.
+of BC6H and BC7, and on the palettes of BC1 to BC5. CI's Windows and
+macOS jobs leave the scalar fallback out, which saves much of their
+build, so Linux alone checks it there.
 
 A long test belongs in `tests/`, not beside the code it tests, because of
 the memory a release build takes on x86-64, where every instruction set's
@@ -340,7 +345,7 @@ Three workflows live in `.github/workflows`:
 | Workflow | When it runs | What it does |
 |---|---|---|
 | `ci.yml` | Every push to `main`, every pull request, and by hand | The checks above, with tests on Linux, Windows, macOS and AArch64 Linux; cargo deny; the MSRV; the long sweeps; the docs as docs.rs builds them; the C API under Miri and AddressSanitizer; a short fuzz run on x86-64 and AArch64; and a lint of the workflows themselves |
-| `weekly.yml` | Mondays at 04:17 UTC, and by hand | Security advisories, the newest stable and beta compilers, and a longer fuzz run that also trims the fuzz corpus |
+| `weekly.yml` | Mondays at 04:17 UTC, and by hand | Security advisories, the newest stable and beta compilers, the C programs linked to a release build of the C API on Windows, macOS and x86-64 Linux, and a longer fuzz run that also trims the fuzz corpus |
 | `codeql.yml` | Every push to `main`, every pull request, and weekly | GitHub's CodeQL scanning of the Rust code and of the workflows |
 
 [Dependabot](.github/dependabot.yml) opens pull requests each Monday to
@@ -356,6 +361,15 @@ A few things worth knowing:
   with its release in a comment, and Dependabot moves both. Rust is
   installed by `.github/actions/setup-rust`, a small local action that
   calls rustup.
+- **Not every system runs every step.** Compiling the encoder takes most
+  of CI's time, and each set of features and each profile is another
+  build. So a check whose result doesn't depend on the system runs on
+  Linux only: the encoder's tests with the measuring hooks, the C API's
+  tests without threads and RDO, and the unit tests at the scalar
+  fallback, which `--cfg pnblock_without_fallback` in `RUSTFLAGS` leaves
+  out of a build. `cargo xtask c-test` in release runs on AArch64 Linux
+  for each change and on the other systems each week. A new step that
+  needs a build of its own should say why, and where it has to run.
 - **Caches are saved from `main` only.** A pull request restores `main`'s
   Rust caches but does not save its own, which keeps the repository's
   cache space for `main`. The fuzz corpus is the exception: every passing
