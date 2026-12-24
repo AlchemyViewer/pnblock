@@ -6,7 +6,7 @@ use std::vec::Vec;
 
 use fearless_simd::dispatch;
 
-use super::{STEPS, best, search};
+use super::{STEPS, best, found, quick, search};
 use crate::bc7::block::tests::Random;
 use crate::level::Level;
 use crate::s3tc::encode::black;
@@ -181,14 +181,20 @@ fn a_search_that_ends_early_has_the_best_block_so_far() {
         };
         let mut batch = Batch::new();
         batch.put([&colors]);
-        let quick = Plan::EVERY.map(|plan| {
+        let faster = Plan::EVERY.map(|plan| {
             dispatch!(crate::level::best(), simd => batch.blocks(simd, &plan, &how)).errors[0]
         });
-        let mut last = *quick.iter().min().expect("four");
+        let mut last = *faster.iter().min().expect("four");
+        let quick = quick(crate::level::best(), &colors);
         for steps in [1, 1 << 10, 1 << 14, STEPS >> 4] {
+            // More steps never find worse, and the block is no worse than what
+            // they find. But it may be worse than the block of fewer steps: the
+            // better one can gain less from the last turn at its endpoints.
+            let (found, _) = found::<u32>(&colors, &quick, steps);
+            assert!(found.error <= last, "{steps} steps: {texels:?}");
+            last = found.error;
             let (fitted, _) = search(crate::level::best(), &colors, steps);
             assert!(fitted.error <= last, "{steps} steps: {texels:?}");
-            last = fitted.error;
             let coded = (format(Palettes::Either), &fitted.block);
             assert_eq!(decoded_error(&texels, [1; 3], 0, coded), fitted.error);
         }

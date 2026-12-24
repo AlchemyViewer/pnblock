@@ -205,6 +205,9 @@ jobs:
     # Windows takes 30 to 60, by the runner it lands on: c-test alone builds
     # the C API's static library three times, as a release does.
     timeout-minutes: 90
+    # GitHub runs short of macOS runners at times, so the job may fail there
+    # without failing the run, and merging doesn't require it.
+    continue-on-error: ${{ matrix.os == 'macos-latest' }}
     permissions:
       contents: read
     # The cfg the measuring hooks' feature needs (Cargo.toml), for the whole
