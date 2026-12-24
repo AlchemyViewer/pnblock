@@ -95,9 +95,10 @@ thiserror = { version = "2.0.21", default-features = false }
 # The scalar fallback level, which a target without SIMD runs and an x86 or
 # AArch64 build leaves out unless asked for, for the unit tests that hold
 # every level to the reference decoder's bytes. It doubles what rustc takes
-# to build the library, and the tests in `tests/` can't ask for it, so CI's
-# long tests, which are those alone in release, leave it out with `--cfg
-# pnblock_without_fallback` in RUSTFLAGS.
+# to build the library, so builds leave it out, with `--cfg
+# pnblock_without_fallback` in RUSTFLAGS, where nothing needs it: CI's long
+# tests, which are the ones in `tests/` alone, and can't ask for it; and its
+# Windows and macOS tests, as the unit tests hold it on Linux.
 [target.'cfg(not(pnblock_without_fallback))'.dev-dependencies]
 fearless_simd = { version = "1.3.0", default-features = false, features = ["force_support_fallback"] }
 
@@ -139,9 +140,10 @@ unreachable_pub = "warn"
 unsafe_op_in_unsafe_fn = "deny"
 unused_lifetimes = "warn"
 # `pnblock_unstable` is set by a build's own flags, beside the
-# `unstable-measure` feature, `cargo fuzz` sets `fuzzing`, and `cargo xtask
-# wasm` sets `pnblock_without_reference`.
-unexpected_cfgs = { level = "warn", check-cfg = ["cfg(docsrs)", "cfg(fuzzing)", "cfg(pnblock_unstable)", "cfg(pnblock_without_reference)"] }
+# `unstable-measure` feature, and so is `pnblock_without_fallback`, for
+# tests; `cargo fuzz` sets `fuzzing`, and `cargo xtask wasm` sets
+# `pnblock_without_reference`.
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(docsrs)", "cfg(fuzzing)", "cfg(pnblock_unstable)", "cfg(pnblock_without_fallback)", "cfg(pnblock_without_reference)"] }
 
 [workspace.lints.clippy]
 cargo = { level = "warn", priority = -1 }

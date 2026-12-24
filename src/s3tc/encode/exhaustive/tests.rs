@@ -6,7 +6,7 @@ use std::vec::Vec;
 
 use fearless_simd::dispatch;
 
-use super::{STEPS, best, search};
+use super::{STEPS, best, found, quick, search};
 use crate::bc7::block::tests::Random;
 use crate::level::Level;
 use crate::s3tc::encode::black;
@@ -165,17 +165,15 @@ fn the_error_is_what_the_block_decodes_to() {
     }
 }
 
-/// However early a search ends, its block is no worse than any of the faster
-/// efforts'. It can be worse than that of a search that ended sooner still:
-/// each ends with the best endpoints for the codes it came to.
 #[test]
-fn a_search_that_ends_early_is_no_worse_than_a_faster_effort() {
+fn a_search_that_ends_early_has_the_best_block_so_far() {
     let mut random = Random(fresh(563));
     for texels in blocks(&mut random, 255) {
         let colors = Colors::new(&texels, [1; 3], Palettes::Either);
         if colors.one().is_some() {
             continue;
         }
+        // Even one that ends at once is no worse than a faster effort.
         let how = How {
             weights: [1; 3],
             palettes: Palettes::Either,
@@ -183,13 +181,20 @@ fn a_search_that_ends_early_is_no_worse_than_a_faster_effort() {
         };
         let mut batch = Batch::new();
         batch.put([&colors]);
-        let quick = Plan::EVERY.map(|plan| {
+        let faster = Plan::EVERY.map(|plan| {
             dispatch!(crate::level::best(), simd => batch.blocks(simd, &plan, &how)).errors[0]
         });
-        let quick = *quick.iter().min().expect("four");
+        let mut last = *faster.iter().min().expect("four");
+        let quick = quick(crate::level::best(), &colors);
         for steps in [1, 1 << 10, 1 << 14, STEPS >> 4] {
+            // More steps never find worse, and the block is no worse than what
+            // they find. But it may be worse than the block of fewer steps: the
+            // better one can gain less from the last turn at its endpoints.
+            let (found, _) = found::<u32>(&colors, &quick, steps);
+            assert!(found.error <= last, "{steps} steps: {texels:?}");
+            last = found.error;
             let (fitted, _) = search(crate::level::best(), &colors, steps);
-            assert!(fitted.error <= quick, "{steps} steps: {texels:?}");
+            assert!(fitted.error <= last, "{steps} steps: {texels:?}");
             let coded = (format(Palettes::Either), &fitted.block);
             assert_eq!(decoded_error(&texels, [1; 3], 0, coded), fitted.error);
         }

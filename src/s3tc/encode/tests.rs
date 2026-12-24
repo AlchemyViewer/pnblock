@@ -260,7 +260,7 @@ fn encodes_fit_a_main_threads_stack() {
     let mut random = Random(fresh(602));
     let data = image(&mut random, 70 * 9 * 4, 4, 280);
     for level in crate::level::every_level() {
-        let fallback = matches!(level, fearless_simd::Level::Fallback(_));
+        let fallback = level.is_fallback();
         let stack = if fallback { 2 * HALF } else { HALF };
         let data = &data;
         std::thread::scope(|scope| {

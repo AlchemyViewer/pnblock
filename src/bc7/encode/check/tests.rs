@@ -1,4 +1,3 @@
-use crate::testing::fresh;
 use std::format;
 use std::vec;
 use std::vec::Vec;
@@ -11,7 +10,7 @@ use crate::bc7::encode::{AlphaCounts, Effort, Encoder, Metric, Settings};
 use crate::encode::color::check::{Limit, RUN, over};
 use crate::encode::color::source::Order;
 use crate::pixels::{PixelFormat, Pixels, PixelsMut};
-use crate::testing::standard_rdo;
+use crate::testing::{fallback, fresh, standard_rdo};
 
 /// Each run's mask marks the blocks with a pixel off by more than the
 /// threshold in a weighed channel, the colour of clear pixels left out
@@ -60,7 +59,10 @@ fn a_runs_mask_marks_the_blocks_over_and_no_other() {
         let across = width.div_ceil(4) as usize;
         let count = across * height.div_ceil(4) as usize;
         let best = Level::try_detect().unwrap_or(Level::baseline());
-        let levels = [best, Level::baseline(), Level::fallback()];
+        let levels: Vec<Level> = [best, Level::baseline()]
+            .into_iter()
+            .chain(fallback())
+            .collect();
         let mut clear_left_out = false;
         let rgba8 = Pixels::rgba8(&rgba, width, height, 4 * width as usize);
         let bgra8 = Pixels::bgra8(&bgra, width, height, gapped);
@@ -127,7 +129,7 @@ fn a_runs_mask_marks_the_blocks_over_and_no_other() {
                         }
                     }
                 }
-                for level in levels {
+                for &level in &levels {
                     let (mut sum, mut worst) = (0u64, 0u64);
                     let mut decoded = [0u8; RUN * 64];
                     for (row, line) in blocks.chunks(across).enumerate() {

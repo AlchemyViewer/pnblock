@@ -18,6 +18,11 @@
 //! `PNBLOCK_TEST_PARALLEL`. Without it, the test program checks that a pool
 //! has none.
 //!
+//! `cargo xtask c-test --ci` builds the library in the `ci` profile, not
+//! release, on the build of pnblock that the C API's own tests make in that
+//! profile with the same features. After those tests it takes seconds,
+//! where a release build takes minutes.
+//!
 //! `cargo +nightly xtask c-test --asan` builds the library, with the
 //! standard library, and the programs with AddressSanitizer, so that a bad
 //! read or write on either side of the boundary, and on Linux a leak, fails
@@ -40,11 +45,12 @@ enum Language {
 
 /// Runs `c-test`, with the options that follow it.
 pub(crate) fn run(options: &[&str], root: &Path) -> Result<(), String> {
-    let (mut decoders, mut parallel, mut asan) = (false, false, false);
+    let (mut decoders, mut parallel, mut ci, mut asan) = (false, false, false, false);
     for option in options {
         match *option {
             "--decoders" => decoders = true,
             "--parallel" => parallel = true,
+            "--ci" => ci = true,
             "--asan" => asan = true,
             unknown => return Err(format!("c-test has no option {unknown}")),
         }
@@ -71,10 +77,18 @@ pub(crate) fn run(options: &[&str], root: &Path) -> Result<(), String> {
     command
         .current_dir(root)
         .args(["rustc", "--package", "pnblock-capi", "--lib"])
-        .args(["--crate-type", "staticlib"])
+        .args(["--crate-type", "staticlib"]);
+    // Cargo keeps what it builds for a named target apart from what it
+    // builds for none, as the tests' build is, whose library `--ci` shares.
+    // A sanitized library is linked to nothing else's.
+    let shared = ci && !asan;
+    if shared {
+        command.env_remove("CARGO_BUILD_TARGET");
+    } else {
         // Named, so that the library is this host's and lies in the host's
         // own folder whatever target the environment or a config file sets.
-        .args(["--target", &host]);
+        command.args(["--target", &host]);
+    }
     if decoders {
         command.arg("--no-default-features");
     } else if parallel {
@@ -84,7 +98,7 @@ pub(crate) fn run(options: &[&str], root: &Path) -> Result<(), String> {
     }
     // A sanitized release build takes many times as long, to check the same
     // unsafe code.
-    let profile = if asan { "ci" } else { "release" };
+    let profile = if ci || asan { "ci" } else { "release" };
     command.args(["--profile", profile]);
     if asan {
         // rustc links no crate built with a sanitizer to one built without,
@@ -99,7 +113,12 @@ pub(crate) fn run(options: &[&str], root: &Path) -> Result<(), String> {
     let native = build_listing_libs(&mut command)?;
 
     let target = target_dir(root);
-    let library = target.join(&host).join(profile).join(if msvc {
+    let folder = if shared {
+        target.join(profile)
+    } else {
+        target.join(&host).join(profile)
+    };
+    let library = folder.join(if msvc {
         "pnblock_capi.lib"
     } else {
         "libpnblock_capi.a"
@@ -126,6 +145,7 @@ pub(crate) fn run(options: &[&str], root: &Path) -> Result<(), String> {
     };
     let mut out = String::from("ctest");
     for (on, name) in [
+        (shared, "-ci"),
         (asan, "-asan"),
         (decoders, "-decoders"),
         (parallel, "-parallel"),
