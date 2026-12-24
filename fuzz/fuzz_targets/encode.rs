@@ -1,8 +1,8 @@
 //! Encoding any pixels as BC7, with any settings, either refuses sizes
 //! that do not agree as documented and writes nothing, or writes blocks
 //! that keep every promise an encode makes of them, the same at every
-//! instruction set the machine has, with a scratch and in bands; told each
-//! block's choice, it obeys them.
+//! instruction set the machine has, with a scratch, in bands and over
+//! threads; told each block's choice, it obeys them.
 //!
 //! The checks, and the layout of the input's bytes that choose the encode,
 //! are `tests/encode/input.rs`'s, which the encoder's tests run on inputs

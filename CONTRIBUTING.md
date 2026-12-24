@@ -509,7 +509,14 @@ order, with the new version in place of 0.2.0:
 
 Each one runs the fast code at every instruction set the machine has and
 checks it against the reference, so the same target covers different code
-on x86-64 and on AArch64.
+on x86-64 and on AArch64. The encoders' targets also spread each encode
+over a pool of threads. An image as small as theirs would normally stay
+on one thread, so a fuzz build hands the threads one row of blocks at a
+time (`Spread::rows` in `src/encode/threads.rs`).
+
+RDO is still being tuned, so the targets are built without it, and
+`capi` checks that a call asking for it is refused. To fuzz RDO too, name
+its feature, `unstable-rdo`, as below.
 
 Another target is in `fuzz/capi/`, a workspace of its own:
 
@@ -673,8 +680,9 @@ nothing. Otherwise its blocks must keep every promise an encode makes:
   same bytes, with or without RDO.
 - `encode`, an encode with a scratch (`Job::scratch`, with the scratch
   reused from input to input, and every byte outside the image changed),
-  bands of block rows written with `Job::below`, and every `Level` the
-  machine has all give the same blocks and report.
+  bands of block rows written with `Job::below`, an encode spread over
+  threads (`Job::parallel_in`), and every `Level` the machine has all
+  give the same blocks and report.
 - Told how to lay out each block (`Job::choices`, one `Choice` a block),
   the encoder obeys, whatever it costs, and the report counts the blocks
   it made. Told the choices an encode made, it makes the same blocks and
@@ -683,14 +691,14 @@ nothing. Otherwise its blocks must keep every promise an encode makes:
 
 | Byte | Bits | Meaning |
 |---|---|---|
-| 0 | 0-4 | The image's width, 0 to 31 |
+| 0 | 0-4 | The image's width, 0 to 31; plus 253 for a large image |
 | 0 | 5-7 | Bytes each row's stride runs past the row |
-| 1 | 0-4 | The image's height, 0 to 31 |
-| 1 | 5-6 | The pixel order: RGBA, BGRA, RGB or RGBA |
+| 1 | 0-4 | The image's height, 0 to 31; for a large image, modulo 8 and plus 13 |
+| 1 | 5-6 | The pixel order: RGBA, BGRA, RGB, or RGBA in a large image |
 | 1 | 7 | Block rows in each band, less 1 |
 | 2 | 0-2 | The effort, in `Effort`'s order, modulo 5 |
 | 2 | 3-4 | The metric: uniform, perceptual, weights or weights |
-| 2 | 5-6 | RDO (`Settings::with_rdo`): none, `Rdo::Standard`, `Rdo::NormalMap` or none; always none in a build without `unstable-rdo`, which the fuzz package turns on |
+| 2 | 5-6 | RDO (`Settings::with_rdo`): none, `Rdo::Standard`, `Rdo::NormalMap` or none; always none in a build without `unstable-rdo`, as the fuzz package's is unless asked |
 | 2 | 7 | Exact extremes |
 | 3 | 0 | A threshold |
 | 3 | 1 | An escalation |
@@ -715,10 +723,14 @@ beside others. The reference effort takes milliseconds a block, so it
 only encodes images of one or two blocks; for larger ones, the default
 effort takes its place.
 
+A large image has 256 to 355 blocks. The encoder takes 256 at a time, and
+the other images, of 64 at most, never fill one of those batches or start
+a second. A large image takes several times as long, so it is encoded at
+the machine's best `Level` and the chosen one, but not at every other.
+
 The target varies its pixels itself because the fuzz build encodes
 slowly: with debug assertions on, the encoder's kernels are not inlined
-into their SIMD code, so libFuzzer gets too few runs to grow long inputs
-on its own.
+into their SIMD code, so libFuzzer gets few runs to vary them itself.
 
 The checks live in `tests/encode/input.rs`. The encoder's tests run them
 too, on inputs that proptest generates, so `cargo nextest run` covers them

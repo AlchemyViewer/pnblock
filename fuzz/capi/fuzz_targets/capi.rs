@@ -37,7 +37,9 @@ use std::slice;
 
 use libfuzzer_sys::arbitrary::Unstructured;
 use libfuzzer_sys::fuzz_target;
-use pnblock::bc7::{Encoder, Mode, Rdo, Report, Settings};
+#[cfg(feature = "unstable-rdo")]
+use pnblock::bc7::Rdo;
+use pnblock::bc7::{Encoder, Mode, Report, Settings};
 use pnblock::rgtc::{self, Channel};
 use pnblock::s3tc;
 use pnblock::{Decoder, Effort, Format, Metric, PixelFormat, Pixels, PixelsMut, Profile, Transfer};
@@ -80,6 +82,9 @@ const PROFILES: [Profile; 5] = [
     Profile::Nvidia,
     Profile::Apple,
 ];
+
+/// Whether the library has RDO, and does not refuse to encode with it.
+const RDO: bool = cfg!(feature = "unstable-rdo");
 
 /// The most bytes of blocks or of pixels a call is given: an image that
 /// takes more is given too few, and refused.
@@ -164,6 +169,15 @@ impl<'a> Choices<'a> {
             self.any() as u32
         } else {
             first + self.up_to((last - first) as usize) as u32
+        }
+    }
+
+    /// The RDO a call asks for: none or either there is; or, of a library
+    /// built without it, none, and either as a fault.
+    fn rdo(&mut self) -> u32 {
+        match self.value(0, 2) {
+            1 | 2 if !RDO && !self.fault(8) => 0,
+            rdo => rdo,
         }
     }
 
@@ -755,7 +769,7 @@ fn metric(value: u32, weights: [u16; 4]) -> Option<Metric> {
 }
 
 /// The settings a struct asks for: none where a field asks for what the API
-/// does not have.
+/// does not have. Of a library built without RDO, those without it.
 fn settings(from: &pnblock_bc7_settings) -> Option<Settings> {
     if from.flags > 15 {
         return None;
@@ -768,8 +782,12 @@ fn settings(from: &pnblock_bc7_settings) -> Option<Settings> {
         .with_exact_extremes(flag(PNBLOCK_BC7_EXACT_EXTREMES));
     settings = match from.rdo {
         0 => settings,
+        #[cfg(feature = "unstable-rdo")]
         1 => settings.with_rdo(Rdo::Standard),
+        #[cfg(feature = "unstable-rdo")]
         2 => settings.with_rdo(Rdo::NormalMap),
+        #[cfg(not(feature = "unstable-rdo"))]
+        1 | 2 => settings,
         _ => return None,
     };
     if from.escalation != 0 {
@@ -822,6 +840,18 @@ fn some_report(choices: &mut Choices<'_>) -> pnblock_bc7_report {
     }
 }
 
+/// The blocks a report counts as chosen again for their size: none of a
+/// library built without RDO, whose reports have no such count.
+fn rewritten(report: &Report) -> Option<u64> {
+    #[cfg(feature = "unstable-rdo")]
+    return report.rewritten();
+    #[cfg(not(feature = "unstable-rdo"))]
+    {
+        let _ = report;
+        None
+    }
+}
+
 /// Holds a report to the Rust API's.
 fn same(got: &pnblock_bc7_report, want: &Report) {
     let sums = (got.error, got.worst, got.pixels, got.reserved);
@@ -831,7 +861,7 @@ fn same(got: &pnblock_bc7_report, want: &Report) {
         assert_eq!(blocks, want.blocks_of(mode), "mode {m}");
     }
     // A count that was not made is 0.
-    let (over, alpha, rewritten) = (want.over(), want.alpha(), want.rewritten());
+    let (over, alpha, rewritten) = (want.over(), want.alpha(), rewritten(want));
     let mask = [
         (over.is_some(), PNBLOCK_COUNTED_OVER),
         (alpha.is_some(), PNBLOCK_COUNTED_ALPHA),
@@ -869,7 +899,7 @@ fn encode(choices: &mut Choices<'_>, content: &[u8], scratch: &mut Scratch, pool
         effort: choices.value(0, 4),
         metric: choices.value(0, 2),
         weights: std::array::from_fn(|_| choices.any() as u16),
-        rdo: choices.value(0, 2),
+        rdo: choices.rdo(),
         escalation: choices.value(0, 4),
         threshold: choices.value(0, 255),
         flags: choices.value(0, 15),
@@ -973,6 +1003,8 @@ fn encode(choices: &mut Choices<'_>, content: &[u8], scratch: &mut Scratch, pool
         || params_given.unreadable_unless_null()
         || (!report.null && report.wrong);
     faults.when(wrong, PNBLOCK_INVALID_ARGUMENT);
+    let rdo = !settings_given.null && matches!(asked.rdo, 1 | 2);
+    faults.when(rdo && !RDO, PNBLOCK_UNSUPPORTED);
     let (flags, above_bytes) = if params_given.null {
         (0, &[][..])
     } else {
