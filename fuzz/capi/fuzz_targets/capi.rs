@@ -1492,10 +1492,10 @@ fn merge(choices: &mut Choices<'_>) {
     // A report may be added to itself.
     let own = choices.seldom(8);
     let band = Given::new(&b, choices);
-    let (from, b, b_wrong) = if own {
-        (into.ptr(), a, into.unreadable())
+    let (from, b, b_wrong, b_earlier) = if own {
+        (into.ptr(), a, into.unreadable(), into.earlier)
     } else {
-        (band.ptr(), b, band.unreadable())
+        (band.ptr(), b, band.unreadable(), band.earlier)
     };
     let mut faults = Faults::default();
     let wrong = into.unreadable() || b_wrong || a.reserved != 0 || b.reserved != 0;
@@ -1511,6 +1511,9 @@ fn merge(choices: &mut Choices<'_>) {
         assert_eq!(sum.pixels, a.pixels.saturating_add(b.pixels));
         let exact = !into.earlier && a.error == 0 && b.error == 0;
         assert_eq!(sum.psnr == f64::INFINITY, exact, "{} dB", sum.psnr);
+        // An error whose report has no PSNR doesn't say what it is of.
+        let untold = !into.earlier && b_earlier && b.error != 0;
+        assert_eq!(sum.psnr.is_nan(), untold, "{} dB", sum.psnr);
         for (m, &blocks) in sum.modes.iter().enumerate() {
             assert_eq!(blocks, a.modes[m].saturating_add(b.modes[m]));
         }

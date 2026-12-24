@@ -10,7 +10,7 @@ use pnblock::bc7::{Choice, Encoder, Mode, Settings};
 use pnblock::measure::{
     self, Cluster, Guard, MOST_BITS, Polish, Rdo, Shape, Shortlist, SubsetPlane, Tuning,
 };
-use pnblock::metrics::{self, ALPHA, Color, LUMA, MOST_ROW, Measure};
+use pnblock::metrics::{self, ALPHA, Color, LUMA, MOST_ROW, Measure, Visibility};
 use pnblock::{Effort, Error, Format, Level, Metric, PixelFormat, Pixels, PixelsMut};
 
 /// An image of `width` by `height` RGBA pixels as hard on the arithmetic as
@@ -197,6 +197,55 @@ fn rows_at_their_bound_encode_and_measure_without_overflow() {
         visible: true,
     };
     assert_eq!(metrics::error(pixels, &far, &measure), u64::MAX);
+}
+
+/// A report's PSNR takes the image's pixels as its error does. An opaque
+/// image's is the same whether colour is counted by what shows or alike
+/// everywhere, though its error is 255 times as much. That of an image that
+/// partly shows is of what its pixels' colours count for.
+#[test]
+fn a_psnr_is_of_what_the_error_counts() {
+    let (width, height) = (10, 7);
+    let encode = |rgba: &[u8], measure: &Measure| {
+        let pixels = Pixels::rgba8(rgba, width, height, 4 * width as usize);
+        let mut blocks = blocks_of(width, height);
+        let report = metrics::encode(pixels, 0..height, &mut blocks, measure);
+        (report.expect("sizes that agree"), blocks)
+    };
+    let opaque = photo(width, height);
+    let weights = [[1, 1, 1, 1], [1, 4, 2, 9], [3, 6, 1, 0]];
+    for color in weights.map(Color::Weights) {
+        let [plain, seen] = [false, true].map(|visible| Measure { color, visible });
+        let ((plain, blocks), (seen, same)) = (encode(&opaque, &plain), encode(&opaque, &seen));
+        assert_eq!(blocks, same, "{color:?}");
+        assert_eq!(seen.error(), 255 * plain.error(), "{color:?}");
+        assert!((seen.psnr() - plain.psnr()).abs() < 1e-9, "{color:?}");
+    }
+    // Every pixel shows by 51 of 255, and alpha counts in full.
+    let faint = opaque.as_chunks::<4>().0;
+    let faint: Vec<u8> = faint
+        .iter()
+        .flat_map(|&[r, g, b, _]| [r, g, b, 51])
+        .collect();
+    let measure = Measure {
+        color: Color::Weights([1, 4, 2, 9]),
+        visible: true,
+    };
+    let (report, _) = encode(&faint, &measure);
+    let weight = f64::from(width * height * (51 * (1 + 4 + 2) + 255 * 9));
+    let psnr = 10.0 * (255.0 * 255.0 * weight / report.error() as f64).log10();
+    assert!((report.psnr() - psnr).abs() < 1e-9);
+    // `Default` by what shows takes an opaque image as it does by the metric.
+    for metric in [Metric::Uniform, Metric::Perceptual] {
+        let pixels = Pixels::rgba8(&opaque, width, height, 4 * width as usize);
+        let mut blocks = blocks_of(width, height);
+        let settings = Settings::new(Effort::Default).with_metric(metric);
+        let plain = Encoder::new(settings).encode(pixels, &mut blocks);
+        let shape = Visibility::Linear;
+        let seen = metrics::encode_default(pixels, &mut blocks, metric, shape, None);
+        let [plain, seen] = [plain, seen].map(|report| report.expect("sizes that agree").psnr());
+        assert!((plain - seen).abs() < 1e-9, "{metric:?}: {plain}, {seen}");
+    }
 }
 
 /// Packed pixels are held to the image's length here as in any encode, for

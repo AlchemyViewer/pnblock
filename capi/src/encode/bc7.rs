@@ -1,5 +1,6 @@
 //! Pixels to BC7 blocks.
 
+use std::mem::offset_of;
 use std::ptr;
 
 #[cfg(feature = "unstable-rdo")]
@@ -573,7 +574,9 @@ fn least_shared(encoder: &Encoder) -> usize {
 ///
 /// A count that either lacks, of a band that has blocks, is lacking in the sum.
 /// A report of zeros, its `struct_size` set, is that of no blocks, to start
-/// from. The `psnr` is that of the bands together, to a rounding.
+/// from. The `psnr` is that of the bands together, to a rounding. It is NaN,
+/// not a number, where one with an error is of an earlier header, whose
+/// report has no `psnr`.
 ///
 /// # Safety
 ///
@@ -596,13 +599,17 @@ pub unsafe extern "C" fn pnblock_bc7_report_merge(
     })
 }
 
-/// The PSNR of the blocks of `a` and of `b` together.
+/// The PSNR of the blocks of `a` and of `b` together: NaN where one with an
+/// error has none.
 fn merged_psnr(a: &pnblock_bc7_report, b: &pnblock_bc7_report) -> f64 {
     // What a report's pixels weigh, which it doesn't say but its error and its
     // PSNR do between them; none where it has no error to say it.
     let weight = |report: &pnblock_bc7_report| {
         let error = report.error as f64;
-        (error != 0.0).then(|| error * 10f64.powf(report.psnr / 10.0))
+        // Read as 0 from the struct of an earlier header, which ends before it.
+        let told = report.struct_size > offset_of!(pnblock_bc7_report, psnr);
+        let psnr = if told { report.psnr } else { f64::NAN };
+        (error != 0.0).then(|| error * 10f64.powf(psnr / 10.0))
     };
     // Those of one without an error weigh as the other's do.
     let like = |report: &pnblock_bc7_report, other: f64, of: &pnblock_bc7_report| {

@@ -2116,6 +2116,25 @@ mod encode {
         assert_eq!((status, report), (PNBLOCK_OK, want));
         let (status, sum) = merge(earlier, whole);
         assert_eq!((status, sum), (PNBLOCK_OK, want));
+        // Added to a report that has one, it doesn't say what its error is
+        // of, and nor does the sum from then on.
+        assert_ne!(whole.error, 0);
+        for total in [REPORT, whole] {
+            let (status, sum) = merge(total, report);
+            assert_eq!(status, PNBLOCK_OK);
+            assert!(sum.psnr.is_nan(), "{} dB", sum.psnr);
+            assert_eq!(sum.error, total.error + report.error);
+            assert!(merge(sum, whole).1.psnr.is_nan());
+        }
+        // With no error, its pixels count as the other's do.
+        let exact = pnblock_bc7_report {
+            error: 0,
+            worst: 0,
+            ..report
+        };
+        let twice = whole.psnr + 10.0 * 2f64.log10();
+        assert!((merge(whole, exact).1.psnr - twice).abs() < 1e-9);
+        assert_eq!(merge(REPORT, exact).1.psnr, f64::INFINITY);
     }
 
     /// Each refusal, flipped and not, with neither the blocks nor the report

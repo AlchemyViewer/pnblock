@@ -1361,7 +1361,9 @@ pnblock_status pnblock_bc7_encode(const struct pnblock_bc7_settings *settings,
  *
  * A count that either lacks, of a band that has blocks, is lacking in the sum.
  * A report of zeros, its `struct_size` set, is that of no blocks, to start
- * from. The `psnr` is that of the bands together, to a rounding.
+ * from. The `psnr` is that of the bands together, to a rounding. It is NaN,
+ * not a number, where one with an error is of an earlier header, whose
+ * report has no `psnr`.
  *
  * # Safety
  *

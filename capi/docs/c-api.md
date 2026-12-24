@@ -838,7 +838,9 @@ NULL if you need none of it.
   be a multiple of 4 rows high.
 
 `pnblock_bc7_report_merge` adds a band's report to a total, which starts
-as a zeroed report with its `struct_size` set.
+as a zeroed report with its `struct_size` set. If one of the two comes from
+code built with an earlier header, whose reports have no `psnr`, the total's
+is NaN unless that one's error is 0.
 
 ```c
 /* Encodes an RGBA8 image 64 rows at a time. `blocks` holds the whole
