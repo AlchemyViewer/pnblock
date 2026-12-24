@@ -90,12 +90,26 @@ jobs:
           RUSTFLAGS: --cfg pnblock_unstable
       # Without `std`, for a target with no operating system, whose
       # instruction sets are the build's alone: here none of `Level`'s.
-      - run: cargo build --lib --locked --no-default-features --target thumbv7em-none-eabihf
+      - run: cargo build --lib --locked --no-default-features --features encode --target thumbv7em-none-eabihf
       # 32-bit x86, whose kernels are x86-64's but where only x86-64 has an
       # instruction: the library and its tests with `std`, and the library
       # without it, as a program with no operating system builds it.
       - run: cargo clippy --all-targets --locked --target i686-unknown-linux-gnu -- -D warnings
-      - run: cargo clippy --lib --locked --no-default-features --target i686-unknown-linux-gnu -- -D warnings
+      - run: cargo clippy --lib --locked --no-default-features --features encode --target i686-unknown-linux-gnu -- -D warnings
+      # Every set of features each package can be built with, where the
+      # other jobs lint and test only the chief ones. The measuring hooks'
+      # feature needs its cfg (Cargo.toml), and cargo-c's changes nothing.
+      - uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # v2.91.2
+        with:
+          tool: cargo-hack,cargo-machete
+      - run: cargo hack clippy --feature-powerset --lib --locked --package pnblock -- -D warnings
+        env:
+          RUSTFLAGS: --cfg pnblock_unstable
+      - run: cargo hack clippy --feature-powerset --exclude-features capi --lib --locked --package pnblock-capi -- -D warnings
+      - run: cargo hack clippy --feature-powerset --lib --locked --package pnblock-wasm -- -D warnings
+      # A dependency that a manifest names and no code uses, in the side
+      # packages too.
+      - run: cargo machete
       # A big-endian target, which the crate refuses to build for: its
       # dependencies build, and the refusal is what stops it.
       - name: Refuse a big-endian target
@@ -129,9 +143,9 @@ jobs:
       # other architectures is left out, and so must be anything only that
       # code uses.
       - name: cargo clippy (wasm32)
-        run: cargo clippy --lib --locked --no-default-features --target wasm32-unknown-unknown -- -D warnings
+        run: cargo clippy --lib --locked --no-default-features --features encode --target wasm32-unknown-unknown -- -D warnings
       - name: cargo clippy (wasm32 with simd128)
-        run: cargo clippy --lib --locked --no-default-features --target wasm32-unknown-unknown -- -D warnings
+        run: cargo clippy --lib --locked --no-default-features --features encode --target wasm32-unknown-unknown -- -D warnings
         env:
           RUSTFLAGS: -C target-feature=+simd128
       # With the threaded encode and without RDO, whose items the other
@@ -251,8 +265,12 @@ jobs:
       - run: cargo clippy --package pnblock-capi --all-targets --locked --no-default-features -- -D warnings
       # Without `std`, as a program with no operating system builds it,
       # with the measuring hooks and without.
-      - run: cargo clippy --lib --locked --no-default-features -- -D warnings
+      - run: cargo clippy --lib --locked --no-default-features --features encode -- -D warnings
       - run: cargo clippy --lib --locked --no-default-features --features unstable-measure -- -D warnings
+      # The decoders alone, with their tests: with `std` and without. The
+      # tests themselves run in the whole build below, on the same code.
+      - run: cargo clippy --all-targets --locked --no-default-features --features std -- -D warnings
+      - run: cargo clippy --all-targets --locked --no-default-features -- -D warnings
       # Every test runs, whichever fails first: nextest otherwise stops at
       # the first failure and leaves the rest of a step's tests unrun. The
       # tests build in the ci profile (Cargo.toml), optimised a little,
@@ -272,7 +290,7 @@ jobs:
       # `Level`'s: the tests' digests hold its SSE2 code to the bytes every
       # level makes.
       - if: matrix.os == 'ubuntu-latest'
-        run: cargo nextest run --locked --no-fail-fast --no-default-features --cargo-profile ci
+        run: cargo nextest run --locked --no-fail-fast --no-default-features --features encode --cargo-profile ci
       # The encoder's tests again with the measuring hooks, which one of
       # them holds to the pass for size's blocks. The hooks are a build of
       # their own, and nothing in them depends on the system: Linux alone runs
@@ -308,12 +326,14 @@ jobs:
       # The examples in the docs: with `std`, the threaded encode and RDO;
       # without RDO, which the others must build without, on AArch64, where
       # the build of pnblock it takes is quickest; and, where the tests run
-      # without `std`, without it.
+      # without `std`, without it, and without the encoders.
       - run: cargo test --doc --locked --profile ci --features parallel,unstable-rdo
       - if: matrix.os == 'ubuntu-24.04-arm'
         run: cargo test --doc --locked --profile ci --features parallel
       - if: matrix.os == 'ubuntu-latest'
-        run: cargo test --doc --locked --profile ci --no-default-features
+        run: cargo test --doc --locked --profile ci --no-default-features --features encode
+      - if: matrix.os == 'ubuntu-latest'
+        run: cargo test --doc --locked --profile ci --no-default-features --features std
       # The tests that hold an unoptimised build's stack frames to a main
       # thread's stack, or half of it, mean nothing optimised, which gives
       # smaller frames: they run again unoptimised, as a debug build of a
@@ -464,7 +484,8 @@ jobs:
       - run: cargo check --all-targets --locked
       - run: cargo check --all-targets --locked --features parallel
       - run: cargo check --all-targets --locked --features parallel,unstable-rdo
-      - run: cargo check --all-targets --locked --no-default-features
+      - run: cargo check --all-targets --locked --no-default-features --features encode
+      - run: cargo check --all-targets --locked --no-default-features --features std
       - run: cargo check --package pnblock-capi --all-targets --locked
       - run: cargo check --package pnblock-capi --all-targets --locked --features parallel,unstable-rdo
       - run: cargo check --package pnblock-wasm --all-targets --locked
@@ -545,7 +566,7 @@ jobs:
       # RDO's among them; without it, the target's instruction sets alone,
       # and no RDO.
       - run: cargo test --release --locked --features unstable-rdo --test encode --test rgtc --test s3tc every_machine
-      - run: cargo test --release --locked --no-default-features --test encode --test rgtc --test s3tc every_machine
+      - run: cargo test --release --locked --no-default-features --features encode --test encode --test rgtc --test s3tc every_machine
       # The property tests of BC1 to BC5's encoders at their release case
       # counts, ten times the test job's, on the first of those builds.
       - run: cargo test --release --locked --features unstable-rdo --test rgtc --test s3tc -- every_encode no_effort

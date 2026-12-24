@@ -166,12 +166,12 @@ pub(crate) fn copied(bytes: &Uint8Array) -> Result<Vec<u8>, JsValue> {
 /// room for them.
 pub(crate) fn zeros(len: usize) -> Result<Vec<u8>, JsValue> {
     let mut zeros = Vec::new();
-    zeros.try_reserve_exact(len).map_err(|_| {
-        error(
+    if zeros.try_reserve_exact(len).is_err() {
+        return Err(error(
             "tooLarge",
             &format!("the module's memory has no room for {len} bytes"),
-        )
-    })?;
+        ));
+    }
     zeros.resize(len, 0);
     Ok(zeros)
 }

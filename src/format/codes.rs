@@ -170,8 +170,10 @@ impl Format {
         }
     }
 
-    /// Returns the format a Vulkan `VkFormat` value names, and whether the
-    /// value is the format's sRGB form.
+    /// Returns the format a Vulkan `VkFormat` value names.
+    ///
+    /// The [`Transfer`] beside it says whether the value is the format's sRGB
+    /// form.
     ///
     /// KTX2 files hold this value as `vkFormat`. Returns `None` for a value
     /// that names no format the crate decodes: uncompressed formats,
@@ -204,8 +206,10 @@ impl Format {
         }
     }
 
-    /// Returns the format a `DXGI_FORMAT` value names, and whether the
-    /// value is the format's sRGB form.
+    /// Returns the format a `DXGI_FORMAT` value names.
+    ///
+    /// The [`Transfer`] beside it says whether the value is the format's sRGB
+    /// form.
     ///
     /// DDS files hold this value in their `DX10` header. Returns `None` for
     /// a value that names no format the crate decodes, and for the typeless
@@ -279,8 +283,9 @@ impl Format {
         None
     }
 
-    /// Returns the FourCC to write this format with in a DDS file that has
-    /// no `DX10` header.
+    /// Returns the FourCC that names this format in a DDS file.
+    ///
+    /// It is for a file that has no `DX10` header.
     ///
     /// That's `DXT1` for BC1, `DXT3` for BC2, `DXT5` for BC3, and `BC4U`,
     /// `BC4S`, `ATI2` and `BC5S` for BC4 and BC5. Returns `None` for BC6H

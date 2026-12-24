@@ -273,8 +273,8 @@ fn check(pixels: &Pixels<'_>, rows: &Range<u32>, blocks: &[u8]) -> Result<usize,
         "the rows lie within the image"
     );
     let too_large = Error::TooLarge { width, height };
-    let w = usize::try_from(width).map_err(|_| too_large)?;
-    let h = usize::try_from(height).map_err(|_| too_large)?;
+    let w = usize::try_from(width).or(Err(too_large))?;
+    let h = usize::try_from(height).or(Err(too_large))?;
     let across = w.div_ceil(4);
     let down = (rows.end - rows.start).div_ceil(4) as usize;
     let expected = across

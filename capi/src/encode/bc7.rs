@@ -219,7 +219,7 @@ fn read_settings(from: &pnblock_bc7_settings) -> Result<Settings> {
         settings = settings.with_escalation(read_effort(from.escalation)?);
     }
     if flag(PNBLOCK_BC7_THRESHOLD) {
-        let most = u8::try_from(from.threshold).map_err(|_| PNBLOCK_INVALID_ARGUMENT)?;
+        let most = u8::try_from(from.threshold).or(Err(PNBLOCK_INVALID_ARGUMENT))?;
         settings = settings.with_threshold(most);
     }
     Ok(settings)

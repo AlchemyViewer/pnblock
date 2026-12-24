@@ -198,7 +198,8 @@
 //! | [`Bc5Snorm`](Format::Bc5Snorm) | Normal maps stored from -1 to 1 | `Rg8`, `Rg16`, signed |
 //! | [`Bc7`](Format::Bc7) | Colour, with or without alpha | `Rgba8`, `Bgra8`, `Rgb8` |
 //!
-//! ```
+#![cfg_attr(feature = "encode", doc = "```")]
+#![cfg_attr(not(feature = "encode"), doc = "```ignore")]
 //! use pnblock::{Effort, Format, PixelFormat, Pixels};
 //!
 //! // A roughness map of 10×6 pixels, one byte each: 3 blocks by 2.
@@ -270,7 +271,8 @@
 //! A block of one colour is coded by rule, and decodes to exactly that
 //! colour at every effort:
 //!
-//! ```
+#![cfg_attr(feature = "encode", doc = "```")]
+#![cfg_attr(not(feature = "encode"), doc = "```ignore")]
 //! use pnblock::bc7::{Encoder, Settings};
 //! use pnblock::{Effort, Format, PixelFormat, Pixels, PixelsMut};
 //!
@@ -319,12 +321,17 @@
 //!   crate is `no_std` and can't ask the CPU, so both use the instruction
 //!   sets the build's target enables: build for the instruction set you
 //!   want. The encoders write the same bytes either way.
+//! - **`encode`** (on by default) adds the encoders: [`encode`](fn@encode),
+//!   [`s3tc`], [`rgtc`] and the encoder in [`bc7`], with the types they take.
+//!   They are most of the crate and most of its build time, so if you only
+//!   decode, leave them out, with `default-features = false` and the `std`
+//!   feature. [`bc7::Block`] and the types of its fields stay.
 //! - **`parallel`** adds `Job::parallel` and `Job::parallel_in`, which
 //!   spread an encode over a rayon thread pool, with the same blocks and
 //!   report as on one thread: the pool your thread is in, rayon's global
-//!   pool, or one you name. It needs `std`, and adds rayon to your
-//!   dependencies, re-exported as `pnblock::rayon` for building a pool.
-//!   Nothing is threaded unless you call one of them.
+//!   pool, or one you name. It turns on `std` and `encode`, and adds rayon
+//!   to your dependencies, re-exported as `pnblock::rayon` for building a
+//!   pool. Nothing is threaded unless you call one of them.
 //! - **`unstable-rdo`** adds RDO to the BC7 encoder: `Settings::with_rdo`,
 //!   `bc7::Rdo` and `Report::rewritten`. RDO chooses blocks that compress
 //!   smaller, for blocks kept in a compressed cache
@@ -339,7 +346,8 @@
 //!   or go, in any release. It also needs
 //!   `RUSTFLAGS="--cfg pnblock_unstable"`, which a crate that depends on
 //!   pnblock can't set for you. Without it, the build stops with an error.
-#![doc = include_str!("guide.md")]
+// The guide is about encoding, and its examples encode.
+#![cfg_attr(feature = "encode", doc = include_str!("guide.md"))]
 // The guide's figures for RDO, after its section on a disk cache, in the
 // docs of a build that has RDO, as docs.rs's does.
 #![cfg_attr(feature = "unstable-rdo", doc = include_str!("guide-rdo.md"))]
@@ -347,10 +355,11 @@
 #![forbid(unsafe_code)]
 #![cfg_attr(docsrs, feature(doc_cfg))]
 #![cfg_attr(
-    not(feature = "std"),
+    not(all(feature = "std", feature = "encode")),
     allow(
         rustdoc::broken_intra_doc_links,
-        reason = "the docs link to what `std` adds, and are published with it"
+        rustdoc::private_intra_doc_links,
+        reason = "the docs link to what `std` and `encode` add, and are published with both"
     )
 )]
 
@@ -378,14 +387,23 @@ mod bc6h;
 pub mod bc7;
 mod bptc;
 mod decode;
+#[cfg(feature = "encode")]
 mod encode;
 mod error;
 mod format;
 mod level;
 mod pixels;
 mod profile;
+#[cfg(feature = "encode")]
+#[cfg_attr(docsrs, doc(cfg(feature = "encode")))]
 pub mod rgtc;
+#[cfg(not(feature = "encode"))]
+mod rgtc;
+#[cfg(feature = "encode")]
+#[cfg_attr(docsrs, doc(cfg(feature = "encode")))]
 pub mod s3tc;
+#[cfg(not(feature = "encode"))]
+mod s3tc;
 #[cfg(test)]
 mod testing;
 mod walk;
@@ -393,15 +411,17 @@ mod walk;
 #[cfg(feature = "unstable-measure")]
 #[cfg_attr(docsrs, doc(cfg(feature = "unstable-measure")))]
 pub use bc7::encode::measure;
-#[cfg(any(feature = "unstable-measure", test))]
+#[cfg(any(feature = "unstable-measure", all(test, feature = "encode")))]
 #[cfg_attr(docsrs, doc(cfg(feature = "unstable-measure")))]
 pub use bc7::encode::metrics;
 #[doc(inline)]
 pub use decode::{Decoder, decode};
-#[cfg(feature = "std")]
-#[cfg_attr(docsrs, doc(cfg(feature = "std")))]
+#[cfg(all(feature = "std", feature = "encode"))]
+#[cfg_attr(docsrs, doc(cfg(all(feature = "std", feature = "encode"))))]
 #[doc(inline)]
 pub use encode::encode_to_vec;
+#[cfg(feature = "encode")]
+#[cfg_attr(docsrs, doc(cfg(feature = "encode")))]
 #[doc(inline)]
 pub use encode::{Effort, Metric, encode};
 #[doc(inline)]
@@ -410,8 +430,12 @@ pub use error::Error;
 pub use format::{Format, Transfer};
 #[doc(inline)]
 pub use level::Level;
+#[cfg(feature = "encode")]
+#[cfg_attr(docsrs, doc(cfg(feature = "encode")))]
 #[doc(inline)]
-pub use pixels::{PixelFormat, Pixels, PixelsMut};
+pub use pixels::Pixels;
+#[doc(inline)]
+pub use pixels::{PixelFormat, PixelsMut};
 #[doc(inline)]
 pub use profile::Profile;
 /// The rayon crate that [`Job::parallel_in`](bc7::Job::parallel_in) takes
@@ -422,7 +446,7 @@ pub use profile::Profile;
 pub use rayon;
 
 /// The examples in `README.md`, compiled and run with the doctests: those of
-/// a build with `std`, as the README's are.
-#[cfg(all(doctest, feature = "std"))]
+/// a build with `std` and the encoders, as the README's are.
+#[cfg(all(doctest, feature = "std", feature = "encode"))]
 #[doc = include_str!("../README.md")]
 pub struct ReadmeDoctests;

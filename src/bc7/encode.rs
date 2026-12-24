@@ -253,8 +253,10 @@ impl Settings {
         self
     }
 
-    /// Returns these settings with the threshold ignoring the colour of clear
-    /// pixels if `ignored` is true, or counting it if false.
+    /// Returns these settings with the threshold ignoring clear pixels'
+    /// colour, or not.
+    ///
+    /// It ignores the colour if `ignored` is true, and counts it if false.
     ///
     /// A pixel whose alpha is 0 is then held to the threshold
     /// ([`Settings::with_threshold`]) in alpha alone. Its red, green and blue
@@ -463,15 +465,17 @@ impl Settings {
         self.metric
     }
 
-    /// Returns the threshold an encode counts the blocks over
-    /// ([`Settings::with_threshold`]), or `None` if it counts none.
+    /// Returns the threshold an encode counts the blocks over.
+    ///
+    /// `None` means it counts none ([`Settings::with_threshold`]).
     #[must_use]
     pub const fn threshold(&self) -> Option<u8> {
         self.threshold
     }
 
-    /// Returns the effort the blocks over the threshold are encoded again at
-    /// ([`Settings::with_escalation`]), or `None` if they aren't.
+    /// Returns the effort that blocks over the threshold are encoded again at.
+    ///
+    /// `None` means they aren't encoded again ([`Settings::with_escalation`]).
     #[must_use]
     pub const fn escalation(&self) -> Option<Effort> {
         self.escalation
@@ -589,8 +593,9 @@ impl Report {
         self.error
     }
 
-    /// Returns the squared error of the block with the most error, in the
-    /// metric's unit (see [`Report`]).
+    /// Returns the squared error of the block with the most error.
+    ///
+    /// It is in the metric's unit (see [`Report`]).
     #[must_use]
     pub const fn worst(&self) -> u64 {
         self.worst
@@ -609,9 +614,10 @@ impl Report {
         self.modes.iter().sum()
     }
 
-    /// Returns the number of blocks that decode further than the threshold from
-    /// the pixels ([`Settings::with_threshold`]), or `None` if no threshold was
-    /// set.
+    /// Returns the number of blocks that are over the threshold.
+    ///
+    /// Those are the blocks that decode further than it from their pixels.
+    /// `None` means no threshold was set ([`Settings::with_threshold`]).
     ///
     /// The blocks are counted after any are encoded again
     /// ([`Settings::with_escalation`]), with the colour of clear pixels left
@@ -622,9 +628,10 @@ impl Report {
         self.over
     }
 
-    /// Returns how many of the image's pixels are clear, opaque and in between
-    /// ([`AlphaCounts`]), or `None` if the settings didn't ask
-    /// ([`Settings::with_alpha_counts`]).
+    /// Returns how many of the image's pixels are clear, opaque and in
+    /// between.
+    ///
+    /// `None` means the settings didn't ask ([`Settings::with_alpha_counts`]).
     ///
     /// An image of three bytes per pixel has every pixel opaque.
     #[must_use]
@@ -838,8 +845,10 @@ impl Scratch {
         }
     }
 
-    /// Creates a scratch on the heap, boxed from a constant so that it is
-    /// written in place rather than on the stack first.
+    /// Creates a scratch on the heap.
+    ///
+    /// It is boxed from a constant, so that it is written in place rather than
+    /// on the stack first.
     #[cfg(feature = "std")]
     #[cfg_attr(docsrs, doc(cfg(feature = "std")))]
     #[must_use]
@@ -954,8 +963,9 @@ impl Encoder {
         }
     }
 
-    /// Creates an encoder with `settings`, pinned to `level`, or `None` if the
-    /// CPU doesn't support it.
+    /// Creates an encoder with `settings`, pinned to `level`.
+    ///
+    /// Returns `None` if the CPU doesn't support `level`.
     ///
     /// [`Level::available`] lists the levels the CPU supports. The level
     /// changes how fast an encode runs, but never what it writes: every level
@@ -971,9 +981,10 @@ impl Encoder {
         Some(encoder)
     }
 
-    /// Returns the instruction set the encoder's SIMD code runs on, or `None`
-    /// where that is none of [`Level`]'s. It is the level the encoder is
-    /// pinned to ([`Encoder::at`]), or the machine's best.
+    /// Returns the instruction set the encoder's SIMD code runs on.
+    ///
+    /// It is the level the encoder is pinned to ([`Encoder::at`]), or the
+    /// machine's best, and `None` where that is none of [`Level`]'s.
     ///
     /// Every effort but [`Effort::Reference`] runs SIMD code at this level.
     /// The reference effort fits its blocks in scalar code, but its count of
@@ -1039,8 +1050,9 @@ impl Encoder {
         self.run(&pixels, None, blocks, None, &[])
     }
 
-    /// Encodes the image `pixels` into a new buffer, and returns the blocks
-    /// and a report of them.
+    /// Encodes the image `pixels` into a new buffer.
+    ///
+    /// Returns the blocks, and a report of them.
     ///
     /// It writes what [`Encoder::encode`] writes, and sizes the buffer for
     /// you. Needs the `std` feature, which is on by default.

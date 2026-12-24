@@ -162,9 +162,11 @@ impl Settings {
         self
     }
 
-    /// Returns these settings with the format's least and greatest values
-    /// kept exact if `exact` is true, or fitted like any other if false, as
-    /// they are by default.
+    /// Returns these settings with the format's extreme values kept exact, or
+    /// not.
+    ///
+    /// The least and greatest values are kept exact if `exact` is true, and
+    /// fitted like any other if false, as they are by default.
     ///
     /// Every value at 0 or 1 then decodes to exactly that (or, for a signed
     /// format, every value at -1 or 1). It suits a mask or a cut-out, where
@@ -270,8 +272,9 @@ impl Encoder {
         }
     }
 
-    /// Creates an encoder with `settings`, pinned to `level`, or `None` if the
-    /// CPU doesn't support it.
+    /// Creates an encoder with `settings`, pinned to `level`.
+    ///
+    /// Returns `None` if the CPU doesn't support `level`.
     ///
     /// [`Level::available`] lists the levels the CPU supports. The level
     /// changes how fast an encode runs, but never what it writes: every level
@@ -284,9 +287,10 @@ impl Encoder {
         })
     }
 
-    /// Returns the instruction set the encoder's SIMD code runs on, or `None`
-    /// where that is none of [`Level`]'s. It is the level the encoder is
-    /// pinned to ([`Encoder::at`]), or the machine's best.
+    /// Returns the instruction set the encoder's SIMD code runs on.
+    ///
+    /// It is the level the encoder is pinned to ([`Encoder::at`]), or the
+    /// machine's best, and `None` where that is none of [`Level`]'s.
     ///
     /// Every effort but [`Effort::Reference`], which is scalar code, runs at
     /// this level.
@@ -819,8 +823,9 @@ fn by_mode(eight: u32, six: u32) -> [u32; 2] {
 
 #[cfg(feature = "std")]
 impl Encoder {
-    /// Encodes the image `pixels` into a new buffer, and returns the blocks
-    /// and a report of them.
+    /// Encodes the image `pixels` into a new buffer.
+    ///
+    /// Returns the blocks, and a report of them.
     ///
     /// It writes what [`Encoder::encode`] writes, and sizes the buffer for
     /// you. Needs the `std` feature, which is on by default.

@@ -371,8 +371,7 @@ impl<'a> Flip<'a> {
         let rows = self.rows.min(self.image.height as usize);
         let size = self.image.row.checked_mul(rows).ok_or(PNBLOCK_TOO_LARGE)?;
         let mut copy = Vec::new();
-        copy.try_reserve_exact(size)
-            .map_err(|_| PNBLOCK_TOO_LARGE)?;
+        copy.try_reserve_exact(size).or(Err(PNBLOCK_TOO_LARGE))?;
         copy.resize(size, 0u8);
         Ok(copy)
     }

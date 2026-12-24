@@ -139,9 +139,10 @@ impl Format {
         }
     }
 
-    /// Returns whether blocks of this format decode to `pixels`, that is,
-    /// whether [`Decoder::decode`](crate::Decoder::decode) accepts the
-    /// pair.
+    /// Returns whether blocks of this format decode to `pixels`.
+    ///
+    /// These are the pairs [`Decoder::decode`](crate::Decoder::decode)
+    /// accepts.
     #[must_use]
     pub const fn decodes_to(self, pixels: PixelFormat) -> bool {
         use PixelFormat::{Bgra8, R8, R16, R32f, Rg8, Rg16, Rg32f, Rgba8, Rgba16f, Rgba32f};
@@ -157,8 +158,9 @@ impl Format {
         }
     }
 
-    /// Returns whether blocks of this format are encoded from `pixels`, that
-    /// is, whether [`encode`](fn@crate::encode) accepts the pair.
+    /// Returns whether blocks of this format are encoded from `pixels`.
+    ///
+    /// These are the pairs [`encode`](fn@crate::encode) accepts.
     ///
     /// For BC6H, which pnblock has no encoder for, it is false for every pixel
     /// format.
@@ -171,6 +173,8 @@ impl Format {
     /// // Those bytes are unsigned, so they make no signed blocks.
     /// assert!(!Format::Bc5Snorm.encodes_from(PixelFormat::Rgba8));
     /// ```
+    #[cfg(feature = "encode")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "encode")))]
     #[must_use]
     pub const fn encodes_from(self, pixels: PixelFormat) -> bool {
         use PixelFormat::{Bgra8, R8, R16, Rg8, Rg16, Rgb8, Rgba8};
@@ -187,6 +191,7 @@ impl Format {
     }
 
     /// Whether the crate has an encoder for this format.
+    #[cfg(feature = "encode")]
     pub(crate) const fn has_encoder(self) -> bool {
         matches!(
             self,

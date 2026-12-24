@@ -191,7 +191,7 @@ fn read_settings(from: &pnblock_s3tc_settings) -> Result<Settings> {
         return Err(PNBLOCK_INVALID_ARGUMENT);
     }
     let flag = |flag: u32| from.flags & flag != 0;
-    let byte = |value: u32| u8::try_from(value).map_err(|_| PNBLOCK_INVALID_ARGUMENT);
+    let byte = |value: u32| u8::try_from(value).or(Err(PNBLOCK_INVALID_ARGUMENT));
     let (format, effort) = (read_format(from.format)?, read_effort(from.effort)?);
     let metric = read_metric(from.metric, from.weights)?;
     let escalation = match from.escalation {

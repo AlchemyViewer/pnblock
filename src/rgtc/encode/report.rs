@@ -58,8 +58,10 @@ impl Report {
         self.error as f64 / self.unit()
     }
 
-    /// Returns the squared error of the block with the most error, in the
-    /// units of [`Report::error`]. A block of BC5 counts both its channels.
+    /// Returns the squared error of the block with the most error.
+    ///
+    /// It is in the units of [`Report::error`]. A block of BC5 counts both its
+    /// channels.
     #[must_use]
     pub fn worst(&self) -> f64 {
         self.worst as f64 / self.unit()

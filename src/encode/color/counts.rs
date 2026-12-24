@@ -1,8 +1,10 @@
 //! What a report counts of an image's alpha ([`AlphaCounts`]), and how two
 //! reports' counts add up.
 
-/// How many of an image's pixels have alpha 0, alpha 255 and alpha in between
-/// ([`bc7::Report::alpha`](crate::bc7::Report::alpha)).
+/// How many of an image's pixels are clear, opaque and in between.
+///
+/// A clear pixel's alpha is 0, and an opaque one's is 255.
+/// [`bc7::Report::alpha`](crate::bc7::Report::alpha) returns the counts.
 ///
 /// A texture with no pixels in between is a cutout, and one with none clear
 /// or in between is opaque.
