@@ -31,7 +31,7 @@ with typed options and results.
 
 | Module | What it holds | WebAssembly | Over brotli |
 |---|---|---|---|
-| `pnblock` | Everything: the decoders and the encoders. | 4.6 MiB | 688 KiB |
+| `pnblock` | Everything: the decoders and the encoders. | 4.7 MiB | 702 KiB |
 | `pnblock/decode` | The decoders alone, with the same API. | 519 KiB | 56 KiB |
 
 A page that only shows textures wants `pnblock/decode`, which leaves the
