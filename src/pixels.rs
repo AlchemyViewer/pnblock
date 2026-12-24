@@ -366,10 +366,12 @@ impl<'a> Pixels<'a> {
     /// // Two rows of blocks, dark over light, and the same with the light first.
     /// let upright = [[20u8; 16], [200; 16]];
     /// let turned = [upright[1], upright[0]];
-    /// let encode = |pixels| pnblock::encode_to_vec(Format::Bc4Unorm, Effort::Fast, pixels);
     /// let upright = Pixels::packed(upright.as_flattened(), 4, 8, PixelFormat::R8);
     /// let turned = Pixels::packed(turned.as_flattened(), 4, 8, PixelFormat::R8);
-    /// assert_eq!(encode(turned.flipped())?, encode(upright)?);
+    /// let (mut want, mut got) = ([0; 2 * 8], [0; 2 * 8]);
+    /// pnblock::encode(Format::Bc4Unorm, Effort::Fast, upright, &mut want)?;
+    /// pnblock::encode(Format::Bc4Unorm, Effort::Fast, turned.flipped(), &mut got)?;
+    /// assert_eq!(got, want);
     /// # Ok::<(), pnblock::Error>(())
     /// ```
     #[must_use]
