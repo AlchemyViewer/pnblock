@@ -303,8 +303,9 @@ export function encodesAny(canvas: ImageData, file: BlockFormat): void {
   const format = width > 512 ? "bc7-rgba-unorm" : "bc5-rg-unorm";
   const either = encodeBlocks(format, data, width, height, { effort });
   same<typeof either, EncodedBc7 | EncodedChannels>(true);
+  same<typeof either.report.psnr, number>(true);
   // @ts-expect-error: only one of the two has it.
-  void either.report.psnr;
+  void either.report.over;
   const metric: BlockMetric = "perceptual";
   const small = width > 512 ? "bc1-rgb-unorm" : "bc7-rgba-unorm";
   const colored = encodeBlocks(small, data, width, height, { effort, metric });

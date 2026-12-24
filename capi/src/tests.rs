@@ -1576,6 +1576,9 @@ mod encode {
                 assert_eq!(status, PNBLOCK_OK);
             }
             assert!(got == want, "flags {flags}: the blocks");
+            // To a rounding, as a merged report's is worked out from two.
+            assert!((total.psnr - whole.psnr).abs() < 1e-9, "flags {flags}");
+            total.psnr = whole.psnr;
             assert_eq!(total, whole, "flags {flags}");
         }
     }
