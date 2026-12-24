@@ -165,15 +165,17 @@ fn the_error_is_what_the_block_decodes_to() {
     }
 }
 
+/// However early a search ends, its block is no worse than any of the faster
+/// efforts'. It can be worse than that of a search that ended sooner still:
+/// each ends with the best endpoints for the codes it came to.
 #[test]
-fn a_search_that_ends_early_has_the_best_block_so_far() {
+fn a_search_that_ends_early_is_no_worse_than_a_faster_effort() {
     let mut random = Random(fresh(563));
     for texels in blocks(&mut random, 255) {
         let colors = Colors::new(&texels, [1; 3], Palettes::Either);
         if colors.one().is_some() {
             continue;
         }
-        // Even one that ends at once is no worse than a faster effort.
         let how = How {
             weights: [1; 3],
             palettes: Palettes::Either,
@@ -184,11 +186,10 @@ fn a_search_that_ends_early_has_the_best_block_so_far() {
         let quick = Plan::EVERY.map(|plan| {
             dispatch!(crate::level::best(), simd => batch.blocks(simd, &plan, &how)).errors[0]
         });
-        let mut last = *quick.iter().min().expect("four");
+        let quick = *quick.iter().min().expect("four");
         for steps in [1, 1 << 10, 1 << 14, STEPS >> 4] {
             let (fitted, _) = search(crate::level::best(), &colors, steps);
-            assert!(fitted.error <= last, "{steps} steps: {texels:?}");
-            last = fitted.error;
+            assert!(fitted.error <= quick, "{steps} steps: {texels:?}");
             let coded = (format(Palettes::Either), &fitted.block);
             assert_eq!(decoded_error(&texels, [1; 3], 0, coded), fitted.error);
         }
