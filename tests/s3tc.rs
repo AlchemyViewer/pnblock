@@ -181,10 +181,10 @@ fn every_machine_makes_the_same_blocks() {
     assert_eq!(
         digests,
         [
-            0xb4e2_1e36_f8eb_30b2,
-            0x86ca_3586_c476_9efd,
-            0x8366_5e0a_73f4_10cf,
-            0xe7fa_933d_96c2_4d94,
+            0x0a05_faf1_6f08_2e7f,
+            0x7806_680e_710b_214b,
+            0x712e_0efc_f7c5_2092,
+            0xa5ce_51c4_6194_b4f4,
         ]
     );
 }
@@ -204,12 +204,44 @@ fn every_machine_makes_the_same_blocks_with_alpha_apart() {
     assert_eq!(
         digests,
         [
-            0x3723_ee0e_6e5b_103e,
-            0xb562_5577_5ab7_2d91,
-            0x254c_3c59_f099_2830,
-            0xe391_13fb_e051_e7dc,
+            0xf085_7fdb_c37a_151a,
+            0x7b08_052e_6405_dac5,
+            0x2044_7829_70bc_26c1,
+            0xd10c_a02c_38e7_13d9,
         ]
     );
+}
+
+/// A cut-out dithered like a chessboard, blue on its left and red on its
+/// right, keeps the colours of the pixels that show, whichever fields of the
+/// board those are.
+#[test]
+fn a_chessboard_of_clear_pixels_keeps_its_colors() {
+    for effort in EFFORTS {
+        for clear in [0, 1] {
+            let block: Vec<u8> = (0..16)
+                .flat_map(|at| {
+                    let (x, y) = (at % 4, at / 4);
+                    let alpha = if (x + y) % 2 == clear { 0 } else { 255 };
+                    let [red, blue] = if x < 2 { [0, 255] } else { [255, 0] };
+                    [red, 0, blue, alpha]
+                })
+                .collect();
+            let pixels = Pixels::packed(&block, 4, 4, PixelFormat::Rgba8);
+            for settings in [
+                Settings::bc1_alpha(effort),
+                Settings::bc2(effort).with_clear_color_ignored(true),
+                Settings::bc3(effort).with_clear_color_ignored(true),
+            ] {
+                let (_, report) = encode(settings, pixels);
+                assert!(
+                    report.error() <= 5_000,
+                    "{settings:?}, clear on {clear}: {}",
+                    report.error()
+                );
+            }
+        }
+    }
 }
 
 #[test]

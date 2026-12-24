@@ -1,6 +1,6 @@
 //! Pixels to BC7 blocks.
 
-use js_sys::{Array, Object, Uint8Array};
+use js_sys::{Array, Object};
 #[cfg(feature = "unstable-rdo")]
 use pnblock::bc7::Rdo;
 use pnblock::bc7::{Encoder, Mode, Report, Scratch, Settings};
@@ -70,7 +70,8 @@ pub(super) fn above(options: &Options) -> Result<Vec<u8>, JsValue> {
     let Some(above) = options.value(KEY)? else {
         return Ok(Vec::new());
     };
-    js::copied(&js::bytes(&above, &js::name(KEY))?)
+    let above = js::bytes(&above, &js::name(KEY))?;
+    above.copied(above.len()?)
 }
 
 /// Encodes `pixels`, laid out as `options`' `Bc7ImageOptions` say, with
@@ -107,7 +108,7 @@ pub(super) fn encode(
     }
     let done = job.encode().map_err(js::thrown)?;
     let encoded = Object::new();
-    js::set(&encoded, "blocks", Uint8Array::from(blocks.as_slice()));
+    js::set(&encoded, "blocks", js::copied_out(&blocks)?);
     js::set(&encoded, "report", report(&done));
     Ok(encoded.unchecked_into())
 }

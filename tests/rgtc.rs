@@ -219,6 +219,26 @@ fn every_machine_makes_the_same_blocks() {
     );
 }
 
+/// Four values evenly apart, a row's or a column's, are on the palette of
+/// endpoints put out by two thirds of their span, and every effort finds
+/// those.
+#[test]
+fn every_effort_makes_a_straight_gradient_exact() {
+    for down in [false, true] {
+        let steps = (0..16).map(|at| if down { at / 4 } else { at % 4 });
+        let bytes: Vec<u8> = steps.clone().map(|step| 100 + 3 * step).collect();
+        let wide = steps.map(|step| 257 * (100 + u16::from(step)));
+        let wide: Vec<u8> = wide.flat_map(u16::to_le_bytes).collect();
+        for effort in EFFORTS {
+            for (data, format) in [(&bytes, PixelFormat::R8), (&wide, PixelFormat::R16)] {
+                let pixels = Pixels::packed(data, 4, 4, format);
+                let (_, report) = encode(Settings::bc4(effort), pixels);
+                assert_eq!(report.error(), 0.0, "{effort:?}, {format:?}, {down}");
+            }
+        }
+    }
+}
+
 #[test]
 fn a_block_of_bc5_is_two_of_bc4() {
     let (width, height) = (70, 13);

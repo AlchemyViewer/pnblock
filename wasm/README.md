@@ -481,7 +481,7 @@ Where an image's sizes or formats don't go together, the call throws an
 | `"badPixelsSize"` | The pixels are shorter than the image, or longer, for `encodeBlocks` with no `stride`. |
 | `"badStride"` | The stride is less than a row of pixels. |
 | `"badAboveSize"` | `above` is not one row of the image's blocks. |
-| `"tooLarge"` | The module has no room for the image. |
+| `"tooLarge"` | The module, or JavaScript, has no room for the image. |
 | `"badOption"` | The block format does not take an option it was given, or its pixels lack the `channel` asked for. |
 | `"unsupported"` | The block format has no encoder, or the package was built without `rdo`, which an option asks for. |
 

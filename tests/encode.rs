@@ -1415,6 +1415,59 @@ fn weights_all_alike_encode_as_the_uniform_metric_whatever_they_are() {
     }
 }
 
+/// An alpha that doesn't count costs an opaque image nothing: a block is
+/// tried in every mode it is under the uniform metric, those that store no
+/// alpha among them, and its colours come as near or nearer. Of a few kinds of
+/// image, at every quick effort and level.
+#[test]
+fn alpha_of_no_weight_costs_an_opaque_image_nothing() {
+    let (width, height) = (64u32, 64u32);
+    let image = |color: fn(i32, i32) -> [i32; 3]| -> Vec<u8> {
+        let at = |i: u32| color((i % width) as i32, (i / width) as i32);
+        (0..width * height).flat_map(at).map(|v| v as u8).collect()
+    };
+    let kinds = [
+        // Two ramps of colours far apart in every block.
+        image(|x, y| {
+            let t = 16 * (y % 4) + 5 * (x % 2);
+            if x % 4 < 2 {
+                [220, 40 + 2 * t, 30]
+            } else {
+                [20, 60 + 2 * t, 230 - t]
+            }
+        }),
+        // A smooth gradient, whose channels run apart.
+        image(|x, y| [4 * x, 4 * y, 255 - 2 * x - y]),
+        // Flat cells, each edge in the middle of a block.
+        image(|x, y| match ((x + 2) / 8 + (y + 1) / 8) % 3 {
+            0 => [200, 90, 30],
+            1 => [40, 160, 70],
+            _ => [30, 60, 190],
+        }),
+    ];
+    for (kind, rgb) in kinds.iter().enumerate() {
+        let pixels = Pixels::packed(rgb, width, height, PixelFormat::Rgb8);
+        for effort in QUICK {
+            let error = |encoder: Encoder| {
+                let mut blocks = vec![0u8; 16 * 256];
+                let report = encoder.encode(pixels, &mut blocks);
+                report.expect("sizes that agree").error()
+            };
+            let settings = Settings::new(effort);
+            let uniform = error(Encoder::new(settings));
+            let apart = settings.with_metric(Metric::Weights([1, 1, 1, 0]));
+            let levels = Level::available().filter_map(|level| Encoder::at(apart, level));
+            for encoder in levels.chain([Encoder::new(apart)]) {
+                let apart = error(encoder);
+                assert!(
+                    apart <= uniform + uniform / 50,
+                    "image {kind}, {encoder:?}: {apart} against {uniform}"
+                );
+            }
+        }
+    }
+}
+
 /// Each effort's weights under the perceptual metric for an opaque block,
 /// in 32nds of the uniform metric's unit; any other block counts 32 in
 /// every channel.
@@ -2373,7 +2426,7 @@ fn every_machine_makes_the_same_bytes_under_every_setting() {
         ("weights past 255", 0x30e4_c5e4_c7e9_7e10),
         #[cfg(feature = "unstable-rdo")]
         ("weights far past 255, RDO", 0xa241_b999_b080_4f33),
-        ("weights without alpha", 0xd04d_bff4_0b92_ce52),
+        ("weights without alpha", 0xa558_cb65_c5fb_7dd1),
         ("exact extremes", 0xafcb_0ce4_89e0_3a2e),
         #[cfg(feature = "unstable-rdo")]
         ("exact extremes, RDO", 0x0b4c_cbaf_e6a9_9252),
@@ -2473,7 +2526,7 @@ fn every_machine_makes_the_same_bytes_on_every_path() {
     }
     digests.push(("escalation to the reference", digest(&bytes)));
     let expected: [(&str, u64); 8] = [
-        ("no weight on blue or alpha", 0x32ee_7c46_94f9_4cec),
+        ("no weight on blue or alpha", 0x8da8_fb5f_26b9_fcf5),
         ("no weight on red", 0x4764_ce8b_cb66_539f),
         (
             "told its choices, no weight on blue or alpha",

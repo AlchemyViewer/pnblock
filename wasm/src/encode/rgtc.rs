@@ -1,6 +1,6 @@
 //! Pixels to BC4 and BC5 blocks.
 
-use js_sys::{Object, Uint8Array};
+use js_sys::Object;
 use pnblock::rgtc::{Channel, Encoder, Mode, Report, Settings};
 use pnblock::{Format, PixelFormat};
 use wasm_bindgen::prelude::*;
@@ -66,7 +66,7 @@ pub(super) fn encode(settings: Settings, image: &Image) -> Result<EncodedBlocks,
         .encode(image.pixels(), &mut blocks)
         .map_err(js::thrown)?;
     let encoded = Object::new();
-    js::set(&encoded, "blocks", Uint8Array::from(blocks.as_slice()));
+    js::set(&encoded, "blocks", js::copied_out(&blocks)?);
     js::set(&encoded, "report", report(&done));
     Ok(encoded.unchecked_into())
 }

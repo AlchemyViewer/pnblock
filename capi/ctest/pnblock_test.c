@@ -663,7 +663,7 @@ static void test_s3tc(void) {
         {DIGEST(0x754376e9, 0x5696c711), DIGEST(0xe5d6dff3, 0x4d53f401),
          DIGEST(0x867ec6f1, 0x290adb32), DIGEST(0xe7236cb6, 0x627fe3dc)},
         {DIGEST(0x6aa40ecd, 0xdbebe976), DIGEST(0xb7d54937, 0x7de70d4d),
-         DIGEST(0xd55c57a2, 0x80792c76), DIGEST(0xc1f89102, 0x877a8be2)},
+         DIGEST(0xd55c57a2, 0x80792c76), DIGEST(0xa38606b4, 0x3b92ab97)},
     };
     static uint8_t image[PIXELS], turned[PIXELS], decoded[PIXELS];
     static uint8_t blocks[BLOCKS], other[BLOCKS];

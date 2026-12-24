@@ -1,7 +1,8 @@
 //! Blocks to pixels.
 
-use js_sys::{Float32Array, Int8Array, Int16Array, Object, Uint8Array, Uint8ClampedArray};
-use js_sys::{JsString, Uint16Array};
+use js_sys::{
+    Float32Array, Int8Array, Int16Array, JsString, Object, Uint8ClampedArray, Uint16Array,
+};
 use pnblock::{Decoder, Format, PixelFormat, PixelsMut, Profile};
 use wasm_bindgen::prelude::*;
 
@@ -73,15 +74,15 @@ pub fn decode_blocks(
     let expected = from
         .blocks_len(width, height)
         .ok_or_else(|| js::too_large(width, height))?;
-    if blocks.length() as usize != expected {
-        let found = blocks.length() as usize;
+    let found = blocks.len()?;
+    if found != expected {
         return Err(js::blocks_size(width, height, expected, found));
     }
     let row = to.row_bytes(width);
     let (row, len) = row
         .and_then(|row| Some((row, to.len(width, height, row)?)))
         .ok_or_else(|| js::too_large(width, height))?;
-    let blocks = js::copied(&blocks)?;
+    let blocks = blocks.copied(expected)?;
     let mut pixels = js::zeros(len)?;
     let out = PixelsMut::new(&mut pixels, width, height, row, to);
     Decoder::new()
@@ -97,7 +98,7 @@ pub fn decode_blocks(
     js::set(&decoded, "height", height);
     js::set(&decoded, "pixelFormat", name(to));
     js::set(&decoded, "channels", to.channels());
-    js::set(&decoded, "data", array(&pixels, to, from.is_signed()));
+    js::set(&decoded, "data", array(&pixels, to, from.is_signed())?);
     Ok(decoded.unchecked_into())
 }
 
@@ -125,9 +126,9 @@ fn refused(given: &BlockFormat, from: Format, to: PixelFormat) -> JsValue {
 
 /// `pixels` of `format` in the typed array that holds their values, in
 /// memory of its own, outside the module's.
-fn array(pixels: &[u8], format: PixelFormat, signed: bool) -> JsValue {
-    let buffer = Uint8Array::from(pixels).buffer();
-    match (format, signed) {
+fn array(pixels: &[u8], format: PixelFormat, signed: bool) -> Result<JsValue, JsValue> {
+    let buffer = js::copied_out(pixels)?.buffer();
+    Ok(match (format, signed) {
         (PixelFormat::R8 | PixelFormat::Rg8, true) => Int8Array::new(&buffer).into(),
         (PixelFormat::R16 | PixelFormat::Rg16, true) => Int16Array::new(&buffer).into(),
         // Half floats as their bits, as WebGL takes them: not every engine
@@ -139,5 +140,5 @@ fn array(pixels: &[u8], format: PixelFormat, signed: bool) -> JsValue {
             Float32Array::new(&buffer).into()
         }
         _ => Uint8ClampedArray::new(&buffer).into(),
-    }
+    })
 }

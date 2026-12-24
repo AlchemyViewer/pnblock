@@ -9,8 +9,8 @@
 //! 1. **The batch.** Up to [`BATCH`] blocks are cut from the image, their
 //!    channels laid out as planes. A block of one colour is coded by rule
 //!    and goes no further; the rest are put in three bins ([`Bin`]): the
-//!    blocks whose alpha is held at 255, those whose alpha is held at 0,
-//!    and the others, since each is estimated as different choices.
+//!    opaque blocks, those whose alpha is held at 0, and the others, since
+//!    each is estimated as different choices.
 //! 2. **The estimates.** For sixteen blocks of a bin at a time, each
 //!    channel's sixteen pixels are turned so that a vector holds one pixel
 //!    of every block, and the block's sums, scatter matrix, axes and
@@ -141,8 +141,12 @@ pub(crate) struct Work {
     /// channel: kept unless its own block is better and of another mode
     /// ([`grey_kept`]).
     grey: [u64; BATCH],
+    /// Whether each block is opaque, every pixel's alpha 255: estimated in
+    /// the modes that store no alpha too, whether alpha counts or not.
+    opaque: [bool; BATCH],
     /// Whether each block's alpha is held, and whether at 0 (every pixel's
-    /// alpha 0) in place of 255 (opaque).
+    /// alpha 0) in place of 255 (opaque). It is where it counts alone: an
+    /// opaque block's of no weight is free, and need not decode to 255.
     held: [bool; BATCH],
     clear: [bool; BATCH],
     /// Each block's pixels whose alpha is 255, and those whose alpha is 0,
@@ -177,6 +181,7 @@ impl Work {
             mask: [0; BATCH],
             ruled: [false; BATCH],
             grey: [u64::MAX; BATCH],
+            opaque: [false; BATCH],
             held: [false; BATCH],
             clear: [false; BATCH],
             alpha_high: [0; BATCH],
@@ -356,9 +361,9 @@ fn told_batch<S: Simd>(
         work.alpha_high[at] = high;
         work.alpha_low[at] = low;
         let (opaque, nothing) = (high | !mask == u16::MAX, low | !mask == u16::MAX);
-        let is_held = opaque && weights[3] != 0;
-        let is_clear = !is_held && nothing && weights[3] != 0;
-        work.held[at] = is_held || is_clear;
+        let is_clear = !opaque && nothing && weights[3] != 0;
+        work.opaque[at] = opaque;
+        work.held[at] = opaque && weights[3] != 0 || is_clear;
         work.clear[at] = is_clear;
         work.grey[at] = u64::MAX;
         work.ruled[at] = false;
@@ -501,13 +506,14 @@ fn batch<S: Simd>(
         work.alpha_high[at] = alpha.simd_eq(u8x16::splat(simd, 255)).to_bitmask() as u16;
         work.alpha_low[at] = alpha.simd_eq(u8x16::splat(simd, 0)).to_bitmask() as u16;
         // Opaque, or every pixel's alpha 0, as the pixels the image has
-        // say; where alpha counts, it is held.
-        let is_held = open.opaque && weights[3] != 0;
-        let is_clear = !is_held && open.nothing && weights[3] != 0;
-        work.held[at] = is_held || is_clear;
+        // say; where alpha counts, it is held. An opaque block is estimated
+        // as one either way: the modes that store no alpha decode it to 255.
+        let is_clear = !open.opaque && open.nothing && weights[3] != 0;
+        work.opaque[at] = open.opaque;
+        work.held[at] = open.opaque && weights[3] != 0 || is_clear;
         work.clear[at] = is_clear;
         work.tied[at] = cut::tied_of(&planes, mask);
-        let bin = if is_held {
+        let bin = if open.opaque {
             Bin::Held
         } else if is_clear {
             Bin::Clear
@@ -538,7 +544,7 @@ fn batch<S: Simd>(
         let block_held = work.held[at];
         let mut choices = 1;
         // A block whose alpha is held at 0 is checked as one with alpha.
-        if !block_held || work.clear[at] {
+        if !work.opaque[at] {
             for (next, &cost) in kept.cost.iter().enumerate().skip(1) {
                 if usize::from(lean.checks_alpha) > next && cost < f32::INFINITY {
                     choices = next + 1;
@@ -556,8 +562,7 @@ fn batch<S: Simd>(
         let rotated = matches!(work.kept[at].choice[0] & 7, 4 | 5);
         if work.tied[at] != 0
             && rotated
-            && block_held
-            && !work.clear[at]
+            && work.opaque[at]
             && work.grey[at] == u64::MAX
             && choices < 3
             && !work.kept[at].choice[..choices].contains(&six)
@@ -656,7 +661,7 @@ fn batch<S: Simd>(
             at,
             &packed,
             best_error,
-            &weigh.at(opaque_at(work, at)).weights,
+            &weigh.at(work.opaque[at]).weights,
         );
         // A block of one channel's bytes as one are written already.
         let grey = work.grey[at];
@@ -719,13 +724,6 @@ fn least(errors: &[u64; SLOTS]) -> (usize, u64) {
         best_error = select_unpredictable(less, error, best_error);
     }
     (best, best_error)
-}
-
-/// Whether the `at`th block's pixels are all opaque where alpha counts:
-/// held, and not at 0. What its weights are an opaque block's by.
-#[cfg_attr(not(debug_assertions), inline(always))]
-fn opaque_at(work: &Work, at: usize) -> bool {
-    work.held[at] && !work.clear[at]
 }
 
 /// Holds the block `packed` made of the `at`th block to its own rules and
@@ -891,8 +889,8 @@ impl<S: Simd> Ranked<S> {
 }
 
 /// The estimates of mode 6 and of modes 5 and 4 for the blocks of
-/// `group`, whose alpha is held where `HELD` and free otherwise, kept in
-/// `work`: `decide_held` and `decide_alpha` up to their
+/// `group`, opaque or of alpha held at 0 where `HELD` and others otherwise,
+/// kept in `work`: `decide_held` and `decide_alpha` up to their
 /// partitions. Whether mode 6 settles each block, a bit a lane.
 #[cfg_attr(debug_assertions, inline(never))]
 #[cfg_attr(not(debug_assertions), inline(always))]
@@ -948,8 +946,9 @@ impl Estimates for Lean {
     }
 }
 
-/// [`estimate`] for blocks whose alpha is held, at 0 where `clear`, of the
-/// scatter matrix `s` of their colours and their counts of pixels `n`.
+/// [`estimate`] for opaque blocks, and where `clear` for those whose alpha
+/// is held at 0, of the scatter matrix `s` of their colours and their counts
+/// of pixels `n`.
 #[cfg_attr(debug_assertions, inline(never))]
 #[cfg_attr(not(debug_assertions), inline(always))]
 fn held_estimate<S: Simd>(
@@ -965,19 +964,21 @@ fn held_estimate<S: Simd>(
     let mean = (wf[0] + wf[1] + wf[2]) / 3.0;
     let six = outline::<S, 3>(s, &weighed(simd, wf, colors), lean.turns);
     let read = reading(&six, &count, mean);
-    let six_cost = costs(
-        &CURVES.six,
-        count.n,
-        &read,
-        mean,
-        [true, false, false, false],
-    )[0];
+    // With alpha held, or free where it has no weight.
+    let six_cost = if wf[3].to_bits() == 0 {
+        let free = [false, true, false, false];
+        costs(&CURVES.six, count.n, &read, mean, free)[1]
+    } else {
+        let held = [true, false, false, false];
+        costs(&CURVES.six, count.n, &read, mean, held)[0]
+    };
     let mut ranked = Ranked::of(six_cost);
     let settled = six_cost.simd_lt(F::splat(simd, lean.settle));
     let parts = parting(simd, work, group);
     let infinity = F::splat(simd, f32::INFINITY);
-    // Rotation 0's colours are mode 6's, and its lone channel the alpha
-    // held. Mode 4 as on a block with alpha where alpha is held at 0.
+    // Rotation 0's colours are mode 6's, and its lone channel alpha, the
+    // same in every pixel. Mode 4 as on a block with alpha where alpha is
+    // held at 0.
     let four = if clear { lean.four_alpha } else { lean.four };
     let kinds = [true, four, four, false];
     let color = costs(&CURVES.color, count.n, &read, mean, kinds);
@@ -1159,12 +1160,12 @@ fn partition<S: Simd, const HELD: bool, const CLEAR: bool>(
     }
 }
 
-/// [`partition`] of the blocks of `group` in `C` channels, three where
-/// their alpha is held, at 0 where `clear`: their pixels `x`, which of them
-/// the image has, `masks`, and how many, `n`; those of a partition's second
-/// subset written in `kept`. Where alpha is held at 0, mode 7 in place of
-/// modes 1 and 3, its subsets read as mode 2's, three channels of five bits
-/// and two of index.
+/// [`partition`] of the blocks of `group` in `C` channels, three where they
+/// are opaque, or their alpha is held at 0 as `clear` says: their pixels `x`,
+/// which of them the image has, `masks`, and how many, `n`; those of a
+/// partition's second subset written in `kept`. Where alpha is held at 0,
+/// mode 7 in place of modes 1 and 3, its subsets read as mode 2's, three
+/// channels of five bits and two of index.
 #[cfg_attr(debug_assertions, inline(never))]
 #[cfg_attr(not(debug_assertions), inline(always))]
 fn partition_of<S: Simd, const C: usize>(
@@ -1413,7 +1414,7 @@ fn fit<S: Simd, const N: usize>(
             let mut w = [0f32; LANES];
             for (w, job) in w.iter_mut().zip(&jobs) {
                 let block = usize::from(job.block);
-                *w = weigh.at(opaque_at(work, block)).weights[job.channel(k)] as f32;
+                *w = weigh.at(work.opaque[block]).weights[job.channel(k)] as f32;
             }
             *wv = vector(simd, &w);
         }

@@ -553,3 +553,127 @@ test("a getter's own error is passed on, and leaves the encoder working", () => 
   throws(SyntaxError, /^the caller's$/, () => encoder.encode(pixels, 4, 4, options));
   assert.equal(encoder.encode(pixels, 4, 4).blocks.length, 16);
 });
+
+/** An array of `Type` whose buffer was transferred, as `postMessage` does. */
+function transferred(Type) {
+  const array = new Type(64);
+  structuredClone(array.buffer, { transfer: [array.buffer] });
+  return array;
+}
+
+test("pixels transferred away are refused, and leave the encoder working", () => {
+  const encoder = new Bc7Encoder();
+  for (const Type of [Uint8Array, Uint8ClampedArray]) {
+    const gone = transferred(Type);
+    refuses("badPixelsSize", / and 0 were given$/, () => encoder.encode(gone, 4, 4));
+    // An image of no pixels takes none, and reads none.
+    assert.equal(encoder.encode(gone, 0, 0).blocks.length, 0);
+    assert.equal(encoder.encode(pixels, 4, 4).blocks.length, 16);
+    refuses("badPixelsSize", /, not 0$/, () => encodeBlocks(BC1, gone, 4, 4));
+    refuses("badBlocksSize", /, not 0$/, () => decodeBlocks(BC7, gone, 4, 4));
+  }
+  const wide = transferred(Uint16Array);
+  refuses("badPixelsSize", /, not 0$/, () => encodeBlocks("bc4-r-unorm", wide, 4, 4));
+  encoder.free();
+});
+
+test("a proxy's own errors are passed on, and leave the encoder working", () => {
+  const encoder = new Bc7Encoder();
+  const trapped = new Proxy({}, {
+    ownKeys() {
+      throw new SyntaxError("the caller's");
+    },
+  });
+  throws(SyntaxError, /^the caller's$/, () => encoder.encode(pixels, 4, 4, trapped));
+  const { proxy, revoke } = Proxy.revocable({}, {});
+  revoke();
+  throws(TypeError, /revoked/, () => encoder.encode(pixels, 4, 4, proxy));
+  assert.equal(encoder.encode(pixels, 4, 4).blocks.length, 16);
+  encoder.free();
+});
+
+test("sizes of an array's own making are refused, and leave the encoder working", () => {
+  const encoder = new Bc7Encoder();
+  const thrower = {
+    valueOf() {
+      throw new SyntaxError("the caller's");
+    },
+  };
+  for (const key of ["byteLength", "byteOffset"]) {
+    const odd = new Uint8Array(64);
+    Object.defineProperty(odd, key, { value: thrower });
+    throws(TypeError, /own size must be a number$/, () => encoder.encode(odd, 4, 4));
+    const own = new Uint8Array(64);
+    Object.defineProperty(own, key, {
+      get() {
+        throw new SyntaxError("the caller's");
+      },
+    });
+    throws(SyntaxError, /^the caller's$/, () => encoder.encode(own, 4, 4));
+  }
+  // A width is made a number before the encoder is asked for anything.
+  throws(SyntaxError, /^the caller's$/, () => encoder.encode(pixels, thrower, 4));
+  assert.equal(encoder.encode(pixels, 4, 4).blocks.length, 16);
+  encoder.free();
+});
+
+test("a buffer of an array's own making is refused, and leaves the encoder working", () => {
+  const encoder = new Bc7Encoder();
+  // What isn't a buffer makes an array of a length of its own.
+  for (const value of [{}, null, 16, 65, "text", new Array(63), new Uint8Array(65)]) {
+    const odd = new Uint8Array(64);
+    Object.defineProperty(odd, "buffer", { value });
+    throws(TypeError, /own buffer must hold its bytes$/, () => encoder.encode(odd, 4, 4));
+    throws(TypeError, /own buffer must hold its bytes$/, () => encodeBlocks(BC1, odd, 4, 4));
+    const blocks = new Uint8Array(16);
+    Object.defineProperty(blocks, "buffer", { value: {} });
+    throws(TypeError, /own buffer must hold its bytes$/, () => decodeBlocks(BC7, blocks, 4, 4));
+  }
+  const own = new Uint8Array(64);
+  Object.defineProperty(own, "buffer", {
+    get() {
+      throw new SyntaxError("the caller's");
+    },
+  });
+  throws(SyntaxError, /^the caller's$/, () => encoder.encode(own, 4, 4));
+  // A buffer too short for the sizes the array gives.
+  const short = new Uint8Array(64);
+  Object.defineProperty(short, "buffer", { value: new ArrayBuffer(16) });
+  assert.throws(() => encoder.encode(short, 4, 4), RangeError);
+  assert.equal(encoder.encode(pixels, 4, 4).blocks.length, 16);
+  encoder.free();
+});
+
+test("a result JavaScript has no room for is refused, and nothing is kept", () => {
+  const encoder = new Bc7Encoder();
+  const [width, height] = [512, 512];
+  const large = new Uint8Array(4 * width * height);
+  const blocks = encoder.encode(large, width, height).blocks;
+  const Bytes = globalThis.Uint8Array;
+  // What it was set up with, which setting it up again gives.
+  const { memory } = pnblock.initSync();
+  const before = memory.buffer.byteLength;
+  // As an engine that is out of memory: no array of a length of its own.
+  globalThis.Uint8Array = new Proxy(Bytes, {
+    construct(target, args) {
+      if (typeof args[0] === "number") {
+        throw new RangeError("Array buffer allocation failed");
+      }
+      return Reflect.construct(target, args);
+    },
+  });
+  try {
+    for (let i = 0; i < 20; i++) {
+      refuses("tooLarge", /no room/, () => encoder.encode(large, width, height));
+      refuses("tooLarge", /no room/, () => encodeBlocks(BC1, large, width, height));
+      refuses("tooLarge", /no room/, () => encodeBlocks(BC3, large, width, height));
+      refuses("tooLarge", /no room/, () => decodeBlocks(BC7, blocks, width, height));
+    }
+  } finally {
+    globalThis.Uint8Array = Bytes;
+  }
+  // Room for one call's at a time, and not for twenty's.
+  assert.ok(memory.buffer.byteLength - before < 8 * 2 ** 20);
+  assert.deepEqual(encoder.encode(large, width, height).blocks, blocks);
+  encoder.free();
+});
