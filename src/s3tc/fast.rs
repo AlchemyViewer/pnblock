@@ -50,7 +50,7 @@ use fearless_simd::prelude::*;
 use fearless_simd::{Level, i16x16, u8x16, u8x64, u16x16, u16x32, u32x16};
 
 use crate::format::Format;
-use crate::pixels::PixelFormat;
+use crate::pixels::{PixelFormat, Rows};
 use crate::profile::Profile;
 use crate::rgtc::fast::{self as channel, TOP, codes_at_top, look8, low_bytes};
 use crate::walk::{Kernel, block8, run};
@@ -720,8 +720,8 @@ impl<C: Colors, A: channel::Palette> Kernel<16, 16> for Bc3<C, A> {
 }
 
 /// Decodes `blocks` of `format`, BC1 to BC3, rows of them from the top,
-/// into the `width` by `height` pixels of `out`, whose rows are `stride`
-/// bytes apart, as `pixels`, RGBA8 or BGRA8, by `profile`'s palettes at
+/// into the `width` by `height` pixels of `out`, whose rows lie as
+/// `rows` says, as `pixels`, RGBA8 or BGRA8, by `profile`'s palettes at
 /// `level`'s instruction set. The caller has checked the sizes and the
 /// pair, and that `level` has the shuffle of bytes the code is built on.
 #[expect(clippy::too_many_arguments, reason = "an image, and how to read it")]
@@ -734,9 +734,9 @@ pub(crate) fn image(
     width: usize,
     height: usize,
     out: &mut [u8],
-    stride: usize,
+    rows: Rows,
 ) {
-    let at = (level, format, pixels, blocks, width, height, out, stride);
+    let at = (level, format, pixels, blocks, width, height, out, rows);
     match profile {
         Profile::Exact => image_by::<Exact, channel::Exact>(at),
         Profile::Intel => image_by::<Intel, channel::Intel>(at),
@@ -754,12 +754,12 @@ type Image<'a> = (
     usize,
     usize,
     &'a mut [u8],
-    usize,
+    Rows,
 );
 
 /// [`image`] by the colours `C` and BC3's alpha by `A`.
 fn image_by<C: Colors, A: channel::Palette>(
-    (level, format, pixels, blocks, width, height, out, stride): Image<'_>,
+    (level, format, pixels, blocks, width, height, out, rows): Image<'_>,
 ) {
     let bgra = usize::from(pixels == PixelFormat::Bgra8);
     match format {
@@ -769,21 +769,21 @@ fn image_by<C: Colors, A: channel::Palette>(
                 transparent: format == Format::Bc1Rgba,
                 colors: PhantomData,
             };
-            run(level, kernel, blocks, width, height, out, stride);
+            run(level, kernel, blocks, width, height, out, rows);
         }
         Format::Bc2 => {
             let kernel = Bc2::<C> {
                 pick: &PICKS[1][bgra],
                 colors: PhantomData,
             };
-            run(level, kernel, blocks, width, height, out, stride);
+            run(level, kernel, blocks, width, height, out, rows);
         }
         _ => {
             let kernel = Bc3::<C, A> {
                 pick: &PICKS[1][bgra],
                 palettes: PhantomData,
             };
-            run(level, kernel, blocks, width, height, out, stride);
+            run(level, kernel, blocks, width, height, out, rows);
         }
     }
 }

@@ -86,7 +86,7 @@ use super::tables::{FIELDS, MODES, PB};
 use crate::bptc;
 use crate::bptc::HIGH;
 use crate::level::vectors;
-use crate::pixels::PixelFormat;
+use crate::pixels::{PixelFormat, Rows};
 use crate::walk::{self, Kernel};
 
 /// The runs of bits each lane gathers.
@@ -962,21 +962,21 @@ fn decode<S: Simd>(
     width: usize,
     height: usize,
     out: &mut [u8],
-    stride: usize,
+    rows: Rows,
     signed: bool,
     pixels: PixelFormat,
 ) {
     match (pixels == PixelFormat::Rgba32f, signed) {
-        (false, false) => walk::image(simd, Halves::<false>, blocks, width, height, out, stride),
-        (false, true) => walk::image(simd, Halves::<true>, blocks, width, height, out, stride),
-        (true, false) => walk::image(simd, Singles::<false>, blocks, width, height, out, stride),
-        (true, true) => walk::image(simd, Singles::<true>, blocks, width, height, out, stride),
+        (false, false) => walk::image(simd, Halves::<false>, blocks, width, height, out, rows),
+        (false, true) => walk::image(simd, Halves::<true>, blocks, width, height, out, rows),
+        (true, false) => walk::image(simd, Singles::<false>, blocks, width, height, out, rows),
+        (true, true) => walk::image(simd, Singles::<true>, blocks, width, height, out, rows),
     }
 }
 
 /// Decodes `blocks`, rows of them from the top, of the signed format where
 /// `signed` is set, into the `width` by `height` pixels of `out`, whose
-/// rows are `stride` bytes apart, with `level`'s instruction set. The
+/// rows lie as `rows` says, with `level`'s instruction set. The
 /// caller has checked the sizes, and that `pixels` is
 /// [`PixelFormat::Rgba16f`] or [`PixelFormat::Rgba32f`].
 #[expect(clippy::too_many_arguments, reason = "an image and its format")]
@@ -986,12 +986,12 @@ pub(crate) fn image(
     width: usize,
     height: usize,
     out: &mut [u8],
-    stride: usize,
+    rows: Rows,
     signed: bool,
     pixels: PixelFormat,
 ) {
     if !vectors(level) {
-        return reference::image(blocks, width, height, out, stride, signed, pixels);
+        return reference::image(blocks, width, height, out, rows, signed, pixels);
     }
-    dispatch!(level, simd => decode(simd, blocks, width, height, out, stride, signed, pixels));
+    dispatch!(level, simd => decode(simd, blocks, width, height, out, rows, signed, pixels));
 }

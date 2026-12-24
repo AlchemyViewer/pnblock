@@ -39,6 +39,10 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `Pixels::packed` wraps an image whose rows have nothing between them. An
   encode refuses a buffer that isn't exactly the image's size, so an image
   given the wrong pixel format is an error.
+- `Pixels::flipped` and `PixelsMut::flipped` turn an image's rows over, for a
+  buffer whose first row is the image's last, as OpenGL has it. A decode
+  writes each row in its place and never reads the buffer, and an encode
+  copies nothing.
 - `Format::encodes_from` tells you whether a format is encoded from a pixel
   format. `Error::NoEncoder` is returned for a format with no encoder.
 - `pnblock-capi`, a C API: decodes of every format by every profile,

@@ -111,11 +111,7 @@ pub(crate) fn bands<const BYTES: usize, Report: Merge, Scratch>(
             };
             let y = 4 * b * rows;
             let height = (pixels.height as usize - y).min(4 * rows);
-            let pixels = Pixels {
-                data: &pixels.data[y * pixels.stride..],
-                height: height as u32,
-                ..*pixels
-            };
+            let pixels = pixels.band(y, height);
             mine.merge(&band(&pixels, part, b * size, scratch.as_deref_mut()));
         }
         lock(&merged).merge(&mine);

@@ -84,14 +84,14 @@ pub fn decode_blocks(
         .ok_or_else(|| js::too_large(width, height))?;
     let blocks = blocks.copied(expected)?;
     let mut pixels = js::zeros(len)?;
-    let out = PixelsMut::new(&mut pixels, width, height, row, to);
+    let mut out = PixelsMut::new(&mut pixels, width, height, row, to);
+    if flip {
+        out = out.flipped();
+    }
     Decoder::new()
         .with_profile(profile)
         .decode(from, &blocks, out)
         .map_err(js::thrown)?;
-    if flip && !pixels.is_empty() {
-        js::flip(&mut pixels, height, row, row);
-    }
 
     let decoded = Object::new();
     js::set(&decoded, "width", width);

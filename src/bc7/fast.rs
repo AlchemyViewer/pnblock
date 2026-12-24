@@ -75,7 +75,7 @@ use crate::bc7::reference;
 use crate::bc7::tables::{LAYOUTS, MODES};
 use crate::bptc::{self, HIGH, shape_of};
 use crate::level::shuffles;
-use crate::pixels::PixelFormat;
+use crate::pixels::{PixelFormat, Rows};
 use crate::walk::{self, Kernel};
 
 /// What decoding a block of one mode takes. The vectors are four blocks
@@ -905,17 +905,17 @@ fn decode<S: Simd>(
     width: usize,
     height: usize,
     out: &mut [u8],
-    stride: usize,
+    rows: Rows,
     format: PixelFormat,
 ) {
     let kernel = Bc7 {
         order: order(format),
     };
-    walk::image(simd, kernel, blocks, width, height, out, stride);
+    walk::image(simd, kernel, blocks, width, height, out, rows);
 }
 
 /// Decodes `blocks`, rows of them from the top, into the `width` by
-/// `height` pixels of `out`, whose rows are `stride` bytes apart, with
+/// `height` pixels of `out`, whose rows lie as `rows` says, with
 /// `level`'s instruction set. The caller has checked the sizes.
 pub(crate) fn image(
     level: Level,
@@ -923,11 +923,11 @@ pub(crate) fn image(
     width: usize,
     height: usize,
     out: &mut [u8],
-    stride: usize,
+    rows: Rows,
     format: PixelFormat,
 ) {
     if !shuffles(level) {
-        return reference::image(blocks, width, height, out, stride, format);
+        return reference::image(blocks, width, height, out, rows, format);
     }
-    dispatch!(level, simd => decode(simd, blocks, width, height, out, stride, format));
+    dispatch!(level, simd => decode(simd, blocks, width, height, out, rows, format));
 }

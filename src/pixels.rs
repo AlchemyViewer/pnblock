@@ -98,11 +98,56 @@ impl PixelFormat {
     }
 }
 
+/// Where each row of an image starts in its buffer.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Rows {
+    /// The bytes from one row to the next.
+    pub(crate) stride: usize,
+    /// How many there are.
+    pub(crate) height: usize,
+    /// Whether the image's last row is the buffer's first.
+    pub(crate) flipped: bool,
+}
+
+impl Rows {
+    /// Rows from the image's top, `stride` bytes apart: however many, as it is
+    /// only from the last that they are counted.
+    #[cfg(any(feature = "encode", test))]
+    pub(crate) const fn upright(stride: usize) -> Self {
+        Self {
+            stride,
+            height: 0,
+            flipped: false,
+        }
+    }
+
+    /// Where the row `y` down from the image's top starts, in an image whose
+    /// sizes are checked.
+    #[inline(always)]
+    pub(crate) const fn start(self, y: usize) -> usize {
+        let row = if self.flipped { self.height - 1 - y } else { y };
+        row * self.stride
+    }
+
+    /// Where the first in the buffer of the `count` rows from the row `top`
+    /// starts.
+    #[inline(always)]
+    pub(crate) const fn band(self, top: usize, count: usize) -> usize {
+        let row = if self.flipped {
+            self.height - top - count
+        } else {
+            top
+        };
+        row * self.stride
+    }
+}
+
 /// A buffer for a decode to write an image into.
 ///
-/// The image is stored in rows from the top, with each pixel laid out as
-/// its [`PixelFormat`] says. Each row starts `stride` bytes after the one
-/// before, and the stride is at least the length of a row of pixels.
+/// The image is stored in rows from the top, or from the bottom with
+/// [`PixelsMut::flipped`], with each pixel laid out as its [`PixelFormat`]
+/// says. Each row starts `stride` bytes after the one before, and the stride
+/// is at least the length of a row of pixels.
 ///
 /// A decode writes the image's pixels and nothing else. Any bytes between
 /// the end of one row's pixels and the start of the next are left as they
@@ -113,6 +158,7 @@ pub struct PixelsMut<'a> {
     pub(crate) height: u32,
     pub(crate) stride: usize,
     pub(crate) format: PixelFormat,
+    pub(crate) flipped: bool,
 }
 
 impl<'a> PixelsMut<'a> {
@@ -135,6 +181,33 @@ impl<'a> PixelsMut<'a> {
             height,
             stride,
             format,
+            flipped: false,
+        }
+    }
+
+    /// Returns this buffer with the image's rows the other way up: its last
+    /// row first, as OpenGL has a texture's. Flipping it again undoes it.
+    ///
+    /// A decode writes each row in its place and never reads the buffer, so
+    /// it may be mapped GPU memory here too.
+    ///
+    /// ```
+    /// use pnblock::{Format, PixelFormat, PixelsMut};
+    ///
+    /// // Two blocks, one above the other: red over blue.
+    /// let blocks = [[0x00, 0xF8, 0, 0, 0, 0, 0, 0], [0x1F, 0, 0, 0, 0, 0, 0, 0]];
+    /// let mut rgba = [0; 4 * 8 * 4];
+    /// let out = PixelsMut::new(&mut rgba, 4, 8, 4 * 4, PixelFormat::Rgba8);
+    /// pnblock::decode(Format::Bc1Rgb, blocks.as_flattened(), out.flipped())?;
+    /// assert_eq!(rgba[..4], [0, 0, 255, 255]);
+    /// assert_eq!(rgba[4 * 4 * 7..][..4], [255, 0, 0, 255]);
+    /// # Ok::<(), pnblock::Error>(())
+    /// ```
+    #[must_use]
+    pub fn flipped(self) -> Self {
+        Self {
+            flipped: !self.flipped,
+            ..self
         }
     }
 }
@@ -148,6 +221,7 @@ impl fmt::Debug for PixelsMut<'_> {
             .field("height", &self.height)
             .field("stride", &self.stride)
             .field("format", &self.format)
+            .field("flipped", &self.flipped)
             .field("len", &self.data.len())
             .finish()
     }
@@ -155,9 +229,10 @@ impl fmt::Debug for PixelsMut<'_> {
 
 /// An image to encode.
 ///
-/// The image is stored in rows from the top, with each pixel laid out as
-/// its [`PixelFormat`] says. Each row starts `stride` bytes after the one
-/// before, and the stride is at least the length of a row of pixels.
+/// The image is stored in rows from the top, or from the bottom with
+/// [`Pixels::flipped`], with each pixel laid out as its [`PixelFormat`] says.
+/// Each row starts `stride` bytes after the one before, and the stride is at
+/// least the length of a row of pixels.
 ///
 /// An encode reads the image's pixels and nothing else. Bytes between the
 /// end of one row's pixels and the start of the next are never looked at,
@@ -184,6 +259,9 @@ pub struct Pixels<'a> {
     /// Whether the buffer must be the image's length exactly
     /// ([`Pixels::packed`]).
     pub(crate) packed: bool,
+    /// Whether the image's last row is the buffer's first
+    /// ([`Pixels::flipped`]).
+    pub(crate) flipped: bool,
 }
 
 #[cfg(feature = "encode")]
@@ -209,6 +287,7 @@ impl<'a> Pixels<'a> {
             stride,
             format,
             packed: false,
+            flipped: false,
         }
     }
 
@@ -275,15 +354,65 @@ impl<'a> Pixels<'a> {
         Self::new(data, width, height, stride, PixelFormat::Rgb8)
     }
 
+    /// Returns this image with its rows the other way up: the buffer's last row
+    /// is its first, as in a texture read back from OpenGL. Flipping it again
+    /// undoes it.
+    ///
+    /// The blocks are those of the image so turned, copied nowhere.
+    ///
+    /// ```
+    /// use pnblock::{Effort, Format, PixelFormat, Pixels};
+    ///
+    /// // Two rows of blocks, dark over light, and the same with the light first.
+    /// let upright = [[20u8; 16], [200; 16]];
+    /// let turned = [upright[1], upright[0]];
+    /// let upright = Pixels::packed(upright.as_flattened(), 4, 8, PixelFormat::R8);
+    /// let turned = Pixels::packed(turned.as_flattened(), 4, 8, PixelFormat::R8);
+    /// let (mut want, mut got) = ([0; 2 * 8], [0; 2 * 8]);
+    /// pnblock::encode(Format::Bc4Unorm, Effort::Fast, upright, &mut want)?;
+    /// pnblock::encode(Format::Bc4Unorm, Effort::Fast, turned.flipped(), &mut got)?;
+    /// assert_eq!(got, want);
+    /// # Ok::<(), pnblock::Error>(())
+    /// ```
+    #[must_use]
+    pub const fn flipped(mut self) -> Self {
+        self.flipped = !self.flipped;
+        self
+    }
+
+    /// Its rows, in the buffer.
+    #[inline(always)]
+    const fn rows(&self) -> Rows {
+        Rows {
+            stride: self.stride,
+            height: self.height as usize,
+            flipped: self.flipped,
+        }
+    }
+
+    /// Where the row `y` down from the image's top starts in the buffer, in an
+    /// image whose sizes are checked.
+    #[inline(always)]
+    pub(crate) const fn start(&self, y: usize) -> usize {
+        self.rows().start(y)
+    }
+
+    /// The `count` rows from the row `top`, which the image has, as an image
+    /// of their own.
+    #[inline(always)]
+    pub(crate) fn band(&self, top: usize, count: usize) -> Self {
+        Self {
+            data: &self.data[self.rows().band(top, count)..],
+            height: count as u32,
+            ..*self
+        }
+    }
+
     /// The pixels of the row of blocks `row`, which the image has: four rows,
     /// or as many as are left.
     pub(crate) fn block_row(&self, row: usize) -> Self {
         let top = 4 * row;
-        Self {
-            data: &self.data[top * self.stride..],
-            height: (self.height - top as u32).min(4),
-            ..*self
-        }
+        self.band(top, (self.height as usize - top).min(4))
     }
 
     /// Returns the image's width in pixels.
@@ -308,6 +437,7 @@ impl fmt::Debug for Pixels<'_> {
             .field("height", &self.height)
             .field("stride", &self.stride)
             .field("format", &self.format)
+            .field("flipped", &self.flipped)
             .field("len", &self.data.len())
             .finish()
     }

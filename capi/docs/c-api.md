@@ -287,7 +287,8 @@ NULL for the defaults. It holds two choices:
   exact value once. `PNBLOCK_PROFILE_AMD`, `_APPLE`, `_INTEL` and
   `_NVIDIA` give the values that vendor's GPUs give, bit for bit.
 - **`flags`** can be `PNBLOCK_FLIP_ROWS`, which writes the image's last row
-  first, as OpenGL stores an image.
+  first, as OpenGL stores an image. The buffer is only written, never read,
+  so it can be a mapped texture here too.
 
 ```c
 /* Decodes as an NVIDIA GPU does, with the image's last row first. */
@@ -943,10 +944,8 @@ static pnblock_status encode_on_pool(uint32_t format,
   same as on one thread.
 - **Small images** mostly stay on your thread, where sharing them would
   gain little.
-- **`PNBLOCK_FLIP_ROWS`** works with a pool too, and each thread flips the
-  rows it encodes. On 12 threads, a flipped 2048×2048 BC7 image took 1.1
-  times as long as an unflipped one at `FASTEST`, and no longer at
-  `DEFAULT`.
+- **`PNBLOCK_FLIP_ROWS`** works with a pool too, and an encode takes no
+  longer with it.
 
 Don't start an encode on a pool where the pool's threads are waiting for
 your thread, such as while you hold a lock that they need, or in a
@@ -988,11 +987,9 @@ one does. A pool's threads have room to spare, 2 MB each.
 
 Blocks themselves are never wrong: any bytes decode to something.
 
-The library allocates very little. An encode with `PNBLOCK_FLIP_ROWS`
-copies a few rows at a time, or 512 and more with `rdo` on a pool. It
-returns `PNBLOCK_TOO_LARGE` if the system has no memory for them. If there
-is none for a scratch or a pool, `pnblock_bc7_scratch_new` or
-`pnblock_pool_new` ends the program, as Rust programs do.
+The library allocates very little: a scratch, a pool, and the little that
+sharing an encode over a pool takes. If the system has no memory for one,
+the call ends the program, as Rust programs do.
 
 ## Beside another Rust library
 

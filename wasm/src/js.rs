@@ -268,15 +268,6 @@ pub(crate) fn zeros(len: usize) -> Result<Vec<u8>, JsValue> {
     Ok(zeros)
 }
 
-/// Swaps `height` rows of `row` bytes, `stride` apart, top for bottom.
-pub(crate) fn flip(data: &mut [u8], height: u32, row: usize, stride: usize) {
-    let height = height as usize;
-    for top in 0..height / 2 {
-        let (above, below) = data.split_at_mut((height - 1 - top) * stride);
-        above[top * stride..][..row].swap_with_slice(&mut below[..row]);
-    }
-}
-
 /// A `TypeError`.
 pub(crate) fn type_error(message: &str) -> JsValue {
     TypeError::new(message).into()

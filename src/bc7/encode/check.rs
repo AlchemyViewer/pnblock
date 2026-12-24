@@ -5,7 +5,7 @@ use fearless_simd::Level;
 
 use super::{Encoder, Report};
 use crate::encode::color::check::{self, Checks, Decode, RUN};
-use crate::pixels::{PixelFormat, Pixels};
+use crate::pixels::{PixelFormat, Pixels, Rows};
 
 /// BC7's blocks, as the check decodes them.
 #[derive(Clone, Copy, Debug)]
@@ -15,7 +15,15 @@ impl Decode<16> for Bc7 {
     #[inline(always)]
     fn decode(self, level: Level, run: &[[u8; 16]], decoded: &mut [u8; RUN * 64]) {
         let wide = 4 * run.len();
-        crate::bc7::fast::image(level, run, wide, 4, decoded, 4 * wide, PixelFormat::Rgba8);
+        crate::bc7::fast::image(
+            level,
+            run,
+            wide,
+            4,
+            decoded,
+            Rows::upright(4 * wide),
+            PixelFormat::Rgba8,
+        );
     }
 }
 

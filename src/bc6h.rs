@@ -9,11 +9,11 @@ pub(crate) mod fields;
 pub(crate) mod reference;
 pub(crate) mod tables;
 
-use crate::pixels::PixelFormat;
+use crate::pixels::{PixelFormat, Rows};
 
 /// Decodes `blocks`, rows of them from the top, of the signed format where
 /// `signed` is set, into the `width` by `height` pixels of `out`, whose
-/// rows are `stride` bytes apart, as `pixels` lays a pixel out: with the
+/// rows lie as `rows` says, as `pixels` lays a pixel out: with the
 /// fast decoder at `level`, or with the reference where there is none.
 /// The caller has checked the sizes, and that `pixels` is
 /// [`PixelFormat::Rgba16f`] or [`PixelFormat::Rgba32f`].
@@ -24,12 +24,12 @@ pub(crate) fn image(
     width: usize,
     height: usize,
     out: &mut [u8],
-    stride: usize,
+    rows: Rows,
     signed: bool,
     pixels: PixelFormat,
 ) {
     match level {
-        Some(level) => fast::image(level, blocks, width, height, out, stride, signed, pixels),
-        None => reference::image(blocks, width, height, out, stride, signed, pixels),
+        Some(level) => fast::image(level, blocks, width, height, out, rows, signed, pixels),
+        None => reference::image(blocks, width, height, out, rows, signed, pixels),
     }
 }

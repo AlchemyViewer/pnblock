@@ -1,9 +1,9 @@
 //! Pixels to BC4 and BC5 blocks.
 
+use pnblock::Pixels;
 use pnblock::rgtc::{Channel, Encoder, Mode, Report, Settings};
-use pnblock::{Effort, Pixels};
 
-use super::{Image, Share, encode_flipped, pnblock_encode_params, read_effort, read_params};
+use super::{pnblock_encode_params, read_effort, read_image, read_params};
 use crate::ffi::{Out, Plain, Result, apart, bytes_mut, guard, read_in, status, versioned};
 use crate::format::read_format;
 use crate::pool::pnblock_pool;
@@ -198,11 +198,11 @@ pub unsafe extern "C" fn pnblock_rgtc_encode(
         let (flip, pool) = unsafe { read_params(params) }?;
         apart((pixels.data, pixels.size), (blocks, blocks_size))?;
         // SAFETY: as this function's contract.
-        let image = unsafe { Image::new(&pixels) }?;
+        let image = unsafe { read_image(&pixels, flip) }?;
         // SAFETY: as this function's contract; apart from the pixels, as
         // checked.
         let blocks = unsafe { bytes_mut(blocks, blocks_size) }?;
-        let done = encode_image(settings, &image, flip, blocks, pool)?;
+        let done = encode(settings, image, blocks, pool)?;
         if let Some(out) = out {
             out.write(&report_value(&done));
         }
@@ -210,62 +210,22 @@ pub unsafe extern "C" fn pnblock_rgtc_encode(
     })
 }
 
-/// Encodes `image`, with its rows from the last to the first where `flip`
-/// says so, on the threads of `pool` where it is given.
-pub(super) fn encode_image(
-    settings: Settings,
-    image: &Image<'_>,
-    flip: bool,
-    blocks: &mut [u8],
-    pool: Option<&pnblock_pool>,
-) -> Result<Report> {
-    let encoder = Encoder::new(settings);
-    if !flip || blocks.is_empty() {
-        return encode(&encoder, image.pixels(), blocks, pool);
-    }
-    let share = Share {
-        format: settings.format(),
-        pool,
-        least: least_shared(&encoder),
-    };
-    encode_flipped(
-        image,
-        blocks,
-        &share,
-        (),
-        |pixels, blocks, ()| encode(&encoder, pixels, blocks, None),
-        Report::merge,
-    )
-}
-
-/// Encodes one image, or one band of it, on the threads of `pool` where it
-/// is given.
+/// Encodes the image `pixels`, on the threads of `pool` where it is given.
 #[cfg_attr(
     not(feature = "parallel"),
     expect(unused_variables, reason = "a pool keeps no threads")
 )]
-fn encode(
-    encoder: &Encoder,
+pub(super) fn encode(
+    settings: Settings,
     pixels: Pixels<'_>,
     blocks: &mut [u8],
     pool: Option<&pnblock_pool>,
 ) -> Result<Report> {
+    let encoder = Encoder::new(settings);
     #[cfg(feature = "parallel")]
     if let Some(threads) = pnblock_pool::kept(pool) {
         let job = encoder.job(pixels, blocks).parallel_in(threads);
         return job.encode().map_err(status);
     }
     encoder.encode(pixels, blocks).map_err(status)
-}
-
-/// The blocks an image has for each thread that shares it, at least: from a
-/// twentieth of a millisecond of work to a third, as `Job::parallel_in`
-/// spreads one.
-fn least_shared(encoder: &Encoder) -> usize {
-    match encoder.settings().effort() {
-        Effort::Fastest => 32_768,
-        Effort::Faster => 16_384,
-        Effort::Fast => 8_192,
-        _ => 4_096,
-    }
 }

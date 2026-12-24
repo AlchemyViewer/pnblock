@@ -113,7 +113,7 @@ fn together<S: Simd, const BYTES: usize>(
     for (n, run) in runs.iter_mut().enumerate() {
         let mut rows = [u32x16::splat(simd, 0); 4];
         for (y, row) in rows.iter_mut().enumerate() {
-            let from = y * pixels.stride + 16 * LANES * n;
+            let from = pixels.start(y) + 16 * LANES * n;
             *row = quantized(simd, &pixels.data[from..][..16 * LANES]);
         }
         let first = rows[0] | (rows[1] << 16);

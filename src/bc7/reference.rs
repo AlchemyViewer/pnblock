@@ -12,7 +12,7 @@
 //! 255, which [`image`](super::image) puts in after either decoder.
 
 use crate::bc7::block::Block;
-use crate::pixels::PixelFormat;
+use crate::pixels::{PixelFormat, Rows};
 use crate::walk;
 
 /// The sixteen pixels of the block `bytes` as RGBA, in rows from the top
@@ -22,18 +22,18 @@ pub(crate) fn texels(bytes: &[u8; 16]) -> [[u8; 4]; 16] {
 }
 
 /// Decodes `blocks`, rows of them from the top, into the `width` by
-/// `height` pixels of `out`, whose rows are `stride` bytes apart. The
+/// `height` pixels of `out`, whose rows lie as `rows` says. The
 /// caller has checked the sizes.
 pub(crate) fn image(
     blocks: &[[u8; 16]],
     width: usize,
     height: usize,
     out: &mut [u8],
-    stride: usize,
+    rows: Rows,
     format: PixelFormat,
 ) {
     let bgra = format == PixelFormat::Bgra8;
-    walk::reference(blocks, width, height, out, stride, |bytes| {
+    walk::reference(blocks, width, height, out, rows, |bytes| {
         texels(bytes).map(|[r, g, b, a]| if bgra { [b, g, r, a] } else { [r, g, b, a] })
     });
 }

@@ -138,32 +138,6 @@ impl pnblock_pool {
     pub(crate) fn kept(pool: Option<&Self>) -> Option<&ThreadPool> {
         pool.and_then(|pool| pool.kept.as_deref())
     }
-
-    /// Runs `mine` on the caller's thread, and `work` on up to `others` of
-    /// the threads of `pool` as they come free, and returns once all have
-    /// run. A pool that keeps no threads runs `mine` alone, so `mine` must
-    /// see to all there is to do.
-    #[cfg_attr(
-        not(feature = "parallel"),
-        expect(unused_variables, reason = "a pool keeps no threads")
-    )]
-    pub(crate) fn share(
-        pool: Option<&Self>,
-        others: usize,
-        mine: impl FnOnce(),
-        work: impl Fn() + Sync,
-    ) {
-        #[cfg(feature = "parallel")]
-        if let Some(kept) = Self::kept(pool) {
-            return kept.in_place_scope(|scope| {
-                for _ in 0..others {
-                    scope.spawn(|_| work());
-                }
-                mine();
-            });
-        }
-        mine();
-    }
 }
 
 /// Makes a pool of `threads` threads for encodes to share: as many as the

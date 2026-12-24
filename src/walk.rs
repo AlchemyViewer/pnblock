@@ -15,6 +15,8 @@
 use fearless_simd::prelude::*;
 use fearless_simd::{Level, dispatch, u8x16, u64x2};
 
+use crate::pixels::Rows;
+
 /// A format's decoder of one block in vector code, as [`image`] drives
 /// it, for blocks of `BLOCK` bytes and rows of four pixels of `ROW` bytes:
 /// four times the bytes a pixel takes in the output.
@@ -48,7 +50,7 @@ pub(crate) trait Kernel<const BLOCK: usize, const ROW: usize>: Copy {
 }
 
 /// Decodes `blocks`, rows of them from the top, into the `width` by
-/// `height` pixels of `out`, whose rows are `stride` bytes apart, with
+/// `height` pixels of `out`, whose rows lie as `rows` says, with
 /// `kernel` and `simd`'s instruction set. The caller has checked the
 /// sizes.
 #[inline(always)]
@@ -59,25 +61,31 @@ pub(crate) fn image<S: Simd, K: Kernel<BLOCK, ROW>, const BLOCK: usize, const RO
     width: usize,
     height: usize,
     out: &mut [u8],
-    stride: usize,
+    rows: Rows,
 ) {
     // The blocks across the image, and those of them wholly inside it.
     let (across, whole) = (width.div_ceil(4), width / 4);
     for (band, blocks) in blocks.chunks_exact(across).enumerate() {
         let top = 4 * band;
         let lines = (height - top).min(4);
-        let out = &mut out[top * stride..];
         if lines < 4 {
             // The bottom edge: every block is cut.
             for (n, bytes) in blocks.iter().enumerate() {
-                let pixels = (width - 4 * n).min(4);
-                cut(simd, kernel, bytes, out, stride, ROW * n, pixels, lines);
+                let inside = [(width - 4 * n).min(4), lines];
+                cut(simd, kernel, bytes, out, rows, [ROW * n, top], inside);
             }
             continue;
         }
-        let (line0, rest) = out.split_at_mut(stride);
-        let (line1, rest) = rest.split_at_mut(stride);
-        let (line2, line3) = rest.split_at_mut(stride);
+        // The four lines as the buffer has them, and then as the image has.
+        let four = &mut out[rows.band(top, 4)..];
+        let (line0, rest) = four.split_at_mut(rows.stride);
+        let (line1, rest) = rest.split_at_mut(rows.stride);
+        let (line2, line3) = rest.split_at_mut(rows.stride);
+        let [line0, line1, line2, line3] = if rows.flipped {
+            [line3, line2, line1, line0]
+        } else {
+            [line0, line1, line2, line3]
+        };
         let (out0, _) = line0[..ROW * whole].as_chunks_mut::<ROW>();
         let (out1, _) = line1[..ROW * whole].as_chunks_mut::<ROW>();
         let (out2, _) = line2[..ROW * whole].as_chunks_mut::<ROW>();
@@ -104,38 +112,43 @@ pub(crate) fn image<S: Simd, K: Kernel<BLOCK, ROW>, const BLOCK: usize, const RO
         }
         if whole < across {
             // The right edge.
-            let pixels = width - 4 * whole;
-            let at = ROW * whole;
-            cut(simd, kernel, &blocks[whole], out, stride, at, pixels, 4);
+            let inside = [width - 4 * whole, 4];
+            cut(
+                simd,
+                kernel,
+                &blocks[whole],
+                out,
+                rows,
+                [ROW * whole, top],
+                inside,
+            );
         }
     }
 }
 
 /// Decodes one block that reaches past the image's edge: the first
-/// `pixels` of its first `lines` rows, to `at` bytes into each of `out`'s
-/// rows.
+/// `pixels` of its first `lines` rows, to `at` bytes into each of the image's
+/// rows from the row `top`.
 #[inline(always)]
-#[expect(clippy::too_many_arguments, reason = "one block's place in an image")]
 fn cut<S: Simd, K: Kernel<BLOCK, ROW>, const BLOCK: usize, const ROW: usize>(
     simd: S,
     kernel: K,
     bytes: &[u8; BLOCK],
     out: &mut [u8],
-    stride: usize,
-    at: usize,
-    pixels: usize,
-    lines: usize,
+    rows: Rows,
+    [at, top]: [usize; 2],
+    [pixels, lines]: [usize; 2],
 ) {
-    let rows = kernel.rows(simd, bytes, kernel.parse(bytes));
+    let four = kernel.rows(simd, bytes, kernel.parse(bytes));
     let inside = ROW / 4 * pixels;
-    for (line, row) in rows.iter().enumerate().take(lines) {
-        let from = line * stride + at;
+    for (line, row) in four.iter().enumerate().take(lines) {
+        let from = rows.start(top + line) + at;
         out[from..from + inside].copy_from_slice(&K::bytes(row)[..inside]);
     }
 }
 
 /// Decodes `blocks`, rows of them from the top, into the `width` by
-/// `height` pixels of `out`, whose rows are `stride` bytes apart, a block
+/// `height` pixels of `out`, whose rows lie as `rows` says, a block
 /// and a pixel at a time: `texels` gives a block's sixteen pixels, in rows
 /// from the top left, `PIXEL` bytes each as the output has them. The
 /// caller has checked the sizes.
@@ -144,7 +157,7 @@ pub(crate) fn reference<const BLOCK: usize, const PIXEL: usize>(
     width: usize,
     height: usize,
     out: &mut [u8],
-    stride: usize,
+    rows: Rows,
     texels: impl Fn(&[u8; BLOCK]) -> [[u8; PIXEL]; 16],
 ) {
     let across = width.div_ceil(4);
@@ -155,7 +168,7 @@ pub(crate) fn reference<const BLOCK: usize, const PIXEL: usize>(
         // written.
         for y in top..height.min(top + 4) {
             for x in left..width.min(left + 4) {
-                let at = y * stride + PIXEL * x;
+                let at = rows.start(y) + PIXEL * x;
                 out[at..at + PIXEL].copy_from_slice(&texels[4 * (y - top) + (x - left)]);
             }
         }
@@ -163,7 +176,7 @@ pub(crate) fn reference<const BLOCK: usize, const PIXEL: usize>(
 }
 
 /// Decodes `blocks`, rows of them from the top, into the `width` by
-/// `height` pixels of `out`, whose rows are `stride` bytes apart, with
+/// `height` pixels of `out`, whose rows lie as `rows` says, with
 /// `kernel` at `level`'s instruction set: each kernel is dispatched on its
 /// own, so that an unoptimised build's frame holds one kernel's values.
 pub(crate) fn run<K: Kernel<BLOCK, ROW>, const BLOCK: usize, const ROW: usize>(
@@ -173,10 +186,10 @@ pub(crate) fn run<K: Kernel<BLOCK, ROW>, const BLOCK: usize, const ROW: usize>(
     width: usize,
     height: usize,
     out: &mut [u8],
-    stride: usize,
+    rows: Rows,
 ) {
     let (blocks, _) = blocks.as_chunks::<BLOCK>();
-    dispatch!(level, simd => image(simd, kernel, blocks, width, height, out, stride));
+    dispatch!(level, simd => image(simd, kernel, blocks, width, height, out, rows));
 }
 
 /// A block of eight bytes in the low half of a vector of sixteen, and

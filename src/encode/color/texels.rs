@@ -30,7 +30,7 @@ pub(crate) fn rgb_rows<S: Simd>(
     );
     let mut rows = [u8x16::splat(simd, 0); 4];
     for (y, row) in rows.iter_mut().enumerate() {
-        let from = (top + y) * pixels.stride + 3 * left;
+        let from = pixels.start(top + y) + 3 * left;
         let bytes = if let Some(bytes) = pixels.data.get(from..from + 16) {
             u8x16::from_slice(simd, bytes)
         } else {
@@ -63,7 +63,7 @@ pub(crate) fn bgra_rows<S: Simd>(
     let swap = u8x16::from_slice(simd, &SWAP);
     let mut rows = [u8x16::splat(simd, 0); 4];
     for (y, row) in rows.iter_mut().enumerate() {
-        let from = (top + y) * pixels.stride + 4 * left;
+        let from = pixels.start(top + y) + 4 * left;
         let bytes = u8x16::from_slice(simd, &pixels.data[from..from + 16]);
         *row = simd.swizzle_dyn_u8x16(bytes, swap);
     }
@@ -100,7 +100,7 @@ impl Texels {
         // A whole block of RGBA, as most are: four rows of sixteen bytes.
         if order == Order::Rgba && left + 4 <= width && top + 4 <= height {
             for (y, row) in texels.rgba.as_chunks_mut::<4>().0.iter_mut().enumerate() {
-                let from = &pixels.data[(top + y) * pixels.stride + 4 * left..][..16];
+                let from = &pixels.data[pixels.start(top + y) + 4 * left..][..16];
                 for (texel, from) in row.iter_mut().zip(from.as_chunks::<4>().0) {
                     *texel = *from;
                 }
@@ -109,7 +109,7 @@ impl Texels {
             return texels;
         }
         for y in top..height.min(top + 4) {
-            let row = &pixels.data[y * pixels.stride..];
+            let row = &pixels.data[pixels.start(y)..];
             for x in left..width.min(left + 4) {
                 let from = &row[bytes * x..bytes * (x + 1)];
                 let pixel = 4 * (y - top) + (x - left);

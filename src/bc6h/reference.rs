@@ -27,7 +27,7 @@
 use super::fields::Fields;
 use super::tables::MODES;
 use crate::bptc;
-use crate::pixels::PixelFormat;
+use crate::pixels::{PixelFormat, Rows};
 use crate::walk;
 
 /// 1.0 as a half float: every pixel's alpha.
@@ -167,7 +167,7 @@ pub(crate) const fn single(half: u16) -> u32 {
 
 /// Decodes `blocks`, rows of them from the top, of the signed format where
 /// `signed` is set, into the `width` by `height` pixels of `out`, whose
-/// rows are `stride` bytes apart, as `pixels` lays a pixel out:
+/// rows lie as `rows` says, as `pixels` lays a pixel out:
 /// [`PixelFormat::Rgba16f`] or [`PixelFormat::Rgba32f`]. The caller has
 /// checked the sizes.
 pub(crate) fn image(
@@ -175,12 +175,12 @@ pub(crate) fn image(
     width: usize,
     height: usize,
     out: &mut [u8],
-    stride: usize,
+    rows: Rows,
     signed: bool,
     pixels: PixelFormat,
 ) {
     if pixels == PixelFormat::Rgba32f {
-        walk::reference(blocks, width, height, out, stride, |bytes| {
+        walk::reference(blocks, width, height, out, rows, |bytes| {
             texels(bytes, signed).map(|texel| {
                 let mut bytes = [0; 16];
                 for (to, half) in bytes.as_chunks_mut::<4>().0.iter_mut().zip(texel) {
@@ -190,7 +190,7 @@ pub(crate) fn image(
             })
         });
     } else {
-        walk::reference(blocks, width, height, out, stride, |bytes| {
+        walk::reference(blocks, width, height, out, rows, |bytes| {
             texels(bytes, signed).map(|texel| {
                 let mut bytes = [0; 8];
                 for (to, half) in bytes.as_chunks_mut::<2>().0.iter_mut().zip(texel) {

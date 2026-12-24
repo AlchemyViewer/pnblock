@@ -232,7 +232,7 @@ pub fn perceptual_rows(blue: f64, red: f64) -> [[i32; 3]; 3] {
 /// The alpha of the pixel `x` across and `y` down in `pixels`.
 fn alpha_at(pixels: &Pixels<'_>, x: usize, y: usize) -> u8 {
     match Order::of(pixels) {
-        Order::Rgba | Order::Bgra => pixels.data[y * pixels.stride + 4 * x + 3],
+        Order::Rgba | Order::Bgra => pixels.data[pixels.start(y) + 4 * x + 3],
         Order::Rgb => 255,
     }
 }
@@ -250,16 +250,6 @@ pub fn visibility(pixels: &Pixels<'_>, x: u32, y: u32) -> u8 {
         }
     }
     most
-}
-
-/// The rows `rows` of the image `pixels`, as an image of their own.
-fn band<'a>(pixels: &Pixels<'a>, rows: &Range<u32>) -> Pixels<'a> {
-    let from = rows.start as usize * pixels.stride;
-    Pixels {
-        data: &pixels.data[from.min(pixels.data.len())..],
-        height: rows.end - rows.start,
-        ..*pixels
-    }
 }
 
 /// Checks the sizes an encode of the rows `rows` of `pixels` into `blocks`
@@ -370,7 +360,7 @@ pub fn encode(
         return Ok(report);
     }
     let form = measure.form();
-    let own = band(&pixels, &rows);
+    let own = pixels.band(rows.start as usize, rows.len());
     let (blocks, _) = blocks.as_chunks_mut::<16>();
     for (n, bytes) in blocks.iter_mut().enumerate() {
         let (left, top) = (4 * (n % across), 4 * (n / across));

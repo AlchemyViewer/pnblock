@@ -11,7 +11,7 @@ use fearless_simd::{Level, dispatch};
 use super::{Amd, Colors, Ends, Exact, Intel, Nvidia, image, palette_bytes};
 use crate::bc7::block::tests::Random;
 use crate::format::Format;
-use crate::pixels::PixelFormat;
+use crate::pixels::{PixelFormat, Rows};
 use crate::profile::Profile;
 use crate::s3tc::palette::tests::{every_pair, pack};
 use crate::s3tc::{palette, reference};
@@ -74,7 +74,7 @@ fn decode(
             width,
             height,
             &mut out,
-            4 * width,
+            Rows::upright(4 * width),
         );
     } else {
         out.fill(0xA5);
@@ -86,7 +86,7 @@ fn decode(
             width,
             height,
             &mut out,
-            4 * width,
+            Rows::upright(4 * width),
         );
     }
     out
@@ -318,7 +318,7 @@ fn blocks_at_the_edges_are_cut_to_the_image() {
                             width,
                             height,
                             &mut out,
-                            stride,
+                            Rows::upright(stride),
                         );
                         assert_eq!(
                             out, expected,
@@ -335,7 +335,7 @@ fn blocks_at_the_edges_are_cut_to_the_image() {
                                 width,
                                 height,
                                 &mut out,
-                                stride,
+                                Rows::upright(stride),
                             );
                             assert_eq!(
                                 out, expected,
@@ -382,7 +382,7 @@ fn decodes_at_every_level_fit_a_main_threads_stack() {
                                 width,
                                 height,
                                 &mut out,
-                                4 * width,
+                                Rows::upright(4 * width),
                             );
                         }
                     }

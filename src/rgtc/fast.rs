@@ -63,7 +63,7 @@ use super::palette::{
     AMD_LOW, NVIDIA_WIDEN, Place, nvidia_step, nvidia_steps, place, signed_end, weight,
 };
 use crate::format::Format;
-use crate::pixels::PixelFormat;
+use crate::pixels::{PixelFormat, Rows};
 use crate::profile::Profile;
 use crate::walk::{Kernel, block8, run};
 
@@ -1918,8 +1918,8 @@ impl<P: Palette> Kernel<16, 16> for PairRgba<P> {
 }
 
 /// Decodes `blocks` of `format`, BC4 or BC5, rows of them from the top,
-/// into the `width` by `height` pixels of `out`, whose rows are `stride`
-/// bytes apart, as `pixels`, by `profile`'s palettes at `level`'s
+/// into the `width` by `height` pixels of `out`, whose rows lie as
+/// `rows` says, as `pixels`, by `profile`'s palettes at `level`'s
 /// instruction set. The caller has checked the sizes and the pair, and
 /// that `level` has the shuffle of bytes the code is built on.
 #[expect(clippy::too_many_arguments, reason = "an image, and how to read it")]
@@ -1932,9 +1932,9 @@ pub(crate) fn image(
     width: usize,
     height: usize,
     out: &mut [u8],
-    stride: usize,
+    rows: Rows,
 ) {
-    let at = (level, format, pixels, blocks, width, height, out, stride);
+    let at = (level, format, pixels, blocks, width, height, out, rows);
     let unsigned = matches!(format, Format::Bc4Unorm | Format::Bc5Unorm);
     if unsigned && !matches!(pixels, PixelFormat::R32f | PixelFormat::Rg32f) {
         match profile {
@@ -1964,13 +1964,13 @@ type Image<'a> = (
     usize,
     usize,
     &'a mut [u8],
-    usize,
+    Rows,
 );
 
 /// [`image`] by the palettes `P`, unsigned to eight or sixteen bits: apart
 /// from the rest, so that two profiles whose palettes are alike there take
 /// the same kernels, compiled once.
-fn narrow_by<P: Palette>((level, format, pixels, blocks, width, height, out, stride): Image<'_>) {
+fn narrow_by<P: Palette>((level, format, pixels, blocks, width, height, out, rows): Image<'_>) {
     use Format::{Bc4Unorm, Bc5Unorm};
     use PixelFormat::{Bgra8, R8, R16, Rg8, Rg16, Rgba8};
     let fill = usize::from(pixels == Bgra8);
@@ -1982,7 +1982,7 @@ fn narrow_by<P: Palette>((level, format, pixels, blocks, width, height, out, str
             width,
             height,
             out,
-            stride,
+            rows,
         ),
         (Bc4Unorm, R16) => run(
             level,
@@ -1991,14 +1991,14 @@ fn narrow_by<P: Palette>((level, format, pixels, blocks, width, height, out, str
             width,
             height,
             out,
-            stride,
+            rows,
         ),
         (Bc4Unorm, Rgba8 | Bgra8) => {
             let kernel = RedRgba::<P> {
                 fill: &FILLS[0][fill],
                 palette: PhantomData,
             };
-            run(level, kernel, blocks, width, height, out, stride);
+            run(level, kernel, blocks, width, height, out, rows);
         }
         (Bc5Unorm, Rg8) => run(
             level,
@@ -2007,7 +2007,7 @@ fn narrow_by<P: Palette>((level, format, pixels, blocks, width, height, out, str
             width,
             height,
             out,
-            stride,
+            rows,
         ),
         (Bc5Unorm, Rg16) => run(
             level,
@@ -2016,14 +2016,14 @@ fn narrow_by<P: Palette>((level, format, pixels, blocks, width, height, out, str
             width,
             height,
             out,
-            stride,
+            rows,
         ),
         (Bc5Unorm, Rgba8 | Bgra8) => {
             let kernel = PairRgba::<P> {
                 fill: &FILLS[1][fill],
                 palette: PhantomData,
             };
-            run(level, kernel, blocks, width, height, out, stride);
+            run(level, kernel, blocks, width, height, out, rows);
         }
         _ => unreachable!("{format:?} does not decode to {pixels:?}, and was refused"),
     }
@@ -2031,7 +2031,7 @@ fn narrow_by<P: Palette>((level, format, pixels, blocks, width, height, out, str
 
 /// [`image`] by the palettes `P`, to what [`narrow_by`] does not take:
 /// signed, or to floats.
-fn image_by<P: Palette>((level, format, pixels, blocks, width, height, out, stride): Image<'_>) {
+fn image_by<P: Palette>((level, format, pixels, blocks, width, height, out, rows): Image<'_>) {
     use Format::{Bc4Snorm, Bc4Unorm, Bc5Snorm, Bc5Unorm};
     use PixelFormat::{R8, R16, R32f, Rg8, Rg16, Rg32f};
     match (format, pixels) {
@@ -2042,7 +2042,7 @@ fn image_by<P: Palette>((level, format, pixels, blocks, width, height, out, stri
             width,
             height,
             out,
-            stride,
+            rows,
         ),
         (Bc4Snorm, R16) => run(
             level,
@@ -2051,7 +2051,7 @@ fn image_by<P: Palette>((level, format, pixels, blocks, width, height, out, stri
             width,
             height,
             out,
-            stride,
+            rows,
         ),
         (Bc4Unorm, R32f) => run(
             level,
@@ -2060,7 +2060,7 @@ fn image_by<P: Palette>((level, format, pixels, blocks, width, height, out, stri
             width,
             height,
             out,
-            stride,
+            rows,
         ),
         (Bc4Snorm, R32f) => run(
             level,
@@ -2069,7 +2069,7 @@ fn image_by<P: Palette>((level, format, pixels, blocks, width, height, out, stri
             width,
             height,
             out,
-            stride,
+            rows,
         ),
         (Bc5Snorm, Rg8) => run(
             level,
@@ -2078,7 +2078,7 @@ fn image_by<P: Palette>((level, format, pixels, blocks, width, height, out, stri
             width,
             height,
             out,
-            stride,
+            rows,
         ),
         (Bc5Snorm, Rg16) => run(
             level,
@@ -2087,7 +2087,7 @@ fn image_by<P: Palette>((level, format, pixels, blocks, width, height, out, stri
             width,
             height,
             out,
-            stride,
+            rows,
         ),
         (Bc5Unorm, Rg32f) => run(
             level,
@@ -2096,7 +2096,7 @@ fn image_by<P: Palette>((level, format, pixels, blocks, width, height, out, stri
             width,
             height,
             out,
-            stride,
+            rows,
         ),
         (Bc5Snorm, Rg32f) => run(
             level,
@@ -2105,7 +2105,7 @@ fn image_by<P: Palette>((level, format, pixels, blocks, width, height, out, stri
             width,
             height,
             out,
-            stride,
+            rows,
         ),
         _ => unreachable!("{format:?} does not decode to {pixels:?}, and was refused"),
     }

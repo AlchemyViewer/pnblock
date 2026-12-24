@@ -10,7 +10,7 @@
 
 use super::palette::{self, Value};
 use crate::format::Format;
-use crate::pixels::PixelFormat;
+use crate::pixels::{PixelFormat, Rows};
 use crate::profile::Profile;
 use crate::walk;
 
@@ -92,8 +92,8 @@ fn pixel<const PIXEL: usize>(values: &[Value], signed: bool, pixels: PixelFormat
 }
 
 /// Decodes `blocks` of `format`, BC4 or BC5, rows of them from the top,
-/// into the `width` by `height` pixels of `out`, whose rows are `stride`
-/// bytes apart, as `pixels`, by `profile`'s palettes. The caller has
+/// into the `width` by `height` pixels of `out`, whose rows lie as
+/// `rows` says, as `pixels`, by `profile`'s palettes. The caller has
 /// checked the sizes, and that `format` decodes to `pixels`.
 #[expect(clippy::too_many_arguments, reason = "an image, and how to read it")]
 pub(crate) fn image(
@@ -104,20 +104,20 @@ pub(crate) fn image(
     width: usize,
     height: usize,
     out: &mut [u8],
-    stride: usize,
+    rows: Rows,
 ) {
     let signed = matches!(format, Format::Bc4Snorm | Format::Bc5Snorm);
     if matches!(format, Format::Bc4Unorm | Format::Bc4Snorm) {
         let (blocks, _) = blocks.as_chunks::<8>();
         let one = |bytes: &[u8; 8]| channel(profile, signed, bytes);
         match pixels.bytes_per_pixel() {
-            1 => walk::reference(blocks, width, height, out, stride, |bytes| {
+            1 => walk::reference(blocks, width, height, out, rows, |bytes| {
                 one(bytes).map(|value| pixel::<1>(&[value], signed, pixels))
             }),
-            2 => walk::reference(blocks, width, height, out, stride, |bytes| {
+            2 => walk::reference(blocks, width, height, out, rows, |bytes| {
                 one(bytes).map(|value| pixel::<2>(&[value], signed, pixels))
             }),
-            _ => walk::reference(blocks, width, height, out, stride, |bytes| {
+            _ => walk::reference(blocks, width, height, out, rows, |bytes| {
                 one(bytes).map(|value| pixel::<4>(&[value], signed, pixels))
             }),
         }
@@ -130,13 +130,13 @@ pub(crate) fn image(
             core::array::from_fn::<_, 16, _>(|n| [red[n], green[n]])
         };
         match pixels.bytes_per_pixel() {
-            2 => walk::reference(blocks, width, height, out, stride, |bytes| {
+            2 => walk::reference(blocks, width, height, out, rows, |bytes| {
                 two(bytes).map(|values| pixel::<2>(&values, signed, pixels))
             }),
-            4 => walk::reference(blocks, width, height, out, stride, |bytes| {
+            4 => walk::reference(blocks, width, height, out, rows, |bytes| {
                 two(bytes).map(|values| pixel::<4>(&values, signed, pixels))
             }),
-            _ => walk::reference(blocks, width, height, out, stride, |bytes| {
+            _ => walk::reference(blocks, width, height, out, rows, |bytes| {
                 two(bytes).map(|values| pixel::<8>(&values, signed, pixels))
             }),
         }

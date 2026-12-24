@@ -12,7 +12,7 @@ use crate::bc7;
 use crate::error::Error;
 use crate::format::Format;
 use crate::level::{Level, best, named};
-use crate::pixels::{PixelFormat, PixelsMut};
+use crate::pixels::{PixelFormat, PixelsMut, Rows};
 use crate::profile::Profile;
 use crate::rgtc;
 use crate::s3tc;
@@ -133,7 +133,7 @@ impl Decoder {
     /// Decodes `blocks` of `format` into `out`, at `out`'s width and
     /// height.
     ///
-    /// `blocks` holds the image's blocks in rows from the top, each
+    /// `blocks` holds the image's blocks in rows from the image's top, each
     /// [`Format::block_bytes`] long: one block for each tile of
     /// [`Format::block_size`] pixels, with the width and height rounded up
     /// to whole blocks. [`Format::blocks_len`] gives its length. Blocks that
@@ -158,6 +158,7 @@ impl Decoder {
             height,
             stride,
             format: pixels,
+            flipped,
         } = out;
         if !format.decodes_to(pixels) {
             return Err(Error::Format { format, pixels });
@@ -172,6 +173,11 @@ impl Decoder {
         let Some((w, h)) = image.sizes(blocks.len(), data.len())? else {
             return Ok(());
         };
+        let rows = Rows {
+            stride,
+            height: h,
+            flipped,
+        };
         let level = match self.path {
             Path::Reference => None,
             Path::Fast(level) => Some(level),
@@ -179,20 +185,20 @@ impl Decoder {
         match format {
             Format::Bc7 => {
                 let blocks = blocks.as_chunks().0;
-                bc7::image(level, self.profile, blocks, w, h, data, stride, pixels);
+                bc7::image(level, self.profile, blocks, w, h, data, rows, pixels);
             }
             Format::Bc1Rgb | Format::Bc1Rgba | Format::Bc2 | Format::Bc3 => {
                 let profile = self.profile;
-                s3tc::DECODERS.image(level, profile, format, pixels, blocks, w, h, data, stride);
+                s3tc::DECODERS.image(level, profile, format, pixels, blocks, w, h, data, rows);
             }
             Format::Bc4Unorm | Format::Bc4Snorm | Format::Bc5Unorm | Format::Bc5Snorm => {
                 let profile = self.profile;
-                rgtc::DECODERS.image(level, profile, format, pixels, blocks, w, h, data, stride);
+                rgtc::DECODERS.image(level, profile, format, pixels, blocks, w, h, data, rows);
             }
             Format::Bc6hUfloat | Format::Bc6hSfloat => {
                 let signed = format == Format::Bc6hSfloat;
                 let blocks = blocks.as_chunks().0;
-                bc6h::image(level, blocks, w, h, data, stride, signed, pixels);
+                bc6h::image(level, blocks, w, h, data, rows, signed, pixels);
             }
         }
         Ok(())

@@ -99,7 +99,7 @@ fn with_alpha<S: Simd>(
     if order == Order::Rgba && left + 4 <= width && top + 4 <= height {
         let mut rows = [u8x16::splat(simd, 0); 4];
         for (y, row) in rows.iter_mut().enumerate() {
-            let from = (top + y) * pixels.stride + 4 * left;
+            let from = pixels.start(top + y) + 4 * left;
             *row = u8x16::from_slice(simd, &pixels.data[from..from + 16]);
         }
         return whole_rows(simd, &rows, x);
