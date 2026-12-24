@@ -515,7 +515,7 @@ fn the_c_programs_blocks_are_the_rust_apis() {
             0x6aa4_0ecd_dbeb_e976,
             0xb7d5_4937_7de7_0d4d,
             0xd55c_57a2_8079_2c76,
-            0xc1f8_9102_877a_8be2,
+            0xa386_06b4_3b92_ab97,
         ],
     ];
     assert_eq!(digests, expected, "{digests:#018x?}");

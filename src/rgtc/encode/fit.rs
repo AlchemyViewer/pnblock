@@ -168,12 +168,12 @@ impl Plan {
         close: true,
         around: BESIDE.split_at(4).0,
     };
-    /// Four starts, least squares from each, and all eight neighbours. The
-    /// last start puts the upper endpoint out, a seventh part past the
-    /// greatest value, which serves striped blocks as well as their own does.
+    /// Four starts and a striped block's own, least squares from each, and all
+    /// eight neighbours. The last of the four puts the upper endpoint out, a
+    /// seventh part past the greatest value.
     pub(crate) const DEFAULT: Self = Self {
         starts: &[[0.0, 0.0], [0.06, 0.0], [0.0, 0.06], [0.0, -1.0 / 6.0]],
-        striped: false,
+        striped: true,
         close: true,
         around: &BESIDE,
     };
