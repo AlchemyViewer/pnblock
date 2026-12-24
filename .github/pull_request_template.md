@@ -13,9 +13,10 @@ https://github.com/AlchemyViewer/pnblock/blob/main/CONTRIBUTING.md
 - [ ] `cargo fmt --all --check` and the four clippy runs in CONTRIBUTING.md's
       [Checks](https://github.com/AlchemyViewer/pnblock/blob/main/CONTRIBUTING.md#checks)
       are clean.
-- [ ] The tests pass with and without default features
+- [ ] The tests pass with and without `std`
       (`cargo nextest run --cargo-profile ci`, and again with
-      `--no-default-features`), and new behaviour has a test.
+      `--no-default-features --features encode`), and new behaviour has a
+      test.
 - [ ] `CHANGELOG.md` has an entry under Unreleased, if users will notice
       the change.
 - [ ] The description says whether any decode or encode now writes
