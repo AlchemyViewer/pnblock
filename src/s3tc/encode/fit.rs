@@ -775,7 +775,9 @@ impl<'a, S: Simd, H: Halves<S>> Lanes<'a, S, H> {
     /// The channels that fall as green rises, by the signs of the channels'
     /// covariances about the middle of the box between `bounds`. Half of the
     /// pixels say so nearly as well as all: every other one, like the black
-    /// fields of a chessboard.
+    /// fields of a chessboard. A block with pixels that don't count is asked
+    /// for all of its pixels, as a cut-out may have those on just the black
+    /// fields; one without isn't, whatever blocks are beside it.
     ///
     /// The signs of three pairs of channels are one more than it takes, and
     /// can contradict each other: a channel that is as good as flat goes with
@@ -794,26 +796,16 @@ impl<'a, S: Simd, H: Halves<S>> Lanes<'a, S, H> {
             both(simd, bounds[1][0] + bounds[1][1]),
             both(simd, bounds[2][0] + bounds[2][1]),
         ];
-        let zero = W::splat(simd, 0);
-        let [mut red_green, mut green_blue, mut blue_red] = [zero; 3];
-        for half in [0, 3, 4, 7] {
-            let [red, green, blue] = [
-                self.halves.half(simd, 0, half),
-                self.halves.half(simd, 1, half),
-                self.halves.half(simd, 2, half),
-            ];
-            let red = (red + red) - middle[0];
-            let mut green = (green + green) - middle[1];
-            let mut blue = (blue + blue) - middle[2];
-            if WEIGHTED {
-                let counts = self.counts(simd, half);
-                green &= counts;
-                blue &= counts;
-            }
-            red_green += red.pairwise_dot_product(green);
-            green_blue += green.pairwise_dot_product(blue);
-            blue_red += red.pairwise_dot_product(blue);
+        let black = self.together::<WEIGHTED>(simd, [0, 3, 4, 7], &middle);
+        let [mut red_green, mut green_blue, mut blue_red] = black;
+        if WEIGHTED {
+            let white = self.together::<true>(simd, [1, 2, 5, 6], &middle);
+            let some = self.some_uncounted(simd);
+            red_green += white[0] & some;
+            green_blue += white[1] & some;
+            blue_red += white[2] & some;
         }
+        let zero = W::splat(simd, 0);
         if weights[0] == 0 {
             (red_green, blue_red) = (zero, zero);
         }
@@ -838,6 +830,49 @@ impl<'a, S: Simd, H: Halves<S>> Lanes<'a, S, H> {
             zero.simd_lt(zero),
             blue ^ (odd & blue_by_red),
         ]
+    }
+
+    /// How red and green, green and blue, and blue and red vary together over
+    /// the pixels of `halves` that count, each colour taken from `middle`,
+    /// twice the middle of the block's box.
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    fn together<const WEIGHTED: bool>(
+        &self,
+        simd: S,
+        halves: [usize; 4],
+        middle: &[I<S>; 3],
+    ) -> [W<S>; 3] {
+        let [mut red_green, mut green_blue, mut blue_red] = [W::splat(simd, 0); 3];
+        for half in halves {
+            let [red, green, blue] = [
+                self.halves.half(simd, 0, half),
+                self.halves.half(simd, 1, half),
+                self.halves.half(simd, 2, half),
+            ];
+            let red = (red + red) - middle[0];
+            let mut green = (green + green) - middle[1];
+            let mut blue = (blue + blue) - middle[2];
+            if WEIGHTED {
+                let counts = self.counts(simd, half);
+                green &= counts;
+                blue &= counts;
+            }
+            red_green += red.pairwise_dot_product(green);
+            green_blue += green.pairwise_dot_product(blue);
+            blue_red += red.pairwise_dot_product(blue);
+        }
+        [red_green, green_blue, blue_red]
+    }
+
+    /// All ones for the blocks with a pixel that doesn't count, and 0 for the
+    /// rest.
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    fn some_uncounted(&self, simd: S) -> W<S> {
+        let [first, second, third, last] = &self.batch.counts;
+        let rows = (u8x64::load_array_ref(simd, first) & u8x64::load_array_ref(simd, second))
+            & (u8x64::load_array_ref(simd, third) & u8x64::load_array_ref(simd, last));
+        let (none, all) = (W::splat(simd, 0), W::splat(simd, -1));
+        rows.bitcast::<W<S>>().simd_eq(all).select(none, all)
     }
 
     /// What least squares needs of the places between each of `ends`.
