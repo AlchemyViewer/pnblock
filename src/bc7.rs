@@ -120,8 +120,14 @@
 //! it makes the blocks that the image would have without any. A block then
 //! decodes to an alpha of 255, or a little under it in the modes that store
 //! alpha, where that gives the colours the low bit that keeping it at 255
-//! would cost them. Only a block of one colour throughout, alpha too, keeps
-//! its alpha.
+//! would cost them.
+//!
+//! There are two exceptions. A block of one colour throughout, alpha too, keeps
+//! its alpha. And the settings that ask about alpha still read it:
+//! [`Settings::with_alpha_counts`] counts the pixels by it, and
+//! [`Settings::with_clear_color_ignored`] leaves the colour of pixels whose
+//! alpha is 0 out of the threshold. So with that one, an escalation or RDO can
+//! make other blocks than for the image without its alpha.
 //!
 //! Under [`Metric::Perceptual`], the error is in 32nds of
 //! [`Metric::Uniform`]'s unit, by the effort's own weights. [`Reference`]
