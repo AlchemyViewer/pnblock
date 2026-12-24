@@ -12,7 +12,7 @@ use wasm_bindgen::prelude::*;
 pub use bc7::{Bc7Encoder, encode_bc7};
 
 use crate::format::{BLOCK_FORMATS, block_format};
-use crate::js::{self, Options};
+use crate::js::{self, Bytes, Options};
 use crate::types::{BlockEncodeFormat, BlockEncodeOptions, BlockPixels, EncodedBlocks};
 
 /// The names of `BlockEffort`. `Effort::Reference` is left out: it is a
@@ -178,8 +178,7 @@ fn no_encoder(given: &str) -> JsValue {
 
 /// The typed array that a caller's pixels are in.
 struct Values {
-    /// Its bytes, where they are: none is copied.
-    bytes: Uint8Array,
+    bytes: Bytes,
     /// What it is, in an error's message.
     array: &'static str,
     /// Whether its values are of 16 bits, and not 8.
@@ -193,11 +192,7 @@ impl Values {
             ($($array:ident, $name:literal, $wide:literal, $signed:literal;)*) => {$(
                 if let Some(array) = pixels.dyn_ref::<$array>() {
                     return Ok(Self {
-                        bytes: Uint8Array::new_with_byte_offset_and_length(
-                            &array.buffer(),
-                            array.byte_offset(),
-                            array.byte_length(),
-                        ),
+                        bytes: Bytes::of(array),
                         array: $name,
                         wide: $wide,
                         signed: $signed,
@@ -291,7 +286,7 @@ impl Image {
     /// `stride` and `flipRows` say. Where it is `exact` and no stride is
     /// given, `bytes` must be its length and no longer.
     fn new(
-        bytes: &Uint8Array,
+        bytes: &Bytes,
         (width, height): (u32, u32),
         format: PixelFormat,
         options: &Options,
@@ -314,7 +309,7 @@ impl Image {
             ));
         }
         let needed = format.len(width, height, stride).ok_or_else(too_large)?;
-        let found = bytes.length() as usize;
+        let found = bytes.len()?;
         if found < needed || (exact && given.is_none() && found > needed) {
             let message = if exact {
                 format!(
@@ -326,7 +321,7 @@ impl Image {
             };
             return Err(js::error("badPixelsSize", &message));
         }
-        let mut data = js::copied(&bytes.subarray(0, needed as u32))?;
+        let mut data = bytes.copied(needed)?;
         if flip && !data.is_empty() {
             js::flip(&mut data, height, row, stride);
         }

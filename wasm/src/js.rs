@@ -4,12 +4,60 @@
 //! An argument or an option of the wrong type throws a `TypeError`, and one
 //! out of its range a `RangeError`. What only an image's sizes or formats
 //! together make wrong throws a `PnblockError`.
+//!
+//! A JavaScript call that throws must be caught. An exception that isn't
+//! leaves through the module's functions without a word to them: what they
+//! hold is never freed, and a `Bc7Encoder` that was encoding refuses every
+//! call after it. So what can throw for a value of the caller's, or for want
+//! of memory, is called through [`checked`], and never through `js_sys`'s
+//! own.
 
-use js_sys::{
-    Array, Number, Object, RangeError, Reflect, TypeError, Uint8Array, Uint8ClampedArray,
-};
+use js_sys::{Number, Object, RangeError, Reflect, TypeError, Uint8Array, Uint8ClampedArray};
 use pnblock::Error;
 use wasm_bindgen::{JsCast, JsValue};
+
+/// JavaScript's own functions, whose exceptions come back as errors.
+mod checked {
+    use js_sys::{Array, Object, Uint8Array};
+    use wasm_bindgen::prelude::*;
+
+    #[wasm_bindgen]
+    extern "C" {
+        /// The keys of `object`. A proxy's may throw.
+        #[wasm_bindgen(catch, js_namespace = Object)]
+        pub(super) fn keys(object: &Object) -> Result<Array, JsValue>;
+
+        /// Whether `value` is an array. It throws for a revoked proxy.
+        #[wasm_bindgen(catch, js_namespace = Array, js_name = isArray)]
+        pub(super) fn is_array(value: &JsValue) -> Result<bool, JsValue>;
+
+        /// A typed array of any kind. Its sizes are read as floats: those of
+        /// one over 4 GiB, or that far into its buffer, are no `u32`.
+        pub(super) type TypedArray;
+
+        #[wasm_bindgen(catch, method, getter)]
+        pub(super) fn buffer(this: &TypedArray) -> Result<JsValue, JsValue>;
+
+        #[wasm_bindgen(catch, method, getter, js_name = byteOffset)]
+        pub(super) fn byte_offset(this: &TypedArray) -> Result<f64, JsValue>;
+
+        #[wasm_bindgen(catch, method, getter, js_name = byteLength)]
+        pub(super) fn byte_length(this: &TypedArray) -> Result<f64, JsValue>;
+
+        /// `Uint8Array`, by its constructors.
+        #[wasm_bindgen(extends = Uint8Array, js_name = Uint8Array)]
+        pub(super) type Bytes;
+
+        /// The `length` bytes of `buffer` from `offset` on, where they are.
+        /// It throws where the buffer has been transferred away.
+        #[wasm_bindgen(catch, constructor, js_class = "Uint8Array")]
+        pub(super) fn of(buffer: &JsValue, offset: f64, length: f64) -> Result<Bytes, JsValue>;
+
+        /// `length` zeros. It throws where there is no memory for them.
+        #[wasm_bindgen(catch, constructor, js_class = "Uint8Array")]
+        pub(super) fn zeros(length: f64) -> Result<Bytes, JsValue>;
+    }
+}
 
 /// An option object of the caller's: `undefined` and `null` read as one
 /// with no options set.
@@ -24,11 +72,11 @@ impl Options {
         if value.is_undefined() || value.is_null() {
             return Ok(Self { object: None });
         }
-        if !value.is_object() || value.is_function() || Array::is_array(&value) {
+        if !value.is_object() || value.is_function() || checked::is_array(&value)? {
             return Err(type_error("options must be an object"));
         }
         let object: Object = value.unchecked_into();
-        for key in Object::keys(&object).iter() {
+        for key in checked::keys(&object)?.iter() {
             let key = key.as_string().unwrap_or_default();
             if !known.contains(&key.as_str()) {
                 return Err(type_error(&format!(
@@ -137,29 +185,61 @@ pub(crate) fn size(width: f64, height: f64) -> Result<(u32, u32), JsValue> {
     ))
 }
 
-/// The bytes of `value`, a `Uint8Array` (as Node's `Buffer` is) or a
-/// `Uint8ClampedArray`, where they are: none is copied.
-pub(crate) fn bytes(value: &JsValue, name: &str) -> Result<Uint8Array, JsValue> {
-    if let Some(bytes) = value.dyn_ref::<Uint8Array>() {
-        return Ok(bytes.clone());
+/// The bytes of a typed array of the caller's, where they are.
+pub(crate) struct Bytes(checked::TypedArray);
+
+impl Bytes {
+    /// The bytes of `array`, a typed array of any kind.
+    pub(crate) fn of(array: &impl JsCast) -> Self {
+        let array: &JsValue = array.as_ref();
+        Self(array.clone().unchecked_into())
     }
-    let clamped = value.dyn_ref::<Uint8ClampedArray>().ok_or_else(|| {
-        type_error(&format!(
-            "{name} must be a Uint8Array or a Uint8ClampedArray"
-        ))
-    })?;
-    Ok(Uint8Array::new_with_byte_offset_and_length(
-        &clamped.buffer(),
-        clamped.byte_offset(),
-        clamped.length(),
-    ))
+
+    /// How many there are: none once the array's buffer has been transferred
+    /// to another thread, and the most a `usize` holds where there are more.
+    pub(crate) fn len(&self) -> Result<usize, JsValue> {
+        Ok(self.0.byte_length()? as usize)
+    }
+
+    /// The first `len`, no more than there are, copied into the module's
+    /// memory.
+    pub(crate) fn copied(&self, len: usize) -> Result<Vec<u8>, JsValue> {
+        if len == 0 {
+            return Ok(Vec::new());
+        }
+        let mut copy = zeros(len)?;
+        // Seen as bytes only now that there is room for them: making it may
+        // have moved the module's memory, which the array may be a part of.
+        // It is refused then, as one whose buffer was transferred.
+        let offset = self.0.byte_offset()?;
+        checked::Bytes::of(&self.0.buffer()?, offset, len as f64)?.copy_to(&mut copy);
+        Ok(copy)
+    }
 }
 
-/// `bytes`, copied into the module's memory.
-pub(crate) fn copied(bytes: &Uint8Array) -> Result<Vec<u8>, JsValue> {
-    let mut copy = zeros(bytes.length() as usize)?;
-    bytes.copy_to(&mut copy);
-    Ok(copy)
+/// The bytes of `value`, a `Uint8Array` (as Node's `Buffer` is) or a
+/// `Uint8ClampedArray`.
+pub(crate) fn bytes(value: &JsValue, name: &str) -> Result<Bytes, JsValue> {
+    if value.is_instance_of::<Uint8Array>() || value.is_instance_of::<Uint8ClampedArray>() {
+        return Ok(Bytes::of(value));
+    }
+    Err(type_error(&format!(
+        "{name} must be a Uint8Array or a Uint8ClampedArray"
+    )))
+}
+
+/// `bytes`, copied out of the module into a `Uint8Array` of their own, or a
+/// `PnblockError` where JavaScript has no room for them.
+pub(crate) fn copied_out(bytes: &[u8]) -> Result<Uint8Array, JsValue> {
+    let len = bytes.len();
+    let Ok(copy) = checked::Bytes::zeros(len as f64) else {
+        return Err(error(
+            "tooLarge",
+            &format!("JavaScript has no room for a result of {len} bytes"),
+        ));
+    };
+    copy.copy_from(bytes);
+    Ok(copy.unchecked_into())
 }
 
 /// `len` zeros in the module's memory, or a `PnblockError` where it has no
