@@ -337,7 +337,7 @@ fn told_batch<S: Simd>(
     for (at, (bytes, &choice)) in out.iter_mut().zip(told).enumerate() {
         let n = place.start + at;
         let (left, top) = (4 * (n % place.across), 4 * (n / place.across));
-        let block = cut::block(simd, pixels, left, top, &mut work.x[at]);
+        let block = cut::block(simd, pixels, left, top, weights[3] != 0, &mut work.x[at]);
         let (mask, solid) = (block.mask, block.solid);
         work.mask[at] = mask;
         work.ruled[at] = true;
@@ -486,7 +486,7 @@ fn batch<S: Simd>(
     for (at, bytes) in out.iter_mut().enumerate() {
         let n = place.start + at;
         let (left, top) = (4 * (n % place.across), 4 * (n / place.across));
-        let block = cut::block(simd, pixels, left, top, &mut work.x[at]);
+        let block = cut::block(simd, pixels, left, top, weights[3] != 0, &mut work.x[at]);
         let (mask, planes) = (block.mask, block.planes);
         work.mask[at] = mask;
         work.ruled[at] = true;

@@ -49,7 +49,7 @@
 //! is a block of one colour, which the encode codes by rule, exactly. A
 //! block whose alpha is under 255 anywhere takes no neighbour's head of a
 //! mode that stores no alpha (modes 0 to 3), which would decode its alpha
-//! at 255.
+//! at 255, unless alpha has no weight.
 //!
 //! Each block's error is counted as the encoder counts it: by the weights
 //! of its metric at its effort, those of an opaque block where its pixels
@@ -554,7 +554,8 @@ impl Row {
         let first = self.r * (pixels.width as usize).div_ceil(4);
         for (k, slot) in blocks.iter_mut().enumerate() {
             let x = self.x + k;
-            let texels = Texels::cut(pixels, 4 * x, 4 * self.r);
+            let own = Texels::cut(pixels, 4 * x, 4 * self.r);
+            let texels = own.weighed(&weigh.weights);
             let weights = weigh.at(texels.opaque()).weights;
             let window = Window {
                 left: self.left,
@@ -584,10 +585,14 @@ impl Row {
                 tally.kinds[KEPT] += 1;
                 continue;
             }
+            // The cap reads which pixels are clear, whatever alpha weighs.
+            let counted = rdo
+                .cap
+                .map(|_| counted(&own, &weights, rdo.clear_color_ignored));
             let chosen = choose(
                 simd,
                 &texels,
-                &weights,
+                (&weights, counted),
                 (rdo, self.guard),
                 given,
                 &window,
@@ -1450,12 +1455,13 @@ fn held<S: Simd>(simd: S, given: &[u8; 16], texels: &Texels, counted: u64) -> He
 
 /// The block for `texels` among those made from `given` and its
 /// neighbours in `window`, under `rdo` and its guard's growth and floor
-/// here, its tables made in `tables`.
+/// here, its tables made in `tables`; its error counted by `weights`, and
+/// the bytes that [`Rdo::cap`] holds [`counted`], where there is one.
 #[cfg_attr(not(debug_assertions), inline(always))]
 fn choose<S: Simd>(
     simd: S,
     texels: &Texels,
-    weights: &[u32; 4],
+    (weights, counted): (&[u32; 4], Option<u64>),
     (rdo, guard): (&Rdo, Option<(f64, u64)>),
     given: [u8; 16],
     window: &Window,
@@ -1484,9 +1490,6 @@ fn choose<S: Simd>(
         return given_as(before, before);
     };
     // What the block given decodes to says what a candidate must keep.
-    let counted = rdo
-        .cap
-        .map(|_| counted(texels, weights, rdo.clear_color_ignored));
     let given_held = held(simd, &given, texels, counted.unwrap_or(ALL));
     let caps = rdo.cap.zip(counted).and_then(|(cap, counted)| {
         let limit = cap.max(given_held.furthest);

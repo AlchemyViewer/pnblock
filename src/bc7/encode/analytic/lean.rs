@@ -554,6 +554,7 @@ fn encode_in<S: Simd>(
     let mut stats = Stats::EMPTY;
     for (n, bytes) in blocks.iter_mut().enumerate() {
         let texels = Texels::cut(pixels, 4 * (n % across), 4 * (n / across));
+        let texels = texels.weighed(&weigh.weights);
         let fitted = block_in(simd, &mut stats, &texels, weigh, lean);
         let packed = fitted.block.bytes();
         debug_assert_eq!(

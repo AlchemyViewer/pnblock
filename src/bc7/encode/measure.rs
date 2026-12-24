@@ -136,13 +136,13 @@ fn texels(rgba: &[[u8; 4]; 16]) -> Texels {
 /// under `metric` and `tuning`, the least predicted error first, and gives
 /// how many there are: at most [`CHOICES`], and no more than `out` holds.
 pub fn rank(rgba: &[[u8; 4]; 16], metric: Metric, tuning: &Tuning, out: &mut [Ranked]) -> usize {
-    let texels = texels(rgba);
+    let (texels, weights) = weighed(rgba, metric);
     let mut list = [Candidate::NONE; MOST];
     let size = out.len().min(MOST);
     let count = predict::rank_listed(
         &Stats::of(&texels),
         texels.opaque(),
-        &weights_of(metric, &texels),
+        &weights,
         tuning,
         &mut list[..size],
     );
@@ -180,7 +180,7 @@ pub fn predict_all(blocks: &[[[u8; 4]; 16]], metric: Metric, tuning: &Tuning, ra
     let mut digest = 0xCBF2_9CE4_8422_2325u64;
     let mut add = |value: u64| digest = (digest ^ value).wrapping_mul(0x100_0000_01B3);
     for rgba in blocks {
-        let texels = texels(rgba);
+        let (texels, weights) = weighed(rgba, metric);
         if texels.solid().is_some() {
             continue;
         }
@@ -195,7 +195,7 @@ pub fn predict_all(blocks: &[[[u8; 4]; 16]], metric: Metric, tuning: &Tuning, ra
         let count = predict::rank_with(
             &stats,
             texels.opaque(),
-            &weights_of(metric, &texels),
+            &weights,
             tuning,
             &families,
             out,
@@ -222,8 +222,7 @@ pub fn fit(
     choice: Choice,
     tuning: &Tuning,
 ) -> ([u8; 16], u64) {
-    let texels = texels(rgba);
-    let weights = weights_of(metric, &texels);
+    let (texels, weights) = weighed(rgba, metric);
     let fitted = analytic::fit(&texels, &Stats::of(&texels), choice, &weights, tuning);
     let (bytes, error) = fit::pack(&texels, &fitted.block, &weights);
     debug_assert_eq!(error, fitted.error, "the fit's account against a decode");
@@ -299,6 +298,14 @@ fn weights_of(metric: Metric, texels: &Texels) -> [u32; 4] {
     perceptual::weigh(metric, Effort::Default)
         .at(texels.opaque())
         .weights
+}
+
+/// The block `rgba` as an encode under `metric` sees it
+/// ([`Texels::weighed`]), and the weights it counts by.
+fn weighed(rgba: &[[u8; 4]; 16], metric: Metric) -> (Texels, [u32; 4]) {
+    let texels = texels(rgba);
+    let weights = weights_of(metric, &texels);
+    (texels.weighed(&weights), weights)
 }
 
 /// Rewrites `blocks`, an encode of `pixels`, for a compressor that runs

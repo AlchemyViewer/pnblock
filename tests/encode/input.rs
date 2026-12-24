@@ -7,8 +7,9 @@
 //! class); a block whose pixels are all opaque decodes opaque at each of
 //! them wherever alpha counts; with exact extremes every alpha of 0 or 255
 //! decodes exactly; and a block of one colour decodes to it exactly and
-//! always as the same bytes, and only a block whose pixels are all opaque
-//! is coded in a mode without alpha, with the pass for size or without.
+//! always as the same bytes, and wherever alpha counts, only a block whose
+//! pixels are all opaque is coded in a mode without alpha, with the pass for
+//! size or without.
 //! The same blocks and report come again from an encode with a scratch
 //! reused from input to input, of the pixels with every byte outside the
 //! image changed, from bands of block rows encoded each below the last,

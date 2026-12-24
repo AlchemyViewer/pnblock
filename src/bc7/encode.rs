@@ -1022,7 +1022,8 @@ impl Encoder {
     /// - no block is the reserved one, whose first byte is 0;
     /// - a block whose pixels are all opaque decodes opaque at every pixel the
     ///   image has, unless the [`Metric`] gives alpha no weight, and only such
-    ///   a block is coded in modes 0 to 3, which store no alpha;
+    ///   a block is coded in modes 0 to 3, which store no alpha, unless alpha
+    ///   has no weight;
     /// - a block of one colour decodes to exactly that colour, and one colour
     ///   always makes the same bytes.
     ///
@@ -1434,6 +1435,7 @@ impl Encoder {
     /// The block for `texels` coded as `choice` says, by the effort's
     /// fitter, its vector code at `level`, the encoder's.
     fn fit_as(&self, level: fearless_simd::Level, texels: &Texels, choice: Choice) -> Fitted {
+        let texels = &texels.weighed(&self.weigh.weights);
         // A rule's choice is the rule's block, the grey rules at every
         // effort but the reference, which codes by none.
         let reference = matches!(self.path, Path::Reference);

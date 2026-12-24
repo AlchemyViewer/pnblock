@@ -280,13 +280,16 @@ fn check(image: &Image, blocks: &[u8], report: &Report, weights: [u64; 4]) {
         assert_eq!(block.pack(), Ok(*bytes), "block {n}");
         assert!(Choice::of(&block).is_some(), "block {n}");
         modes[usize::from(block.mode.number())] += 1;
-        if !image.opaque(n) {
-            assert_ne!(block.mode.alpha_bits(), 0, "block {n} has alpha");
-        } else if weights[3] != 0 {
-            // Opaque at every pixel, those beyond the image too, wherever
-            // alpha counts.
+        // Alpha that doesn't count is not looked at.
+        if weights[3] == 0 {
+            continue;
+        }
+        if image.opaque(n) {
+            // Opaque at every pixel, those beyond the image too.
             let texels = block.decode();
             assert!(texels.iter().all(|texel| texel[3] == 255), "block {n}");
+        } else {
+            assert_ne!(block.mode.alpha_bits(), 0, "block {n} has alpha");
         }
     }
     assert_eq!(report.error(), errors.iter().sum::<u64>());
@@ -1468,6 +1471,78 @@ fn alpha_of_no_weight_costs_an_opaque_image_nothing() {
     }
 }
 
+/// Where alpha has no weight it isn't looked at: an image makes the blocks
+/// and report that its colours make with no alpha at all, whatever its own
+/// is. At every effort, under weights the vector code takes and those it
+/// leaves to the code of a block at a time, with and without the settings
+/// that look at blocks again.
+#[test]
+fn alpha_of_no_weight_is_not_looked_at() {
+    // No block of one colour, which would keep its alpha: every one has two
+    // pixels at least, one clear and one not.
+    let blended = |mut image: Image| {
+        let mut random = Random(41);
+        let width = image.width as usize;
+        for (n, pixel) in image.rgba.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            let clear = (n % width + n / width).is_multiple_of(2);
+            pixel[3] = if clear { 0 } else { random.next() as u8 | 1 };
+        }
+        image
+    };
+    let large = [
+        (38, 23, 0, 1),
+        (70, 22, 2, 2),
+        (43, 38, 1, 3),
+        (30, 46, 3, 4),
+    ];
+    let large = large.map(|(w, h, color, seed)| blended(Image::made(w, h, color, 0, seed)));
+    let small = [(6, 7, 0, 5), (7, 3, 2, 6)];
+    let small = small.map(|(w, h, color, seed)| blended(Image::made(w, h, color, 0, seed)));
+    let settings: &[fn(Settings) -> Settings] = &[
+        |s| s,
+        |s| s.with_exact_extremes(true),
+        |s| s.with_threshold(4).with_escalation(Effort::Default),
+        #[cfg(feature = "unstable-rdo")]
+        |s| s.with_threshold(9).with_rdo(Rdo::Standard),
+    ];
+    for effort in QUICK.into_iter().chain([Effort::Reference]) {
+        let images = if effort == Effort::Reference {
+            &small[..]
+        } else {
+            &large[..]
+        };
+        for image in images {
+            let rgb: Vec<u8> = image
+                .rgba
+                .chunks(4)
+                .flat_map(|p| [p[0], p[1], p[2]])
+                .collect();
+            let (width, height) = (image.width, image.height);
+            let rgb = Pixels::rgb8(&rgb, width, height, 3 * width as usize);
+            for weights in [
+                [1, 1, 1, 0],
+                [1, 1, 0, 0],
+                [3, 5, 1, 0],
+                [0, 1, 1, 0],
+                [299, 587, 114, 0],
+            ] {
+                for with in settings {
+                    let settings = with(Settings::new(effort));
+                    let settings = settings.with_metric(Metric::Weights(weights));
+                    let mut expected = vec![0u8; 16 * image.blocks()];
+                    let report = Encoder::new(settings).encode(rgb, &mut expected);
+                    let levels = Level::available().filter_map(|l| Encoder::at(settings, l));
+                    for encoder in levels.chain([Encoder::new(settings)]) {
+                        let mut blocks = vec![0u8; expected.len()];
+                        assert_eq!(encoder.encode(image.pixels(), &mut blocks), report);
+                        assert!(blocks == expected, "{encoder:?}, {width} by {height}");
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// Each effort's weights under the perceptual metric for an opaque block,
 /// in 32nds of the uniform metric's unit; any other block counts 32 in
 /// every channel.
@@ -2426,7 +2501,7 @@ fn every_machine_makes_the_same_bytes_under_every_setting() {
         ("weights past 255", 0x30e4_c5e4_c7e9_7e10),
         #[cfg(feature = "unstable-rdo")]
         ("weights far past 255, RDO", 0xa241_b999_b080_4f33),
-        ("weights without alpha", 0xa558_cb65_c5fb_7dd1),
+        ("weights without alpha", 0x5a75_7584_6fdc_d7f0),
         ("exact extremes", 0xafcb_0ce4_89e0_3a2e),
         #[cfg(feature = "unstable-rdo")]
         ("exact extremes, RDO", 0x0b4c_cbaf_e6a9_9252),
@@ -2526,11 +2601,11 @@ fn every_machine_makes_the_same_bytes_on_every_path() {
     }
     digests.push(("escalation to the reference", digest(&bytes)));
     let expected: [(&str, u64); 8] = [
-        ("no weight on blue or alpha", 0x8da8_fb5f_26b9_fcf5),
+        ("no weight on blue or alpha", 0xd696_1e7b_e1d0_39ca),
         ("no weight on red", 0x4764_ce8b_cb66_539f),
         (
             "told its choices, no weight on blue or alpha",
-            0xd2c2_61d0_6eec_3427,
+            0x50a0_1123_83e7_a5ed,
         ),
         ("told its choices, weights past 255", 0x3e91_b360_f0e2_1f1a),
         (

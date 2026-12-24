@@ -1,11 +1,12 @@
 //! The reference effort: every choice a block's alpha allows, each fitted
 //! as well as [the fitter](crate::bc7::encode::fit) can, and the best kept.
 //!
-//! An opaque block has all 285 choices. A block with any pixel that is
-//! not opaque has the 77 of modes 4 to 7, which store alpha: modes 0 to 3
-//! decode to an alpha of 255, and are never used where that is wrong. A
-//! block of one colour is coded by [the rule](crate::bc7::encode::solid) and
-//! nothing is searched, since nothing can better an error of 0.
+//! An opaque block has all 285 choices, and so does any block where alpha
+//! has no weight. Otherwise a block with a pixel that is not opaque has the
+//! 77 of modes 4 to 7, which store alpha: modes 0 to 3 decode to an alpha of
+//! 255, and are never used where that is wrong. A block of one colour is
+//! coded by [the rule](crate::bc7::encode::solid) and nothing is searched,
+//! since nothing can better an error of 0.
 //!
 //! The search is in a fixed order and keeps the first of the best, so the
 //! same pixels always make the same bytes. The single-subset modes come
@@ -26,6 +27,7 @@ const ORDER: [u8; 8] = [6, 5, 4, 1, 3, 7, 0, 2];
 /// squared error in each channel as `weights`; with `exact`, keeping every
 /// alpha of 0 or 255 ([`fit::fit`]).
 pub(crate) fn best(texels: &Texels, (weights, exact): (&[u32; 4], bool)) -> Fitted {
+    let texels = &texels.weighed(weights);
     if let Some(color) = texels.solid() {
         return Fitted {
             block: solid::block(color),
@@ -58,6 +60,9 @@ pub(crate) fn best(texels: &Texels, (weights, exact): (&[u32; 4], bool)) -> Fitt
 /// `measure`, as [`best`] does by weights.
 #[cfg(any(feature = "unstable-measure", test))]
 pub(crate) fn best_measured(texels: &Texels, measure: &fit::Measure) -> Fitted {
+    // Where colour counts by what shows, alpha is read whatever it weighs.
+    let reads = measure.visible.is_some() || measure.form[3][3] != 0;
+    let texels = &texels.weighed(&[1, 1, 1, u32::from(reads)]);
     if let Some(color) = texels.solid() {
         return Fitted {
             block: solid::block(color),

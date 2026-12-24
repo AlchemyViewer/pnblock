@@ -1318,6 +1318,7 @@ pub(crate) fn encode_by(
     tuning: &Tuning,
     families: &model::Families,
 ) -> Fitted {
+    let texels = &texels.weighed(&weigh.weights);
     let weigh = &weigh.at(texels.opaque());
     if let Some(color) = texels.solid() {
         return Fitted {
@@ -1385,6 +1386,7 @@ pub(crate) fn encode_within(
     if !over(&kept) {
         return kept;
     }
+    let texels = &texels.weighed(&weigh.weights);
     // A block over has some error, and so is no rule's but the grey one's,
     // and its statistics are made.
     let grey = Grey::of(texels).map(|grey| grey::fitted(level, &grey, &weigh.weights).0);

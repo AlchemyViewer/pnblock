@@ -39,9 +39,8 @@
 //! its block, on the same numbers in the same order, so each block's
 //! list is the predictor's, and its bytes those of the encode a block at a time,
 //! at every instruction set: the tests hold them so. The predictor leaves a
-//! channel of no weight out of its planes. Alpha of none is left out of
-//! them in the lanes too, every block's planes then in its colours as an
-//! opaque block's are, with alpha not held; under a metric that gives some
+//! channel of no weight out of its planes. Where alpha has none, every block
+//! is cut as opaque, with alpha not held; under a metric that gives some
 //! colour no weight, the encode is made a block at a time. Under one whose
 //! weights sum to more than the fit's lanes hold, the choices are fitted a
 //! block at a time. A block the image has only some pixels of is offered
@@ -74,6 +73,8 @@ use super::super::kernel::load::{gather_in, vector};
 use super::super::kernel::{BATCH, F, LANES, M, Room, U, bit, channels, pick, repeated};
 use super::super::model::Principal;
 use super::super::model::lanes::{CURVES, Reading, costs};
+#[cfg(debug_assertions)]
+use super::super::quick::lanes::own_texels_of;
 use super::super::quick::lanes::within::held_to;
 use super::super::quick::lanes::{
     Binned, PLANES, Work, assembled, extremes, fit_planes, shown, shows_better_as, texels_of,
@@ -486,7 +487,9 @@ fn batch<S: Simd, const LISTED: bool>(
         if LISTED {
             work.alone[at] = false;
         }
-        let block = cut::block(simd, pixels, left, top, &mut work.x[at]);
+        let alpha = alpha_counts(weigh);
+        let block = cut::block(simd, pixels, left, top, alpha, &mut work.x[at]);
+        work.clear[at] = block.clear;
         let (mask, planes) = (block.mask, block.planes);
         work.mask[at] = mask;
         work.ruled[at] = true;
@@ -855,7 +858,8 @@ fn told_batch<S: Simd>(
     for (at, (bytes, &choice)) in out.iter_mut().zip(told).enumerate() {
         let n = start + at;
         let (left, top) = (4 * (n % across), 4 * (n / across));
-        let block = cut::block(simd, pixels, left, top, &mut work.x[at]);
+        let alpha = alpha_counts(weigh);
+        let block = cut::block(simd, pixels, left, top, alpha, &mut work.x[at]);
         let (mask, solid) = (block.mask, block.solid);
         work.mask[at] = mask;
         work.ruled[at] = true;
@@ -1100,7 +1104,7 @@ fn check_block(
     weigh: &Weigh,
     made: ([u8; 16], u64),
 ) {
-    let texels = &texels_of(work, at);
+    let texels = &own_texels_of(work, at);
     let mut stats = Stats::EMPTY;
     let (tuning, limit) = (work.fast(), work.limit);
     let fitted = encode_within(level, &mut stats, texels, weigh, tuning, &FAMILIES, limit);
@@ -1561,10 +1565,10 @@ fn whole<S: Simd, const HELD: bool, const KEPT: usize, const AXES: bool>(
     wf: &[f32; 4],
     tuning: &Tuning,
 ) -> u64 {
-    // Alpha of no weight: every block's planes in its colours alone, made
-    // apart, so that every other metric's code is as it was.
-    if wf[3].to_bits() == 0 {
-        return colors_whole::<S, KEPT>(simd, (work, room), group, (wf, tuning), HELD);
+    // Alpha of no weight: every block is cut as opaque, and has its planes
+    // made apart, so that every other metric's code is as it was.
+    if HELD && wf[3].to_bits() == 0 {
+        return colors_whole::<S, KEPT>(simd, (work, room), group, (wf, tuning));
     }
     if HELD {
         let x = channels::<_, 3>(&mut room.x);
@@ -1574,6 +1578,7 @@ fn whole<S: Simd, const HELD: bool, const KEPT: usize, const AXES: bool>(
         let s = scatter::<S, 3>(n, &sum, &products);
         held_whole::<S, KEPT, AXES, true>(simd, work, group, (wf, tuning), n, &s)
     } else {
+        debug_assert!(wf[3].to_bits() != 0, "alpha counts in a block with some");
         let x = channels::<_, 4>(&mut room.x);
         let (_, n) = gather_in::<S, 4>(simd, (&work.x, &work.mask), group, x);
         let (sum, products) = sums::<S, 4>(x);
@@ -1583,30 +1588,25 @@ fn whole<S: Simd, const HELD: bool, const KEPT: usize, const AXES: bool>(
     }
 }
 
-/// [`whole`] where alpha has no weight, of opaque blocks where `opaque`
-/// and others otherwise: [`colors_whole_in`] as a function of its own, made
-/// for `simd`'s instruction set, so that the code of the encodes that weigh
-/// alpha is not made larger by it.
+/// [`whole`] where alpha has no weight: [`colors_whole_in`] as a function of
+/// its own, made for `simd`'s instruction set, so that the code of the
+/// encodes that weigh alpha is not made larger by it.
 #[inline(never)]
 fn colors_whole<S: Simd, const KEPT: usize>(
     simd: S,
     (work, room): (&mut Work, &mut Room<S>),
     group: &[u8],
     (wf, tuning): (&[f32; 4], &Tuning),
-    opaque: bool,
 ) -> u64 {
     simd.vectorize(
         #[inline(always)]
-        || colors_whole_in::<S, KEPT>(simd, (work, room), group, (wf, tuning), opaque),
+        || colors_whole_in::<S, KEPT>(simd, (work, room), group, (wf, tuning)),
     )
 }
 
-/// [`whole`] where alpha has no weight, of opaque blocks where `opaque` and
-/// others otherwise: each block's planes in its colours alone, as the
-/// predictor leaves a channel of no weight out of them, and so the planes
-/// of an opaque block's, but with alpha not held in mode 6. Every channel's
-/// moments are kept, those of a block with alpha too. No axis is kept: the
-/// fit finds its own, as a block at a time.
+/// [`whole`] where alpha has no weight: the planes of an opaque block's, but
+/// with alpha not held in mode 6. No axis is kept: the fit finds its own, as
+/// a block at a time.
 #[cfg_attr(debug_assertions, inline(never))]
 #[cfg_attr(not(debug_assertions), inline(always))]
 fn colors_whole_in<S: Simd, const KEPT: usize>(
@@ -1614,24 +1614,15 @@ fn colors_whole_in<S: Simd, const KEPT: usize>(
     (work, room): (&mut Work, &mut Room<S>),
     group: &[u8],
     (wf, tuning): (&[f32; 4], &Tuning),
-    opaque: bool,
 ) -> u64 {
     for &at in group {
         work.kept[usize::from(at)] = 0;
     }
-    let (n, s) = if opaque {
-        let x = channels::<_, 3>(&mut room.x);
-        let (_, n) = gather_in::<S, 3>(simd, (&work.x, &work.mask), group, x);
-        let (sum, products) = sums::<S, 3>(x);
-        keep_moments::<S, 3>(&mut work.moments, group, n, &sum, &products);
-        (n, scatter::<S, 3>(n, &sum, &products))
-    } else {
-        let x = channels::<_, 4>(&mut room.x);
-        let (_, n) = gather_in::<S, 4>(simd, (&work.x, &work.mask), group, x);
-        let (sum, products) = sums::<S, 4>(x);
-        keep_moments::<S, 4>(&mut work.moments, group, n, &sum, &products);
-        (n, part(&scatter::<S, 4>(n, &sum, &products), [0, 1, 2]))
-    };
+    let x = channels::<_, 3>(&mut room.x);
+    let (_, n) = gather_in::<S, 3>(simd, (&work.x, &work.mask), group, x);
+    let (sum, products) = sums::<S, 3>(x);
+    keep_moments::<S, 3>(&mut work.moments, group, n, &sum, &products);
+    let s = scatter::<S, 3>(n, &sum, &products);
     held_whole::<S, KEPT, false, false>(simd, work, group, (wf, tuning), n, &s)
 }
 
@@ -1948,21 +1939,21 @@ fn partition<S: Simd, const HELD: bool>(
     group: &[u8],
     wf: &[f32; 4],
 ) {
-    // Where alpha has no weight, every block's subsets in its colours alone,
-    // made apart.
-    if wf[3].to_bits() == 0 {
-        colors_partition(simd, (work, room), group, wf, HELD);
-    } else if HELD {
-        partition_in::<S, 3, 3, KEPT, true>(simd, (work, room), group, wf);
+    // Where alpha has no weight, every block is cut as opaque, and its
+    // subsets are made apart.
+    if !HELD {
+        partition_in::<S, 4, KEPT_ALPHA, true>(simd, (work, room), group, wf);
+    } else if wf[3].to_bits() == 0 {
+        colors_partition(simd, (work, room), group, wf);
     } else {
-        partition_in::<S, 4, 4, KEPT_ALPHA, true>(simd, (work, room), group, wf);
+        partition_in::<S, 3, KEPT, true>(simd, (work, room), group, wf);
     }
 }
 
 /// [`partition_of`] of the blocks of `group` in their first `C` channels,
 /// loaded into `room` and their second subsets' pixels kept there.
 #[cfg_attr(not(debug_assertions), inline(always))]
-fn partition_in<S: Simd, const C: usize, const P: usize, const K: usize, const AXES: bool>(
+fn partition_in<S: Simd, const C: usize, const K: usize, const AXES: bool>(
     simd: S,
     (work, room): (&mut Work, &mut Room<S>),
     group: &[u8],
@@ -1971,55 +1962,33 @@ fn partition_in<S: Simd, const C: usize, const P: usize, const K: usize, const A
     let x = channels::<_, C>(&mut room.x);
     let (masks, n) = gather_in::<S, C>(simd, (&work.x, &work.mask), group, x);
     let kept = channels::<_, C>(&mut room.fit.kept);
-    partition_of::<S, C, P, K, AXES>(simd, work, group, wf, x, kept, (masks, n));
+    partition_of::<S, C, K, AXES>(simd, work, group, wf, x, kept, (masks, n));
 }
 
-/// [`partition`] where alpha has no weight, of opaque blocks where `opaque`
-/// and others otherwise: [`colors_partition_in`] as a function of its own,
-/// made for `simd`'s instruction set, as [`colors_whole`] is.
+/// [`partition`] where alpha has no weight, with no axis kept for the fit,
+/// which finds its own: a function of its own, made for `simd`'s instruction
+/// set, as [`colors_whole`] is.
 #[inline(never)]
 fn colors_partition<S: Simd>(
     simd: S,
     (work, room): (&mut Work, &mut Room<S>),
     group: &[u8],
     wf: &[f32; 4],
-    opaque: bool,
 ) {
     simd.vectorize(
         #[inline(always)]
-        || colors_partition_in(simd, (work, room), group, wf, opaque),
+        || partition_in::<S, 3, KEPT, false>(simd, (work, room), group, wf),
     );
-}
-
-/// [`partition`] where alpha has no weight, of opaque blocks where `opaque`
-/// and others otherwise: every block's subsets in its colours alone, a
-/// block with alpha's moments still kept in all four channels, and no axis
-/// kept for the fit, which finds its own.
-#[cfg_attr(debug_assertions, inline(never))]
-#[cfg_attr(not(debug_assertions), inline(always))]
-fn colors_partition_in<S: Simd>(
-    simd: S,
-    (work, room): (&mut Work, &mut Room<S>),
-    group: &[u8],
-    wf: &[f32; 4],
-    opaque: bool,
-) {
-    if opaque {
-        partition_in::<S, 3, 3, KEPT, false>(simd, (work, room), group, wf);
-    } else {
-        partition_in::<S, 4, 3, KEPT_ALPHA, false>(simd, (work, room), group, wf);
-    }
 }
 
 /// [`partition`] of the blocks of `group` in `C` channels, three where
 /// they are opaque: their pixels `x`, which of them the image has,
 /// `masks`, and how many, `n`; those of a partition's second subset written
-/// in `kept`. The subsets' planes are in the first `P` of those channels:
-/// the colours alone where alpha has no weight; and their lists hold `K`
-/// choices. Their axes are kept for the fit where `AXES`.
+/// in `kept`. Their lists hold `K` choices, and their axes are kept for the
+/// fit where `AXES`.
 #[cfg_attr(debug_assertions, inline(never))]
 #[cfg_attr(not(debug_assertions), inline(always))]
-fn partition_of<S: Simd, const C: usize, const P: usize, const K: usize, const AXES: bool>(
+fn partition_of<S: Simd, const C: usize, const K: usize, const AXES: bool>(
     simd: S,
     work: &mut Work,
     group: &[u8],
@@ -2032,7 +2001,7 @@ fn partition_of<S: Simd, const C: usize, const P: usize, const K: usize, const A
     let zero = F::splat(simd, 0.0);
     let (sum, products) = sums::<S, C>(x);
     let mut ranked = Ranked::<S, K>::load(simd, work, group);
-    let mut channels = [0usize; P];
+    let mut channels = [0usize; C];
     for (k, channel) in channels.iter_mut().enumerate() {
         *channel = k;
     }
@@ -2045,15 +2014,15 @@ fn partition_of<S: Simd, const C: usize, const P: usize, const K: usize, const A
             axis[lane] = work.whole[usize::from(at)].axis[k];
         }
     }
-    let mut scale = [zero; P];
-    for k in 0..P {
+    let mut scale = [zero; C];
+    for k in 0..C {
         scale[k] = w[k] * vector(simd, &axis[k]);
     }
     let mut at = [zero; 16];
     let mut total = zero;
     for (p, at) in at.iter_mut().enumerate() {
         let mut place = scale[0] * x[0][p];
-        for k in 1..P {
+        for k in 1..C {
             place += scale[k] * x[k][p];
         }
         *at = pick(bit(simd, masks, p), place, zero);
@@ -2117,7 +2086,7 @@ fn partition_of<S: Simd, const C: usize, const P: usize, const K: usize, const A
         .enumerate()
     {
         let s = part(&scatter::<S, C>(count, sum, products), channels);
-        let (outline, next) = turned::<S, P>(&s, &w, Tuning::FAST.model_turns);
+        let (outline, next) = turned::<S, C>(&s, &w, Tuning::FAST.model_turns);
         if AXES {
             keep_axis(work, group, 2 + subset, &next, something(outline.trace));
         }
