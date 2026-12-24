@@ -248,50 +248,6 @@ fn the_real_endpoints_are_where_the_form_is_least() {
 }
 
 #[test]
-fn the_index_along_the_line_is_the_nearest_point_on_it() {
-    let mut random = Random(fresh(7));
-    for round in 0..300 {
-        let texels = noise(&mut random);
-        let stats = Stats::of(&texels);
-        let plane = plane(&stats, if round % 2 == 0 { 6 } else { 1 }, 3, u16::MAX);
-        let mut ends = Ends::default();
-        for end in &mut ends.wide {
-            for value in &mut end[..3] {
-                *value = random.next() as u8;
-            }
-        }
-        let indices = plane.along(&ends, &stats.x);
-        let weights = bptc::weights(plane.index_bits);
-        let (low, high) = (ends.wide[0], ends.wide[1]);
-        for pixel in 0..16 {
-            // The distance to each level's point on the line, times 64,
-            // squared: the index found has the least, and no lower index
-            // has as little.
-            let distance = |level: usize| -> i64 {
-                let w = i64::from(weights[level]);
-                (0..3)
-                    .map(|c| {
-                        let point = (64 - w) * i64::from(low[c]) + w * i64::from(high[c]);
-                        (point - 64 * i64::from(stats.x[c][pixel])).pow(2)
-                    })
-                    .sum()
-            };
-            let found = usize::from(indices[pixel]);
-            if low[..3] == high[..3] {
-                assert_eq!(found, 0);
-                continue;
-            }
-            for level in 0..plane.levels() {
-                assert!(distance(found) <= distance(level), "pixel {pixel}");
-                if level < found {
-                    assert!(distance(found) < distance(level), "pixel {pixel}");
-                }
-            }
-        }
-    }
-}
-
-#[test]
 fn the_extent_by_halves_is_the_least_and_greatest() {
     let mut random = Random(fresh(19));
     for round in 0..2000 {
@@ -396,10 +352,28 @@ fn the_corrected_index_is_the_nearer_of_the_two_beside_the_projection() {
             }
             let values = stats.x;
             let (indices, error) = plane.corrected(&ends, &values);
-            // By its account: the level along the line, and the next on
-            // the side of the projection where it decodes nearer.
-            let along = plane.along(&ends, &values);
+            // By its account: the level whose point on the line is nearest,
+            // the lower of two as near, and the next on the side of the
+            // projection where it decodes nearer.
             let table = bptc::weights(bits);
+            // The squared distance to a level's point on the line, times
+            // 64, each channel's by its weight.
+            let distance = |level: usize, pixel: usize| -> i64 {
+                let w = i64::from(table[level]);
+                (0..count)
+                    .map(|c| {
+                        let [low, high] = ends.wide.map(|end| i64::from(end[c]));
+                        let point = (64 - w) * low + w * high;
+                        let off = point - 64 * i64::from(values[c][pixel]);
+                        i64::from(weights[c]) * off * off
+                    })
+                    .sum()
+            };
+            let along: [usize; 16] = core::array::from_fn(|pixel| {
+                (0..table.len())
+                    .min_by_key(|&level| distance(level, pixel))
+                    .expect("a level")
+            });
             let decode = |level: usize, pixel: usize| -> u64 {
                 let w = u32::from(table[level]);
                 let mut error = 0;
@@ -425,7 +399,7 @@ fn the_corrected_index_is_the_nearer_of_the_two_beside_the_projection() {
                     assert_eq!(indices[pixel], 0);
                     continue;
                 }
-                let level = usize::from(along[pixel]);
+                let level = along[pixel];
                 let mut at = 0i64;
                 for channel in 0..count {
                     let d = i64::from(ends.wide[1][channel]) - i64::from(ends.wide[0][channel]);
@@ -661,18 +635,9 @@ fn the_fit_in_fixed_counts_is_the_general_fit() {
         } else {
             Tuning::DEFAULT
         };
-        // Exact extremes are kept the quick way by a price, and the general
-        // way by taking only the levels that keep them: not alike.
-        if round % 3 == 0 {
-            tuning.extremes = [Extremes::Free, Extremes::Ends][(round / 3) % 2];
-        }
-        // The general way pins where the plane keeps anything, and puts no
-        // price on extremes.
-        tuning.pin_margin = 0;
-        tuning.extreme_price = 0;
-        if round % 13 == 0 {
-            tuning.insets[0] = [0.0625, -0.0625];
-        }
+        // The general way pins where the plane keeps anything, and does not
+        // fit it free as well.
+        tuning.extremes = [Extremes::Exact, Extremes::Free][round / 3 % 2];
         let fitted = plane.fit(&tuning);
         // The general way, for the same plane and what it keeps.
         let kept = if tuning.extremes == Extremes::Free {
@@ -735,88 +700,6 @@ fn the_sums_by_moments_are_the_sums_by_the_pixel() {
             assert_eq!(sums.q[channel], q, "round {round}, channel {channel}");
         }
     }
-}
-
-/// Each axis the predictor keeps for the fit is the fit's own, to the bit:
-/// what [`axis`] finds for the plane's channels of its pixels, by one turn
-/// more than the model takes, for blocks opaque and with alpha, with all
-/// their pixels and some, under several weights and turns.
-#[test]
-fn the_axes_the_predictor_keeps_are_the_fits_own() {
-    use super::super::predict;
-    let mut random = Random(fresh(59));
-    let tunings = [
-        Tuning::FAST,
-        Tuning::DEFAULT,
-        // Partitions scored on every block.
-        Tuning {
-            settle: 0.0,
-            ..Tuning::FAST
-        },
-        Tuning {
-            model_turns: 0,
-            fit_turns: 1,
-            settle: 0.0,
-            ..Tuning::FAST
-        },
-        Tuning {
-            model_turns: 3,
-            fit_turns: 4,
-            ..Tuning::DEFAULT
-        },
-    ];
-    let weights = [[1u32; 4], [1, 2, 3, 4], [3, 1, 1, 1], [2, 2, 2, 2]];
-    let mut kept = [0usize; 2];
-    for round in 0..400 {
-        let mut texels = noise(&mut random);
-        if round % 3 == 0 {
-            // Near a line.
-            let base: [u8; 4] = core::array::from_fn(|_| random.next() as u8);
-            for (pixel, texel) in texels.rgba.iter_mut().enumerate() {
-                for (channel, value) in texel.iter_mut().enumerate() {
-                    let jitter = (random.next() % 5) as i32 - 2;
-                    let step = [7, -5, 3, 9][channel] * pixel as i32;
-                    *value = (i32::from(base[channel]) + step + jitter).clamp(0, 255) as u8;
-                }
-            }
-        }
-        if round % 2 == 0 {
-            for texel in &mut texels.rgba {
-                texel[3] = 255;
-            }
-        }
-        if round % 5 == 0 {
-            texels.mask = random.next() as u16 | 1;
-            for (pixel, texel) in texels.rgba.iter_mut().enumerate() {
-                if texels.mask >> pixel & 1 == 0 {
-                    *texel = [0; 4];
-                }
-            }
-        }
-        let stats = Stats::of(&texels);
-        for tuning in &tunings {
-            for weights in &weights {
-                let axes = predict::axes_of(&stats, texels.opaque(), weights, tuning);
-                for (channels, mask, given) in axes {
-                    let moments = stats.moments(mask & stats.mask);
-                    let weight = |channel: usize| weights[channel] as f32;
-                    let turns = tuning.fit_turns;
-                    let found = match *channels.as_slice() {
-                        [a, b, c] => axis::<3>(&moments, &[a, b, c], &[a, b, c].map(weight), turns)
-                            .map(|[x, y, z]| [x, y, z, 0.0]),
-                        [a, b, c, d] => {
-                            axis::<4>(&moments, &[a, b, c, d], &[a, b, c, d].map(weight), turns)
-                        }
-                        _ => panic!("{channels:?}: an axis is kept of three or four channels"),
-                    };
-                    let bits = |axis: [f32; 4]| axis.map(f32::to_bits);
-                    assert_eq!(found.map(bits), Some(bits(given)), "round {round}");
-                    kept[usize::from(mask != u16::MAX)] += 1;
-                }
-            }
-        }
-    }
-    assert!(kept[0] > 4000 && kept[1] > 1000, "{kept:?} axes kept");
 }
 
 #[test]

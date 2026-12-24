@@ -26,10 +26,9 @@ pub(in crate::bc7::encode::analytic) struct Assigned<'a, S: Simd, const N: usize
 
 /// The first assignment of the planes `planes` of `index_bits`-bit indices:
 /// the quick fit's axis, span and spread, the levels spread evenly over the
-/// span of the pixels' places along the axis, drawn in by the tuning's
-/// insets, each pixel at the level nearest it. The pixels each lane keeps,
-/// their places and their weights are written in `kept`, `at` and
-/// `weight`.
+/// span of the pixels' places along the axis, each pixel at the level
+/// nearest it. The pixels each lane keeps, their places and their weights
+/// are written in `kept`, `at` and `weight`.
 ///
 /// Each step is a function of its own in a debug build, whose frames hold
 /// every value a function names: one after another, their frames are never
@@ -46,7 +45,7 @@ pub(in crate::bc7::encode::analytic) fn spread<'a, S: Simd, const N: usize>(
     let Scatter { n, sum, s } = scatter_of(simd, planes, edge, kept);
     let (axis, flat) = axis::<S, N>(&s, &planes.w, tuning.fit_turns);
     let ends = places_along(simd, planes, &axis, at);
-    levels_along(simd, (index_bits, tuning), at, ends, weight);
+    levels_along(simd, index_bits, at, ends, weight);
     Assigned {
         n,
         sum,
@@ -150,28 +149,22 @@ fn places_along<S: Simd, const N: usize>(
 
 /// Each pixel's weight, that of the level nearest its place `at`, of
 /// `index_bits`-bit indices, the levels spread between the least and
-/// greatest places `low` and `high` drawn in by the tuning's insets, for
-/// [`spread`]: written in `weight`.
+/// greatest places `low` and `high`, for [`spread`]: written in `weight`.
 #[cfg_attr(debug_assertions, inline(never))]
 #[cfg_attr(not(debug_assertions), inline(always))]
 fn levels_along<S: Simd>(
     simd: S,
-    (index_bits, tuning): (u8, &Tuning),
+    index_bits: u8,
     at: &[F<S>; 16],
     (low, high): (F<S>, F<S>),
     weight: &mut [F<S>; 16],
 ) {
     let zero = F::splat(simd, 0.0);
-    // The levels spread over the span drawn in by the tuning's insets, and
-    // each pixel's weight that of the level it is nearest: the count of
-    // the midpoints under it, which rise with the levels, the span being
-    // at or above nothing, so that each midpoint passed adds the step
-    // between the levels either side of it.
-    let span = high - low;
-    let [inset_low, inset_high] = tuning.insets[0];
-    let from = low + F::splat(simd, inset_low) * span;
-    let to = high - F::splat(simd, inset_high) * span;
-    let reach = to - from;
+    // The levels spread over the span, and each pixel's weight that of the
+    // level it is nearest: the count of the midpoints under it, which rise
+    // with the levels, the span being at or above nothing, so that each
+    // midpoint passed adds the step between the levels either side of it.
+    let reach = high - low;
     if index_bits == 2 {
         // Each pixel's steps passed, summed from the first, which is the
         // sum from nothing: the three midpoints of four levels.
@@ -179,7 +172,7 @@ fn levels_along<S: Simd>(
         let mut middle = [zero; 3];
         let mut step = [zero; 3];
         for (k, pair) in levels.windows(2).take(3).enumerate() {
-            middle[k] = from + reach * F::splat(simd, f32::from(pair[0] + pair[1]) / 128.0);
+            middle[k] = low + reach * F::splat(simd, f32::from(pair[0] + pair[1]) / 128.0);
             step[k] = F::splat(simd, f32::from(pair[1] - pair[0]));
         }
         for (weight, &at) in weight.iter_mut().zip(at.iter()) {
@@ -197,7 +190,7 @@ fn levels_along<S: Simd>(
         let levels = &PADDED[usize::from(index_bits == 4) + 1];
         let mut middles = [zero; 15];
         for (middle, pair) in middles.iter_mut().zip(levels.windows(2)) {
-            *middle = from + reach * F::splat(simd, f32::from(pair[0] + pair[1]) / 128.0);
+            *middle = low + reach * F::splat(simd, f32::from(pair[0] + pair[1]) / 128.0);
         }
         for (weight, &at) in weight.iter_mut().zip(at.iter()) {
             let count = if index_bits == 3 {

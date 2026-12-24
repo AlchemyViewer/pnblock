@@ -18,9 +18,9 @@ use super::{
     M4_PAIR_3, M5_COLOR, M5_LONE, M5_PAIR, M6, M6_HELD, M7,
 };
 
-/// The fitted curves laid out a kind at a time, in the families
-/// [`Families`](super::Families) lays out entry by entry, for a vector of
-/// planes to read: what both lanes' estimates read.
+/// The fitted curves laid out a kind at a time, each family's four kinds
+/// together, for a vector of planes to read: what both lanes' estimates
+/// read.
 pub(in crate::bc7::encode::analytic) static CURVES: Curves = Curves {
     six: columns([M6_HELD, M6, M6_HELD, M6]),
     color: columns([M5_COLOR, M4_COLOR_2, M4_COLOR_3, M5_COLOR]),
@@ -30,8 +30,10 @@ pub(in crate::bc7::encode::analytic) static CURVES: Curves = Curves {
     three: columns([M0, M2, M0, M2]),
 };
 
-/// The families of curves the predictor reads planes by: see
-/// [`Families`](super::Families), and modes 0 and 2.
+/// The families of curves the estimates read planes by, the kinds a plane is
+/// costed as together: mode 6 with alpha held, and fitted; the colours of
+/// modes 5 and 4, of three channels and of two; their lone channels; a
+/// subset of modes 1, 3 and 7; and one of modes 0 and 2.
 pub(in crate::bc7::encode::analytic) struct Curves {
     pub(in crate::bc7::encode::analytic) six: Columns,
     pub(in crate::bc7::encode::analytic) color: Columns,
@@ -78,7 +80,7 @@ const fn columns(kinds: [usize; 4]) -> Columns {
 
 /// What the model reads of a plane, a lane a plane: what no line reaches
 /// over the count, and the entry of the curves its spread is at and how
-/// far along, as [`super::read_at`] finds them.
+/// far along.
 #[derive(Clone, Copy)]
 pub(in crate::bc7::encode::analytic) struct Reading<S: Simd> {
     pub(in crate::bc7::encode::analytic) line: F<S>,

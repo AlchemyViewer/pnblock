@@ -27,11 +27,10 @@
 //! A plane whose pixels are all one value in its channels has no axis: it
 //! takes one index, each setting of the P-bits and each index of the lower
 //! half tried, as [`Plane::fit_along`] fits it, in lanes too. Where alpha's
-//! ends are pinned and a tuning's margin asks, a plane is fitted pinned and
-//! free and the free fit kept where the pinned one's error is over it by
-//! more than the margin; or, at a price on alpha's extremes
-//! ([`Tuning::extreme_price`]), where the pinned one's error and the price
-//! of the pixels at 0 or 255 it loses are over the free one's.
+//! ends are pinned, but for exact extremes, a plane is fitted free as well,
+//! and the free fit kept where the pinned one's error and the price of the
+//! pixels at 0 or 255 it loses ([`Tuning::extreme_price`]) are over the free
+//! one's.
 //!
 //! At a price, after the last indices, each pixel at 0 or 255 whose alpha
 //! decodes otherwise is moved to the first level of least error of those
@@ -120,27 +119,23 @@ pub(super) const fn settings_of(shape: &Shape) -> usize {
     }
 }
 
-/// Whether the lanes fit `tuning` as [`Plane::fit_along`] does: one first
-/// assignment over the pixels' own span, solved once, its indices corrected
-/// and nothing refitted; alpha's ends pinned, with a margin of at most 15,
-/// so that a margin's product with an error stays within 32 bits, as does
-/// an error and the price of sixteen pixels: the price in the weights'
-/// units, which weights the lanes hold, summing to at most [`LANE_WEIGHT`],
-/// read in a unit of at most 2^8. Or pinned always, exact extremes, each
-/// pixel at 0 or 255 moved at any price.
+/// Whether the lanes fit `tuning` as [`Plane::fit_along`] does: both
+/// efforts' way, with no [`Trial`](super::super::super::Trial); alpha's ends
+/// pinned, and fitted free too, at a price that with an error of sixteen
+/// pixels stays within 32 bits: the price in the weights' units, which
+/// weights the lanes hold, summing to at most [`LANE_WEIGHT`], read in a unit
+/// of at most 2^8. Or pinned always, exact extremes, each pixel at 0 or 255
+/// moved at any price.
 const fn fits(tuning: &Tuning) -> bool {
-    tuning.insets[0][0] == 0.0
-        && tuning.insets[0][1] == 0.0
-        && tuning.inset_count == 1
-        && tuning.refits == 0
-        && tuning.corrected
-        && !tuning.exact_indices
-        && !tuning.packed
-        && match tuning.extremes {
-            Extremes::Ends => tuning.pin_margin <= 15 && tuning.extreme_price <= 1 << 12,
-            Extremes::Exact => tuning.margin_of() == 0,
-            Extremes::Free => false,
-        }
+    #[cfg(any(feature = "unstable-measure", test))]
+    if !tuning.trial.none() {
+        return false;
+    }
+    match tuning.extremes {
+        Extremes::Ends => tuning.extreme_price <= 1 << 12,
+        Extremes::Exact => true,
+        Extremes::Free => false,
+    }
 }
 
 const _: () = assert!(

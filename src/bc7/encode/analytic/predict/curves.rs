@@ -1,42 +1,16 @@
-//! The model read for a plane: the curves of the spans form and the plan,
-//! what a plane's outline reads of a curve, the outlines of the small
-//! planes in closed form and by turns of the power method, and what the
-//! model costs a block's planes with.
+//! The model read for a plane: the plan's curves, what a plane's outline
+//! reads of a curve, the outlines of the small planes in closed form and by
+//! turns of the power method, and what the model costs a block's planes
+//! with.
 
 use super::super::Tuning;
 use super::super::model::{
-    Curve, Families, KINDS, KNOTS, LANES, M4_COLOR_2, M4_PAIR_2, M4_PAIR_3, M5_COLOR, M5_PAIR,
-    Place, Principal, Scatter, at_most, pick, principal, principal_in, principal_of,
-    principal_turned, principals, root_above, something, step,
+    Curve, KINDS, KNOTS, LANES, M4_COLOR_2, M4_PAIR_2, M4_PAIR_3, M5_COLOR, M5_PAIR, Place,
+    Principal, at_most, pick, principal, principals, root_above, something, step,
 };
-use super::super::stats::{Moments, PAIR, Stats};
+use super::super::stats::{Moments, PAIR};
 use super::bounds::{RECIPROCALS, Reach, SQUARED_RECIPROCALS};
-use super::shortlists::places;
-use super::{Axes, Form, NO_PART, Part};
-
-/// For each kind of plane, what the spans form of the model reads
-/// ([`Form::Spans`]): the index levels, the values an endpoint's channel
-/// has before any P-bit (256 where it is exact), and what the rounding of
-/// the endpoints is taken to cost against that many values, for what a
-/// choice of P-bits wins back.
-pub(super) const SPANS: [(u32, u32, f32); KINDS] = [
-    (16, 128, 1.0),
-    (16, 128, 1.0),
-    (8, 64, 0.85),
-    (4, 128, 0.95),
-    (4, 32, 0.85),
-    (4, 128, 1.0),
-    (4, 128, 1.0),
-    (4, 256, 1.0),
-    (4, 32, 1.0),
-    (8, 32, 1.0),
-    (4, 32, 1.0),
-    (8, 32, 1.0),
-    (8, 64, 1.0),
-    (4, 64, 1.0),
-    (8, 16, 0.85),
-    (4, 32, 1.0),
-];
+use super::{NO_PART, Part};
 
 /// The plan's curve for each kind of plane, before any measurement: see
 /// [`Curve::planned`].
@@ -100,8 +74,6 @@ impl Reading {
 /// What reads the model's curves for the planes of a block.
 pub(super) struct Model<'a> {
     pub(super) tuning: &'a Tuning,
-    /// The tuning's curves laid out for the lean ways.
-    pub(super) families: &'a Families,
     pub(super) weight: [f32; 4],
     /// Whether every weight is 1, as under the uniform metric: then every
     /// plane's mean weight is 1, and dividing or multiplying by it gives
@@ -112,20 +84,10 @@ pub(super) struct Model<'a> {
 impl Model<'_> {
     /// The outline of the scatter matrix of `moments` in `channels`.
     pub(super) fn outline(&self, moments: &Moments, channels: &[usize]) -> Principal {
-        if self.tuning.closed && channels.len() <= 2 {
+        if channels.len() <= 2 {
             return closed(moments, channels, &self.weight);
         }
         principal(moments, channels, &self.weight, self.tuning.model_turns)
-    }
-
-    /// [`Model::outline`] of the pixels whose scatter matrix is `scatter`:
-    /// the same outline, from the same entries.
-    #[inline(always)]
-    pub(super) fn outline_in(&self, scatter: &Scatter, channels: &[usize]) -> Principal {
-        if self.tuning.closed && channels.len() <= 2 {
-            return closed_of(|c, d| scatter[PAIR[c][d]], channels, &self.weight);
-        }
-        principal_in(scatter, channels, &self.weight, self.tuning.model_turns)
     }
 
     /// [`Model::outline`] of each of `moments`.
@@ -134,7 +96,7 @@ impl Model<'_> {
         moments: &[Moments; LANES],
         channels: &[usize],
     ) -> [Principal; LANES] {
-        if self.tuning.closed && channels.len() <= 2 {
+        if channels.len() <= 2 {
             return moments
                 .each_ref()
                 .map(|moments| closed(moments, channels, &self.weight));
@@ -142,34 +104,10 @@ impl Model<'_> {
         principals(moments, channels, &self.weight, self.tuning.model_turns)
     }
 
-    /// Whether the spans form is read, and so the spans wanted.
-    pub(super) fn spans(&self) -> bool {
-        self.tuning.form == Form::Spans
-    }
-
     /// What the model reads of a plane of `n` pixels in `channels` with the
     /// outline `outline` whatever its kind, for a plane costed as several
-    /// kinds. `span` is what the spans form reads, and nothing under the
-    /// curves.
-    pub(super) fn read(
-        &self,
-        n: u32,
-        channels: &[usize],
-        outline: &Principal,
-        span: f32,
-    ) -> Reading {
-        self.read_in(n, channels, outline, span)
-    }
-
-    /// [`Model::read`], made in the place it is called.
-    #[inline(always)]
-    pub(super) fn read_in(
-        &self,
-        n: u32,
-        channels: &[usize],
-        outline: &Principal,
-        span: f32,
-    ) -> Reading {
+    /// kinds.
+    pub(super) fn read(&self, n: u32, channels: &[usize], outline: &Principal) -> Reading {
         let mut sum = 0.0;
         for &channel in channels {
             sum += self.weight[channel];
@@ -179,11 +117,10 @@ impl Model<'_> {
             n: n as u8,
             trace: outline.trace,
             l1: outline.l1,
-            span,
             weight: sum,
         };
         let empty = n == 0 || channels.is_empty();
-        if empty || self.spans() {
+        if empty {
             return Reading {
                 part,
                 empty,
@@ -212,12 +149,6 @@ impl Model<'_> {
     /// The error the model predicts for the plane `reading` was read of,
     /// as the kind `kind`, and the part it was read for.
     pub(super) fn cost_of(&self, kind: usize, reading: &Reading) -> (f32, Part) {
-        self.cost_in(kind, reading)
-    }
-
-    /// [`Model::cost_of`], made in the place it is called.
-    #[inline(always)]
-    pub(super) fn cost_in(&self, kind: usize, reading: &Reading) -> (f32, Part) {
         let part = Part {
             kind: kind as u8,
             ..reading.part
@@ -225,74 +156,10 @@ impl Model<'_> {
         if reading.empty {
             return (0.0, part);
         }
-        if self.spans() {
-            return (part.by_spans(), part);
-        }
         let curve = &self.tuning.model[kind];
         let read = curve.read(reading.place);
         let cost = if self.unit { read } else { reading.mean * read };
         (curve.line * reading.line + reading.n * cost, part)
-    }
-
-    /// The squared distance, each channel's by its weight, between the
-    /// two pixels of `mask` that lie farthest apart along `outline`'s
-    /// axis in `channels`: the first lowest and the last highest. Nothing
-    /// unless the spans form is read.
-    pub(super) fn apart(
-        &self,
-        stats: &Stats,
-        mask: u16,
-        channels: &[usize],
-        outline: &Principal,
-    ) -> f32 {
-        if !self.spans() {
-            return 0.0;
-        }
-        let present = mask & stats.mask;
-        if present == 0 {
-            return 0.0;
-        }
-        let at = places(stats, channels, self, outline);
-        let (mut low, mut high) = (16, 16);
-        for pixel in 0..16 {
-            if present >> pixel & 1 == 0 {
-                continue;
-            }
-            if low == 16 || at[pixel] < at[low] {
-                low = pixel;
-            }
-            if high == 16 || at[pixel] >= at[high] {
-                high = pixel;
-            }
-        }
-        let mut total = 0.0;
-        for &channel in channels {
-            let d = f32::from(stats.x[channel][high]) - f32::from(stats.x[channel][low]);
-            total += self.weight[channel] * d * d;
-        }
-        total
-    }
-
-    /// The sum over `channels` of each one's squared range over the pixels
-    /// of `mask`, by its weight. Nothing unless the spans form is read.
-    pub(super) fn ranges(&self, stats: &Stats, mask: u16, channels: &[usize]) -> f32 {
-        if !self.spans() {
-            return 0.0;
-        }
-        let present = mask & stats.mask;
-        let mut total = 0.0;
-        for &channel in channels {
-            let (mut least, mut most) = (255u8, 0u8);
-            for (pixel, &value) in stats.x[channel].iter().enumerate() {
-                if present >> pixel & 1 != 0 {
-                    least = least.min(value);
-                    most = most.max(value);
-                }
-            }
-            let d = f32::from(most.saturating_sub(least));
-            total += self.weight[channel] * d * d;
-        }
-        total
     }
 
     /// How far the spread of the plane of `moments` in `channels` can
@@ -357,20 +224,11 @@ impl Model<'_> {
 }
 
 /// The outline of the scatter matrix of `moments` in one or two
-/// `channels`, each by its `weight`, in closed form ([`Tuning::closed`]):
-/// for one channel its own term, and for two the larger root of the
-/// matrix's characteristic equation, with the axis that goes with it.
-pub(super) fn closed(moments: &Moments, channels: &[usize], weight: &[f32; 4]) -> Principal {
-    closed_of(|c, d| moments.scatter(c, d) as f32, channels, weight)
-}
-
-/// [`closed`] of the matrix whose entries `entry` gives.
-#[inline(always)]
-pub(super) fn closed_of(
-    entry: impl Fn(usize, usize) -> f32,
-    channels: &[usize],
-    weight: &[f32; 4],
-) -> Principal {
+/// `channels`, each by its `weight`, in closed form: for one channel its own
+/// term, and for two the larger root of the matrix's characteristic
+/// equation, with the axis that goes with it.
+fn closed(moments: &Moments, channels: &[usize], weight: &[f32; 4]) -> Principal {
+    let entry = |c: usize, d: usize| moments.scatter(c, d) as f32;
     // Selects, not branches, which way a plane goes being its own: what a
     // plane of no trace would have, the outline of nothing, is taken at the
     // end.
@@ -430,75 +288,10 @@ pub(super) fn counted(channels: &[usize], weights: &[u32; 4]) -> ([usize; 4], us
     (kept, count)
 }
 
-/// The count of pixels `n` as a float, 16 where `FULL` says it is.
-#[inline(always)]
-pub(super) fn n_of<const FULL: bool>(n: u32) -> f32 {
-    if FULL { 16.0 } else { n as f32 }
-}
-
-/// What [`Model::read`] makes of a plane of the block's `n` pixels in
-/// `channels`, which are not none, with the outline `outline`: what no
-/// line reaches over the pixels' count, the mean weight, and where the
-/// curves are read. `UNIT` says every weight is 1, and `FULL` that `n` is
-/// 16.
-#[inline(always)]
-pub(super) fn read_at<const UNIT: bool, const FULL: bool>(
-    model: &Model<'_>,
-    n: u32,
-    channels: &[usize],
-    outline: &Principal,
-) -> (f32, f32, Place) {
-    let nf = n_of::<FULL>(n);
-    let line = (outline.trace - outline.l1) / nf;
-    let spread = outline.l1 / (nf * nf);
-    if UNIT {
-        return (line, 1.0, Place::of(spread));
-    }
-    let mut sum = 0.0;
-    for &channel in channels {
-        sum += model.weight[channel];
-    }
-    let mean = sum / channels.len() as f32;
-    (line, mean, Place::of(spread / mean))
-}
-
 /// `w` times `x`, or `x` where every weight is 1 (`UNIT`): the same number.
 #[inline(always)]
 pub(super) fn by<const UNIT: bool>(w: f32, x: f32) -> f32 {
     if UNIT { x } else { w * x }
-}
-
-/// [`Model::outline_in`] of `N` channels known where it is called, made
-/// in that place. `UNIT` says every weight is 1.
-#[inline(always)]
-pub(super) fn fixed<const N: usize, const UNIT: bool>(
-    model: &Model<'_>,
-    scatter: &Scatter,
-    channels: [usize; N],
-) -> Principal {
-    let entry = |c: usize, d: usize| scatter[PAIR[c][d]];
-    if N <= 2 && model.tuning.closed {
-        closed_of(entry, &channels, &model.weight)
-    } else {
-        principal_of::<N, UNIT>(entry, &channels, &model.weight, model.tuning.model_turns)
-    }
-}
-
-/// [`fixed`] of three or four channels, by multiplications, its axis one
-/// turn on kept in `axes` at `at`.
-#[inline(always)]
-pub(super) fn turned<const N: usize, const UNIT: bool>(
-    model: &Model<'_>,
-    scatter: &Scatter,
-    channels: [usize; N],
-    at: usize,
-    axes: &mut Axes,
-) -> Principal {
-    let entry = |c: usize, d: usize| scatter[PAIR[c][d]];
-    let (outline, next) =
-        principal_turned::<N, UNIT>(entry, &channels, &model.weight, model.tuning.model_turns);
-    axes.keep(at, &channels, &outline, &next);
-    outline
 }
 
 /// The vector of each of eight lanes `v` multiplied by its lane's scaled

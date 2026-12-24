@@ -9,26 +9,12 @@
 //! them what each choice would cost; [the predictor](predict) lists the
 //! best few choices by that; and [the quick fit](quick) codes the block as
 //! each of them, knowing as it goes the error of the block as it decodes.
-//! The best of those is kept. That is the scalar form, which encodes a
-//! block at a time; [`predict`]'s lanes run the same steps on sixteen
-//! blocks or planes at a time, and [`lean`] is
+//! The best of those is kept, so every block an encode writes is what
+//! [`fit_chosen_by`] makes of its own choice. That is the scalar form,
+//! which encodes a block at a time; [`predict`]'s lanes run the same steps
+//! on sixteen blocks or planes at a time, and [`lean`] is
 //! [`Effort::Fastest`](super::Effort::Fastest)'s and
 //! [`Effort::Faster`](super::Effort::Faster)'s estimate and fit.
-//!
-//! # The floor
-//!
-//! Where a tuning asks for it ([`Tuning::floor`], which no effort's does
-//! today), no block is worse than the plainest there is ([`plain`]):
-//! mode 6, each channel's least and greatest value as the endpoints. The
-//! quick fit of mode 6 tries those endpoints first and keeps them unless
-//! it finds better, so where mode 6 is on the list the floor holds
-//! already. Where
-//! it is not, the plainest block's error is taken, and if the list's best
-//! is worse, mode 6 is fitted in its place. Where alpha's ends are pinned
-//! ([`Extremes`]) the quick fit of mode 6 may not start from the plainest
-//! endpoints, and the plainest block is then taken where it is better. So
-//! every block an encode writes is what [`fit_chosen_by`] makes of its own
-//! choice, and an encode's choices make its blocks again.
 //!
 //! The regret tool (`tools/regret`) holds the predictions and the
 //! fits to the reference encoder's through the measuring hooks.
@@ -57,7 +43,7 @@ use crate::encode::color::texels::Texels;
 use crate::encode::color::weigh::Weigh;
 
 use model::{Curve, KINDS};
-use predict::{Axes, Candidate, Form, Shortlist};
+use predict::{Axes, Candidate, Shortlist};
 use quick::{Keep, Plane};
 use stats::Stats;
 
@@ -80,8 +66,7 @@ pub struct Tuning {
     /// of the kinds in the predictor's module.
     pub model: [Curve; KINDS],
     /// The modes predicted, a bit each: bit 6 for mode 6. Modes 0 and 2,
-    /// of three subsets, are predicted for the partitions into three that
-    /// [`Tuning::split`] says.
+    /// of three subsets, are predicted for every partition into three.
     pub modes: u8,
     /// Which partitions of two subsets are scored.
     pub shortlist: Shortlist,
@@ -96,69 +81,11 @@ pub struct Tuning {
     pub model_turns: u8,
     /// How many times the fit does, to find the axis.
     pub fit_turns: u8,
-    /// The first assignments the fit tries: for each, how far the span of
-    /// the pixels along the axis is drawn in at its low and its high end,
-    /// or pushed out where negative, as a part of its length.
-    pub insets: [[f32; 2]; 4],
-    /// How many of [`Tuning::insets`] are tried, 1 to 4.
-    pub inset_count: u8,
-    /// How many times, at most, the endpoints are solved again for the
-    /// last indices.
-    pub refits: u8,
-    /// Whether the last indices are each pixel's nearest as it decodes,
-    /// in place of its nearest along the line between the endpoints.
-    pub exact_indices: bool,
-    /// Whether, with [`Tuning::exact_indices`], the setting of the P-bits
-    /// and the first assignment are picked by the error as it decodes, in
-    /// place of the form, with the plainest endpoints among them.
-    pub check_p: bool,
     /// The predicted error of mode 6 under which no partition is scored:
     /// such a block is coded in one subset. 0 scores partitions always.
     pub settle: f32,
-    /// Whether partitions are scored only where the block's plane they
-    /// are found in has a channel of variance at least 100 a pixel (500
-    /// for three subsets), each channel's by its weight, and where what
-    /// no line reaches of it is at least 16 and more than 1/250 of the
-    /// whole.
-    pub gates: bool,
-    /// The variance a pixel under which every channel of an opaque
-    /// block's colours must lie, or a tenth of it every channel of another
-    /// block's, for it to be coded in mode 6 from its two extreme pixels
-    /// by fixed weights, with no list, no axis and no least squares: 0
-    /// for never.
-    pub flat: f32,
-    /// Whether the last indices, where they are not each pixel's nearest
-    /// as it decodes ([`Tuning::exact_indices`]), are its nearest along
-    /// the line and then whichever of that and the next level on the side
-    /// of its projection decodes nearer.
-    pub corrected: bool,
-    /// Whether modes 4 and 5 are scored only where some channel moves
-    /// apart from the others: alpha's correlation with a colour under
-    /// 0.995, or two varying colours' under 0.85.
-    pub correlation: bool,
-    /// Whether the span of a plane's pixels along its axis is found from
-    /// whole-number products with the pixel's number in their low bits,
-    /// one least and one greatest of sixteen numbers, in place of the
-    /// least and greatest of the places themselves.
-    pub packed: bool,
-    /// Whether the partitions into three are one a mode found by
-    /// splitting the block twice, in place of every one. No effort's are:
-    /// it is for the repository's tools and tests.
-    pub split: bool,
-    /// How the model predicts.
-    pub form: Form,
-    /// Whether every block is held to the floor: no worse than the
-    /// plainest mode 6 block, each channel's least and greatest value as
-    /// the endpoints, both P-bits set, and each pixel at its nearest
-    /// index. Off, a block is the best of the choices fitted, whatever the
-    /// plainest block would have been.
-    pub floor: bool,
     /// What becomes of pixels whose alpha is exactly 0 or 255.
     pub extremes: Extremes,
-    /// Whether the predictor finds the largest eigenvalue of a plane of one
-    /// or two channels in closed form, the root of a square, in place of by
-    /// [`Tuning::model_turns`] multiplications.
-    pub closed: bool,
     /// The predicted error under which, for the best choice listed before
     /// them, partitions into three are not scored. 0 scores them always.
     pub settle_three: f32,
@@ -167,33 +94,17 @@ pub struct Tuning {
     /// them is predicted as low already, and they would better such a block
     /// by little. 0 scores them always.
     pub settle_last: f32,
-    /// The predicted errors of the best choice under which fewer of the
-    /// choices listed are fitted: under the first, three at most; under the
-    /// second, two; under the third, one. 0 for never.
-    pub narrow: [f32; 3],
     /// How many times the best choice's predicted error a later choice
-    /// may be predicted at and still be fitted: 0 fits every one listed.
+    /// may be predicted at and still be fitted, in an opaque block: 0 fits
+    /// every one listed, as are those of a block with alpha, where the model
+    /// is less sure of its order.
     pub margin: f32,
-    /// [`Tuning::margin`] for a block with alpha, where the model is less
-    /// sure of its order.
-    pub margin_alpha: f32,
-    /// A factor on alpha's weight in a block with alpha, where alpha has
-    /// some: the block is predicted, fitted and chosen as though alpha
-    /// counted that many times more, and its error is then measured under
-    /// the metric. 1 for none.
-    pub alpha_weight: u32,
-    /// Where alpha's ends are pinned but its indices free
-    /// ([`Extremes::Ends`]), how many times a plane's error with alpha free
-    /// its error pinned may be and still be kept: past that, the plane is
-    /// fitted free. 0 pins always; [`Extremes::Exact`] pins always.
-    pub pin_margin: u32,
     /// What it costs, in squared error, for a pixel whose alpha is 0 or 255
-    /// to decode to anything else. Where it is not 0, a plane whose alpha
-    /// is pinned and fitted free as well ([`Tuning::pin_margin`] not 0)
-    /// keeps the fit whose error and cost together are the less, the
-    /// pinned of two alike, in place of the margin's test; and in either
-    /// fit each such pixel is moved to the level nearest it of those that
-    /// keep its alpha, where that costs no more than this.
+    /// to decode to anything else. A plane fitted both pinned and free
+    /// ([`Extremes::Ends`]) keeps the fit whose error and cost together are
+    /// the less, the pinned of two alike; and in either fit each such pixel
+    /// is moved to the level nearest it of those that keep its alpha, where
+    /// that costs no more than this.
     pub extreme_price: u32,
     /// Whether a block with alpha whose pixels take at most two colours,
     /// alpha apart, is fitted in mode 4 with no rotation and the index
@@ -212,6 +123,70 @@ pub struct Tuning {
     /// where alpha has some weight. Off, every choice is taken by the
     /// block's error alone.
     pub shown: bool,
+    /// How the quick fit departs from both efforts' way: not at all, but for
+    /// the repository's tools and tests, which alone have it.
+    #[cfg(any(feature = "unstable-measure", test))]
+    pub trial: Trial,
+}
+
+/// Steps the quick fit can take that no effort's does, for the
+/// repository's tools to measure what they would be worth.
+#[cfg(any(feature = "unstable-measure", test))]
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(
+    not(feature = "unstable-measure"),
+    expect(
+        unreachable_pub,
+        reason = "exported only with the `unstable-measure` feature"
+    )
+)]
+pub struct Trial {
+    /// The first assignments the fit tries: for each, how far the span of
+    /// the pixels along the axis is drawn in at its low and its high end,
+    /// or pushed out where negative, as a part of its length.
+    pub insets: [[f32; 2]; 4],
+    /// How many of [`Trial::insets`] are tried, 1 to 4.
+    pub inset_count: u8,
+    /// How many times, at most, the endpoints are solved again for the
+    /// last indices.
+    pub refits: u8,
+    /// Whether the last indices are each pixel's nearest as it decodes, in
+    /// place of its nearest along the line between the endpoints, corrected
+    /// by one level where that decodes nearer.
+    pub exact_indices: bool,
+    /// Whether, with [`Trial::exact_indices`], the setting of the P-bits
+    /// and the first assignment are picked by the error as it decodes, in
+    /// place of the form, with the plainest endpoints among them.
+    pub check_p: bool,
+}
+
+#[cfg(any(feature = "unstable-measure", test))]
+#[cfg_attr(
+    not(feature = "unstable-measure"),
+    expect(
+        unreachable_pub,
+        reason = "exported only with the `unstable-measure` feature"
+    )
+)]
+impl Trial {
+    /// Both efforts' way: one first assignment over the pixels' own span,
+    /// solved once.
+    pub const NONE: Self = Self {
+        insets: [[0.0; 2]; 4],
+        inset_count: 1,
+        refits: 0,
+        exact_indices: false,
+        check_p: false,
+    };
+
+    /// Whether the fit is both efforts' way.
+    pub(crate) const fn none(&self) -> bool {
+        self.inset_count == 1
+            && self.insets[0][0] == 0.0
+            && self.insets[0][1] == 0.0
+            && self.refits == 0
+            && !self.exact_indices
+    }
 }
 
 /// What a block with alpha of at most two colours is fitted as beside its
@@ -290,7 +265,9 @@ pub enum Extremes {
     /// Nothing apart: they are fitted as any other.
     Free,
     /// An end of alpha is pinned to each extreme a subset holds, so that
-    /// those pixels can reach it; each still takes the level nearest it.
+    /// those pixels can reach it, and the plane is fitted free as well: the
+    /// better is kept, at a price on each such pixel that decodes otherwise
+    /// ([`Tuning::extreme_price`]).
     Ends,
     /// As [`Extremes::Ends`], pinned always and never fitted free, and
     /// those pixels take only the levels that decode to their alpha: every
@@ -328,15 +305,10 @@ impl Tuning {
     /// The most choices an encode fits for a block.
     pub const MOST_CHECKED: usize = 8;
 
-    /// How many times a plane's error with alpha free its error pinned may
-    /// be and still be kept ([`Tuning::pin_margin`]): none under
-    /// [`Extremes::Exact`], which pins always.
-    pub(crate) const fn margin_of(&self) -> u32 {
-        if matches!(self.extremes, Extremes::Exact) {
-            0
-        } else {
-            self.pin_margin
-        }
+    /// Whether a plane whose alpha's ends are pinned is fitted free as well:
+    /// not under [`Extremes::Exact`], which pins always.
+    pub(crate) const fn tries_free(&self) -> bool {
+        matches!(self.extremes, Extremes::Ends)
     }
 
     /// The price of a pixel at 0 or 255 that decodes otherwise
@@ -375,25 +347,14 @@ impl Tuning {
         usize::from(checked).clamp(1, Self::MOST_CHECKED)
     }
 
-    /// [`Tuning::margin`] for a block whose every pixel is opaque, or
-    /// [`Tuning::margin_alpha`] for another.
-    pub(crate) const fn margin_for(&self, opaque: bool) -> f32 {
-        if opaque {
-            self.margin
-        } else {
-            self.margin_alpha
-        }
-    }
-
     /// What [`Effort::Default`](super::Effort::Default) uses: the four
     /// choices predicted best, every partition scored unless mode 6 is
     /// predicted under an error of 32.
     ///
     /// On 2,048 blocks of each of forty textures of a viewer's cache, at
     /// the median by texture, checking four choices was worth 0.37 dB
-    /// over taking the first, and every partition 0.07 dB over the best
-    /// sixteen by [`Shortlist::Proxy`], summed; by texture the two were
-    /// alike (`tools/regret`). On the forty whole textures, settling
+    /// over taking the first (`tools/regret`). On the forty whole textures,
+    /// settling
     /// under 32 took a third off the time for 0.04 dB of colour PSNR at
     /// the median.
     ///
@@ -405,9 +366,8 @@ impl Tuning {
     /// The fit decodes nothing to choose: it starts from the span of the
     /// pixels along their axis, solves once, rounds the endpoints by the
     /// form and corrects each index by one level where that decodes
-    /// nearer. Modes 0 and 2 are scored, and no block is held to the
-    /// plainest mode 6 block. Against `Default` as it was, that took half
-    /// the time, for RGB PSNR of 52.1 / 39.2 against 52.6 / 39.0.
+    /// nearer. Modes 0 and 2 are scored. Against `Default` as it was, that
+    /// took half the time, for RGB PSNR of 52.1 / 39.2 against 52.6 / 39.0.
     ///
     /// The small planes' eigenvalues are found in closed form, with one
     /// turn of the model's power method and two of the fit's.
@@ -431,9 +391,9 @@ impl Tuning {
     ///
     /// Every block is fitted as its best four choices, by the curves
     /// searched for the first choice alone. Fitting fewer where the best is
-    /// predicted under a set error ([`Tuning::narrow`]), passing over
-    /// partitions into three likewise ([`Tuning::settle_three`]), or
-    /// reading curves searched for the cost of the choices fitted, took up
+    /// predicted under a set error, passing over partitions into three
+    /// likewise ([`Tuning::settle_three`]), or reading curves searched for
+    /// the cost of the choices fitted, took up
     /// to a quarter off the time, but cost textures that score high, where
     /// nearly every block is under such an error, up to 1.4 dB, and over 60
     /// dB up to 13.
@@ -462,33 +422,17 @@ impl Tuning {
         checked_alpha: 4,
         model_turns: 1,
         fit_turns: 2,
-        insets: [[0.0, 0.0], [0.0625, 0.0625], [-0.0625, -0.0625], [0.0, 0.0]],
-        inset_count: 1,
-        refits: 0,
-        exact_indices: false,
-        check_p: false,
         settle: 32.0,
-        gates: false,
-        flat: 0.0,
-        corrected: true,
-        correlation: false,
-        packed: false,
-        split: false,
-        form: Form::Curves,
-        floor: false,
         extremes: Extremes::Ends,
-        closed: true,
         settle_three: 0.0,
         settle_last: 300.0,
-        narrow: [0.0; 3],
         margin: 0.0,
-        margin_alpha: 0.0,
-        alpha_weight: 1,
-        pin_margin: 1,
         extreme_price: 1,
         two_colors: true,
         exact_more: 3,
         shown: false,
+        #[cfg(any(feature = "unstable-measure", test))]
+        trial: Trial::NONE,
     };
 
     /// What [`Effort::Fast`](super::Effort::Fast) uses: the two choices
@@ -573,16 +517,14 @@ impl Tuning {
     /// on 18 and fell on none.
     pub const FAST: Self = Self {
         model: model::FITTED,
-        shortlist: Shortlist::Sign(1),
+        shortlist: Shortlist::Sign,
         checked: 2,
         checked_alpha: 3,
         margin: 2.0,
         model_turns: 0,
         fit_turns: 1,
         settle: 64.0,
-        closed: true,
         settle_three: 1280.0,
-        pin_margin: 1,
         extreme_price: 16,
         // Two, as the lean efforts add: with one, the third choice listed
         // took the place of one that keeps alpha.
@@ -928,199 +870,6 @@ fn mode_6() -> Choice {
     choice
 }
 
-/// The plainest block there is for `texels`, and its squared error: mode
-/// 6, each channel's least and greatest values cut to seven bits as the
-/// two endpoints, both P-bits set, and each pixel at the index that
-/// decodes nearest it; or nothing, as soon as its error reaches `bound`.
-///
-/// It is the floor a tuning can hold an encode to ([`Tuning::floor`]): no
-/// block such an encode writes has more error than this one. `stats` are
-/// those of `texels`. Each pixel's index
-/// is found as the quick fit finds its last ones, from the level nearest
-/// its projection outward, which is the index trying every level gives.
-#[cfg_attr(
-    not(any(feature = "unstable-measure", test)),
-    expect(dead_code, reason = "for the repository's tools and tests")
-)]
-pub(crate) fn plain(
-    texels: &Texels,
-    stats: &Stats,
-    weights: &[u32; 4],
-    bound: u64,
-) -> Option<Fitted> {
-    plain_by(texels, stats, &Weigh::weights(*weights), bound)
-}
-
-/// [`plain`] with the error counted by `weigh`.
-fn plain_by(texels: &Texels, stats: &Stats, weigh: &Weigh, bound: u64) -> Option<Fitted> {
-    let weights = &weigh.weights;
-    let six = mode_6();
-    let mode = six.mode();
-    let plane = Plane {
-        stats,
-        mask: stats.mask,
-        channels: [0, 1, 2, 3],
-        count: 4,
-        weight: *weights,
-        shift: weigh.shift,
-        bits: mode.info().color_bits,
-        p: mode.p_bits(),
-        p_one: false,
-        index_bits: mode.info().index_bits,
-        keep: Keep::NONE,
-    };
-    debug_assert_eq!(stats.mask, texels.mask);
-    let fitted = plane.plainest(bound)?;
-    let mut block = Block::new(mode);
-    block.endpoints[0] = fitted.stored;
-    block.p_bits[0] = fitted.p;
-    block.indices = fitted.indices;
-    block.order_anchors();
-    Some(Fitted {
-        block,
-        error: fitted.error,
-    })
-}
-
-/// [`plain`] by trying every level for every pixel: what it is held to.
-#[cfg(test)]
-pub(crate) fn plain_every(texels: &Texels, weights: &[u32; 4], bound: u64) -> Option<Fitted> {
-    let Some(mode) = Mode::new(6) else {
-        unreachable!("mode 6 is a mode");
-    };
-    let mut block = Block::new(mode);
-    for channel in 0..4 {
-        let values = || texels.present().map(|texel| texel[channel]);
-        block.endpoints[0][0][channel] = values().min().unwrap_or(0) >> 1;
-        block.endpoints[0][1][channel] = values().max().unwrap_or(0) >> 1;
-    }
-    block.p_bits[0] = [1, 1];
-    // Each end's channel widens from its seven bits over a P-bit of 1:
-    // eight bits whose lowest is set. The palette is the format's
-    // interpolation between them at each of the sixteen weights.
-    let ends = block.endpoints[0].map(|end| end.map(|stored| u32::from(stored) << 1 | 1));
-    let mut palette = [[0u8; 4]; 16];
-    for (entry, &w) in palette.iter_mut().zip(bptc::weights(4)) {
-        let w = u32::from(w);
-        for (channel, value) in entry.iter_mut().enumerate() {
-            let (low, high) = (ends[0][channel], ends[1][channel]);
-            *value = (((64 - w) * low + w * high + 32) >> 6) as u8;
-        }
-    }
-    let weights = weights.map(u64::from);
-    let mut error = 0;
-    for (pixel, texel) in texels.rgba.iter().enumerate() {
-        if !texels.has(pixel) {
-            continue;
-        }
-        let mut least = u64::MAX;
-        for (index, entry) in palette.iter().enumerate() {
-            let mut sum = 0;
-            for channel in 0..4 {
-                let difference = u64::from(entry[channel].abs_diff(texel[channel]));
-                sum += weights[channel] * difference * difference;
-            }
-            if sum < least {
-                least = sum;
-                block.indices[pixel] = index as u8;
-            }
-        }
-        error += least;
-        if error >= bound {
-            return None;
-        }
-    }
-    block.order_anchors();
-    Some(Fitted { block, error })
-}
-
-/// The block for `texels` in mode 6 straight from its two extreme pixels
-/// ([`Tuning::flat`]), or nothing where a channel varies too much for it.
-///
-/// The extremes are by fixed weights, two of red, four of green, one of
-/// blue and four of alpha where alpha is fitted: one least and one
-/// greatest of whole numbers with each pixel's number in their low bits,
-/// the lower-numbered pixel of the least alike and the higher of the
-/// greatest.
-fn flat(stats: &Stats, weigh: &Weigh, tuning: &Tuning) -> Option<Fitted> {
-    let weights = &weigh.weights;
-    let opaque = opaque(stats);
-    let (channels, limit): (&[usize], f32) = if opaque {
-        (&[0, 1, 2], tuning.flat)
-    } else {
-        (&[0, 1, 2, 3], tuning.flat / 10.0)
-    };
-    let whole = &stats.whole;
-    let n = whole.n as f32;
-    if n == 0.0 {
-        return None;
-    }
-    for &channel in channels {
-        if whole.scatter(channel, channel) as f32 >= limit * n * n {
-            return None;
-        }
-    }
-    let held = opaque && weights[3] != 0;
-    if tuning.extremes == Extremes::Exact && kept(stats, weights) {
-        return None;
-    }
-    let fixed = [2i32, 4, 1, if held { 0 } else { 4 }];
-    let (mut least, mut greatest) = (i32::MAX, i32::MIN);
-    for pixel in 0..16 {
-        if stats.mask >> pixel & 1 == 0 {
-            continue;
-        }
-        let mut dot = 0;
-        for (channel, &by) in fixed.iter().enumerate() {
-            dot += by * i32::from(stats.x[channel][pixel]);
-        }
-        let key = dot * 16 + pixel as i32;
-        least = least.min(key);
-        greatest = greatest.max(key);
-    }
-    let (low, high) = ((least & 15) as usize, (greatest & 15) as usize);
-    let six = mode_6();
-    let mode = six.mode();
-    let plane = Plane {
-        stats,
-        mask: u16::MAX,
-        channels: [0, 1, 2, 3],
-        count: if held { 3 } else { 4 },
-        weight: *weights,
-        shift: weigh.shift,
-        bits: mode.info().color_bits,
-        p: mode.p_bits(),
-        p_one: held,
-        index_bits: mode.info().index_bits,
-        keep: Keep::NONE,
-    };
-    let fitted = plane.between(tuning, low, high);
-    let mut block = Block::new(mode);
-    for channel in 0..plane.count {
-        block.endpoints[0][0][channel] = fitted.stored[0][channel];
-        block.endpoints[0][1][channel] = fitted.stored[1][channel];
-    }
-    if held {
-        let most = ((1u16 << mode.info().alpha_bits) - 1) as u8;
-        block.endpoints[0][0][3] = most;
-        block.endpoints[0][1][3] = most;
-    }
-    block.p_bits[0] = fitted.p;
-    block.indices = fitted.indices;
-    block.order_anchors();
-    Some(Fitted {
-        block,
-        error: fitted.error,
-    })
-}
-
-/// Whether the floor holds for `texels` under `tuning`: where it is asked
-/// for, and not where every alpha of 0 must be kept, which the plainest
-/// block cannot.
-fn floors(stats: &Stats, weights: &[u32; 4], tuning: &Tuning) -> bool {
-    tuning.floor && !(tuning.extremes == Extremes::Exact && kept(stats, weights))
-}
-
 /// Whether [`Tuning::extremes`] has anything to keep in the block: alpha
 /// that counts, in a block with alpha, at 0 or 255 somewhere.
 fn kept(stats: &Stats, weights: &[u32; 4]) -> bool {
@@ -1128,9 +877,8 @@ fn kept(stats: &Stats, weights: &[u32; 4]) -> bool {
 }
 
 /// The block for `texels` coded as `choice` as an encode under `tuning`
-/// codes it where it keeps that choice: the quick fit, and for mode 6 the
-/// plainest block where the floor holds and that is better. The error is
-/// counted by `weigh`, by its opaque blocks' weights where the block is.
+/// codes it where it keeps that choice: the quick fit. The error is counted
+/// by `weigh`, by its opaque blocks' weights where the block is.
 pub(crate) fn fit_chosen_by(
     texels: &Texels,
     stats: &Stats,
@@ -1138,30 +886,7 @@ pub(crate) fn fit_chosen_by(
     weigh: &Weigh,
     tuning: &Tuning,
 ) -> Fitted {
-    let weigh = &weigh.at(opaque(stats));
-    match heavier(stats, weigh, tuning) {
-        Some(heavier) => measured(
-            texels,
-            weigh,
-            fit_chosen_under(texels, stats, choice, &heavier, tuning),
-        ),
-        None => fit_chosen_under(texels, stats, choice, weigh, tuning),
-    }
-}
-
-/// [`fit_chosen_by`] under the weights the encode chose by.
-fn fit_chosen_under(
-    texels: &Texels,
-    stats: &Stats,
-    choice: Choice,
-    weigh: &Weigh,
-    tuning: &Tuning,
-) -> Fitted {
-    let fitted = fit_by(texels, stats, choice, weigh, tuning);
-    if choice != mode_6() || !floors(stats, &weigh.weights, tuning) {
-        return fitted;
-    }
-    plain_by(texels, stats, weigh, fitted.error).unwrap_or(fitted)
+    fit_by(texels, stats, choice, &weigh.at(opaque(stats)), tuning)
 }
 
 /// Whether every pixel the image has in the block is opaque: its alpha
@@ -1280,43 +1005,26 @@ const fn by_size(sizes: [u8; 3]) -> [u8; 3] {
 
 /// The block for `texels` the analytical encoder makes under `tuning`:
 /// the best by its error of the first [`Tuning::checked`] choices the
-/// predictor lists, each fitted by the quick fit, held to the floor where
-/// [`Tuning::floor`] asks.
+/// predictor lists, each fitted by the quick fit.
 #[cfg(test)]
 pub(crate) fn encode(texels: &Texels, weights: &[u32; 4], tuning: &Tuning) -> Fitted {
-    let mut stats = Stats::EMPTY;
-    let families = model::Families::of(&tuning.model);
-    encode_with(&mut stats, texels, weights, tuning, &families)
-}
-
-/// [`encode`], its block's statistics made in `stats`, a place the caller
-/// keeps from block to block, and the tuning's curves read as `families`
-/// lays them out, which the caller makes once.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the tests encode a block at a time")
-)]
-pub(crate) fn encode_with(
-    stats: &mut Stats,
-    texels: &Texels,
-    weights: &[u32; 4],
-    tuning: &Tuning,
-    families: &model::Families,
-) -> Fitted {
     let (level, weigh) = (crate::level::best(), &Weigh::weights(*weights));
-    encode_by(level, stats, texels, weigh, tuning, families)
+    let mut stats = Stats::EMPTY;
+    encode_by(level, &mut stats, texels, weigh, tuning)
 }
 
-/// [`encode_with`] with the error counted by `weigh`, by its opaque
-/// blocks' weights where the block is, and the grey rule's search at
-/// `level`, the encoder's.
+/// The block for `texels` the analytical encoder makes under `tuning`: the
+/// best by its error of the first [`Tuning::checked`] choices the predictor
+/// lists, each fitted by the quick fit. The error is counted by `weigh`, by
+/// its opaque blocks' weights where the block is. The block's statistics are
+/// made in `stats`, a place the caller keeps from block to block, and the
+/// grey rule's search runs at `level`, the encoder's.
 pub(crate) fn encode_by(
     level: fearless_simd::Level,
     stats: &mut Stats,
     texels: &Texels,
     weigh: &Weigh,
     tuning: &Tuning,
-    families: &model::Families,
 ) -> Fitted {
     let texels = &texels.weighed(&weigh.weights);
     let weigh = &weigh.at(texels.opaque());
@@ -1340,14 +1048,7 @@ pub(crate) fn encode_by(
     }
     stats.fill(texels);
     let stats = &*stats;
-    let own = match heavier(stats, weigh, tuning) {
-        Some(heavier) => measured(
-            texels,
-            weigh,
-            encode_filled(texels, stats, &heavier, tuning, families),
-        ),
-        None => encode_filled(texels, stats, weigh, tuning, families),
-    };
+    let own = encode_filled(texels, stats, weigh, tuning);
     match grey {
         Some((grey, _)) if grey_kept(own.block.mode.number(), own.error, grey.error) => grey,
         _ => own,
@@ -1358,26 +1059,19 @@ pub(crate) fn encode_by(
 /// least error that is not, of the choices fitted for it and the grey rule's:
 /// the block `encode_by` makes where they are all over.
 ///
-/// A grey block's mode 6 is always the rule's, as in [`grey_kept`]. The
-/// tuning is an effort's, which weighs alpha as the metric does and holds no
-/// block to the floor.
+/// A grey block's mode 6 is always the rule's, as in [`grey_kept`].
 pub(crate) fn encode_within(
     level: fearless_simd::Level,
     stats: &mut Stats,
     texels: &Texels,
     weigh: &Weigh,
     tuning: &Tuning,
-    families: &model::Families,
     limit: Option<Limit>,
 ) -> Fitted {
-    let kept = encode_by(level, stats, texels, weigh, tuning, families);
+    let kept = encode_by(level, stats, texels, weigh, tuning);
     let Some(limit) = limit else {
         return kept;
     };
-    debug_assert!(
-        tuning.alpha_weight <= 1 && !tuning.floor && tuning.flat <= 0.0,
-        "an effort's own tuning"
-    );
     let weigh = &weigh.at(texels.opaque());
     let over = |fitted: &Fitted| {
         let decoded = crate::bc7::reference::texels(&fitted.block.bytes());
@@ -1393,8 +1087,7 @@ pub(crate) fn encode_within(
     let is_grey = grey.is_some();
     let mut best = grey.filter(|grey| !over(grey));
     let mut out = [Candidate::NONE; Tuning::MOST_CHECKED + 3];
-    let mut axes = Axes::NONE;
-    let (count, _) = listed(texels, stats, weigh, tuning, families, &mut out, &mut axes);
+    let (count, _) = listed(texels, stats, weigh, tuning, &mut out);
     for candidate in &out[..count] {
         if is_grey && candidate.choice == mode_6() {
             continue;
@@ -1416,21 +1109,6 @@ pub(crate) const fn grey_kept(mode: u8, own: u64, grey: u64) -> bool {
     grey != u64::MAX && (mode == 6 || grey <= own)
 }
 
-/// The weights a block with alpha is predicted, fitted and chosen under
-/// where [`Tuning::alpha_weight`] asks for alpha to count more, and alpha
-/// counts at all.
-fn heavier(stats: &Stats, weigh: &Weigh, tuning: &Tuning) -> Option<Weigh> {
-    let weights = &weigh.weights;
-    if tuning.alpha_weight <= 1 || weights[3] == 0 || opaque(stats) {
-        return None;
-    }
-    let [r, g, b, a] = *weights;
-    Some(Weigh {
-        weights: [r, g, b, a.saturating_mul(tuning.alpha_weight)],
-        ..*weigh
-    })
-}
-
 /// Whether a block of `texels` is better as `new` than as `old`, each its
 /// pixels as they decode and its error, by the sum of that error and the
 /// error of its colours as they show ([`Tuning::shown`]): a pixel nearly
@@ -1449,29 +1127,17 @@ pub(crate) fn shows_better(
     of(new) < of(old)
 }
 
-/// `fitted` with its error measured again under `weigh`: what the block
-/// decodes to against the pixels the image has.
-fn measured(texels: &Texels, weigh: &Weigh, fitted: Fitted) -> Fitted {
-    let bytes = fitted.block.bytes();
-    Fitted {
-        block: fitted.block,
-        error: texels.error(&crate::bc7::reference::texels(&bytes), &weigh.weights),
-    }
-}
-
 /// The choices fitted for the block `texels`, whose statistics are `stats`,
-/// put in `out`, which holds three more than the tuning's list: those the
-/// predictor lists, its axes kept in `axes`, and those offered beside them.
-/// How many there are, and the places of those taken only where the sum of
-/// both errors falls too ([`Tuning::shown`]).
+/// put in `out`, which holds three more than the longest list: those the
+/// predictor lists, and those offered beside them. How many there are, and
+/// the places of those taken only where the sum of both errors falls too
+/// ([`Tuning::shown`]).
 fn listed(
     texels: &Texels,
     stats: &Stats,
     weigh: &Weigh,
     tuning: &Tuning,
-    families: &model::Families,
-    out: &mut [Candidate],
-    axes: &mut Axes,
+    out: &mut [Candidate; Tuning::MOST_CHECKED + 3],
 ) -> (usize, core::ops::Range<usize>) {
     let weights = &weigh.weights;
     let size = tuning.checked_for(opaque(stats));
@@ -1480,9 +1146,7 @@ fn listed(
         opaque(stats),
         (weights, &weigh.floats()),
         tuning,
-        families,
         &mut out[..size],
-        axes,
     );
     // The choices taken only where the sum of both errors falls too: of
     // those listed.
@@ -1511,63 +1175,15 @@ fn listed(
     (count, past)
 }
 
-/// [`encode_with`] for a block whose statistics are made and which is not
-/// of one colour.
-fn encode_filled(
-    texels: &Texels,
-    stats: &Stats,
-    weigh: &Weigh,
-    tuning: &Tuning,
-    families: &model::Families,
-) -> Fitted {
+/// [`encode_by`] for a block whose statistics are made and which no rule
+/// codes.
+fn encode_filled(texels: &Texels, stats: &Stats, weigh: &Weigh, tuning: &Tuning) -> Fitted {
     let weights = &weigh.weights;
-    let floor = floors(stats, weights, tuning);
-    if tuning.flat > 0.0
-        && let Some(fitted) = flat(stats, weigh, tuning)
-    {
-        // The floor, where it is asked for and better.
-        if !floor {
-            return fitted;
-        }
-        return plain_by(texels, stats, weigh, fitted.error).unwrap_or(fitted);
-    }
-    let size = tuning.checked_for(opaque(stats));
-    // A list of one, or as many as are fitted and three more, filled only
-    // where it is.
-    let mut one = [Candidate::NONE];
-    let mut many;
-    let out: &mut [Candidate] =
-        if size == 1 && !tuning.two_colors && tuning.extremes != Extremes::Exact {
-            &mut one
-        } else {
-            many = [Candidate::NONE; Tuning::MOST_CHECKED + 3];
-            &mut many[..size + 3]
-        };
-    // The axes the predictor finds on the way, for the fit not to find
-    // them again.
-    let mut axes = Axes::NONE;
-    let (count, past) = listed(texels, stats, weigh, tuning, families, out, &mut axes);
-    if count == 1 && !floor {
-        // One choice and no floor: its fit is the block, made where it is
-        // returned.
-        let choice = out[0].choice;
-        return fit_under(
-            texels,
-            stats,
-            choice,
-            weigh,
-            tuning,
-            u64::MAX,
-            &axes,
-            IN_ORDER,
-        );
-    }
-    let six = mode_6();
+    let mut out = [Candidate::NONE; Tuning::MOST_CHECKED + 3];
+    let (count, past) = listed(texels, stats, weigh, tuning, &mut out);
     let mut best: Option<Fitted> = None;
     let mut other: Option<Fitted> = None;
-    let mut has_six = false;
     for (place, candidate) in out[..count].iter().enumerate() {
-        has_six |= candidate.choice == six;
         // A choice need only be fitted while it may still beat the best:
         // it is given up as soon as its error reaches that, the sooner for
         // its planes of most error first.
@@ -1587,7 +1203,7 @@ fn encode_filled(
             weigh,
             tuning,
             bound,
-            &axes,
+            &Axes::NONE,
             order,
         );
         if past {
@@ -1607,41 +1223,9 @@ fn encode_filled(
             best = Some(new);
         }
     }
-    if !floor {
-        return match best {
-            Some(best) => best,
-            // No choice listed: mode 6 by the quick fit.
-            None => fit_by(texels, stats, six, weigh, tuning),
-        };
-    }
-    // The floor. Mode 6's quick fit starts from the plainest endpoints
-    // where every pick is by the error, and so is never worse; unless
-    // alpha's ends are pinned, which the plainest endpoints, both P-bits
-    // set, may not reach.
-    let pinned = tuning.extremes != Extremes::Free && kept(stats, weights);
-    let sure = has_six && tuning.exact_indices && tuning.check_p && !pinned;
-    if let Some(best) = best
-        && sure
-    {
-        return best;
-    }
-    // The plainest block need only be known where it is better than the
-    // list's best: it stops as soon as its error reaches that, and the
-    // list's best is kept, as it is where the two are as good.
-    let bound = best.map_or(u64::MAX, |best| best.error);
-    let Some(floor) = plain_by(texels, stats, weigh, bound) else {
-        let Some(best) = best else {
-            unreachable!("no error reaches the greatest number");
-        };
-        return best;
-    };
-    let fitted = if has_six {
-        None
-    } else {
-        Some(fit_by(texels, stats, six, weigh, tuning))
-    };
-    match fitted {
-        Some(fitted) if fitted.error <= floor.error => fitted,
-        _ => floor,
+    match best {
+        Some(best) => best,
+        // No choice listed: mode 6 by the quick fit.
+        None => fit_by(texels, stats, mode_6(), weigh, tuning),
     }
 }

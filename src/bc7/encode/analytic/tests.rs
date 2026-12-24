@@ -7,9 +7,9 @@ use crate::testing::fresh;
 use std::vec::Vec;
 
 use super::model::{self, Curve, KNOTS, principal};
-use super::predict::{self, Candidate, Form, MOST, Shortlist};
+use super::predict::{self, Candidate, MOST, Shortlist};
 use super::stats::{self, Moments, PAIR, SECOND, Stats};
-use super::{Extremes, Tuning, encode, fit, plain, plain_every};
+use super::{Extremes, Trial, Tuning, encode, fit};
 use crate::bc7::block::{Block, Mode};
 use crate::bc7::choice::Choice;
 use crate::bc7::encode::fit::pack;
@@ -413,18 +413,11 @@ fn the_list_is_every_choice_of_its_families_in_order_of_prediction() {
         let apart = |rotation| super::stats::parts(stats.whole.tied(), rotation);
         let left_out = 3 * (0..4).filter(|&rotation| apart(rotation)).count();
         let opaque = texels.opaque();
-        let shortlists = [
-            (Shortlist::Every, 64),
-            (Shortlist::Shape(5), 5),
-            (Shortlist::Proxy(9), 9),
-        ];
-        for (shortlist, partitions) in shortlists {
+        for (shortlist, partitions) in [(Shortlist::Every, 64), (Shortlist::Sign, 1)] {
             let tuning = Tuning {
                 shortlist,
                 settle: 0.0,
                 modes: 0b1111_1010,
-                narrow: [0.0; 3],
-                margin: 0.0,
                 ..Tuning::DEFAULT
             };
             let mut list = [Candidate::NONE; MOST];
@@ -462,8 +455,6 @@ fn the_list_is_every_choice_of_its_families_in_order_of_prediction() {
         // Only the modes asked for.
         let tuning = Tuning {
             modes: 1 << 6 | 1 << 5,
-            narrow: [0.0; 3],
-            margin: 0.0,
             ..Tuning::DEFAULT
         };
         let mut list = [Candidate::NONE; MOST];
@@ -485,8 +476,6 @@ fn settling_leaves_out_the_partitions_and_nothing_else() {
             let rank = |settle: f32| {
                 let tuning = Tuning {
                     settle,
-                    narrow: [0.0; 3],
-                    margin: 0.0,
                     ..Tuning::DEFAULT
                 };
                 let mut list = [Candidate::NONE; MOST];
@@ -548,23 +537,23 @@ fn a_channel_of_weight_0_changes_nothing_the_predictor_says() {
             }
             let mut weights = [1, 2, 1, 1];
             weights[free] = 0;
-            let tuning = Tuning {
-                shortlist: Shortlist::Proxy(8),
-                ..Tuning::DEFAULT
-            };
-            let mut lists = [
-                std::vec![Candidate::NONE; MOST],
-                std::vec![Candidate::NONE; MOST],
-            ];
-            let mut counts = [0; 2];
-            for ((list, count), texels) in lists.iter_mut().zip(&mut counts).zip([&texels, &other])
-            {
-                *count = predict::rank(&Stats::of(texels), opaque, &weights, &tuning, list);
-            }
-            assert_eq!(counts[0], counts[1], "channel {free} of {texels:?}");
-            for (a, b) in lists[0][..counts[0]].iter().zip(&lists[1][..counts[1]]) {
-                assert_eq!(a.choice, b.choice, "kind {kind}, channel {free}");
-                assert_eq!(a.predicted.to_bits(), b.predicted.to_bits());
+            for shortlist in [Shortlist::Every, Shortlist::Sign] {
+                let tuning = Tuning {
+                    shortlist,
+                    ..Tuning::DEFAULT
+                };
+                let [own, freed] = [&texels, &other].map(|texels| {
+                    let mut list = std::vec![Candidate::NONE; MOST];
+                    let stats = Stats::of(texels);
+                    let count = predict::rank(&stats, opaque, &weights, &tuning, &mut list);
+                    list.truncate(count);
+                    list
+                });
+                assert_eq!(own.len(), freed.len(), "channel {free} of {texels:?}");
+                for (a, b) in own.iter().zip(&freed) {
+                    assert_eq!(a.choice, b.choice, "kind {kind}, channel {free}");
+                    assert_eq!(a.predicted.to_bits(), b.predicted.to_bits());
+                }
             }
         }
     }
@@ -634,44 +623,55 @@ fn check(texels: &Texels, choice: Choice, block: &Block, weights: &[u32; 4], fit
     }
 }
 
+/// Both efforts' tunings, and each with the steps the tools can add to the
+/// fit, alone and all together.
+fn trials() -> Vec<Tuning> {
+    let refits = Trial {
+        refits: 2,
+        ..Trial::NONE
+    };
+    let insets = Trial {
+        inset_count: 4,
+        insets: [[0.0, 0.0], [0.1, 0.0], [0.0, 0.1], [-0.1, -0.1]],
+        ..Trial::NONE
+    };
+    let exact = Trial {
+        exact_indices: true,
+        ..Trial::NONE
+    };
+    let measured = Trial {
+        check_p: true,
+        ..exact
+    };
+    let all = Trial {
+        refits: 3,
+        check_p: true,
+        exact_indices: true,
+        ..insets
+    };
+    [Tuning::FAST, Tuning::DEFAULT]
+        .into_iter()
+        .flat_map(|tuning| {
+            [Trial::NONE, refits, insets, exact, measured, all]
+                .map(|trial| Tuning { trial, ..tuning })
+        })
+        .collect()
+}
+
 #[test]
 fn every_block_the_quick_fit_makes_keeps_the_encoders_rules() {
     let mut random = Random(fresh(19));
-    // The encoder's own, the plainest there is, and one between.
-    let tunings = [
-        Tuning::DEFAULT,
-        Tuning {
-            exact_indices: false,
-            check_p: false,
-            refits: 1,
-            inset_count: 1,
-            ..Tuning::DEFAULT
-        },
-        Tuning {
-            check_p: false,
-            refits: 3,
-            inset_count: 4,
-            insets: [[0.0, 0.0], [0.1, 0.0], [0.0, 0.1], [-0.1, -0.1]],
-            ..Tuning::DEFAULT
-        },
-    ];
+    let tunings = trials();
     for kind in 0..90 {
         let texels = made(kind, &mut random);
         let stats = Stats::of(&texels);
-        for weights in [[1u32; 4], [3, 4, 2, 1], [1, 1, 1, 0]] {
-            let floor = plain(&texels, &Stats::of(&texels), &weights, u64::MAX).expect("no bound");
-            assert_eq!(Choice::of(&floor.block), Some(six()));
-            check(&texels, six(), &floor.block, &weights, floor.error);
-            for tuning in &tunings {
+        for (at, weights) in [[1u32; 4], [3, 4, 2, 1], [1, 1, 1, 0]].iter().enumerate() {
+            // Every tuning over a few blocks, and Default's on each.
+            let own = &tunings[(kind as usize + at) % tunings.len()];
+            for tuning in [&Tuning::DEFAULT, own] {
                 for choice in choices() {
-                    let fitted = fit(&texels, &stats, choice, &weights, tuning);
-                    check(&texels, choice, &fitted.block, &weights, fitted.error);
-                }
-                // Mode 6 starts from the plainest endpoints where every
-                // pick is by the error.
-                if tuning.exact_indices && tuning.check_p {
-                    let fitted = fit(&texels, &stats, six(), &weights, tuning);
-                    assert!(fitted.error <= floor.error, "kind {kind}");
+                    let fitted = fit(&texels, &stats, choice, weights, tuning);
+                    check(&texels, choice, &fitted.block, weights, fitted.error);
                 }
             }
         }
@@ -681,41 +681,17 @@ fn every_block_the_quick_fit_makes_keeps_the_encoders_rules() {
 #[test]
 fn an_encode_keeps_its_promises() {
     let mut random = Random(fresh(29));
-    let tunings = [
-        Tuning::FAST,
-        Tuning::DEFAULT,
-        Tuning {
-            shortlist: Shortlist::Shape(4),
-            modes: 1 << 1 | 1 << 7,
-            ..Tuning::DEFAULT
-        },
-        Tuning {
-            exact_indices: false,
-            check_p: false,
-            ..Tuning::FAST
-        },
-        // The fit by the error as it decodes, held to the floor.
-        Tuning {
-            exact_indices: true,
-            check_p: true,
-            corrected: false,
-            inset_count: 3,
-            refits: 2,
-            floor: true,
-            modes: 0b1111_1010,
-            ..Tuning::DEFAULT
-        },
-        Tuning {
-            floor: true,
-            ..Tuning::FAST
-        },
-    ];
+    let mut tunings = trials();
+    tunings.push(Tuning {
+        shortlist: Shortlist::Sign,
+        modes: 1 << 1 | 1 << 7,
+        ..Tuning::DEFAULT
+    });
     for kind in 0..120 {
         let texels = made(kind, &mut random);
         for weights in [[1u32; 4], [1, 1, 1, 0], [2, 3, 1, 4]] {
             // The pixels as an encode by these weights sees them.
             let seen = texels.weighed(&weights);
-            let floor = plain(&texels, &Stats::of(&texels), &weights, u64::MAX).expect("no bound");
             for (at, tuning) in tunings.iter().enumerate() {
                 let fitted = encode(&texels, &weights, tuning);
                 let Some(choice) = Choice::of(&fitted.block) else {
@@ -730,18 +706,13 @@ fn an_encode_keeps_its_promises() {
                     allowed(&seen, tuning, mode),
                     "kind {kind}, tuning {at}: mode {mode}"
                 );
-                // No worse than the floor where it holds, and the fit of
-                // its own choice where every pick is by the error and no rule
-                // codes the block.
-                if tuning.floor {
-                    assert!(fitted.error <= floor.error, "kind {kind}, tuning {at}");
-                }
-                if tuning.exact_indices && tuning.check_p && Grey::of(&seen).is_none() {
+                // The fit of its own choice, where no rule codes the block.
+                if seen.solid().is_none() && Grey::of(&seen).is_none() {
                     let again = fit(&seen, &Stats::of(&seen), choice, &weights, tuning);
                     assert_eq!(again.block, fitted.block, "kind {kind}, tuning {at}");
                 }
                 // More choices of the same list fitted are never worse.
-                if at == 0 {
+                if *tuning == Tuning::FAST {
                     let more = Tuning {
                         checked: 4,
                         ..Tuning::FAST
@@ -882,10 +853,16 @@ fn a_choice_past_an_opaque_blocks_is_taken_where_it_shows_better() {
         shown: false,
         ..shown
     };
-    let plain = Tuning {
-        checked_alpha: shown.checked,
-        margin_alpha: shown.margin,
-        ..least
+    // As many choices as an opaque block would be fitted as, by its list.
+    let plain = |texels: &Texels, weights: &[u32; 4]| {
+        let mut list = [Candidate::NONE; Tuning::MOST_CHECKED];
+        let list = &mut list[..shown.checked_for(false)];
+        let count = predict::rank(&Stats::of(texels), false, weights, &shown, list);
+        let checked = shown.plain_of(|place| list[place].predicted, count);
+        Tuning {
+            checked_alpha: checked as u8,
+            ..least
+        }
     };
     let mut random = Random(fresh(23));
     let (mut taken, mut passed) = (0, 0);
@@ -919,12 +896,12 @@ fn a_choice_past_an_opaque_blocks_is_taken_where_it_shows_better() {
             mask: if case % 7 == 0 { 0x0777 } else { u16::MAX },
         };
         for weights in [[1; 4], [3, 5, 1, 2], [1, 1, 1, 0]] {
-            let [shown, least, plain] =
-                [&shown, &least, &plain].map(|tuning| encode(&texels, &weights, tuning));
+            let [shown, least] = [&shown, &least].map(|tuning| encode(&texels, &weights, tuning));
             if texels.opaque() || weights[3] == 0 {
                 assert!(shown.block == least.block, "case {case}, {weights:?}");
                 continue;
             }
+            let plain = encode(&texels, &weights, &plain(&texels, &weights));
             if shown.block == plain.block {
                 passed += usize::from(least.block != plain.block);
                 continue;
@@ -944,247 +921,16 @@ fn a_choice_past_an_opaque_blocks_is_taken_where_it_shows_better() {
     );
 }
 
-/// Half the stack of a Windows program's main thread.
-/// Each switch measured against another encoder's ideas, alone on each
-/// effort and all together.
-fn leads() -> Vec<Tuning> {
-    let no_decode = |tuning: Tuning| Tuning {
-        exact_indices: false,
-        check_p: false,
-        corrected: true,
-        inset_count: 1,
-        refits: 0,
-        ..tuning
-    };
-    let three = |tuning: Tuning| Tuning {
-        modes: tuning.modes | 1 | 1 << 2,
-        ..tuning
-    };
-    let mut all = Vec::new();
-    for base in [Tuning::FAST, Tuning::DEFAULT] {
-        all.extend([
-            Tuning {
-                shortlist: Shortlist::Sign(1),
-                ..base
-            },
-            Tuning {
-                gates: true,
-                ..base
-            },
-            Tuning { flat: 20.0, ..base },
-            no_decode(base),
-            Tuning {
-                correlation: true,
-                ..base
-            },
-            Tuning {
-                packed: true,
-                ..base
-            },
-            Tuning {
-                split: true,
-                ..three(base)
-            },
-            three(base),
-            Tuning {
-                form: Form::Spans,
-                ..base
-            },
-        ]);
-    }
-    let nearest = Tuning {
-        shortlist: Shortlist::Sign(1),
-        gates: true,
-        flat: 20.0,
-        correlation: true,
-        packed: true,
-        split: true,
-        form: Form::Spans,
-        settle: 0.0,
-        ..no_decode(three(Tuning::FAST))
-    };
-    all.push(nearest);
-    all.push(Tuning {
-        floor: false,
-        ..nearest
-    });
-    all.push(Tuning {
-        floor: false,
-        modes: 1 << 1 | 1 << 3,
-        ..Tuning::FAST
-    });
-    all
-}
-
-#[test]
-fn every_lead_keeps_the_encoders_promises() {
-    let mut random = Random(fresh(31));
-    let leads = leads();
-    for kind in 0..120 {
-        let texels = made(kind, &mut random);
-        for weights in [[1u32; 4], [1, 1, 1, 0], [2, 3, 1, 4]] {
-            let seen = texels.weighed(&weights);
-            let floor = plain(&texels, &Stats::of(&texels), &weights, u64::MAX).expect("no bound");
-            for (at, tuning) in leads.iter().enumerate() {
-                let fitted = encode(&texels, &weights, tuning);
-                let Some(choice) = Choice::of(&fitted.block) else {
-                    panic!("an encode's block has a choice");
-                };
-                check(&texels, choice, &fitted.block, &weights, fitted.error);
-                let mode = choice.mode().number();
-                assert!(seen.opaque() || mode >= 4, "kind {kind}: mode {mode}");
-                assert!(
-                    allowed(&seen, tuning, mode),
-                    "lead {at}: mode {mode} of {texels:?}"
-                );
-                if tuning.floor {
-                    assert!(fitted.error <= floor.error, "kind {kind}, lead {at}");
-                }
-            }
-        }
-    }
-}
-
-#[test]
-fn three_colors_in_a_partition_into_three_are_found_by_two_splits() {
-    let colors = [
-        [10u8, 10, 10, 255],
-        [120, 130, 110, 255],
-        [250, 240, 245, 255],
-    ];
-    for partition in 0..64u8 {
-        let subsets = bptc::partition(3, partition);
-        let mut rgba = [[0u8; 4]; 16];
-        for (texel, &subset) in rgba.iter_mut().zip(subsets) {
-            *texel = colors[usize::from(subset)];
-        }
-        let texels = Texels {
-            rgba,
-            mask: u16::MAX,
-        };
-        let stats = Stats::of(&texels);
-        for mode in [0u8, 2] {
-            if mode == 0 && partition >= 16 {
-                continue;
-            }
-            let tuning = Tuning {
-                modes: 1 << mode,
-                split: true,
-                ..Tuning::DEFAULT
-            };
-            let mut list = [Candidate::NONE; 4];
-            let count = predict::rank(&stats, true, &[1; 4], &tuning, &mut list);
-            assert_eq!(count, 1, "partition {partition}");
-            assert_eq!(list[0].choice.partition(), partition, "mode {mode}");
-        }
-    }
-}
-
-#[test]
-fn the_floor_by_fewer_levels_is_the_floor_by_every_level() {
-    let mut random = Random(fresh(37));
-    for kind in 0..600 {
-        let texels = made(kind, &mut random);
-        let stats = Stats::of(&texels);
-        for weights in [[1u32; 4], [1, 1, 1, 0], [2, 3, 1, 4], [0, 5, 0, 1]] {
-            let every = plain_every(&texels, &weights, u64::MAX).expect("no bound");
-            let fewer = plain(&texels, &stats, &weights, u64::MAX).expect("no bound");
-            assert_eq!(fewer.block, every.block, "kind {kind}");
-            assert_eq!(fewer.error, every.error, "kind {kind}");
-            // A bound stops both at the same place: at the error or over
-            // it, nothing.
-            for bound in [every.error, every.error + 1, every.error / 2] {
-                let a = plain_every(&texels, &weights, bound).map(|f| (f.block, f.error));
-                let b = plain(&texels, &stats, &weights, bound).map(|f| (f.block, f.error));
-                assert_eq!(a, b, "kind {kind}, bound {bound}");
-            }
-        }
-    }
-}
-
-#[test]
-fn pinned_ends_reach_every_alpha_of_0_and_255_a_subset_holds() {
-    let mut random = Random(fresh(43));
-    for kind in 0..120 {
-        let mut texels = made(kind, &mut random);
-        if kind % 2 == 1 {
-            for (pixel, texel) in texels.rgba.iter_mut().enumerate() {
-                if pixel % 3 == 0 {
-                    texel[3] = 0;
-                } else if pixel % 5 == 0 {
-                    texel[3] = 255;
-                }
-            }
-        }
-        let stats = Stats::of(&texels);
-        for weights in [[1u32; 4], [2, 3, 1, 4]] {
-            for base in [Tuning::FAST, Tuning::DEFAULT] {
-                let tuning = Tuning {
-                    extremes: Extremes::Ends,
-                    pin_margin: 0,
-                    floor: true,
-                    ..base
-                };
-                let fitted = encode(&texels, &weights, &tuning);
-                let choice = Choice::of(&fitted.block).expect("a choice");
-                check(&texels, choice, &fitted.block, &weights, fitted.error);
-                // Pinned ends may keep mode 6 from the plainest block's
-                // endpoints, but never the encode from the floor.
-                let floor = plain(&texels, &stats, &weights, u64::MAX).expect("no bound");
-                assert!(fitted.error <= floor.error, "kind {kind}");
-                for choice in choices() {
-                    let mode = choice.mode();
-                    if mode.alpha_bits() == 0 {
-                        continue;
-                    }
-                    let fitted = fit(&texels, &stats, choice, &weights, &tuning);
-                    check(&texels, choice, &fitted.block, &weights, fitted.error);
-                    // Each subset's alpha reaches every extreme it holds.
-                    let block = &fitted.block;
-                    let slot = if mode.rotates() && block.rotation != 0 {
-                        usize::from(block.rotation) - 1
-                    } else {
-                        3
-                    };
-                    for pixel in 0..16 {
-                        let alpha = texels.rgba[pixel][3];
-                        if !texels.has(pixel) || (alpha != 0 && alpha != 255) {
-                            continue;
-                        }
-                        let subset = block.subset(pixel);
-                        let ends = [
-                            block.endpoint(subset, 0)[slot],
-                            block.endpoint(subset, 1)[slot],
-                        ];
-                        assert!(
-                            ends.contains(&alpha),
-                            "kind {kind}, {choice:?}, pixel {pixel}"
-                        );
-                    }
-                }
-            }
-        }
-    }
-}
-
 #[test]
 fn exact_extremes_keep_every_alpha_of_0_and_255() {
     let mut random = Random(fresh(41));
-    let mut tunings: Vec<Tuning> = leads()
+    let tunings: Vec<Tuning> = trials()
         .into_iter()
-        .chain([Tuning::FAST, Tuning::DEFAULT])
         .map(|tuning| Tuning {
             extremes: Extremes::Exact,
             ..tuning
         })
         .collect();
-    tunings.push(Tuning {
-        extremes: Extremes::Exact,
-        exact_indices: false,
-        check_p: false,
-        refits: 1,
-        ..Tuning::DEFAULT
-    });
     let kept = |texels: &Texels, block: &Block, what: &str| {
         let decoded = block.decode();
         for (pixel, (texel, decoded)) in texels.rgba.iter().zip(&decoded).enumerate() {
@@ -1218,8 +964,10 @@ fn exact_extremes_keep_every_alpha_of_0_and_255() {
                     &std::format!("kind {kind}, tuning {at}"),
                 );
             }
-            // Every choice that stores alpha, or any on an opaque block.
-            for tuning in &tunings[tunings.len() - 3..] {
+            // Every choice that stores alpha, or any on an opaque block,
+            // under Default's tuning and one of the rest.
+            let own = &tunings[kind as usize % tunings.len()];
+            for tuning in [&tunings[tunings.len() / 2], own] {
                 for choice in choices() {
                     if choice.mode().alpha_bits() == 0 && !texels.opaque() {
                         continue;
@@ -1237,6 +985,7 @@ fn exact_extremes_keep_every_alpha_of_0_and_255() {
     }
 }
 
+/// Half the stack of a Windows program's main thread.
 const HALF_MAIN_STACK: usize = 512 * 1024;
 
 #[test]
@@ -1262,49 +1011,6 @@ fn a_prediction_and_a_quick_fit_fit_a_main_threads_stack() {
         .expect("a thread starts")
         .join()
         .expect("the fits fit the stack");
-}
-
-/// A block whose mode 6, its alpha's ends pinned to 0 and 255, is worse
-/// than the plainest block: the floor is checked where ends are pinned.
-#[test]
-fn pinned_ends_are_still_held_to_the_floor() {
-    let alphas = [
-        255, 255, 0, 210, 210, 255, 255, 210, 210, 210, 255, 0, 255, 210, 210, 210,
-    ];
-    let texels = Texels {
-        rgba: alphas.map(|alpha| [145, 155, 209, alpha]),
-        mask: u16::MAX,
-    };
-    let stats = Stats::of(&texels);
-    let floor = plain(&texels, &stats, &[1; 4], u64::MAX).expect("no bound");
-    let exact_picks = Tuning {
-        exact_indices: true,
-        check_p: true,
-        corrected: false,
-        inset_count: 3,
-        refits: 2,
-        ..Tuning::DEFAULT
-    };
-    for tuning in [Tuning::FAST, Tuning::DEFAULT, exact_picks] {
-        assert_eq!(tuning.extremes, Extremes::Ends);
-        let tuning = Tuning {
-            floor: true,
-            ..tuning
-        };
-        let fitted = encode(&texels, &[1; 4], &tuning);
-        assert!(fitted.error <= floor.error);
-    }
-}
-
-#[test]
-fn four_counts_of_bits_at_once_are_four_counts() {
-    let mut random = Random(fresh(53));
-    for _ in 0..20_000 {
-        let masks: [u16; 4] = core::array::from_fn(|_| random.next() as u16);
-        assert_eq!(predict::count4(masks), masks.map(u16::count_ones));
-    }
-    assert_eq!(predict::count4([u16::MAX; 4]), [16; 4]);
-    assert_eq!(predict::count4([0; 4]), [0; 4]);
 }
 
 /// The outlines found a lane each are those found one at a time, to the
@@ -1351,69 +1057,8 @@ fn outlines_in_lanes_are_outlines_one_at_a_time() {
     }
 }
 
-/// Modes 5 and 4 the way taken where every channel has some weight are
-/// what the general way makes of them: the same choices in the same order,
-/// predicted to the bit, read of the same parts.
-#[test]
-fn the_rotations_of_a_block_whose_channels_all_count_are_the_general_ones() {
-    let mut random = Random(fresh(41));
-    let tunings = [
-        Tuning::DEFAULT,
-        Tuning::FAST,
-        Tuning {
-            model_turns: 0,
-            ..Tuning::FAST
-        },
-        Tuning {
-            closed: true,
-            model_turns: 5,
-            ..Tuning::DEFAULT
-        },
-        Tuning {
-            modes: 1 << 4,
-            ..Tuning::DEFAULT
-        },
-        Tuning {
-            modes: 1 << 5,
-            ..Tuning::FAST
-        },
-    ];
-    let weights = [
-        [1u32; 4],
-        [1, 2, 3, 4],
-        [3, 1, 1, 1],
-        [1, 1, 1, 7],
-        [2, 2, 2, 2],
-    ];
-    for kind in 0..200 {
-        let texels = made(kind, &mut random);
-        let stats = Stats::of(&texels);
-        let opaque = texels.opaque();
-        for tuning in &tunings {
-            for weights in &weights {
-                let [
-                    (general, outline, settled),
-                    (lean, lean_outline, lean_settled),
-                ] = predict::rotations_both(&stats, opaque, weights, tuning);
-                assert!(!general.is_empty());
-                assert_eq!(general.len(), lean.len(), "kind {kind}, {weights:?}");
-                for (a, b) in general.iter().zip(&lean) {
-                    assert_eq!(a.choice, b.choice, "kind {kind}, {weights:?}");
-                    assert_eq!(a.predicted.to_bits(), b.predicted.to_bits());
-                    assert_eq!(a.parts, b.parts, "kind {kind}, {weights:?}");
-                }
-                assert_eq!(settled, lean_settled);
-                let bits = |outline: &super::model::Principal| {
-                    [outline.trace, outline.l1, outline.axis[0], outline.axis[1]].map(f32::to_bits)
-                };
-                assert_eq!(bits(&outline), bits(&lean_outline));
-            }
-        }
-    }
-}
-
-/// The shortlist of one is the partition the list of scores keeps first:
-/// the least number of pixels put on the other side, either way round, of
+/// The partition nearest a split is the first of the least scores: the
+/// least number of pixels put on the other side, either way round, of
 /// two alike the lower partition.
 #[test]
 fn the_nearest_partition_is_the_first_of_the_least_scores() {
@@ -1518,9 +1163,9 @@ const THIRD_MASKS: [[u16; 2]; 64] = {
     masks
 };
 
-/// A partition into two scored alone is scored as it is among others:
-/// each choice the shortlist of one gives is in the shortlist of two,
-/// predicted to the bit, read of the same parts.
+/// A partition into two scored alone is scored as it is among others: each
+/// choice the shortlist of one gives is in the list of every one, predicted
+/// to the bit, read of the same parts.
 #[test]
 fn a_partition_scored_alone_is_scored_as_among_others() {
     let mut random = Random(fresh(53));
@@ -1529,32 +1174,26 @@ fn a_partition_scored_alone_is_scored_as_among_others() {
         let stats = Stats::of(&texels);
         let opaque = texels.opaque();
         for weights in [[1u32; 4], [1, 2, 3, 4], [1, 1, 1, 0], [0, 1, 2, 1]] {
-            for (one, two) in [
-                (Shortlist::Sign(1), Shortlist::Sign(2)),
-                (Shortlist::Shape(1), Shortlist::Shape(2)),
-                (Shortlist::Proxy(1), Shortlist::Proxy(2)),
-            ] {
-                let rank = |shortlist| {
-                    let tuning = Tuning {
-                        shortlist,
-                        settle: 0.0,
-                        modes: 0b1000_1010,
-                        ..Tuning::FAST
-                    };
-                    let mut list = [Candidate::NONE; MOST];
-                    let count = predict::rank_listed(&stats, opaque, &weights, &tuning, &mut list);
-                    list[..count].to_vec()
+            let rank = |shortlist| {
+                let tuning = Tuning {
+                    shortlist,
+                    settle: 0.0,
+                    modes: 0b1000_1010,
+                    ..Tuning::FAST
                 };
-                let (alone, among) = (rank(one), rank(two));
-                assert!(!alone.is_empty(), "kind {kind}");
-                for candidate in &alone {
-                    let other = among
-                        .iter()
-                        .find(|other| other.choice == candidate.choice)
-                        .expect("the partition is among the two");
-                    assert_eq!(candidate.predicted.to_bits(), other.predicted.to_bits());
-                    assert_eq!(candidate.parts, other.parts, "kind {kind}");
-                }
+                let mut list = [Candidate::NONE; MOST];
+                let count = predict::rank_listed(&stats, opaque, &weights, &tuning, &mut list);
+                list[..count].to_vec()
+            };
+            let (alone, among) = (rank(Shortlist::Sign), rank(Shortlist::Every));
+            assert!(!alone.is_empty(), "kind {kind}");
+            for candidate in &alone {
+                let other = among
+                    .iter()
+                    .find(|other| other.choice == candidate.choice)
+                    .expect("the partition is among them all");
+                assert_eq!(candidate.predicted.to_bits(), other.predicted.to_bits());
+                assert_eq!(candidate.parts, other.parts, "kind {kind}");
             }
         }
     }
@@ -1599,10 +1238,9 @@ fn at_most_the_trace_is_the_least_of_the_two() {
 }
 
 /// Tunings and weights the bound on partitions is held to: the efforts',
-/// every partition scored, lists of several lengths, shortlists, the
-/// power method for the small planes too, the spans form, which has no
-/// bound, and every partition into three; uniform weights, others, and a
-/// channel of none.
+/// every partition scored, lists of several lengths, more turns of the
+/// power method, and every partition into three; uniform weights, others,
+/// and a channel of none.
 fn bound_cases() -> (Vec<Tuning>, [[u32; 4]; 6]) {
     let tunings = std::vec![
         Tuning::DEFAULT,
@@ -1622,26 +1260,10 @@ fn bound_cases() -> (Vec<Tuning>, [[u32; 4]; 6]) {
             ..Tuning::DEFAULT
         },
         Tuning {
-            shortlist: Shortlist::Proxy(16),
-            settle: 0.0,
-            ..Tuning::DEFAULT
-        },
-        Tuning {
-            closed: false,
             model_turns: 3,
             settle: 0.0,
             settle_three: 0.0,
             settle_last: 0.0,
-            ..Tuning::DEFAULT
-        },
-        Tuning {
-            form: Form::Spans,
-            settle: 0.0,
-            ..Tuning::DEFAULT
-        },
-        Tuning {
-            split: true,
-            settle: 0.0,
             ..Tuning::DEFAULT
         },
         Tuning {
@@ -1663,70 +1285,42 @@ fn bound_cases() -> (Vec<Tuning>, [[u32; 4]; 6]) {
 }
 
 /// How many choices a block whose every choice is predicted as `every`
-/// says, the least first, is fitted as under `tuning`, at most: four, or
-/// fewer under each of its [`Tuning::narrow`], and no more than are
-/// predicted within its [`Tuning::margin`] of the first, or where the block
-/// is not `opaque` its [`Tuning::margin_alpha`].
+/// says, the least first, is fitted as under `tuning`, at most: every one,
+/// or where the block is `opaque`, those predicted within its
+/// [`Tuning::margin`] of the first.
 fn fitted(tuning: &Tuning, opaque: bool, every: &[Candidate]) -> usize {
-    let best = every[0].predicted;
-    let narrowed = match tuning.narrow {
-        [_, _, one] if best < one => 1,
-        [_, two, _] if best < two => 2,
-        [three, _, _] if best < three => 3,
-        _ => usize::MAX,
-    };
-    let margin = tuning.margin_for(opaque);
-    if margin <= 0.0 {
-        return narrowed;
+    if !opaque || tuning.margin <= 0.0 {
+        return every.len();
     }
-    let bar = margin * best;
-    let within = 1 + every[1..]
+    let bar = tuning.margin * every[0].predicted;
+    1 + every[1..]
         .iter()
         .take_while(|candidate| candidate.predicted <= bar)
-        .count();
-    narrowed.min(within)
+        .count()
 }
 
-/// A block whose best choice is predicted near exact is fitted as fewer
-/// choices, as [`Tuning::narrow`] says, the first of the list; one whose
-/// later choices are predicted far over its first, as fewer, as
-/// [`Tuning::margin`] says; and with nothing to narrow by, as many as the
-/// list holds.
+/// An opaque block whose later choices are predicted far over its first is
+/// fitted as fewer, as [`Tuning::margin`] says; one with alpha, or with no
+/// margin, as many as the list holds.
 #[test]
-fn a_block_predicted_near_exact_is_fitted_as_fewer_choices() {
+fn a_choice_predicted_far_over_the_first_is_not_fitted() {
     let mut random = Random(fresh(89));
-    let mut narrowed = [0usize; 4];
+    let mut counts = [0usize; 4];
     for kind in 0..400 {
         let texels = made(kind, &mut random);
         let stats = Stats::of(&texels);
         let opaque = texels.opaque();
-        for tuning in [
-            Tuning::DEFAULT,
-            Tuning {
-                narrow: [400.0, 100.0, 25.0],
+        for margin in [0.0, 1.5] {
+            let tuning = Tuning {
+                margin,
                 ..Tuning::DEFAULT
-            },
-            Tuning {
-                narrow: [0.0; 3],
-                margin: 0.0,
-                ..Tuning::DEFAULT
-            },
-            Tuning {
-                narrow: [0.0; 3],
-                margin: 1.5,
-                margin_alpha: 3.0,
-                ..Tuning::DEFAULT
-            },
-        ] {
+            };
             let every = predict::rank_in_order(&stats, opaque, &[1; 4], &tuning);
             let every = offered(&tuning, &every, 4);
             let mut list = [Candidate::NONE; 4];
             let count = predict::rank(&stats, opaque, &[1; 4], &tuning, &mut list);
-            assert_eq!(
-                count,
-                every.len().min(4).min(fitted(&tuning, opaque, &every))
-            );
-            narrowed[count - 1] += 1;
+            assert_eq!(count, fitted(&tuning, opaque, &every).min(4));
+            counts[count - 1] += 1;
             for (a, b) in list[..count].iter().zip(&every) {
                 assert_eq!(a.choice, b.choice);
                 assert_eq!(a.predicted.to_bits(), b.predicted.to_bits());
@@ -1734,7 +1328,7 @@ fn a_block_predicted_near_exact_is_fitted_as_fewer_choices() {
         }
     }
     // Every count is met.
-    assert!(narrowed.iter().all(|&count| count > 0), "{narrowed:?}");
+    assert!(counts.iter().all(|&count| count > 0), "{counts:?}");
 }
 
 /// A block with alpha is coded as an encode checking
@@ -1898,9 +1492,7 @@ fn a_short_list_is_the_head_of_the_whole_list() {
                     for (a, b) in short[..count].iter().zip(&head) {
                         assert_eq!(a.choice, b.choice, "kind {kind}, {weights:?}, {size}");
                         assert_eq!(a.predicted.to_bits(), b.predicted.to_bits());
-                        if size > 1 {
-                            assert_eq!(a.parts, b.parts, "kind {kind}, {weights:?}");
-                        }
+                        assert_eq!(a.parts, b.parts, "kind {kind}, {weights:?}");
                     }
                 }
             }
@@ -2174,44 +1766,30 @@ fn a_later_choices_order_is_of_its_planes() {
     }
 }
 
-/// A block weighed with alpha counting more ([`Tuning::alpha_weight`]),
-/// and fitted with alpha's ends unpinned past a margin
-/// ([`Tuning::pin_margin`]), reports the error the metric gives what it
-/// decodes to, and an encode's own choice makes it again.
+/// A block reports the error the metric gives what it decodes to, and an
+/// encode's own choice makes it again.
 #[test]
-fn a_block_weighed_otherwise_reports_the_metrics_error() {
+fn an_encodes_own_choice_makes_its_block_again() {
     let mut random = Random(fresh(107));
-    for (alpha_weight, pin_margin) in [(2, 0), (3, 1), (1, 2)] {
-        for tuning in [Tuning::FAST, Tuning::DEFAULT] {
-            let tuning = Tuning {
-                alpha_weight,
-                pin_margin,
-                ..tuning
-            };
-            for kind in 0..60 {
-                let texels = made(kind, &mut random);
-                for weights in [[1u32; 4], [3, 4, 2, 1]] {
-                    let fitted = encode(&texels, &weights, &tuning);
-                    let bytes = fitted.block.bytes();
-                    let decoded = crate::bc7::reference::texels(&bytes);
-                    assert_eq!(texels.error(&decoded, &weights), fitted.error, "{kind}");
-                    // A block of one colour, or of one channel, is coded by
-                    // a rule, not chosen.
-                    if texels.solid().is_some() || Grey::of(&texels).is_some() {
-                        continue;
-                    }
-                    let choice = Choice::of(&fitted.block).expect("a choice");
-                    let stats = Stats::of(&texels);
-                    let again = super::fit_chosen_by(
-                        &texels,
-                        &stats,
-                        choice,
-                        &Weigh::weights(weights),
-                        &tuning,
-                    );
-                    assert_eq!(again.block, fitted.block, "{kind} made again");
-                    assert_eq!(again.error, fitted.error, "{kind} made again");
+    for tuning in [Tuning::FAST, Tuning::DEFAULT] {
+        for kind in 0..60 {
+            let texels = made(kind, &mut random);
+            for weights in [[1u32; 4], [3, 4, 2, 1]] {
+                let fitted = encode(&texels, &weights, &tuning);
+                let bytes = fitted.block.bytes();
+                let decoded = crate::bc7::reference::texels(&bytes);
+                assert_eq!(texels.error(&decoded, &weights), fitted.error, "{kind}");
+                // A block of one colour, or of one channel, is coded by a
+                // rule, not chosen.
+                if texels.solid().is_some() || Grey::of(&texels).is_some() {
+                    continue;
                 }
+                let choice = Choice::of(&fitted.block).expect("a choice");
+                let stats = Stats::of(&texels);
+                let weigh = Weigh::weights(weights);
+                let again = super::fit_chosen_by(&texels, &stats, choice, &weigh, &tuning);
+                assert_eq!(again.block, fitted.block, "{kind} made again");
+                assert_eq!(again.error, fitted.error, "{kind} made again");
             }
         }
     }

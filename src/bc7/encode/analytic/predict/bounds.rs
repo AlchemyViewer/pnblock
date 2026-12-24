@@ -14,7 +14,7 @@ use super::shortlists::wanted;
 /// summed, found for every partition at once from the second subsets'
 /// moments `seconds` and the block's `whole`. The planes are the block's
 /// first `N` channels, each of some weight, and `UNIT` says each weight is
-/// 1. The model reads its curves.
+/// 1.
 pub(super) fn leasts<const N: usize, const UNIT: bool>(
     seconds: &Seconds<N>,
     whole: &Moments,
@@ -230,43 +230,15 @@ impl Reach {
     };
 }
 
-/// The count of set bits of each of four masks.
-///
-/// Where the target counts bits in one instruction that is four of them;
-/// where it does not, the four counts are made at once in the lanes of one
-/// 64-bit number, each step halving the lanes' bits, which is fewer steps
-/// than four counts made apart.
-#[inline]
-pub(crate) fn count4(masks: [u16; 4]) -> [u32; 4] {
-    #[cfg(target_feature = "popcnt")]
-    {
-        masks.map(u16::count_ones)
-    }
-    #[cfg(not(target_feature = "popcnt"))]
-    {
-        let mut x = masks
-            .iter()
-            .rev()
-            .fold(0u64, |lanes, &mask| lanes << 16 | u64::from(mask));
-        x -= (x >> 1) & 0x5555_5555_5555_5555;
-        x = (x & 0x3333_3333_3333_3333) + ((x >> 2) & 0x3333_3333_3333_3333);
-        x = (x + (x >> 4)) & 0x0F0F_0F0F_0F0F_0F0F;
-        x = (x + (x >> 8)) & 0x00FF_00FF_00FF_00FF;
-        core::array::from_fn(|lane| (x >> (16 * lane)) as u32 & 0xFF)
-    }
-}
-
 /// What passes over the partitions into two that could not be taken, a
 /// partition at a time: the least error the model can predict for a
 /// partition in the modes asked for, whatever its subsets' outlines, which
 /// where it is at or over what a list takes no longer says the partition
-/// would not be taken. Under the curves only. (Where many partitions are
-/// scored, every one's least is found at once: see
-/// [`partitions_at_once`].)
+/// would not be taken. (Where many partitions are scored, every one's least
+/// is found at once: see [`partitions_at_once`].)
 pub(super) struct Bound {
     /// The kinds of the modes asked for, one or two, and each one's
-    /// curve's floors; none where the spans form is read or no mode of
-    /// two subsets is asked for.
+    /// curve's floors; none where no mode of two subsets is asked for.
     pub(super) kinds: Option<([usize; 2], [[f32; KNOTS]; 2], usize)>,
 }
 
@@ -277,7 +249,7 @@ impl Bound {
     /// The bound for `count` partitions, for `modes` (each one's number and
     /// kind, as many as the tuning predicts). None for fewer than two.
     pub(super) fn new(model: &Model<'_>, modes: &[(u8, usize)], count: u32) -> Self {
-        if count < 2 || model.spans() {
+        if count < 2 {
             return Self::NONE;
         }
         let (kinds, wanted) = wanted(model, modes);

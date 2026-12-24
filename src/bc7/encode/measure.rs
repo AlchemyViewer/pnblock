@@ -29,8 +29,8 @@ mod planes;
 pub use planes::{Cluster, MOST_KEPT, Polish, Shape, SubsetPlane, subset_planes};
 
 pub use crate::bc7::encode::analytic::model::{Curve, KNOTS};
-pub use crate::bc7::encode::analytic::predict::{Form, Shortlist};
-pub use crate::bc7::encode::analytic::{Extremes, Tuning};
+pub use crate::bc7::encode::analytic::predict::Shortlist;
+pub use crate::bc7::encode::analytic::{Extremes, Trial, Tuning};
 pub use crate::bc7::encode::rdo::{
     ABOVE, CANDIDATE_KINDS, Guard, KEPT, LEFT, MOST_BITS, MeanOf, OWN_ABOVE, OWN_LEFT, REFIT_ABOVE,
     REFIT_LEFT, Rdo, Tally, WHOLE_ABOVE, WHOLE_LEFT,
@@ -88,28 +88,8 @@ pub struct Part {
     pub trace: f32,
     /// Its largest eigenvalue, times the pixels' count.
     pub l1: f32,
-    /// The squared span the spans form reads, each channel's by its
-    /// weight: taken only where the tuning's form is [`Form::Spans`].
-    pub span: f32,
     /// The sum of the weights of the plane's channels.
     pub weight: f32,
-}
-
-impl Part {
-    /// The error the spans form predicts for the part, as the encoder
-    /// reads it under [`Form::Spans`].
-    #[must_use]
-    pub fn by_spans(&self) -> f32 {
-        predict::Part {
-            kind: self.kind,
-            n: self.n as u8,
-            trace: self.trace,
-            l1: self.l1,
-            span: self.span,
-            weight: self.weight,
-        }
-        .by_spans()
-    }
 }
 
 /// A choice as the predictor ranked it.
@@ -155,7 +135,6 @@ pub fn rank(rgba: &[[u8; 4]; 16], metric: Metric, tuning: &Tuning, out: &mut [Ra
                 n: f32::from(part.n),
                 trace: part.trace,
                 l1: part.l1,
-                span: part.span,
                 weight: part.weight,
             }),
         };
@@ -176,7 +155,6 @@ pub fn rank(rgba: &[[u8; 4]; 16], metric: Metric, tuning: &Tuning, out: &mut [Ra
 #[must_use]
 pub fn predict_all(blocks: &[[[u8; 4]; 16]], metric: Metric, tuning: &Tuning, rank: bool) -> u64 {
     let mut stats = Stats::EMPTY;
-    let families = analytic::model::Families::of(&tuning.model);
     let mut digest = 0xCBF2_9CE4_8422_2325u64;
     let mut add = |value: u64| digest = (digest ^ value).wrapping_mul(0x100_0000_01B3);
     for rgba in blocks {
@@ -191,16 +169,7 @@ pub fn predict_all(blocks: &[[[u8; 4]; 16]], metric: Metric, tuning: &Tuning, ra
         }
         let mut list = [Candidate::NONE; Tuning::MOST_CHECKED];
         let out = &mut list[..tuning.checked_for(texels.opaque())];
-        let mut axes = predict::Axes::NONE;
-        let count = predict::rank_with(
-            &stats,
-            texels.opaque(),
-            &weights,
-            tuning,
-            &families,
-            out,
-            &mut axes,
-        );
+        let count = predict::rank(&stats, texels.opaque(), &weights, tuning, out);
         for candidate in &list[..count] {
             add(u64::from(candidate.choice.bits()));
             add(u64::from(candidate.predicted.to_bits()));
@@ -227,22 +196,6 @@ pub fn fit(
     let (bytes, error) = fit::pack(&texels, &fitted.block, &weights);
     debug_assert_eq!(error, fitted.error, "the fit's account against a decode");
     (bytes, error)
-}
-
-/// The plainest encode of the block `rgba`, which no effort may do worse
-/// than, and its squared error under `metric`.
-///
-/// It is mode 6 with each channel's least and greatest values cut to seven
-/// bits as the endpoints, both P-bits set, and each pixel at its nearest
-/// index.
-#[must_use]
-pub fn plain(rgba: &[[u8; 4]; 16], metric: Metric) -> ([u8; 16], u64) {
-    let texels = texels(rgba);
-    let weights = weights_of(metric, &texels);
-    let Some(floor) = analytic::plain(&texels, &Stats::of(&texels), &weights, u64::MAX) else {
-        unreachable!("no error reaches the greatest number");
-    };
-    fit::pack(&texels, &floor.block, &weights)
 }
 
 /// Encodes the image `pixels` into `blocks` with the analytical encoder

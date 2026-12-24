@@ -8,9 +8,7 @@
 //! # Families
 //!
 //! Every mode is predicted; the two of three subsets, 0 and 2, for every
-//! partition into three, or, where a tuning asks for it
-//! ([`Tuning::split`](super::Tuning::split)), for one each, found by
-//! splitting the block twice. Modes 0 to 3 store no alpha and decode it as
+//! partition into three. Modes 0 to 3 store no alpha and decode it as
 //! 255, so they are only for opaque blocks; mode 7 is only for blocks with
 //! alpha, since on an opaque one it holds alpha with half its colour bits.
 //!
@@ -34,21 +32,11 @@
 //!
 //! # Partitions
 //!
-//! Which partitions are scored is the shortlist ([`Shortlist`]): every
-//! one of the 64, or a few found from the block's projections on its
-//! principal axis. Both short ways start from the same projections: the
-//! axis of the whole block (in the colours, or in all four channels where
-//! there is alpha), and each pixel's place along it.
-//!
-//! - [`Shortlist::Shape`] splits the places in two where the sum of
-//!   squares within the two parts is least, which makes a mask of sixteen
-//!   bits, and takes the partitions nearest that mask by the count of
-//!   pixels they put on the other side, either way round.
-//! - [`Shortlist::Proxy`] ranks every partition by the sum of squares of
-//!   the places within its two subsets, from two sums under its mask, and
-//!   takes the least.
-//!
-//! The partitions taken are then scored in full, as above.
+//! Which partitions into two are scored is the shortlist ([`Shortlist`]):
+//! every one of the 64, or the one nearest the split of the block's pixels
+//! by which side of their mean they lie on along its principal axis (in the
+//! colours, or in all four channels where there is alpha), by the count of
+//! pixels it puts on the other side, either way round.
 //!
 //! A partition the list could not take is passed over before its subsets
 //! are outlined, which is most of the work. A subset's predicted cost is
@@ -77,11 +65,9 @@
 //! flat opaque blocks with alpha given no weight put modes 4 and 5, which
 //! fit them exactly, off the list.)
 
-use core::hint::select_unpredictable;
-
 use crate::bc7::choice::Choice;
 
-use super::model::{Families, M1, M3, M7, Principal, pick, something};
+use super::model::{M1, M3, M7};
 use super::stats::Stats;
 use super::{Holds, Tuning};
 use crate::bc7::block::Mode;
@@ -102,19 +88,15 @@ mod whole;
 use super::quick::lanes::SHOWN;
 pub(crate) use super::quick::lanes::Work;
 use bounds::MARGIN;
-#[cfg(test)]
-pub(crate) use bounds::count4;
 pub(crate) use curves::PLANNED;
-use curves::{Model, SPANS, counted, same};
+use curves::{Model, counted, same};
 pub(crate) use lanes::KeptRooms;
 pub(crate) use lanes::tells_in_lanes;
 #[cfg(test)]
-pub(crate) use oracle::{
-    axes_of, in_order, leasts_both, list_of, partitions_both, rank_in_order, rotations_both,
-};
-use shortlists::{gated, moves_apart, shortlist};
-use subsets::{partition_alone, partition_lean, partitions_of, threes};
-use whole::{whole_general, whole_lean};
+pub(crate) use oracle::{in_order, leasts_both, list_of, partitions_both, rank_in_order};
+use shortlists::shortlist;
+use subsets::{partitions_of, threes};
+use whole::whole_block;
 
 /// Encodes the image `pixels` into `blocks`, `across` a row, as
 /// [`Effort::Fast`](crate::Effort::Fast) encodes a block at a time, with
@@ -297,32 +279,7 @@ pub(crate) fn encode_listed_visible(
 )]
 pub(crate) const MOST: usize = 1 + 4 + 8 + 2 * 64 + 16 + 64;
 
-/// How the model predicts a plane's error.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-#[cfg_attr(
-    not(feature = "unstable-measure"),
-    expect(
-        unreachable_pub,
-        reason = "exported only with the `unstable-measure` feature"
-    )
-)]
-pub enum Form {
-    /// The line, and a cost a pixel read from the kind's curve of the
-    /// spread ([`Tuning::model`]).
-    Curves,
-    /// The line, and a cost a pixel in two terms with nothing fitted: the
-    /// squared distance between the plane's two pixels that lie farthest
-    /// apart along its axis (for mode 6 and a lone channel, the squared
-    /// range of each channel) over twelve times the squared count of gaps
-    /// between levels; and each endpoint's channel off by a uniform error
-    /// of a step between its values, seen by a pixel at weight `w` as
-    /// `(1 - w)^2 + w^2` of it, which over evenly spaced levels has the
-    /// mean `(2K - 1) / (3 (K - 1))`.
-    Spans,
-}
-
-/// Which partitions of two subsets the predictor scores. A count of 0
-/// scores none, so that no choice of two subsets is listed.
+/// Which partitions of two subsets the predictor scores.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[cfg_attr(
     not(feature = "unstable-measure"),
@@ -334,24 +291,9 @@ pub enum Form {
 pub enum Shortlist {
     /// All 64.
     Every,
-    /// The given count of those nearest the split of the block's
-    /// projections on its axis.
-    #[cfg_attr(
-        not(any(feature = "unstable-measure", test)),
-        expect(dead_code, reason = "measured against the others, and not used")
-    )]
-    Shape(u8),
-    /// The given count of those that leave the least spread of the
-    /// projections within their subsets.
-    #[cfg_attr(
-        not(any(feature = "unstable-measure", test)),
-        expect(dead_code, reason = "measured against the others, and not used")
-    )]
-    Proxy(u8),
-    /// The given count of those nearest the split of the block's
-    /// projections at their mean: each pixel by which side of the mean it
-    /// lies on.
-    Sign(u8),
+    /// The one nearest the split of the block's projections on its axis at
+    /// their mean: each pixel by which side of the mean it lies on.
+    Sign,
 }
 
 /// One plane of one subset as the predictor saw it: what the model's
@@ -367,32 +309,8 @@ pub(crate) struct Part {
     pub(crate) trace: f32,
     /// Its largest eigenvalue, times the pixels' count.
     pub(crate) l1: f32,
-    /// The squared span the spans form reads ([`Form::Spans`]), each
-    /// channel's by its weight; nothing under the curves.
-    pub(crate) span: f32,
     /// The sum of the weights of the plane's channels.
     pub(crate) weight: f32,
-}
-
-impl Part {
-    /// The error the spans form predicts for the part: see [`Form::Spans`].
-    pub(crate) fn by_spans(&self) -> f32 {
-        if self.n == 0 {
-            return 0.0;
-        }
-        let n = f32::from(self.n);
-        let (levels, values, discount) = SPANS[usize::from(self.kind)];
-        let gaps = (levels - 1) as f32;
-        let mean = (2 * levels - 1) as f32 / (3.0 * gaps);
-        let ends = if values >= 256 {
-            0.0
-        } else {
-            let step = 255.0 / (values - 1) as f32;
-            step * step / 12.0 * mean * self.weight * discount
-        };
-        let index = self.span / (12.0 * gaps * gaps);
-        (self.trace - self.l1) / n + n * (ends + index)
-    }
 }
 
 /// A choice and what the model expects of it.
@@ -418,7 +336,6 @@ const NO_PART: Part = Part {
     n: 0,
     trace: 0.0,
     l1: 0.0,
-    span: 0.0,
     weight: 0.0,
 };
 
@@ -450,11 +367,6 @@ trait Sink {
     /// order they are offered in: then choices may be offered out of
     /// their order.
     const ORDERED: bool;
-
-    /// Whether the sink keeps only the first of the least it is offered,
-    /// as a list of one does: then of a run of choices offered at once it
-    /// need only be offered that one.
-    const LEAST: bool;
 
     /// Takes `choice`, predicted at `predicted`, if it is among the best
     /// so far, after those predicted as well, so the first offered of two
@@ -498,7 +410,6 @@ struct List<'a> {
 
 impl Sink for List<'_> {
     const ORDERED: bool = true;
-    const LEAST: bool = false;
 
     fn offer(&mut self, choice: Choice, predicted: f32, parts: impl FnOnce() -> [Part; 3]) {
         // Whether the candidate `other` comes after this choice: predicted
@@ -548,73 +459,15 @@ impl Sink for List<'_> {
     }
 }
 
-/// The best choice alone: what a list of one holds, without the parts,
-/// kept by selecting in place of branching.
-#[derive(Clone, Copy)]
-struct Best {
-    choice: Choice,
-    /// The prediction of `choice`; no number before any choice is
-    /// offered, which every offer is taken over.
-    predicted: f32,
-    /// Whether a choice has been offered.
-    any: bool,
-}
-
-impl Best {
-    /// Before any choice is offered.
-    const NONE: Self = Self {
-        choice: choice(6, 0, 0, false),
-        predicted: f32::NAN,
-        any: false,
-    };
-}
-
-impl Sink for Best {
-    const ORDERED: bool = false;
-    const LEAST: bool = true;
-
-    #[inline(always)]
-    fn offer(&mut self, choice: Choice, predicted: f32, _: impl FnOnce() -> [Part; 3]) {
-        // A list of one takes the first choice offered, and then any not
-        // predicted at or over the one it holds: also any after one
-        // predicted as no number.
-        #[expect(
-            clippy::neg_cmp_op_on_partial_ord,
-            reason = "the list's test, which takes any offer over no number"
-        )]
-        let take = !(predicted >= self.predicted);
-        // Which way it goes is the block's own: selects, which the
-        // compiler otherwise makes branches of.
-        self.choice = select_unpredictable(take, choice, self.choice);
-        self.predicted = pick(take, predicted, self.predicted);
-        self.any = true;
-    }
-
-    fn least(&self) -> f32 {
-        if self.any {
-            self.predicted
-        } else {
-            f32::INFINITY
-        }
-    }
-
-    fn bar(&self) -> f32 {
-        // An offer predicted as no number is taken over any: none is
-        // passed over by a bar.
-        self.least()
-    }
-}
-
-/// The axes the quick fit would find again for planes the predictor
-/// outlined by multiplications, as the predictor found them: for each, the
-/// vector it multiplied taken one turn more, which is the fit's axis, to
-/// the bit, where the fit takes one turn more than the model and the
-/// plane's trace is above nothing ([`principal_turned`]).
+/// The axes the quick fit would find again for planes the predictor's lanes
+/// outlined by multiplications, as they found them: for each, the vector
+/// multiplied taken one turn more, which is the fit's axis, to the bit,
+/// where the fit takes one turn more than the model and the plane's trace is
+/// above nothing.
 ///
-/// Kept for the planes whose channels the predictor knew: the whole block
-/// in mode 6's channels, each rotation's colours, and the two subsets of a
-/// partition into two scored alone. Each is kept with the channels it is
-/// of, which the fit's plane must have for it to be read.
+/// Kept for the whole block in mode 6's channels, a rotation's colours, and
+/// the two subsets of a partition into two. Each is kept with the channels
+/// it is of, which the fit's plane must have for it to be read.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Axes {
     /// The whole block's, then each rotation's colours', then each subset's.
@@ -653,23 +506,6 @@ impl Axes {
         key
     }
 
-    /// Keeps at `at` the axis `next` of the plane of `channels` whose
-    /// outline is `outline`: where its trace is above nothing, and nowhere
-    /// otherwise, the fit then finding none.
-    #[inline(always)]
-    fn keep<const N: usize>(
-        &mut self,
-        at: usize,
-        channels: &[usize; N],
-        outline: &Principal,
-        next: &[f32; N],
-    ) {
-        let mut wide = [0f32; 4];
-        wide[..N].copy_from_slice(next);
-        self.planes[at] = wide;
-        self.keys[at] = select_unpredictable(something(outline.trace), Self::key(channels), 0);
-    }
-
     /// The axis kept for the plane of `channels` that the fit of `choice`
     /// makes of its subset `subset`, the colours where `colors` (or every
     /// channel the mode fits as one), under `tuning`; nothing where none
@@ -698,23 +534,14 @@ impl Axes {
 
 /// Fills `out` with the best of the choices for the block `stats` is
 /// of, the least predicted error first, as many as `out` holds, and gives
-/// how many of them are to be fitted: all there are, or fewer where the
-/// best is predicted under one of [`Tuning::narrow`]. Of two predicted
+/// how many of them are to be fitted: all there are, or, for an opaque
+/// block, those within [`Tuning::margin`] of the first. Of two predicted
 /// alike, the one offered first comes first: mode 6, mode 5, mode 4, then
 /// each partition in order, mode 1 before mode 3.
 ///
 /// `opaque` says every pixel the image has in the block is opaque, and
 /// `weights` what a unit of squared error counts for in each channel.
-///
-/// A list of one is given the best choice without its parts: see
-/// [`rank_listed`] for them.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "for the tests: an encode and the tools rank by `rank_with`"
-    )
-)]
+#[cfg(any(feature = "unstable-measure", test))]
 pub(crate) fn rank(
     stats: &Stats,
     opaque: bool,
@@ -722,105 +549,34 @@ pub(crate) fn rank(
     tuning: &Tuning,
     out: &mut [Candidate],
 ) -> usize {
-    let mut axes = Axes::NONE;
-    let families = Families::of(&tuning.model);
-    rank_with(stats, opaque, weights, tuning, &families, out, &mut axes)
-}
-
-/// [`rank`], reading the curves laid out as `families` lays out the
-/// tuning's, and keeping in `axes` the axes of the planes outlined on the
-/// way that the fit would find again.
-pub(crate) fn rank_with(
-    stats: &Stats,
-    opaque: bool,
-    weights: &[u32; 4],
-    tuning: &Tuning,
-    families: &Families,
-    out: &mut [Candidate],
-    axes: &mut Axes,
-) -> usize {
     let weight = weights.map(|weight| weight as f32);
-    rank_by(
-        stats,
-        opaque,
-        (weights, &weight),
-        tuning,
-        families,
-        out,
-        axes,
-    )
+    rank_by(stats, opaque, (weights, &weight), tuning, out)
 }
 
-/// [`rank_with`], the predictions made with each channel's weight as
-/// `weight` has it: `weights` in the units the tuning's thresholds are in.
+/// [`rank`], the predictions made with each channel's weight as `weight`
+/// has it: `weights` in the units the tuning's thresholds are in.
 pub(crate) fn rank_by(
     stats: &Stats,
     opaque: bool,
-    (weights, weight): (&[u32; 4], &[f32; 4]),
+    weights: (&[u32; 4], &[f32; 4]),
     tuning: &Tuning,
-    families: &Families,
     out: &mut [Candidate],
-    axes: &mut Axes,
 ) -> usize {
-    let [first] = out else {
-        let count = rank_listed_by(
-            stats,
-            opaque,
-            (weights, weight),
-            tuning,
-            families,
-            out,
-            axes,
-        );
-        if count == 0 {
-            return 0;
-        }
-        // Three at most under the first, two under the second, one under
-        // the third.
-        let best = out[0].predicted;
-        let mut most = count;
-        for (fewer, &under) in tuning.narrow.iter().enumerate() {
-            if best < under {
-                most = most.min(3 - fewer);
-            }
-        }
-        let margin = tuning.margin_for(opaque);
-        if margin > 0.0 {
-            let bar = margin * best;
-            let mut within = 1;
-            while within < most && out[within].predicted <= bar {
-                within += 1;
-            }
-            most = within;
-        }
-        return most;
-    };
-    let mut best = Best::NONE;
-    rank_into(
-        stats,
-        opaque,
-        (weights, weight),
-        tuning,
-        families,
-        &mut best,
-        axes,
-    );
-    if !best.any {
-        return 0;
+    let count = listed_by(stats, opaque, weights, tuning, out);
+    if count == 0 || !opaque || tuning.margin <= 0.0 {
+        return count;
     }
-    *first = Candidate {
-        choice: best.choice,
-        predicted: best.predicted,
-        parts: [NO_PART; 3],
-    };
-    1
+    let bar = tuning.margin * out[0].predicted;
+    let mut within = 1;
+    while within < count && out[within].predicted <= bar {
+        within += 1;
+    }
+    within
 }
 
-/// [`rank`], each candidate with its parts however long the list.
-#[cfg_attr(
-    not(any(feature = "unstable-measure", test)),
-    expect(dead_code, reason = "for the repository's tools and tests")
-)]
+/// [`rank`], but the whole list: however far over the first a choice is
+/// predicted.
+#[cfg(any(feature = "unstable-measure", test))]
 pub(crate) fn rank_listed(
     stats: &Stats,
     opaque: bool,
@@ -828,114 +584,46 @@ pub(crate) fn rank_listed(
     tuning: &Tuning,
     out: &mut [Candidate],
 ) -> usize {
-    let mut axes = Axes::NONE;
-    let families = Families::of(&tuning.model);
     let weight = weights.map(|weight| weight as f32);
-    rank_listed_by(
-        stats,
-        opaque,
-        (weights, &weight),
-        tuning,
-        &families,
-        out,
-        &mut axes,
-    )
+    listed_by(stats, opaque, (weights, &weight), tuning, out)
 }
 
-/// [`rank_listed`], reading and keeping what [`rank_by`] reads and keeps.
-fn rank_listed_by(
+/// Fills `out` as [`rank_by`] does, and gives how many choices it holds.
+fn listed_by(
     stats: &Stats,
     opaque: bool,
     weights: (&[u32; 4], &[f32; 4]),
     tuning: &Tuning,
-    families: &Families,
     out: &mut [Candidate],
-    axes: &mut Axes,
 ) -> usize {
     let mut list = List { out, count: 0 };
-    rank_into(stats, opaque, weights, tuning, families, &mut list, axes);
+    rank_into(stats, opaque, weights, tuning, &mut list);
     list.count
 }
 
-/// [`rank`] into `sink`, reading and keeping what [`rank_by`] reads and
-/// keeps.
+/// Offers `list` every choice predicted for the block, in order: see
+/// [`rank`], and [`rank_by`] for the weights.
 fn rank_into(
     stats: &Stats,
     opaque: bool,
     (weights, weight): (&[u32; 4], &[f32; 4]),
     tuning: &Tuning,
-    families: &Families,
-    sink: &mut impl Sink,
-    axes: &mut Axes,
+    list: &mut impl Sink,
 ) {
     let model = Model {
         tuning,
-        families,
         weight: *weight,
         // Every weight exactly 1, to the bit.
         unit: weight.map(f32::to_bits) == [1f32.to_bits(); 4],
     };
-    let list = sink;
     let has = |mode: u8| tuning.modes >> mode & 1 != 0;
-    let whole = &stats.whole;
-    let n = whole.n;
     // Alpha is held where every pixel is opaque and alpha counts.
     let held = opaque && weights[3] != 0;
-
-    // Every channel counts, as under most metrics: then no plane leaves
-    // one out.
-    let every = !weights.contains(&0);
     // The whole block's outline in the channels mode 6 fits, which are
     // those the shortlist of partitions projects on too.
-    let kept;
-    let whole_channels: &[usize] = match (every, held) {
-        (true, true) => &[0, 1, 2],
-        (true, false) => &[0, 1, 2, 3],
-        (false, _) => {
-            kept = counted(if held { &[0, 1, 2] } else { &[0, 1, 2, 3] }, weights);
-            &kept.0[..kept.1]
-        }
-    };
-    let rotated = (has(5) || has(4)) && (!tuning.correlation || moves_apart(whole, opaque));
-    let modes = if rotated {
-        [has(5), has(4)]
-    } else {
-        [false; 2]
-    };
-
-    // Where every channel has some weight and the curves are read, mode 6
-    // and the rotations in channels known at once.
-    let (whole_outline, settled) = if n != 0 && !model.spans() && every {
-        let (six, list) = (has(6), &mut *list);
-        match (held, model.unit, n == 16) {
-            (false, false, false) => {
-                whole_lean::<false, false, false>(&model, whole, six, modes, list, axes)
-            }
-            (false, false, true) => {
-                whole_lean::<false, false, true>(&model, whole, six, modes, list, axes)
-            }
-            (false, true, false) => {
-                whole_lean::<false, true, false>(&model, whole, six, modes, list, axes)
-            }
-            (false, true, true) => {
-                whole_lean::<false, true, true>(&model, whole, six, modes, list, axes)
-            }
-            (true, false, false) => {
-                whole_lean::<true, false, false>(&model, whole, six, modes, list, axes)
-            }
-            (true, false, true) => {
-                whole_lean::<true, false, true>(&model, whole, six, modes, list, axes)
-            }
-            (true, true, false) => {
-                whole_lean::<true, true, false>(&model, whole, six, modes, list, axes)
-            }
-            (true, true, true) => {
-                whole_lean::<true, true, true>(&model, whole, six, modes, list, axes)
-            }
-        }
-    } else {
-        whole_general(stats, &model, held, weights, whole_channels, modes, list)
-    };
+    let (whole_channels, count) = counted(if held { &[0, 1, 2] } else { &[0, 1, 2, 3] }, weights);
+    let whole_channels = &whole_channels[..count];
+    let (whole_outline, settled) = whole_block(stats, &model, held, weights, whole_channels, list);
 
     let modes: &[(u8, usize)] = if opaque {
         &[(1, M1), (3, M3)]
@@ -947,61 +635,21 @@ fn rank_into(
     if settled || !(two || three) {
         return;
     }
-    let channels: &[usize] = if opaque { &[0, 1, 2] } else { &[0, 1, 2, 3] };
-    let counted_channels;
-    let channels = if every {
-        channels
-    } else {
-        counted_channels = counted(channels, weights);
-        &counted_channels.0[..counted_channels.1]
-    };
-    // Where every channel counts, alpha is held just where the block is
-    // opaque, and these are the channels of the whole block's outline.
-    let outline = if every || same(channels, whole_channels) {
+    let (channels, count) = counted(if opaque { &[0, 1, 2] } else { &[0, 1, 2, 3] }, weights);
+    let channels = &channels[..count];
+    let outline = if same(channels, whole_channels) {
         whole_outline
     } else {
-        model.outline(whole, channels)
+        model.outline(&stats.whole, channels)
     };
-    let gate =
-        |variance: f32| !tuning.gates || gated(whole, channels, &model.weight, &outline, variance);
-    if two && gate(100.0) {
+    if two {
         let chosen = shortlist(stats, channels, &model, &outline);
-        // A partition alone has a way of its own.
-        let alone = chosen.is_power_of_two();
-        if alone {
-            let partition = chosen.trailing_zeros() as usize;
-            let modes = if opaque {
-                [(has(1), 1, M1), (has(3), 3, M3)]
-            } else {
-                [(has(7), 7, M7), (false, 7, M7)]
-            };
-            // Where every channel counts, the subsets' channels are the
-            // block's first three or four, known at once.
-            match (every && !model.spans(), opaque, model.unit) {
-                (true, true, false) => {
-                    partition_lean::<3, false>(stats, &model, modes, partition, list, axes);
-                }
-                (true, true, true) => {
-                    partition_lean::<3, true>(stats, &model, modes, partition, list, axes);
-                }
-                (true, false, false) => {
-                    partition_lean::<4, false>(stats, &model, modes, partition, list, axes);
-                }
-                (true, false, true) => {
-                    partition_lean::<4, true>(stats, &model, modes, partition, list, axes);
-                }
-                (false, ..) => partition_alone(stats, &model, channels, modes, partition, list),
-            }
-        }
-        if !alone {
-            partitions_of(stats, &model, channels, modes, chosen, list);
-        }
+        partitions_of(stats, &model, channels, modes, chosen, list);
     }
     // Partitions into three only where nothing listed yet is predicted
     // under the setting: they are for the blocks two subsets do not code.
     // Nor where the list is full of choices predicted under another.
-    let (best, last) = (list.least(), list.bar());
-    if three && gate(500.0) && best >= tuning.settle_three && last >= tuning.settle_last {
-        threes(stats, &model, channels, &outline, list);
+    if three && list.least() >= tuning.settle_three && list.bar() >= tuning.settle_last {
+        threes(stats, &model, channels, list);
     }
 }
