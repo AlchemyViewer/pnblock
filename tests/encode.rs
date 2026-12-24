@@ -2762,9 +2762,10 @@ fn quick_efforts_fit_half_a_main_threads_stack() {
 /// every level the machine has.
 ///
 /// The figures are of an optimised build, so a build of any other has no such
-/// test. An overflow ends the program, and names the thread.
+/// test. Nor has one without `std`, which has no `Scratch::boxed`. An overflow
+/// ends the program, and names the thread.
 #[test]
-#[cfg(all(target_arch = "x86_64", not(debug_assertions)))]
+#[cfg(all(feature = "std", target_arch = "x86_64", not(debug_assertions)))]
 fn an_encode_fits_the_stack_the_docs_give() {
     let image = Image::made(70, 37, 0, 5, 9);
     let all: Vec<Choice> = Choice::all().collect();
