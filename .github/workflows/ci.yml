@@ -202,8 +202,8 @@ jobs:
       matrix:
         os: [windows-latest, ubuntu-latest, ubuntu-24.04-arm, macos-latest]
     runs-on: ${{ matrix.os }}
-    # Windows takes 30 to 60, by the runner it lands on: c-test alone builds
-    # the C API's static library three times, as a release does.
+    # Nearly all of it compiles the encoder, once for each set of features
+    # and each profile: a step that needs a build of its own says why.
     timeout-minutes: 90
     permissions:
       contents: read
@@ -262,26 +262,43 @@ jobs:
       - if: matrix.os == 'ubuntu-latest'
         run: cargo nextest run --locked --no-fail-fast --no-default-features --cargo-profile ci
       # The encoder's tests again with the measuring hooks, which one of
-      # them holds to the pass for size's blocks.
-      - run: cargo nextest run --locked --no-fail-fast --cargo-profile ci --features unstable-measure --test encode
-      # The C API, held to the Rust one, with the encoder, with pools'
-      # threads and RDO too, and without the encoder.
-      - run: cargo nextest run --package pnblock-capi --locked --no-fail-fast --cargo-profile ci
+      # them holds to the pass for size's blocks. The hooks are a build of
+      # their own, and nothing in them depends on the system: Linux alone runs
+      # them, on both architectures.
+      - if: runner.os == 'Linux'
+        run: cargo nextest run --locked --no-fail-fast --cargo-profile ci --features unstable-measure --test encode
+      # The C API, held to the Rust one, with pools' threads and RDO; and,
+      # on Linux alone, with the encoder and neither, and without the
+      # encoder, which share another build of pnblock.
       - run: cargo nextest run --package pnblock-capi --locked --no-fail-fast --cargo-profile ci --features parallel,unstable-rdo
-      - run: cargo nextest run --package pnblock-capi --locked --no-fail-fast --cargo-profile ci --no-default-features
+      - if: runner.os == 'Linux'
+        run: cargo nextest run --package pnblock-capi --locked --no-fail-fast --cargo-profile ci
+      - if: runner.os == 'Linux'
+        run: cargo nextest run --package pnblock-capi --locked --no-fail-fast --cargo-profile ci --no-default-features
       # A C program that calls every function of its header, and one of the
-      # examples in its guide, compiled as C and as C++ and linked to the
-      # static library as a release builds it, with RDO, then with pools'
-      # threads too, then the first alone linked to one of the decoders
-      # alone.
-      - run: cargo --locked xtask c-test
-      - run: cargo --locked xtask c-test --parallel
-      - run: cargo --locked xtask c-test --decoders
+      # examples in its guide, compiled as C and as C++ by the system's own
+      # compiler and linked to the static library, on the build of pnblock
+      # the C API's tests above made with the same features.
+      - if: matrix.os != 'ubuntu-24.04-arm'
+        run: cargo --locked xtask c-test --ci --parallel
+      # And linked to the library as a release builds it, with RDO, then
+      # with pools' threads too, then the first program alone linked to one
+      # of the decoders alone. That is three release builds of pnblock,
+      # which take AArch64, with one instruction set to compile, well under
+      # half of x86-64's time. The weekly workflow runs them on the other
+      # systems.
+      - if: matrix.os == 'ubuntu-24.04-arm'
+        run: cargo --locked xtask c-test
+      - if: matrix.os == 'ubuntu-24.04-arm'
+        run: cargo --locked xtask c-test --parallel
+      - if: matrix.os == 'ubuntu-24.04-arm'
+        run: cargo --locked xtask c-test --decoders
       # The examples in the docs: with `std`, the threaded encode and RDO;
-      # without RDO, which the others must build without; and, where the
-      # tests run without `std`, without it.
+      # without RDO, which the others must build without, on AArch64, where
+      # the build of pnblock it takes is quickest; and, where the tests run
+      # without `std`, without it.
       - run: cargo test --doc --locked --profile ci --features parallel,unstable-rdo
-      - if: matrix.os == 'ubuntu-latest'
+      - if: matrix.os == 'ubuntu-24.04-arm'
         run: cargo test --doc --locked --profile ci --features parallel
       - if: matrix.os == 'ubuntu-latest'
         run: cargo test --doc --locked --profile ci --no-default-features
