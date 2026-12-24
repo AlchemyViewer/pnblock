@@ -31,18 +31,19 @@ mod checked {
         #[wasm_bindgen(catch, js_namespace = Array, js_name = isArray)]
         pub(super) fn is_array(value: &JsValue) -> Result<bool, JsValue>;
 
-        /// A typed array of any kind. Its sizes are read as floats: those of
-        /// one over 4 GiB, or that far into its buffer, are no `u32`.
+        /// A typed array of any kind. Its sizes are read as they are, and
+        /// made numbers in Rust ([`super::size_of`]): made so by JavaScript,
+        /// once the call has been caught, a caller's own value could throw.
         pub(super) type TypedArray;
 
         #[wasm_bindgen(catch, method, getter)]
         pub(super) fn buffer(this: &TypedArray) -> Result<JsValue, JsValue>;
 
         #[wasm_bindgen(catch, method, getter, js_name = byteOffset)]
-        pub(super) fn byte_offset(this: &TypedArray) -> Result<f64, JsValue>;
+        pub(super) fn byte_offset(this: &TypedArray) -> Result<JsValue, JsValue>;
 
         #[wasm_bindgen(catch, method, getter, js_name = byteLength)]
-        pub(super) fn byte_length(this: &TypedArray) -> Result<f64, JsValue>;
+        pub(super) fn byte_length(this: &TypedArray) -> Result<JsValue, JsValue>;
 
         /// `Uint8Array`, by its constructors.
         #[wasm_bindgen(extends = Uint8Array, js_name = Uint8Array)]
@@ -185,6 +186,13 @@ pub(crate) fn size(width: f64, height: f64) -> Result<(u32, u32), JsValue> {
     ))
 }
 
+/// A size a typed array gives, as a float: that of one over 4 GiB, or that far
+/// into its buffer, is no `u32`.
+fn size_of(size: &JsValue) -> Result<f64, JsValue> {
+    size.as_f64()
+        .ok_or_else(|| type_error("an array's own size must be a number"))
+}
+
 /// The bytes of a typed array of the caller's, where they are.
 pub(crate) struct Bytes(checked::TypedArray);
 
@@ -198,7 +206,7 @@ impl Bytes {
     /// How many there are: none once the array's buffer has been transferred
     /// to another thread, and the most a `usize` holds where there are more.
     pub(crate) fn len(&self) -> Result<usize, JsValue> {
-        Ok(self.0.byte_length()? as usize)
+        Ok(size_of(&self.0.byte_length()?)? as usize)
     }
 
     /// The first `len`, no more than there are, copied into the module's
@@ -211,7 +219,7 @@ impl Bytes {
         // Seen as bytes only now that there is room for them: making it may
         // have moved the module's memory, which the array may be a part of.
         // It is refused then, as one whose buffer was transferred.
-        let offset = self.0.byte_offset()?;
+        let offset = size_of(&self.0.byte_offset()?)?;
         checked::Bytes::of(&self.0.buffer()?, offset, len as f64)?.copy_to(&mut copy);
         Ok(copy)
     }

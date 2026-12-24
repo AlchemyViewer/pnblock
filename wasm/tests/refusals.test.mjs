@@ -592,6 +592,31 @@ test("a proxy's own errors are passed on, and leave the encoder working", () => 
   encoder.free();
 });
 
+test("sizes of an array's own making are refused, and leave the encoder working", () => {
+  const encoder = new Bc7Encoder();
+  const thrower = {
+    valueOf() {
+      throw new SyntaxError("the caller's");
+    },
+  };
+  for (const key of ["byteLength", "byteOffset"]) {
+    const odd = new Uint8Array(64);
+    Object.defineProperty(odd, key, { value: thrower });
+    throws(TypeError, /own size must be a number$/, () => encoder.encode(odd, 4, 4));
+    const own = new Uint8Array(64);
+    Object.defineProperty(own, key, {
+      get() {
+        throw new SyntaxError("the caller's");
+      },
+    });
+    throws(SyntaxError, /^the caller's$/, () => encoder.encode(own, 4, 4));
+  }
+  // A width is made a number before the encoder is asked for anything.
+  throws(SyntaxError, /^the caller's$/, () => encoder.encode(pixels, thrower, 4));
+  assert.equal(encoder.encode(pixels, 4, 4).blocks.length, 16);
+  encoder.free();
+});
+
 test("a result JavaScript has no room for is refused, and nothing is kept", () => {
   const encoder = new Bc7Encoder();
   const [width, height] = [512, 512];
