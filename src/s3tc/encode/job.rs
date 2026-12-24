@@ -53,8 +53,10 @@ impl<'a> Job<'a> {
         }
     }
 
-    /// Spreads the encode over the threads of the rayon pool this thread is
-    /// in, or over rayon's global pool if it is in none.
+    /// Spreads the encode over the threads of a rayon pool.
+    ///
+    /// The pool is the one this thread is in, or rayon's global pool if it is
+    /// in none.
     ///
     /// Your thread works on the image too, and the call returns once the
     /// work is done. The blocks and the report are the same as on one

@@ -12,7 +12,7 @@ use crate::bc6h;
 use crate::bc7;
 use crate::error::Error;
 use crate::format::Format;
-#[cfg(test)]
+#[cfg(all(test, feature = "encode"))]
 pub(crate) use crate::level::every_level;
 pub(crate) use crate::level::{Level, best, named};
 use crate::pixels::{PixelFormat, PixelsMut};
@@ -113,8 +113,9 @@ impl Decoder {
         self.profile
     }
 
-    /// Returns the instruction set the decoder's SIMD code runs on, or `None`
-    /// where that is none of [`Level`]'s.
+    /// Returns the instruction set the decoder's SIMD code runs on.
+    ///
+    /// `None` means it is none of [`Level`]'s.
     ///
     /// The reference decoder has no SIMD code, so it is `None`. The fast
     /// decoder is `None` on a CPU with none of [`Level`]'s instruction sets,
@@ -313,8 +314,8 @@ impl Image {
             });
         }
         let (w, h) = (
-            usize::try_from(width).map_err(|_| too_large)?,
-            usize::try_from(height).map_err(|_| too_large)?,
+            usize::try_from(width).or(Err(too_large))?,
+            usize::try_from(height).or(Err(too_large))?,
         );
         Ok(Some((w, h)))
     }

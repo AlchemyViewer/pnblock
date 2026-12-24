@@ -153,17 +153,22 @@
 
 pub(crate) mod block;
 pub(crate) mod choice;
+#[cfg(feature = "encode")]
 pub(crate) mod encode;
 pub(crate) mod fast;
 pub(crate) mod reference;
 pub(crate) mod tables;
 
+#[cfg(feature = "encode")]
+#[cfg_attr(docsrs, doc(cfg(feature = "encode")))]
 pub use crate::encode::color::AlphaCounts;
 pub use block::{Block, Mode, PBits, PackError};
 pub use choice::Choice;
 #[cfg(feature = "unstable-rdo")]
 #[cfg_attr(docsrs, doc(cfg(feature = "unstable-rdo")))]
 pub use encode::Rdo;
+#[cfg(feature = "encode")]
+#[cfg_attr(docsrs, doc(cfg(feature = "encode")))]
 pub use encode::{Encoder, Job, Report, Scratch, Settings};
 
 use crate::pixels::PixelFormat;

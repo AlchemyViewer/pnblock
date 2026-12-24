@@ -90,8 +90,7 @@ pub fn encode(
     Ok(())
 }
 
-/// Encodes the image `pixels` to `format`, at `effort`, and returns the
-/// blocks in a new buffer.
+/// Encodes the image `pixels` to `format`, at `effort`, into a new buffer.
 ///
 /// It writes what [`encode`](fn@crate::encode) writes, and its docs say what
 /// each format reads. Needs the `std` feature, which is on by default.

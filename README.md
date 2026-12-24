@@ -621,10 +621,18 @@ identical output on all of them.
   time, and provides `encode_to_vec` and `Scratch::boxed`. Without it,
   the crate is `no_std` and uses only the instruction sets the build's
   target enables, so build for the instruction set you want.
+- **`encode`** (on by default) adds the encoders. They are most of the
+  crate and most of its build time, so if you only decode, leave them
+  out:
+
+  ```sh
+  cargo add pnblock --no-default-features --features std
+  ```
+
 - **`parallel`** adds `Job::parallel` and `Job::parallel_in`, which
   spread an encode over a [rayon](https://crates.io/crates/rayon)
   thread pool: the one your thread is in, rayon's global pool, or one you
-  name. It needs `std`, and adds rayon to your dependencies, re-exported
+  name. It turns on `std` and `encode`, and adds rayon, re-exported
   as `pnblock::rayon`.
 - **`unstable-rdo`** adds rate-distortion optimisation to the BC7
   encoder (`Settings::with_rdo`). It's still being tuned, so the feature

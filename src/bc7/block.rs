@@ -22,8 +22,9 @@ pub(crate) mod tests;
 use crate::bc7::tables::{LAYOUTS, Layout, MODES, ModeInfo};
 use crate::bptc;
 
-/// One of BC7's eight modes, 0 to 7, which decides what fields a block
-/// has and how wide each one is.
+/// One of BC7's eight modes, 0 to 7.
+///
+/// The mode decides what fields a block has, and how wide each one is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Mode(u8);
 
@@ -85,8 +86,9 @@ impl Mode {
         &LAYOUTS[self.0 as usize]
     }
 
-    /// Returns the number of subsets a block's pixels are divided into,
-    /// from 1 to 3, each with its own endpoints.
+    /// Returns the number of subsets a block's pixels are divided into.
+    ///
+    /// There are 1 to 3, each with its own endpoints.
     #[must_use]
     pub const fn subsets(self) -> u8 {
         self.info().subsets
@@ -120,8 +122,9 @@ impl Mode {
         self.info().color_bits
     }
 
-    /// Returns the number of bits stored for an endpoint's alpha, which is
-    /// 0 where every pixel's alpha is 255.
+    /// Returns the number of bits stored for an endpoint's alpha.
+    ///
+    /// It is 0 where every pixel's alpha is 255.
     #[must_use]
     pub const fn alpha_bits(self) -> u8 {
         self.info().alpha_bits
@@ -146,8 +149,9 @@ impl Mode {
         self.info().index_bits
     }
 
-    /// Returns the number of bits in a secondary index, which is 0 where a
-    /// block has only one set of indices.
+    /// Returns the number of bits in a secondary index.
+    ///
+    /// It is 0 where a block has only one set of indices.
     #[must_use]
     pub const fn index_bits2(self) -> u8 {
         self.info().index_bits2
@@ -276,8 +280,9 @@ impl Block {
         }
     }
 
-    /// Reads the fields of the block `bytes`, or returns `None` if its
-    /// first byte is 0, which is reserved.
+    /// Reads the fields of the block `bytes`.
+    ///
+    /// Returns `None` if the first byte is 0, which is reserved.
     #[must_use]
     pub fn parse(bytes: &[u8; 16]) -> Option<Self> {
         let mode = Mode::of(bytes[0])?;
@@ -396,6 +401,7 @@ impl Block {
     /// shares with its subset is put twice; [`Block::pack`] would refuse a
     /// block where either matters, and a debug assertion holds the two
     /// alike.
+    #[cfg(any(feature = "encode", test))]
     pub(crate) fn bytes(&self) -> [u8; 16] {
         // Each mode's own packer, where every field's width and place is a
         // constant.
@@ -414,6 +420,7 @@ impl Block {
     }
 
     /// [`Block::bytes`] of a block of mode `MODE`.
+    #[cfg(any(feature = "encode", test))]
     #[inline(always)]
     pub(crate) fn bytes_in<const MODE: u8>(&self) -> [u8; 16] {
         let mode = Mode(MODE);
@@ -558,8 +565,9 @@ impl Block {
         })
     }
 
-    /// Decodes the block's 16 pixels to RGBA, in rows from the top left,
-    /// by the specification's steps.
+    /// Decodes the block's 16 pixels to RGBA, by the specification's steps.
+    ///
+    /// The pixels are in rows from the top left.
     ///
     /// The endpoints widen to 8 bits, each pixel is interpolated between
     /// its subset's two endpoints by its index's weight, and the rotation
@@ -603,8 +611,9 @@ impl Block {
         })
     }
 
-    /// Rewrites the block so that [`Block::pack`] accepts its anchor
-    /// indices, without changing what it decodes to.
+    /// Rewrites the block so that [`Block::pack`] accepts its anchor indices.
+    ///
+    /// The block still decodes to the same pixels.
     ///
     /// An anchor's index has no top bit in the stored block. Where one is
     /// set here, the two endpoints its index runs between swap places, and

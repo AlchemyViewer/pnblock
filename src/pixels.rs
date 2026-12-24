@@ -80,8 +80,9 @@ impl PixelFormat {
             .checked_mul(self.bytes_per_pixel())
     }
 
-    /// Returns the length of a buffer for a `width` by `height` image whose
-    /// rows are `stride` bytes apart.
+    /// Returns the length of a buffer for a `width` by `height` image.
+    ///
+    /// The image's rows are `stride` bytes apart.
     ///
     /// `stride` is at least [`row_bytes`](Self::row_bytes). The last row
     /// needs room only for its own pixels, as a decode and an encode
@@ -115,8 +116,9 @@ pub struct PixelsMut<'a> {
 }
 
 impl<'a> PixelsMut<'a> {
-    /// Wraps `data` as a `width` by `height` image with rows `stride` bytes
-    /// apart, laid out as `format`.
+    /// Wraps `data` as a `width` by `height` image, laid out as `format`.
+    ///
+    /// Its rows are `stride` bytes apart.
     ///
     /// A decode checks the buffer's size against the image.
     #[must_use]
@@ -171,6 +173,7 @@ impl fmt::Debug for PixelsMut<'_> {
 /// [`Pixels::packed`] wraps rows with nothing between them, and
 /// [`Pixels::new`] rows a stride apart, as do [`Pixels::rgba8`],
 /// [`Pixels::bgra8`] and [`Pixels::rgb8`].
+#[cfg(feature = "encode")]
 #[derive(Clone, Copy)]
 pub struct Pixels<'a> {
     pub(crate) data: &'a [u8],
@@ -183,9 +186,11 @@ pub struct Pixels<'a> {
     pub(crate) packed: bool,
 }
 
+#[cfg(feature = "encode")]
 impl<'a> Pixels<'a> {
-    /// Wraps `data` as a `width` by `height` image with rows `stride` bytes
-    /// apart, laid out as `format`.
+    /// Wraps `data` as a `width` by `height` image, laid out as `format`.
+    ///
+    /// Its rows are `stride` bytes apart.
     ///
     /// An encode checks that it can read `format`, and checks the buffer's
     /// size.
@@ -207,8 +212,10 @@ impl<'a> Pixels<'a> {
         }
     }
 
-    /// Wraps `data` as a `width` by `height` image laid out as `format`, with
-    /// its rows packed: each starts right after the one before.
+    /// Wraps `data` as a `width` by `height` image whose rows are packed.
+    ///
+    /// Each row starts right after the one before, and the pixels are laid out
+    /// as `format`.
     ///
     /// `data` must be exactly the image's length, and an encode returns
     /// [`Error::Pixels`](crate::Error::Pixels) if it's longer or shorter. So
@@ -293,6 +300,7 @@ impl<'a> Pixels<'a> {
 }
 
 // The buffer prints as its length, as `PixelsMut`'s does.
+#[cfg(feature = "encode")]
 impl fmt::Debug for Pixels<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Pixels")

@@ -239,8 +239,10 @@ impl<'a> Job<'a> {
         self
     }
 
-    /// Spreads the encode over the threads of the rayon pool this thread is
-    /// in, or over rayon's global pool if it is in none.
+    /// Spreads the encode over the threads of a rayon pool.
+    ///
+    /// The pool is the one this thread is in, or rayon's global pool if it is
+    /// in none.
     ///
     /// Your thread works on the image too: it starts at once, and the
     /// pool's threads join as they come free. The call returns once the

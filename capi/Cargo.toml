@@ -23,7 +23,7 @@ default = ["encode"]
 # The encoders: `pnblock_encode`, `pnblock_encodes_from`, and the functions
 # named `pnblock_s3tc_`, `pnblock_rgtc_`, `pnblock_bc7_` and `pnblock_pool_`.
 # A shared library of the decoders alone is about a sixth of the size.
-encode = []
+encode = ["pnblock/encode"]
 # RDO in the encoder (`pnblock_rdo`), which is still being tuned: outside
 # the API's promises, as pnblock's own feature of the name is. Without it,
 # an encode that asks for RDO is refused with `PNBLOCK_UNSUPPORTED`.
@@ -35,7 +35,7 @@ parallel = ["encode", "pnblock/parallel"]
 capi = []
 
 [dependencies]
-pnblock.workspace = true
+pnblock = { workspace = true, features = ["std"] }
 
 # cargo-c (`cargo cbuild`, `cargo cinstall`) builds and installs the library
 # as `pnblock`, with a pkg-config file and the checked-in header rather than

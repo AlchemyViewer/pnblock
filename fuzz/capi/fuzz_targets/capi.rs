@@ -41,6 +41,10 @@ use pnblock::bc7::{Encoder, Mode, Rdo, Report, Settings};
 use pnblock::rgtc::{self, Channel};
 use pnblock::s3tc;
 use pnblock::{Decoder, Effort, Format, Metric, PixelFormat, Pixels, PixelsMut, Profile, Transfer};
+#[expect(
+    clippy::wildcard_imports,
+    reason = "the crate's root is the C header's one namespace, and the target calls all of it"
+)]
 use pnblock_capi::*;
 
 /// Every block format by its value in C, less one.
@@ -987,7 +991,7 @@ fn encode(choices: &mut Choices<'_>, content: &[u8], scratch: &mut Scratch, pool
             above.size != 0 && above.size != across,
             PNBLOCK_BAD_ABOVE_SIZE,
         );
-        (params.flags, &above_bytes[..])
+        (params.flags, &*above_bytes)
     };
     if let Some(pixels) = pixels {
         faults.when(!READ.contains(&pixels), PNBLOCK_BAD_PIXEL_FORMAT);

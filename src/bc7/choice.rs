@@ -87,8 +87,10 @@ impl Choice {
         Some(Self(mode.number() as u16 | (rest as u16) << 3))
     }
 
-    /// Returns the choice a block was coded with, or `None` if the block's
-    /// partition, rotation or index selector doesn't fit its mode.
+    /// Returns the choice a block was coded with.
+    ///
+    /// Returns `None` if the block's partition, rotation or index selector
+    /// doesn't fit its mode.
     #[must_use]
     pub const fn of(block: &Block) -> Option<Self> {
         Self::new(
@@ -105,8 +107,9 @@ impl Choice {
         self.0
     }
 
-    /// Returns the choice that [`Choice::bits`] gave as `bits`, or `None`
-    /// if no choice gives that number.
+    /// Returns the choice that [`Choice::bits`] gave as `bits`.
+    ///
+    /// Returns `None` if no choice gives that number.
     #[must_use]
     pub const fn from_bits(bits: u16) -> Option<Self> {
         if bits >= 512 {

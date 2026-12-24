@@ -16,7 +16,9 @@ mod tests;
 
 use super::palette::signed_end;
 
-/// The two ways a block of BC4, or a half of one of BC5, holds its values.
+/// The two ways a block of BC4 holds its values.
+///
+/// Each half of a block of BC5 has the same two.
 ///
 /// Each pixel picks one of eight values. The order of the block's two
 /// endpoints says which eight they are.

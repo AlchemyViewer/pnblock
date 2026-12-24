@@ -5,8 +5,9 @@ use crate::encode::color::sum;
 use crate::rgtc;
 use crate::s3tc::block::Mode;
 
-/// How closely an encode's blocks match its pixels, and how many it coded in
-/// each mode.
+/// How closely an encode's blocks match its pixels.
+///
+/// It also counts the blocks coded in each mode.
 ///
 /// # The error
 ///
@@ -76,8 +77,9 @@ impl Report {
         self.error
     }
 
-    /// Returns the squared error of the block with the most error, in the
-    /// metric's unit (see [`Report`]).
+    /// Returns the squared error of the block with the most error.
+    ///
+    /// It is in the metric's unit (see [`Report`]).
     #[must_use]
     pub const fn worst(&self) -> u64 {
         self.worst
@@ -129,10 +131,11 @@ impl Report {
         self.alpha[mode as usize]
     }
 
-    /// Returns the number of blocks that decode further than the threshold
-    /// from the pixels
-    /// ([`Settings::with_threshold`](super::Settings::with_threshold)), or
-    /// `None` if no threshold was set.
+    /// Returns the number of blocks that are over the threshold.
+    ///
+    /// Those are the blocks that decode further than it from their pixels.
+    /// `None` means no threshold was set
+    /// ([`Settings::with_threshold`](super::Settings::with_threshold)).
     ///
     /// The blocks are counted after any are encoded again
     /// ([`Settings::with_escalation`](super::Settings::with_escalation)).

@@ -37,20 +37,30 @@ without RDO, as is one of the doctest runs, so the code and docs that
 build without it are tested too. The encoder's tests run once more with
 the measuring hooks, which one of them checks.
 
+Without the `encode` feature, the crate has its decoders alone, and takes
+about a quarter of the time to build in release. `--no-default-features`
+turns off both `std` and `encode`, so a command about one of them turns the
+other back on. Something only the encoders use needs
+`#[cfg(feature = "encode")]`, or the build without them warns that nothing
+uses it.
+
 ```
 cargo fmt --all --check
 cargo clippy --all-targets -- -D warnings
 RUSTFLAGS='--cfg pnblock_unstable' cargo clippy --all-targets --features unstable-measure -- -D warnings
 cargo clippy --all-targets --features parallel -- -D warnings
 cargo clippy --all-targets --features parallel,unstable-rdo -- -D warnings
-cargo clippy --lib --no-default-features -- -D warnings
+cargo clippy --lib --no-default-features --features encode -- -D warnings
 RUSTFLAGS='--cfg pnblock_unstable' cargo clippy --lib --no-default-features --features unstable-measure -- -D warnings
+cargo clippy --all-targets --no-default-features --features std -- -D warnings
+cargo clippy --all-targets --no-default-features -- -D warnings
 cargo nextest run --cargo-profile ci --features parallel,unstable-rdo
-cargo nextest run --no-default-features --cargo-profile ci
+cargo nextest run --no-default-features --features encode --cargo-profile ci
 RUSTFLAGS='--cfg pnblock_unstable' cargo nextest run --cargo-profile ci --features unstable-measure --test encode
 cargo test --doc --profile ci --features parallel,unstable-rdo
 cargo test --doc --profile ci --features parallel
-cargo test --doc --profile ci --no-default-features
+cargo test --doc --profile ci --no-default-features --features encode
+cargo test --doc --profile ci --no-default-features --features std
 ```
 
 The tests that claim something of any input draw new inputs every run, so
@@ -177,9 +187,9 @@ WebAssembly with and without its 128-bit SIMD, where the code for other
 architectures is left out:
 
 ```
-cargo build --lib --no-default-features --target thumbv7em-none-eabihf
-cargo clippy --lib --no-default-features --target wasm32-unknown-unknown -- -D warnings
-RUSTFLAGS='-C target-feature=+simd128' cargo clippy --lib --no-default-features --target wasm32-unknown-unknown -- -D warnings
+cargo build --lib --no-default-features --features encode --target thumbv7em-none-eabihf
+cargo clippy --lib --no-default-features --features encode --target wasm32-unknown-unknown -- -D warnings
+RUSTFLAGS='-C target-feature=+simd128' cargo clippy --lib --no-default-features --features encode --target wasm32-unknown-unknown -- -D warnings
 ```
 
 It is linted for 32-bit x86, which uses x86-64's kernels except where an
@@ -189,7 +199,7 @@ little-endian targets only":
 
 ```
 cargo clippy --all-targets --target i686-unknown-linux-gnu -- -D warnings
-cargo clippy --lib --no-default-features --target i686-unknown-linux-gnu -- -D warnings
+cargo clippy --lib --no-default-features --features encode --target i686-unknown-linux-gnu -- -D warnings
 cargo check --lib --target s390x-unknown-linux-gnu
 ```
 
@@ -249,7 +259,29 @@ cargo clippy --manifest-path gpu-check/Cargo.toml --all-targets -- -D warnings
 RUSTFLAGS='--cfg pnblock_unstable' cargo clippy --manifest-path tools/regret/Cargo.toml --all-targets -- -D warnings
 ```
 
+They hold copies of the lint settings in the root `Cargo.toml`, since a
+workspace can't share another's: change them in all five manifests.
+
+### Every set of features
+
+The commands above cover the sets of features that matter most.
+[cargo-hack] lints the library with every set there is:
+
+```
+RUSTFLAGS='--cfg pnblock_unstable' cargo hack clippy --feature-powerset --lib --package pnblock -- -D warnings
+cargo hack clippy --feature-powerset --exclude-features capi --lib --package pnblock-capi -- -D warnings
+cargo hack clippy --feature-powerset --lib --package pnblock-wasm -- -D warnings
+```
+
 ### Dependencies
+
+Each package of the workspace takes its dependencies from
+`[workspace.dependencies]` in the root `Cargo.toml`, where their versions
+are. [cargo-machete] finds any that a manifest names and no code uses:
+
+```
+cargo machete
+```
 
 [cargo-deny] checks the dependencies against `deny.toml`: security
 advisories, licences, banned or duplicated crates, and where crates come
@@ -269,12 +301,13 @@ cargo deny --manifest-path tools/regret/Cargo.toml check advisories bans sources
 
 The minimum supported Rust version (MSRV) is the `rust-version` in
 `Cargo.toml`, currently 1.89. CI checks the crate with it, with `std` and
-without, and with RDO:
+without, with RDO, and without the encoders:
 
 ```
 cargo +1.89 check --all-targets
 cargo +1.89 check --all-targets --features parallel,unstable-rdo
-cargo +1.89 check --all-targets --no-default-features
+cargo +1.89 check --all-targets --no-default-features --features encode
+cargo +1.89 check --all-targets --no-default-features --features std
 cargo +1.89 check --package pnblock-wasm --all-targets --features unstable-rdo
 ```
 
@@ -335,7 +368,7 @@ inlined. These runs hold that code to the same bytes, RDO's with `std`:
 
 ```
 cargo test --release --features unstable-rdo --test encode --test rgtc --test s3tc every_machine
-cargo test --release --no-default-features --test encode --test rgtc --test s3tc every_machine
+cargo test --release --no-default-features --features encode --test encode --test rgtc --test s3tc every_machine
 ```
 
 ## Continuous integration
@@ -404,6 +437,8 @@ zizmor .
 ```
 
 [cargo-deny]: https://github.com/EmbarkStudios/cargo-deny
+[cargo-hack]: https://github.com/taiki-e/cargo-hack
+[cargo-machete]: https://github.com/bnjbvr/cargo-machete
 [proptest]: https://github.com/proptest-rs/proptest
 [actionlint]: https://github.com/rhysd/actionlint
 [shellcheck]: https://www.shellcheck.net
@@ -429,7 +464,7 @@ cargo test --release --test decode _at_length -- --ignored
 cargo test --release --features unstable-rdo --test encode _at_length -- --ignored
 RUSTFLAGS='--cfg pnblock_unstable' cargo test --profile ci --features unstable-measure --test measure _at_length -- --ignored
 cargo test --release --features unstable-rdo --test encode --test rgtc --test s3tc every_machine
-cargo test --release --no-default-features --test encode --test rgtc --test s3tc every_machine
+cargo test --release --no-default-features --features encode --test encode --test rgtc --test s3tc every_machine
 ```
 
 Record the run in the release's annotated tag: the commit, the machine's

@@ -7,7 +7,7 @@
 //! `pnblock` itself.
 //!
 //! The `encode` feature, on by default, binds the encoders. Without it the
-//! module decodes alone, and the linker leaves the encoders out: the
+//! module decodes alone, and pnblock is built without its encoders: the
 //! package's `decode` module is built so.
 //!
 //! No name the crate exports to JavaScript, types included, may be one of

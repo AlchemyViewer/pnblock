@@ -5,11 +5,13 @@ use std::sync::OnceLock;
 
 #[cfg(feature = "unstable-rdo")]
 use crate::bc7::Rdo;
+#[cfg(feature = "encode")]
 use crate::bc7::Settings;
 
 /// `settings` with RDO's standard trade where the build has RDO
 /// (`unstable-rdo`), and as they are where it hasn't, so that a test of
 /// many settings runs in either build.
+#[cfg(feature = "encode")]
 pub(crate) const fn standard_rdo(settings: Settings) -> Settings {
     #[cfg(feature = "unstable-rdo")]
     return settings.with_rdo(Rdo::Standard);

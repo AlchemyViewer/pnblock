@@ -11,7 +11,7 @@ use std::sync::Mutex;
 static INPUT: Mutex<Vec<u8>> = Mutex::new(Vec::new());
 
 /// Holds `input` until the next, to be saved should the target panic.
-pub fn hold(input: &[u8]) {
+pub(crate) fn hold(input: &[u8]) {
     if cfg!(windows) {
         static HOOK: std::sync::Once = std::sync::Once::new();
         HOOK.call_once(|| {

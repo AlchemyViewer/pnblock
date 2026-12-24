@@ -19,8 +19,8 @@ impl Size {
     fn image(pixels: &Pixels<'_>) -> Result<Self, Error> {
         let (width, height) = (pixels.width, pixels.height);
         let too_large = Error::TooLarge { width, height };
-        let across = usize::try_from(width).map_err(|_| too_large)?.div_ceil(4);
-        let down = usize::try_from(height).map_err(|_| too_large)?.div_ceil(4);
+        let across = usize::try_from(width).or(Err(too_large))?.div_ceil(4);
+        let down = usize::try_from(height).or(Err(too_large))?.div_ceil(4);
         let count = across.checked_mul(down).ok_or(too_large)?;
         Ok(Self { across, count })
     }

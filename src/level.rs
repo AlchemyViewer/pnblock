@@ -60,8 +60,9 @@ pub(crate) fn named(token: fearless_simd::Level) -> Option<Level> {
 
 /// Every instruction set the vector code can run here, as it names them:
 /// the scalar fallback, where the build has it, the build's baseline, and
-/// each level the machine has. What the tests hold to the same results.
-#[cfg(test)]
+/// each level the machine has. What the encoders' tests hold to the same
+/// results.
+#[cfg(all(test, feature = "encode"))]
 pub(crate) fn every_level() -> impl Iterator<Item = fearless_simd::Level> {
     let best = best();
     crate::testing::fallback()

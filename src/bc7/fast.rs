@@ -640,6 +640,7 @@ fn texels_wide<S: Simd>(
 
 /// The sixteen pixels of the block `bytes` as RGBA, four rows of four
 /// pixels, as [`decode`] decodes them with `simd`'s instruction set.
+#[cfg(feature = "encode")]
 #[inline(always)]
 pub(crate) fn block<S: Simd>(simd: S, bytes: &[u8; 16]) -> [u8x16<S>; 4] {
     texels(simd, bytes, parse(bytes), order(PixelFormat::Rgba8))

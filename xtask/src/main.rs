@@ -61,9 +61,9 @@ fn main() -> ExitCode {
 /// a config file's, and takes the first that is set alone.
 fn add_rustflags(command: &mut Command, extra: &[&str]) -> Result<bool, String> {
     if let Some(flags) = env::var_os("CARGO_ENCODED_RUSTFLAGS") {
-        let mut flags = flags
-            .into_string()
-            .map_err(|_| "CARGO_ENCODED_RUSTFLAGS is not UTF-8")?;
+        let Ok(mut flags) = flags.into_string() else {
+            return Err("CARGO_ENCODED_RUSTFLAGS is not UTF-8".into());
+        };
         for flag in extra {
             if !flags.is_empty() {
                 flags.push('\x1f');

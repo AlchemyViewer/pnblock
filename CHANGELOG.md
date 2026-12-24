@@ -79,9 +79,14 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `pnblock::rayon`, for building a pool.
 - The `encode_threads` example times an encode on thread pools against
   one thread.
+- The `encode` feature, on by default, holds the encoders. A program that
+  only decodes can leave them out with `default-features = false` and the
+  `std` feature, and pnblock then builds in about a quarter of the time.
 
 ### Changed
 
+- **Breaking:** a build with `default-features = false` has no encoders. To
+  encode without `std`, turn on the new `encode` feature.
 - `Effort::Default` predicts every partition into three subsets for the
   opaque blocks that need one, as `Effort::Fast` does. Until now it tried
   one for each mode, and could score below `Effort::Fast` on opaque

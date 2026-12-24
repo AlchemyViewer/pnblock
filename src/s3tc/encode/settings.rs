@@ -154,8 +154,10 @@ impl Settings {
         self
     }
 
-    /// Returns these settings with every pixel whose alpha is under `cutoff`
-    /// transparent, and every other opaque. The default is 128.
+    /// Returns these settings with pixels whose alpha is under `cutoff`
+    /// transparent.
+    ///
+    /// Every other pixel is opaque. The default is 128.
     ///
     /// It works as a material's alpha cutoff does, in 255ths: for a glTF
     /// material's `alphaCutoff`, give 255 times it, rounded up. With 0, no pixel
@@ -170,8 +172,11 @@ impl Settings {
         self
     }
 
-    /// Returns these settings with dark pixels free to take the format's black
-    /// if `black` is true, or kept from it if false, as they are by default.
+    /// Returns these settings with dark pixels free to take the format's
+    /// black, or not.
+    ///
+    /// They are free to take it if `black` is true, and kept from it if false,
+    /// as they are by default.
     ///
     /// A block of BC1 can hold three colours and black. The three are then left
     /// to its brighter pixels, which helps where a block mixes black with other
@@ -212,8 +217,11 @@ impl Settings {
         self
     }
 
-    /// Returns these settings with the colour of every pixel whose alpha is 0
-    /// left out if `ignored` is true.
+    /// Returns these settings with clear pixels' colour left out of the
+    /// encode, or not.
+    ///
+    /// The colour of every pixel whose alpha is 0 is left out if `ignored` is
+    /// true.
     ///
     /// The blocks' colours are then fitted to the pixels that show, which come
     /// out closer. A clear pixel decodes to one of its block's colours. What it
@@ -335,15 +343,17 @@ impl Settings {
         self.clear_color_ignored
     }
 
-    /// Returns the threshold an encode counts the blocks over
-    /// ([`Settings::with_threshold`]), or `None` if it counts none.
+    /// Returns the threshold an encode counts the blocks over.
+    ///
+    /// `None` means it counts none ([`Settings::with_threshold`]).
     #[must_use]
     pub const fn threshold(&self) -> Option<u8> {
         self.threshold
     }
 
-    /// Returns the effort the blocks over the threshold are encoded again at
-    /// ([`Settings::with_escalation`]), or `None` if they aren't.
+    /// Returns the effort that blocks over the threshold are encoded again at.
+    ///
+    /// `None` means they aren't encoded again ([`Settings::with_escalation`]).
     #[must_use]
     pub const fn escalation(&self) -> Option<Effort> {
         self.escalation

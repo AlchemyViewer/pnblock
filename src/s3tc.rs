@@ -27,8 +27,8 @@
 //! - `Job`, with the `parallel` feature, spreads an encode over a thread
 //!   pool.
 //!
-#![cfg_attr(feature = "std", doc = "```")]
-#![cfg_attr(not(feature = "std"), doc = "```ignore")]
+#![cfg_attr(all(feature = "std", feature = "encode"), doc = "```")]
+#![cfg_attr(not(all(feature = "std", feature = "encode")), doc = "```ignore")]
 //! use pnblock::s3tc::{Encoder, Settings};
 //! use pnblock::{Effort, Error, Metric, PixelFormat, Pixels};
 //!
@@ -104,7 +104,9 @@
 //! [`Default`]: crate::Effort::Default
 //! [`Reference`]: crate::Effort::Reference
 
+#[cfg(feature = "encode")]
 pub(crate) mod block;
+#[cfg(feature = "encode")]
 pub(crate) mod encode;
 pub(crate) mod fast;
 pub(crate) mod palette;
@@ -112,10 +114,12 @@ pub(crate) mod reference;
 
 use crate::decode::Profiled;
 
+#[cfg(feature = "encode")]
 pub use block::Mode;
 #[cfg(feature = "parallel")]
 #[cfg_attr(docsrs, doc(cfg(feature = "parallel")))]
 pub use encode::Job;
+#[cfg(feature = "encode")]
 pub use encode::{Encoder, Report, Settings};
 
 /// The family's decoders, which [`Profiled::image`] chooses between.

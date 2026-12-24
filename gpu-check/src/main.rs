@@ -393,7 +393,7 @@ impl Gpu {
             layout: None,
             module: &module,
             entry_point: Some("main"),
-            compilation_options: Default::default(),
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
             cache: None,
         });
         Ok(Self {
@@ -495,15 +495,17 @@ impl Gpu {
                 },
             ],
         });
-        let mut encoder = self.device.create_command_encoder(&Default::default());
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
         {
-            let mut pass = encoder.begin_compute_pass(&Default::default());
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor::default());
             pass.set_pipeline(&self.pipeline);
             pass.set_bind_group(0, &group, &[]);
             // A chunk of an odd number of rows of blocks is four texels
             // short of a workgroup; the shader skips what lies outside.
             pass.dispatch_workgroups(width.div_ceil(8) as u32, height.div_ceil(8) as u32, 1);
-        }
+        };
         encoder.copy_buffer_to_buffer(&out, 0, &staging, 0, bytes);
         self.queue.submit([encoder.finish()]);
         let slice = staging.slice(..);
@@ -749,13 +751,13 @@ fn main() {
                 print!("{USAGE}");
                 return;
             }
-            "--dump" => match args.next() {
-                Some(folder) => dump = Some(PathBuf::from(folder)),
-                None => {
+            "--dump" => {
+                let Some(folder) = args.next() else {
                     eprint!("--dump needs a folder\n{USAGE}");
                     std::process::exit(2);
-                }
-            },
+                };
+                dump = Some(PathBuf::from(folder));
+            }
             _ if filter.is_none() && !arg.starts_with('-') => filter = Some(arg.to_lowercase()),
             _ => {
                 eprint!("{USAGE}");
