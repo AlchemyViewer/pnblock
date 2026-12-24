@@ -220,7 +220,14 @@ impl Bytes {
         // have moved the module's memory, which the array may be a part of.
         // It is refused then, as one whose buffer was transferred.
         let offset = size_of(&self.0.byte_offset()?)?;
-        checked::Bytes::of(&self.0.buffer()?, offset, len as f64)?.copy_to(&mut copy);
+        let bytes = checked::Bytes::of(&self.0.buffer()?, offset, len as f64)?;
+        // Of what isn't a buffer JavaScript makes an array of another length,
+        // and the copy would panic. This array is JavaScript's own, whose
+        // length can be read without a throw.
+        if bytes.length() as usize != len {
+            return Err(type_error("an array's own buffer must hold its bytes"));
+        }
+        bytes.copy_to(&mut copy);
         Ok(copy)
     }
 }

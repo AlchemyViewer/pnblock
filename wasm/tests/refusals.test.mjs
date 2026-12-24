@@ -617,6 +617,33 @@ test("sizes of an array's own making are refused, and leave the encoder working"
   encoder.free();
 });
 
+test("a buffer of an array's own making is refused, and leaves the encoder working", () => {
+  const encoder = new Bc7Encoder();
+  // What isn't a buffer makes an array of a length of its own.
+  for (const value of [{}, null, 16, 65, "text", new Array(63), new Uint8Array(65)]) {
+    const odd = new Uint8Array(64);
+    Object.defineProperty(odd, "buffer", { value });
+    throws(TypeError, /own buffer must hold its bytes$/, () => encoder.encode(odd, 4, 4));
+    throws(TypeError, /own buffer must hold its bytes$/, () => encodeBlocks(BC1, odd, 4, 4));
+    const blocks = new Uint8Array(16);
+    Object.defineProperty(blocks, "buffer", { value: {} });
+    throws(TypeError, /own buffer must hold its bytes$/, () => decodeBlocks(BC7, blocks, 4, 4));
+  }
+  const own = new Uint8Array(64);
+  Object.defineProperty(own, "buffer", {
+    get() {
+      throw new SyntaxError("the caller's");
+    },
+  });
+  throws(SyntaxError, /^the caller's$/, () => encoder.encode(own, 4, 4));
+  // A buffer too short for the sizes the array gives.
+  const short = new Uint8Array(64);
+  Object.defineProperty(short, "buffer", { value: new ArrayBuffer(16) });
+  assert.throws(() => encoder.encode(short, 4, 4), RangeError);
+  assert.equal(encoder.encode(pixels, 4, 4).blocks.length, 16);
+  encoder.free();
+});
+
 test("a result JavaScript has no room for is refused, and nothing is kept", () => {
   const encoder = new Bc7Encoder();
   const [width, height] = [512, 512];
