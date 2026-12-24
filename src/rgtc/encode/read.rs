@@ -31,7 +31,7 @@ impl Slot {
         let Some(at) = self.at else {
             return self.source.top();
         };
-        let from = y * pixels.stride + x * pixels.format.bytes_per_pixel() + usize::from(at);
+        let from = pixels.start(y) + x * pixels.format.bytes_per_pixel() + usize::from(at);
         let wide = || [pixels.data[from], pixels.data[from + 1]];
         match self.source {
             Source::Unorm8 => i32::from(pixels.data[from]),
@@ -63,7 +63,7 @@ impl Slot {
 /// them `left` across, in `pixels` of `SIZE` bytes each, which has them all.
 #[inline(always)]
 fn row<'a, const SIZE: usize>(pixels: &Pixels<'a>, [left, top]: [usize; 2], y: usize) -> &'a [u8] {
-    &pixels.data[(top + y) * pixels.stride + left * SIZE..][..4 * LANES * SIZE]
+    &pixels.data[pixels.start(top + y) + left * SIZE..][..4 * LANES * SIZE]
 }
 
 /// [`Batch::read`] of values of 16 bits, as floats.

@@ -101,7 +101,7 @@ impl Visible {
     pub(crate) fn scales(self, pixels: &Pixels<'_>, left: usize, top: usize) -> Scales {
         let (width, height) = (pixels.width as usize, pixels.height as usize);
         let alpha = |x: usize, y: usize| match Order::of(pixels) {
-            Order::Rgba | Order::Bgra => pixels.data[y * pixels.stride + 4 * x + 3],
+            Order::Rgba | Order::Bgra => pixels.data[pixels.start(y) + 4 * x + 3],
             Order::Rgb => 255,
         };
         // Each of the six rows about the block, the largest alpha of each

@@ -271,14 +271,15 @@ fn source(
     Ok(from)
 }
 
-/// The pixels of one encode, copied into the module, its rows in the order
-/// they are encoded.
+/// The pixels of one encode, copied into the module.
 struct Image {
     data: Vec<u8>,
     width: u32,
     height: u32,
     stride: usize,
     format: PixelFormat,
+    /// Whether the last row is the first in `data`.
+    flip: bool,
 }
 
 impl Image {
@@ -321,27 +322,20 @@ impl Image {
             };
             return Err(js::error("badPixelsSize", &message));
         }
-        let mut data = bytes.copied(needed)?;
-        if flip && !data.is_empty() {
-            js::flip(&mut data, height, row, stride);
-        }
         Ok(Self {
-            data,
+            data: bytes.copied(needed)?,
             width,
             height,
             stride,
             format,
+            flip,
         })
     }
 
     fn pixels(&self) -> Pixels<'_> {
-        Pixels::new(
-            &self.data,
-            self.width,
-            self.height,
-            self.stride,
-            self.format,
-        )
+        let (width, height) = (self.width, self.height);
+        let pixels = Pixels::new(&self.data, width, height, self.stride, self.format);
+        if self.flip { pixels.flipped() } else { pixels }
     }
 
     /// Zeros of the length of the image's blocks in `format`.

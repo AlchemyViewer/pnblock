@@ -14,7 +14,7 @@ use crate::bc6h::reference::{self, single};
 use crate::bc6h::tables::MODES;
 use crate::bc7::block::tests::Random;
 use crate::level::vectors;
-use crate::pixels::PixelFormat;
+use crate::pixels::{PixelFormat, Rows};
 
 /// Half the stack of a Windows program's main thread, the least a main
 /// thread has among the platforms the workspace is tested on.
@@ -53,10 +53,19 @@ fn fast(
     let (width, height) = (4 * across, 4 * blocks.len() / across);
     let row = pixels.bytes_per_pixel() * width;
     let mut out = vec![0x5A; row * height];
-    image(level, blocks, width, height, &mut out, row, signed, pixels);
+    image(
+        level,
+        blocks,
+        width,
+        height,
+        &mut out,
+        Rows::upright(row),
+        signed,
+        pixels,
+    );
     if !vectors(level) {
         let mut lanes = vec![0x5A; out.len()];
-        dispatch!(level, simd => decode(simd, blocks, width, height, &mut lanes, row, signed, pixels));
+        dispatch!(level, simd => decode(simd, blocks, width, height, &mut lanes, Rows::upright(row), signed, pixels));
         assert_eq!(lanes, out, "the vector code at {level:?}");
     }
     out
@@ -66,7 +75,15 @@ fn slow(blocks: &[[u8; 16]], across: usize, signed: bool, pixels: PixelFormat) -
     let (width, height) = (4 * across, 4 * blocks.len() / across);
     let row = pixels.bytes_per_pixel() * width;
     let mut out = vec![0xA5; row * height];
-    reference::image(blocks, width, height, &mut out, row, signed, pixels);
+    reference::image(
+        blocks,
+        width,
+        height,
+        &mut out,
+        Rows::upright(row),
+        signed,
+        pixels,
+    );
     out
 }
 
@@ -247,19 +264,34 @@ fn blocks_at_the_edges_are_cut_to_the_image() {
                             .copy_from_slice(&whole[from..from + size * width]);
                     }
                     let mut out = vec![0xC3u8; len];
-                    reference::image(&blocks, width, height, &mut out, stride, true, pixels);
+                    reference::image(
+                        &blocks,
+                        width,
+                        height,
+                        &mut out,
+                        Rows::upright(stride),
+                        true,
+                        pixels,
+                    );
                     assert_eq!(out, expected, "the reference at {width}x{height}");
                     for level in host_levels() {
                         let mut out = vec![0xC3u8; len];
                         image(
-                            level, &blocks, width, height, &mut out, stride, true, pixels,
+                            level,
+                            &blocks,
+                            width,
+                            height,
+                            &mut out,
+                            Rows::upright(stride),
+                            true,
+                            pixels,
                         );
                         assert_eq!(out, expected, "{level:?} at {width}x{height}");
                     }
                     for level in fallback() {
                         let mut out = vec![0xC3u8; len];
                         dispatch!(level, simd => {
-                            decode(simd, &blocks, width, height, &mut out, stride, true, pixels);
+                            decode(simd, &blocks, width, height, &mut out, Rows::upright(stride), true, pixels);
                         });
                         assert_eq!(out, expected, "lanes at {width}x{height}");
                     }
@@ -333,7 +365,16 @@ fn decodes_at_every_level_fit_a_main_threads_stack() {
                         let (width, height) = (19, 31);
                         let row = pixels.bytes_per_pixel() * width;
                         let mut out = vec![0; row * height];
-                        image(level, &blocks, width, height, &mut out, row, signed, pixels);
+                        image(
+                            level,
+                            &blocks,
+                            width,
+                            height,
+                            &mut out,
+                            Rows::upright(row),
+                            signed,
+                            pixels,
+                        );
                     }
                 }
             }

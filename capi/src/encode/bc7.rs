@@ -3,12 +3,12 @@
 use std::mem::offset_of;
 use std::ptr;
 
+use pnblock::Pixels;
 #[cfg(feature = "unstable-rdo")]
 use pnblock::bc7::Rdo;
 use pnblock::bc7::{Encoder, Mode, Report, Scratch, Settings};
-use pnblock::{Effort, Format, Pixels};
 
-use super::{Flip, Image, Share, read_effort, read_metric};
+use super::{read_effort, read_image, read_metric};
 use crate::ffi::{
     Out, Plain, Result, apart, bytes, bytes_mut, guard, read_in, read_optional, status, versioned,
 };
@@ -16,8 +16,7 @@ use crate::pool::pnblock_pool;
 #[cfg(not(feature = "unstable-rdo"))]
 use crate::types::PNBLOCK_UNSUPPORTED;
 use crate::types::{
-    PNBLOCK_BAD_ABOVE_SIZE, PNBLOCK_FLIP_ROWS, PNBLOCK_INTERNAL, PNBLOCK_INVALID_ARGUMENT,
-    PNBLOCK_TOO_LARGE, pnblock_pixels, pnblock_status,
+    PNBLOCK_FLIP_ROWS, PNBLOCK_INTERNAL, PNBLOCK_INVALID_ARGUMENT, pnblock_pixels, pnblock_status,
 };
 
 /// Whether an encode chooses its blocks again for their size once a general
@@ -402,7 +401,7 @@ pub unsafe extern "C" fn pnblock_bc7_encode(
         apart((pixels.data, pixels.size), (blocks, blocks_size))?;
         apart(above, (blocks, blocks_size))?;
         // SAFETY: as this function's contract.
-        let image = unsafe { Image::new(&pixels) }?;
+        let image = unsafe { read_image(&pixels, flags & PNBLOCK_FLIP_ROWS != 0) }?;
         // SAFETY: as this function's contract.
         let above = unsafe { bytes(above.0, above.1) }?;
         // SAFETY: as this function's contract; apart from the pixels and the
@@ -412,8 +411,7 @@ pub unsafe extern "C" fn pnblock_bc7_encode(
         let scratch = unsafe { used.as_mut() }.map(|s| &mut *s.scratch);
         // SAFETY: as this function's contract.
         let pool = unsafe { pool.as_ref() };
-        let flip = flags & PNBLOCK_FLIP_ROWS != 0;
-        let done = encode_image(settings, &image, flip, blocks, above, scratch, pool)?;
+        let done = encode(settings, image, blocks, above, scratch, pool)?;
         if let Some(out) = out {
             out.write(&pnblock_bc7_report::of(&done));
         }
@@ -440,40 +438,21 @@ pub(crate) unsafe fn renew(scratch: *mut pnblock_bc7_scratch) {
     });
 }
 
-/// Encodes `image`, or one band of an image, with its rows from the last to
-/// the first where `flip` says so, on the threads of `pool` where it is
-/// given.
-pub(super) fn encode_image(
-    settings: Settings,
-    image: &Image<'_>,
-    flip: bool,
-    blocks: &mut [u8],
-    above: &[u8],
-    scratch: Option<&mut Scratch>,
-    pool: Option<&pnblock_pool>,
-) -> Result<Report> {
-    let encoder = Encoder::new(settings);
-    if !flip || blocks.is_empty() {
-        encode(&encoder, image.pixels(), blocks, above, scratch, pool)
-    } else {
-        encode_flipped(&encoder, image, blocks, above, scratch, pool)
-    }
-}
-
 /// Encodes one image, or one band of it, on the threads of `pool` where it
 /// is given.
 #[cfg_attr(
     not(feature = "parallel"),
     expect(unused_variables, reason = "a pool keeps no threads")
 )]
-fn encode(
-    encoder: &Encoder,
+pub(super) fn encode(
+    settings: Settings,
     pixels: Pixels<'_>,
     blocks: &mut [u8],
     above: &[u8],
     scratch: Option<&mut Scratch>,
     pool: Option<&pnblock_pool>,
 ) -> Result<Report> {
+    let encoder = Encoder::new(settings);
     let mut job = encoder.job(pixels, blocks).below(above);
     if let Some(scratch) = scratch {
         job = job.scratch(scratch);
@@ -483,91 +462,6 @@ fn encode(
         job = job.parallel_in(threads);
     }
     job.encode().map_err(status)
-}
-
-/// Encodes `image` with its rows from the last to the first.
-///
-/// With RDO, which chooses each row of blocks beside the one above, the
-/// bands are encoded one after another, each below the last, and each is
-/// spread over the pool. Without it, the pool's threads share them.
-fn encode_flipped<'b>(
-    encoder: &Encoder,
-    image: &Image<'_>,
-    blocks: &'b mut [u8],
-    mut above: &'b [u8],
-    mut scratch: Option<&mut Scratch>,
-    pool: Option<&pnblock_pool>,
-) -> Result<Report> {
-    // Every size is checked before the first band is written, and in the
-    // order that an upright image's are: the row above comes first.
-    let row = usize::try_from(image.width.div_ceil(4))
-        .ok()
-        .and_then(|across| across.checked_mul(Format::Bc7.block_bytes()))
-        .ok_or(PNBLOCK_TOO_LARGE)?;
-    if !above.is_empty() && above.len() != row {
-        return Err(PNBLOCK_BAD_ABOVE_SIZE);
-    }
-    let across = image.across(Format::Bc7, blocks.len())?;
-    if !chooses_beside_above(encoder) {
-        let share = Share {
-            format: Format::Bc7,
-            pool,
-            least: least_shared(encoder),
-        };
-        return super::encode_flipped(
-            image,
-            blocks,
-            &share,
-            scratch,
-            |pixels, blocks, scratch| {
-                encode(encoder, pixels, blocks, &[], scratch.as_deref_mut(), None)
-            },
-            Report::merge,
-        );
-    }
-
-    // The rows of blocks in a band: few enough to stay in the cache, or
-    // where it is spread over a pool, whose threads run out of work at its
-    // end, at least 4 MB of RGBA pixels.
-    let rows = if pnblock_pool::threads(pool) < 2 {
-        4
-    } else {
-        (Format::Bc7.block_bytes() * 65536)
-            .div_ceil(across)
-            .max(128)
-    };
-    let flip = Flip::new(image, rows);
-    let mut copy = flip.room()?;
-    let mut total = Report::default();
-    for (b, band) in blocks.chunks_mut(rows * across).enumerate() {
-        let (pixels, scratch) = (flip.band(&mut copy, b), scratch.as_deref_mut());
-        total.merge(&encode(encoder, pixels, band, above, scratch, pool)?);
-        above = &band[band.len() - across..];
-    }
-    Ok(total)
-}
-
-/// Whether `encoder` chooses a row of blocks beside the row above it, as RDO
-/// does, so that the rows are encoded in order.
-#[cfg_attr(
-    not(feature = "unstable-rdo"),
-    expect(unused_variables, reason = "only RDO reads the row above")
-)]
-fn chooses_beside_above(encoder: &Encoder) -> bool {
-    #[cfg(feature = "unstable-rdo")]
-    return encoder.settings().rdo().is_some();
-    #[cfg(not(feature = "unstable-rdo"))]
-    false
-}
-
-/// The blocks an image has for each thread that shares it, at least: about
-/// a quarter of a millisecond of work, as `Job::parallel_in` spreads one.
-fn least_shared(encoder: &Encoder) -> usize {
-    match encoder.settings().effort() {
-        Effort::Fastest => 4096,
-        Effort::Faster | Effort::Fast => 2048,
-        _ => 1024,
-    }
 }
 
 /// Adds `band`, the report of another band of the same image, to `into`.

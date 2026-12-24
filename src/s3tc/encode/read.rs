@@ -84,7 +84,7 @@ fn of<S: Simd, const SIZE: usize, const RED: usize, const ALPHA: bool>(
     let mut clear = u32x16::splat(simd, 0);
     if left + ACROSS <= width && top + 4 <= height {
         for y in 0..4 {
-            let from = &pixels.data[(top + y) * pixels.stride + left * SIZE..];
+            let from = &pixels.data[pixels.start(top + y) + left * SIZE..];
             let (at, alphas) = ((y, 4 * count), alphas.as_deref_mut());
             clear |= row::<S, SIZE, RED, ALPHA>(simd, from, at, left_out, alphas, batch);
         }
@@ -98,7 +98,7 @@ fn of<S: Simd, const SIZE: usize, const RED: usize, const ALPHA: bool>(
         let mut copied = [0; 4 * ACROSS];
         let there = if y < down { across } else { 0 };
         if there != 0 {
-            let from = (top + y) * pixels.stride + left * SIZE;
+            let from = pixels.start(top + y) + left * SIZE;
             copied[..there * SIZE].copy_from_slice(&pixels.data[from..][..there * SIZE]);
         }
         let (at, alphas) = ((y, there), alphas.as_deref_mut());

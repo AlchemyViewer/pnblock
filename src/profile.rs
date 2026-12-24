@@ -3,7 +3,7 @@
 //! arithmetic it says.
 
 use crate::format::Format;
-use crate::pixels::PixelFormat;
+use crate::pixels::{PixelFormat, Rows};
 
 /// How a [`Decoder`](crate::Decoder) rounds BC1 to BC5, where the formats
 /// leave it open.
@@ -171,19 +171,19 @@ pub(crate) struct Profiled {
 }
 
 /// A family's fast decoder of an image: at a level, by a profile, the
-/// blocks of a format into pixels of a width and height, rows a stride
-/// apart.
+/// blocks of a format into pixels of a width and height, rows as
+/// [`Rows`] says.
 type FastImage =
-    fn(fearless_simd::Level, Profile, Format, PixelFormat, &[u8], usize, usize, &mut [u8], usize);
+    fn(fearless_simd::Level, Profile, Format, PixelFormat, &[u8], usize, usize, &mut [u8], Rows);
 
 /// A family's reference decoder of an image, as [`FastImage`] but for the
 /// level.
-type ReferenceImage = fn(Profile, Format, PixelFormat, &[u8], usize, usize, &mut [u8], usize);
+type ReferenceImage = fn(Profile, Format, PixelFormat, &[u8], usize, usize, &mut [u8], Rows);
 
 impl Profiled {
     /// Decodes `blocks` of `format`, rows of them from the top, into the
-    /// `width` by `height` pixels of `out`, whose rows are `stride` bytes
-    /// apart, as `pixels`, by `profile`'s arithmetic: with the fast decoder
+    /// `width` by `height` pixels of `out`, whose rows lie as `rows`
+    /// says, as `pixels`, by `profile`'s arithmetic: with the fast decoder
     /// at `level` where the family's `runs` says so, or with the reference.
     /// The caller has checked the sizes, and that `format` decodes to
     /// `pixels`.
@@ -198,15 +198,15 @@ impl Profiled {
         width: usize,
         height: usize,
         out: &mut [u8],
-        stride: usize,
+        rows: Rows,
     ) {
         match level {
             Some(level) if (self.runs)(level) => {
                 (self.fast)(
-                    level, profile, format, pixels, blocks, width, height, out, stride,
+                    level, profile, format, pixels, blocks, width, height, out, rows,
                 );
             }
-            _ => (self.reference)(profile, format, pixels, blocks, width, height, out, stride),
+            _ => (self.reference)(profile, format, pixels, blocks, width, height, out, rows),
         }
     }
 }

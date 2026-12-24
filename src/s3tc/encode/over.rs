@@ -9,7 +9,7 @@ use super::{Encoder, Report, alpha};
 use crate::encode::color::check::{self, Checks, Decode, Limit, RUN};
 use crate::encode::color::escalate::{self, Again};
 use crate::format::Format;
-use crate::pixels::{PixelFormat, Pixels};
+use crate::pixels::{PixelFormat, Pixels, Rows};
 use crate::profile::Profile;
 use crate::s3tc::block::Color;
 
@@ -42,7 +42,7 @@ impl<const BYTES: usize> Decode<BYTES> for Stored {
             wide,
             4,
             decoded,
-            4 * wide,
+            Rows::upright(4 * wide),
         );
     }
 }

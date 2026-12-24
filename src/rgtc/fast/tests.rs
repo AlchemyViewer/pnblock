@@ -11,7 +11,7 @@ use fearless_simd::{Level, dispatch, i32x8};
 use super::{Amd, Apple, Channel, Exact, Intel, Nvidia, Palette, image};
 use crate::bc7::block::tests::Random;
 use crate::format::Format;
-use crate::pixels::PixelFormat;
+use crate::pixels::{PixelFormat, Rows};
 use crate::profile::Profile;
 use crate::rgtc::palette::{self, AMD_LOW};
 use crate::rgtc::reference;
@@ -79,7 +79,15 @@ fn fast(
     let (width, height, stride) = shape(format, pixels, blocks, across);
     let mut out = vec![0x5A; stride * height];
     image(
-        level, profile, format, pixels, blocks, width, height, &mut out, stride,
+        level,
+        profile,
+        format,
+        pixels,
+        blocks,
+        width,
+        height,
+        &mut out,
+        Rows::upright(stride),
     );
     out
 }
@@ -94,7 +102,14 @@ fn slow(
     let (width, height, stride) = shape(format, pixels, blocks, across);
     let mut out = vec![0xA5; stride * height];
     reference::image(
-        profile, format, pixels, blocks, width, height, &mut out, stride,
+        profile,
+        format,
+        pixels,
+        blocks,
+        width,
+        height,
+        &mut out,
+        Rows::upright(stride),
     );
     out
 }
@@ -366,7 +381,7 @@ fn blocks_at_the_edges_are_cut_to_the_image() {
                             width,
                             height,
                             &mut out,
-                            stride,
+                            Rows::upright(stride),
                         );
                         assert_eq!(
                             out, expected,
@@ -383,7 +398,7 @@ fn blocks_at_the_edges_are_cut_to_the_image() {
                                 width,
                                 height,
                                 &mut out,
-                                stride,
+                                Rows::upright(stride),
                             );
                             assert_eq!(
                                 out, expected,
@@ -431,7 +446,7 @@ fn decodes_at_every_level_fit_a_main_threads_stack() {
                                 width,
                                 height,
                                 &mut out,
-                                stride,
+                                Rows::upright(stride),
                             );
                         }
                     }

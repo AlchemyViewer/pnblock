@@ -156,8 +156,10 @@ mapped GPU memory.
 
 `Pixels::packed` takes rows with nothing between them, and checks that the
 buffer is exactly the image's size. `Pixels::new` takes rows a stride
-apart. `Format::encodes_from` tells you whether a format is encoded from a
-pixel format.
+apart. If the buffer has the image's last row first, as OpenGL does, call
+`.flipped()` on either. `PixelsMut` has it too, for a decode.
+`Format::encodes_from` tells you whether a format is encoded from a pixel
+format.
 
 Each format also has an encoder of its own, with settings and a report of
 how closely the blocks match: [`pnblock::s3tc`](#bc1-bc2-and-bc3) for BC1,

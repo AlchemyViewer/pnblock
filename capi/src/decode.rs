@@ -97,26 +97,17 @@ pub unsafe extern "C" fn pnblock_decode(
         }
         let decoder = Decoder::new().with_profile(read_profile(profile)?);
         let pixel_format = read_pixel_format(out.format)?;
-        let (row, stride) = rows(pixel_format, out.width, out.stride)?;
+        let (_, stride) = rows(pixel_format, out.width, out.stride)?;
         apart((blocks, blocks_size), (out.data, out.size))?;
         // SAFETY: as this function's contract.
         let blocks = unsafe { bytes(blocks, blocks_size) }?;
         // SAFETY: as this function's contract; apart from the blocks, as
         // checked.
         let data = unsafe { bytes_mut(out.data, out.size) }?;
-        let pixels = PixelsMut::new(data, out.width, out.height, stride, pixel_format);
-        decoder.decode(format, blocks, pixels).map_err(status)?;
-        if flags & PNBLOCK_FLIP_ROWS != 0 && row != 0 {
-            flip(data, out.height as usize, row, stride);
+        let mut pixels = PixelsMut::new(data, out.width, out.height, stride, pixel_format);
+        if flags & PNBLOCK_FLIP_ROWS != 0 {
+            pixels = pixels.flipped();
         }
-        Ok(())
+        decoder.decode(format, blocks, pixels).map_err(status)
     })
-}
-
-/// Swaps `height` rows of `row` bytes, `stride` apart, top for bottom.
-fn flip(data: &mut [u8], height: usize, row: usize, stride: usize) {
-    for top in 0..height / 2 {
-        let (above, below) = data.split_at_mut((height - 1 - top) * stride);
-        above[top * stride..][..row].swap_with_slice(&mut below[..row]);
-    }
 }
