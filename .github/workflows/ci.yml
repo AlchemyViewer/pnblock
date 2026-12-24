@@ -628,12 +628,12 @@ jobs:
         working-directory: fuzz
       - run: cargo fetch --locked
         working-directory: fuzz/capi
-      # Each run starts from the corpus the last run to pass left in the
-      # cache, its own architecture's or else the other's, and adds what
-      # it finds to it, so that runs build on each other rather than
-      # explore the same ground. A pull request starts from its own last
-      # corpus, or else from main's.
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      # Each run starts from the corpus the weekly run left in the cache
+      # (weekly.yml), its own architecture's or else the other's. It keeps
+      # none of what it finds: only the weekly run trims the corpus, and one
+      # that grew with every change would soon take longer to run than this
+      # job has.
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: fuzz/corpus
           key: fuzz-corpus-${{ runner.arch }}-${{ github.run_id }}-${{ github.run_attempt }}

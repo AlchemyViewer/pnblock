@@ -406,8 +406,8 @@ A few things worth knowing:
   needs a build of its own should say why, and where it has to run.
 - **Caches are saved from `main` only.** A pull request restores `main`'s
   Rust caches but does not save its own, which keeps the repository's
-  cache space for `main`. The fuzz corpus is the exception: every passing
-  run saves it, so each run builds on the last.
+  cache space for `main`. The fuzz corpus is saved by the weekly run alone,
+  which trims it.
 - **A new advisory doesn't block a pull request.** In `ci.yml` the
   advisories job may fail without failing the run, since a new advisory is
   news about a dependency rather than a fault of the change. The weekly
@@ -626,11 +626,14 @@ AArch64 run is the only one that reaches the NEON code. Each week,
 | `encode`, `rgtc`, `s3tc`, `capi` | 10 minutes | 1 hour |
 
 That is the time spent on new inputs. Each run starts from the corpus the
-last passing run left in GitHub's cache and adds what it finds, so runs
-build on each other rather than cover the same ground, and running that
-corpus comes first and isn't counted. The run's summary shows both, so a
-target that tries nothing new stands out. The weekly run then minimises
-the corpus with `cargo fuzz cmin`, so it stays small.
+last weekly run left in GitHub's cache. Running that corpus comes first and
+isn't counted. The run's summary shows both, so a target that tries nothing
+new stands out.
+
+Only the weekly run saves what it finds, once it has minimised the corpus
+with `cargo fuzz cmin`. The runs on every change keep nothing but an input
+that fails: if they saved the rest too, the corpus would grow several times
+a day, and soon take longer to run than the job is allowed.
 
 When a target fails, the run's summary names it and the seed, and the
 input it failed on is uploaded as an artifact of the run

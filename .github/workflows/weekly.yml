@@ -142,8 +142,8 @@ jobs:
         working-directory: fuzz
       - run: cargo fetch --locked
         working-directory: fuzz/capi
-      # The corpus CI's fuzz job keeps, its own architecture's or else the
-      # other's (ci.yml).
+      # The corpus the last weekly run left, its own architecture's or else
+      # the other's.
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: fuzz/corpus
@@ -159,7 +159,7 @@ jobs:
           DECODE_SECONDS: 1200
       # The corpus cut to the fewest inputs that reach everything it
       # reaches, so that it stays small however long it is kept, and saved
-      # for CI's runs to start from.
+      # for CI's runs (ci.yml) and the next of these to start from.
       - name: Minimise the corpus
         run: |
           host=$(rustc -vV | sed -n 's/^host: //p')
