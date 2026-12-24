@@ -37,7 +37,7 @@
 use fearless_simd::prelude::*;
 
 use crate::bc7::encode::analytic::model::lanes::{CURVES, costs};
-use crate::bc7::encode::analytic::model::{Curve, KINDS, KNOTS, M1, M3, M7};
+use crate::bc7::encode::analytic::model::{Curve, FITTED, KINDS, KNOTS, M1, M3, M7};
 use crate::bc7::encode::analytic::stats::{PAIR, SECOND};
 
 use super::super::super::super::kernel::channels;
@@ -68,10 +68,10 @@ const fn same_curves(a: &[Curve; KINDS], b: &[Curve; KINDS]) -> bool {
     true
 }
 
-// The curves laid out for Fast's lanes are this tuning's too.
+// The curves laid out for the lanes ([`CURVES`]) are both efforts'.
 const _: () = assert!(
-    same_curves(&Tuning::FAST.model, &Tuning::DEFAULT.model),
-    "Fast's curves are Default's"
+    same_curves(&Tuning::FAST.model, &FITTED) && same_curves(&Tuning::DEFAULT.model, &FITTED),
+    "the lanes' curves are the efforts'"
 );
 
 // The predictor as it is here: every mode, and every partition scored.

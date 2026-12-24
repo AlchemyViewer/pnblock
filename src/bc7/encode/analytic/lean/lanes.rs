@@ -771,29 +771,8 @@ impl<S: Simd> Count<S> {
 #[cfg_attr(debug_assertions, inline(never))]
 #[cfg_attr(not(debug_assertions), inline(always))]
 fn reading<S: Simd>(outline: &Outline<S>, count: &Count<S>, mean: f32) -> Reading<S> {
-    let simd = count.n.simd;
     let line = (outline.trace - outline.l1) * count.each;
-    let spread = outline.l1 * count.square;
-    let spread = if mean.to_bits() == 1f32.to_bits() {
-        spread
-    } else {
-        spread / F::splat(simd, mean)
-    };
-    // Where the spread is read: as `Place::of` finds it.
-    let small = spread.simd_lt(F::splat(simd, 0.125));
-    let bits: U<S> = spread.bitcast();
-    let knot = ((bits >> 23) - U::splat(simd, 127 - 3 - 1)).min(U::splat(simd, 18));
-    let fraction: F<S> =
-        ((bits & U::splat(simd, 0x007F_FFFF)) | U::splat(simd, 0x3F80_0000)).bitcast();
-    Reading {
-        line,
-        knot: small.select(U::splat(simd, 0), knot),
-        along: pick(
-            small,
-            spread * F::splat(simd, 8.0),
-            fraction - F::splat(simd, 1.0),
-        ),
-    }
+    Reading::of(line, outline.l1 * count.square, mean)
 }
 
 /// The choice estimated best so far and the next two, a lane a block:

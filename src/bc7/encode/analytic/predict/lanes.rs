@@ -1322,29 +1322,8 @@ fn paired<S: Simd>(s: &[[F<S>; 2]; 2], w: &[F<S>; 2]) -> Outline<S> {
 #[cfg_attr(debug_assertions, inline(never))]
 #[cfg_attr(not(debug_assertions), inline(always))]
 fn read<S: Simd>(outline: &Outline<S>, n: F<S>, mean: f32) -> Reading<S> {
-    let simd = n.simd;
     let line = (outline.trace - outline.l1) / n;
-    let spread = outline.l1 / (n * n);
-    // A quotient by 1 is the number itself, to the bit.
-    let spread = if mean.to_bits() == 1f32.to_bits() {
-        spread
-    } else {
-        spread / F::splat(simd, mean)
-    };
-    let small = spread.simd_lt(F::splat(simd, 0.125));
-    let bits: U<S> = spread.bitcast();
-    let knot = ((bits >> 23) - U::splat(simd, 127 - 3 - 1)).min(U::splat(simd, 18));
-    let fraction: F<S> =
-        ((bits & U::splat(simd, 0x007F_FFFF)) | U::splat(simd, 0x3F80_0000)).bitcast();
-    Reading {
-        line,
-        knot: small.select(U::splat(simd, 0), knot),
-        along: pick(
-            small,
-            spread * F::splat(simd, 8.0),
-            fraction - F::splat(simd, 1.0),
-        ),
-    }
+    Reading::of(line, outline.l1 / (n * n), mean)
 }
 
 /// Each lane's entry at its place `knot`, under 32, of each of three
