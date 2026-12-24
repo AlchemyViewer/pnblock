@@ -299,7 +299,9 @@ The decoders' vector code also runs at two levels that `Level` doesn't
 name, so the sweeps can't ask for them: the scalar fallback, and SSE2 on
 x86. The unit tests check both against the reference on every run of
 `cargo nextest run`: on fewer random blocks, on every mode and partition
-of BC6H and BC7, and on the palettes of BC1 to BC5.
+of BC6H and BC7, and on the palettes of BC1 to BC5. CI's Windows and
+macOS jobs leave the scalar fallback out, which saves much of their
+build, so Linux alone checks it there.
 
 A long test belongs in `tests/`, not beside the code it tests, because of
 the memory a release build takes on x86-64, where every instruction set's
@@ -362,11 +364,12 @@ A few things worth knowing:
 - **Not every system runs every step.** Compiling the encoder takes most
   of CI's time, and each set of features and each profile is another
   build. So a check whose result doesn't depend on the system runs on
-  Linux only: the encoder's tests with the measuring hooks, and the C
-  API's tests without threads and RDO. `cargo xtask c-test` in release
-  runs on AArch64 Linux for each change and on the other systems each
-  week. A new step that needs a build of its own should say why, and
-  where it has to run.
+  Linux only: the encoder's tests with the measuring hooks, the C API's
+  tests without threads and RDO, and the unit tests at the scalar
+  fallback, which `--cfg pnblock_without_fallback` in `RUSTFLAGS` leaves
+  out of a build. `cargo xtask c-test` in release runs on AArch64 Linux
+  for each change and on the other systems each week. A new step that
+  needs a build of its own should say why, and where it has to run.
 - **Caches are saved from `main` only.** A pull request restores `main`'s
   Rust caches but does not save its own, which keeps the repository's
   cache space for `main`. The fuzz corpus is the exception: every passing

@@ -411,7 +411,7 @@ fn a_rewrite_fits_half_a_main_threads_stack() {
     let (width, height) = (21, 13);
     let data = image_of(PICTURE, width, height);
     for level in crate::decode::every_level() {
-        let fallback = matches!(level, fearless_simd::Level::Fallback(_));
+        let fallback = level.is_fallback();
         let data = &data;
         std::thread::scope(|scope| {
             std::thread::Builder::new()

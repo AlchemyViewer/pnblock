@@ -1,5 +1,7 @@
+use std::vec::Vec;
+
 use super::*;
-use crate::testing::fresh;
+use crate::testing::{fallback, fresh};
 
 /// Numbers that look random.
 struct Random(u64);
@@ -73,7 +75,7 @@ fn made(kind: u32, random: &mut Random) -> Texels {
 #[test]
 fn a_block_of_one_channel_is_coded_alike_at_every_level_as_it_decodes() {
     let best = Level::try_detect().unwrap_or(Level::baseline());
-    let levels = [best, Level::baseline(), Level::fallback()];
+    let others: Vec<Level> = [Level::baseline()].into_iter().chain(fallback()).collect();
     for seed in [17, fresh(17)] {
         let mut random = Random(seed);
         let weights = [3, 5, 2, 7];
@@ -86,10 +88,11 @@ fn a_block_of_one_channel_is_coded_alike_at_every_level_as_it_decodes() {
             let Some(one) = Grey::of(&texels) else {
                 unreachable!("a block made of one channel");
             };
-            let coded = levels.map(|level| dispatch!(level, simd => code(simd, &one, &weights)));
-            assert_eq!(coded[0], coded[1], "{texels:?}");
-            assert_eq!(coded[0], coded[2], "{texels:?}");
-            let coded = coded[0];
+            let coded = dispatch!(best, simd => code(simd, &one, &weights));
+            for &level in &others {
+                let other = dispatch!(level, simd => code(simd, &one, &weights));
+                assert_eq!(coded, other, "{level:?}, {texels:?}");
+            }
             let decoded = crate::bc7::reference::texels(&coded.bytes);
             assert_eq!(texels.error(&decoded, &weights), coded.error);
             assert_eq!(Ok(coded.bytes), coded.block().pack());
@@ -110,7 +113,7 @@ fn a_block_of_one_channel_is_coded_alike_at_every_level_as_it_decodes() {
                     channels: 0b010,
                     ..one
                 };
-                let green = dispatch!(levels[0], simd => code(simd, &alone, &weights));
+                let green = dispatch!(best, simd => code(simd, &alone, &weights));
                 let colors = u64::from(weights[0] + weights[1] + weights[2]);
                 assert!(
                     coded.error <= green.error / u64::from(weights[1]) * colors,

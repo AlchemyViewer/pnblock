@@ -1,7 +1,7 @@
 //! The fast decoder against the reference, at every instruction set the
 //! host has.
 
-use crate::testing::fresh;
+use crate::testing::{fallback, fresh};
 use std::vec;
 use std::vec::Vec;
 
@@ -20,7 +20,7 @@ const HALF_MAIN_STACK: usize = 512 * 1024;
 const FORMATS: [PixelFormat; 2] = [PixelFormat::Rgba8, PixelFormat::Bgra8];
 
 /// Every instruction set level this host can run, best first, down to the
-/// scalar fallback, which a target without SIMD runs.
+/// scalar fallback, which a target without SIMD runs, where the build has it.
 fn host_levels() -> Vec<Level> {
     let best = Level::try_detect().unwrap_or(Level::baseline());
     let mut all = vec![best];
@@ -32,7 +32,7 @@ fn host_levels() -> Vec<Level> {
         all.extend(best.as_sse2().map(Level::Sse2));
     };
     all.push(Level::baseline());
-    all.push(Level::fallback());
+    all.extend(fallback());
     all
 }
 
@@ -219,11 +219,13 @@ fn blocks_at_the_edges_are_cut_to_the_image() {
                         "{level:?} at {width}x{height}, stride {stride}"
                     );
                 }
-                let mut out = vec![0xC3u8; len];
-                dispatch!(Level::fallback(), simd => {
-                    decode(simd, &blocks, width, height, &mut out, stride, PixelFormat::Rgba8);
-                });
-                assert_eq!(out, expected, "lanes at {width}x{height}, stride {stride}");
+                for level in fallback() {
+                    let mut out = vec![0xC3u8; len];
+                    dispatch!(level, simd => {
+                        decode(simd, &blocks, width, height, &mut out, stride, PixelFormat::Rgba8);
+                    });
+                    assert_eq!(out, expected, "lanes at {width}x{height}, stride {stride}");
+                }
             }
         }
     }
