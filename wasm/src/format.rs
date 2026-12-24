@@ -5,7 +5,7 @@ use pnblock::{Format, PixelFormat, Transfer};
 use wasm_bindgen::prelude::*;
 
 use crate::js;
-use crate::types::BlockFormat;
+use crate::types::{BlockFormat, JsNumber};
 
 /// Every block format's name: WebGPU's `GPUTextureFormat`, and BC1 without
 /// alpha, which WebGPU lacks, named as WebGPU would name it. The name of an
@@ -66,7 +66,11 @@ fn named(found: Option<(Format, Transfer)>) -> Option<BlockFormat> {
 /// could not address, and a `TypeError` or a `RangeError` for an argument
 /// of the wrong type or out of range.
 #[wasm_bindgen(js_name = blocksLength)]
-pub fn blocks_length(format: &BlockFormat, width: f64, height: f64) -> Result<usize, JsValue> {
+pub fn blocks_length(
+    format: &BlockFormat,
+    width: &JsNumber,
+    height: &JsNumber,
+) -> Result<usize, JsValue> {
     let format = block_format(format)?;
     let (width, height) = js::size(width, height)?;
     format
@@ -81,8 +85,8 @@ pub fn blocks_length(format: &BlockFormat, width: f64, height: f64) -> Result<us
 ///
 /// Throws a `RangeError` for a code that is not an unsigned 32-bit integer.
 #[wasm_bindgen(js_name = blockFormatFromVk)]
-pub fn block_format_from_vk(code: f64) -> Result<Option<BlockFormat>, JsValue> {
-    let code = js::whole(code, "code", u32::MAX)?;
+pub fn block_format_from_vk(code: &JsNumber) -> Result<Option<BlockFormat>, JsValue> {
+    let code = js::integer(code, "code", u32::MAX)?;
     Ok(named(Format::from_vk_format(code)))
 }
 
@@ -95,7 +99,7 @@ pub fn block_format_from_vk(code: f64) -> Result<Option<BlockFormat>, JsValue> {
 ///
 /// Throws a `RangeError` for a code that is not an unsigned 32-bit integer.
 #[wasm_bindgen(js_name = blockFormatFromDxgi)]
-pub fn block_format_from_dxgi(code: f64) -> Result<Option<BlockFormat>, JsValue> {
-    let code = js::whole(code, "code", u32::MAX)?;
+pub fn block_format_from_dxgi(code: &JsNumber) -> Result<Option<BlockFormat>, JsValue> {
+    let code = js::integer(code, "code", u32::MAX)?;
     Ok(named(Format::from_dxgi_format(code)))
 }

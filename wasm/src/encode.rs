@@ -13,7 +13,7 @@ pub use bc7::{Bc7Encoder, encode_bc7};
 
 use crate::format::{BLOCK_FORMATS, block_format};
 use crate::js::{self, Bytes, Options};
-use crate::types::{BlockEncodeFormat, BlockEncodeOptions, BlockPixels, EncodedBlocks};
+use crate::types::{BlockEncodeFormat, BlockEncodeOptions, BlockPixels, EncodedBlocks, JsNumber};
 
 /// The names of `BlockEffort`. `Effort::Reference` is left out: it is a
 /// yardstick for tools that measure the encoders, at up to milliseconds a
@@ -85,8 +85,8 @@ fn takes(format: Format) -> Option<Vec<&'static str>> {
 pub fn encode_blocks(
     format: &BlockEncodeFormat,
     pixels: &BlockPixels,
-    width: f64,
-    height: f64,
+    width: &JsNumber,
+    height: &JsNumber,
     options: Option<BlockEncodeOptions>,
 ) -> Result<EncodedBlocks, JsValue> {
     // Any format's options, so that one of another format's is told from a

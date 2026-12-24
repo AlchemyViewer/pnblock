@@ -53,7 +53,7 @@ use crate::encode::color::check::{Checks, Limit};
 use crate::encode::color::texels::Texels;
 use crate::encode::color::weigh::Weigh;
 use crate::encode::color::{AlphaCounts, sum};
-use crate::encode::size::{Size, readable};
+use crate::encode::size::{Size, counted, readable};
 use crate::encode::{Effort, Metric, REFERENCE, no_reference};
 use crate::error::Error;
 use crate::format::Format;
@@ -563,6 +563,7 @@ impl core::fmt::Debug for Settings {
 /// A report doesn't record which. Reports made under different metrics,
 /// different weights or, under [`Metric::Perceptual`], different efforts are in
 /// different units: their errors can't be compared or added up.
+/// [`Report::psnr`] is on one scale for all.
 ///
 /// # Merging
 ///
@@ -574,6 +575,8 @@ pub struct Report {
     error: u64,
     worst: u64,
     pixels: u64,
+    /// The pixels, each by the sum of its channels' weights.
+    weight: u64,
     modes: [u64; 8],
     /// The blocks over the settings' threshold; none without one.
     over: Option<u64>,
@@ -599,6 +602,36 @@ impl Report {
     #[must_use]
     pub const fn worst(&self) -> u64 {
         self.worst
+    }
+
+    /// Returns the peak signal-to-noise ratio of the encode, in decibels:
+    /// higher is closer.
+    ///
+    /// It is that of the four channels together, each counted by its weight in
+    /// the metric. It is infinite where every pixel decodes exactly.
+    ///
+    /// Alpha counts under [`Metric::Uniform`], in an opaque image too, whose
+    /// alpha decodes exactly: such an image scores 1.2 dB higher than its
+    /// colours alone. To measure those, give alpha no weight, as in
+    /// `Metric::Weights([1, 1, 1, 0])`.
+    ///
+    /// ```
+    /// use pnblock::bc7::{Encoder, Settings};
+    /// use pnblock::{Effort, Pixels};
+    ///
+    /// let rgba: Vec<u8> = (0..=255).flat_map(|i| [i, 128, 255 - i, 255]).collect();
+    /// let encoder = Encoder::new(Settings::new(Effort::Default));
+    /// let mut blocks = [0; 16 * 16];
+    /// let report = encoder.encode(Pixels::rgba8(&rgba, 16, 16, 16 * 4), &mut blocks)?;
+    /// assert!(report.psnr() > 40.0);
+    /// # Ok::<(), pnblock::Error>(())
+    /// ```
+    #[must_use]
+    pub fn psnr(&self) -> f64 {
+        if self.error == 0 {
+            return f64::INFINITY;
+        }
+        10.0 * libm::log10(255.0 * 255.0 * self.weight as f64 / self.error as f64)
     }
 
     /// Returns the number of pixels encoded: the image's own, which the error
@@ -685,6 +718,7 @@ impl Report {
         self.error = self.error.saturating_add(other.error);
         self.worst = self.worst.max(other.worst);
         self.pixels += other.pixels;
+        self.weight = self.weight.saturating_add(other.weight);
         for (count, other) in self.modes.iter_mut().zip(other.modes) {
             *count += other;
         }
@@ -731,6 +765,7 @@ impl core::fmt::Debug for Report {
             .field("error", &self.error)
             .field("worst", &self.worst)
             .field("pixels", &self.pixels)
+            .field("weight", &self.weight)
             .field("modes", &self.modes)
             .field("over", &self.over)
             .field("alpha", &self.alpha);
@@ -1041,6 +1076,8 @@ impl Encoder {
     /// Nothing is written when an error is returned. The error is:
     ///
     /// - [`Error::Source`] if the pixels aren't RGBA8, BGRA8 or RGB8;
+    /// - [`Error::Weights`] if the settings' weights are all 0
+    ///   ([`Metric::Weights`]);
     /// - [`Error::Blocks`] if `blocks` isn't the image's size;
     /// - [`Error::Stride`] if the image's stride is less than a row of its
     ///   pixels;
@@ -1246,7 +1283,7 @@ impl Encoder {
         blocks: &mut [u8],
         scratch: Option<&mut Scratch>,
     ) -> Result<Report, Error> {
-        let Some(across) = Self::sized(pixels, choices, blocks)? else {
+        let Some(across) = self.sized(pixels, choices, blocks)? else {
             return Ok(Report::default());
         };
         let (blocks, _) = blocks.as_chunks_mut::<16>();
@@ -1255,24 +1292,30 @@ impl Encoder {
     }
 
     /// `report`, counted in the weights over their common divisor as the
-    /// efforts count, in the metric's own units.
+    /// efforts count, in the metric's own units, with what its pixels weigh.
     fn in_metric_units(&self, mut report: Report) -> Report {
         let factor = u64::from(self.weigh.factor);
         report.error = report.error.saturating_mul(factor);
         report.worst = report.worst.saturating_mul(factor);
+        // A block's channels weigh as much together whether it is opaque or
+        // not.
+        let weight = u64::from(self.weigh.sum()).saturating_mul(factor);
+        report.weight = report.pixels.saturating_mul(weight);
         report
     }
 
     /// The blocks across the image `pixels`, where its pixels are of a
-    /// format the encoder reads, `blocks` and `choices` are of its size and
-    /// its buffer holds it; none where it has no blocks. An [`Error`]
-    /// otherwise.
+    /// format the encoder reads, the metric counts something, `blocks` and
+    /// `choices` are of its size and its buffer holds it; none where it has
+    /// no blocks. An [`Error`] otherwise.
     fn sized(
+        &self,
         pixels: &Pixels<'_>,
         choices: Option<&[Choice]>,
         blocks: &[u8],
     ) -> Result<Option<usize>, Error> {
         readable(Format::Bc7, pixels)?;
+        counted(Format::Bc7, self.settings.metric)?;
         let size = Size::of(Format::Bc7, pixels, blocks)?;
         if let Some(choices) = choices
             && choices.len() != size.count
@@ -1417,7 +1460,7 @@ impl Encoder {
         blocks: &mut [u8],
         tuning: &analytic::Tuning,
     ) -> Result<Report, Error> {
-        let Some(across) = Self::sized(pixels, None, blocks)? else {
+        let Some(across) = self.sized(pixels, None, blocks)? else {
             return Ok(Report::default());
         };
         let (blocks, _) = blocks.as_chunks_mut::<16>();

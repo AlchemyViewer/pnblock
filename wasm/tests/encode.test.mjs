@@ -179,9 +179,13 @@ test("an image of no pixels encodes to no blocks", () => {
   }
 });
 
-test("weights of nothing but zeros are encoded", () => {
-  const options = { metric: [0, 0, 0, 0] };
-  const { blocks, report } = encodeBc7(pixels, WIDTH, HEIGHT, options);
-  assert.equal(blocks.length, blocksLength("bc7-rgba-unorm", WIDTH, HEIGHT));
-  assert.equal(report.error, 0);
+test("the PSNR is of the channels as they are weighed", () => {
+  for (const metric of [[1, 1, 1, 1], [1, 1, 1, 0], [30, 59, 11, 100]]) {
+    const { report } = encodeBc7(pixels, WIDTH, HEIGHT, { effort: "fastest", metric });
+    const weight = report.pixels * metric.reduce((a, b) => a + b);
+    const psnr = 10 * Math.log10((255 ** 2 * weight) / report.error);
+    assert.ok(report.error > 0 && Math.abs(report.psnr - psnr) < 1e-9, `${report.psnr} dB`);
+  }
+  const flat = new Uint8Array(64).fill(255);
+  assert.equal(encodeBc7(flat, 4, 4).report.psnr, Infinity);
 });

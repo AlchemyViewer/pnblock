@@ -385,6 +385,9 @@ pub fn encode(
         *bytes = packed;
         report.count(fitted.block.mode, texels.mask.count_ones(), error);
     }
+    // What each channel's own error counts for, together.
+    let weight: i64 = (0..4).map(|c| form[c][c]).sum();
+    report.weight = report.pixels * weight.unsigned_abs();
     Ok(report)
 }
 
@@ -453,9 +456,12 @@ pub fn encode_default(
         Visibility::Floor(floor) => Visible::Floor(floor.min(32)),
     };
     let (blocks, _) = blocks.as_chunks_mut::<16>();
-    Ok(analytic::predict::encode_listed_visible(
+    let mut report = analytic::predict::encode_listed_visible(
         level, &pixels, blocks, across, &weigh, visible, false,
-    ))
+    );
+    // Each channel's error in 32nds, at most.
+    report.weight = report.pixels * 4 * 32;
+    Ok(report)
 }
 
 /// The error under `measure` of `decoded`, the decode of the image

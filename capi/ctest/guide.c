@@ -549,6 +549,9 @@ static void test_encodes(void) {
     CHECK(whole.rewritten > 0);
     CHECK(encode_in_bands(&settings, image, WIDTH, HEIGHT, bands, &total) == PNBLOCK_OK);
     CHECK(memcmp(bands, blocks, sizeof blocks) == 0);
+    /* The PSNR to a rounding, and everything else exactly. */
+    CHECK(total.psnr - whole.psnr < 1e-9 && whole.psnr - total.psnr < 1e-9);
+    total.psnr = whole.psnr;
     CHECK(memcmp(&total, &whole, sizeof whole) == 0);
 
     /* On a pool, the blocks are those of one thread. */

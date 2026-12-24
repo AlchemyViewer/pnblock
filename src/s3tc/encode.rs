@@ -18,9 +18,10 @@ mod black;
 pub(crate) mod colors;
 pub(crate) mod exhaustive;
 pub(crate) mod fit;
-#[cfg(feature = "parallel")]
 mod job;
 mod over;
+#[cfg(feature = "parallel")]
+mod parallel;
 mod read;
 mod report;
 mod settings;
@@ -34,7 +35,7 @@ use fearless_simd::prelude::*;
 
 use super::block::Color;
 use crate::encode::color::texels::Texels;
-use crate::encode::size::{Size, readable};
+use crate::encode::size::{Size, counted, readable};
 use crate::encode::{REFERENCE, no_reference};
 use crate::error::Error;
 use crate::format::Format;
@@ -43,7 +44,6 @@ use crate::pixels::Pixels;
 use alpha::Alphas;
 use colors::{Colors, Palettes};
 use fit::{Batch, Fits, How, LANES, Plan};
-#[cfg(feature = "parallel")]
 pub use job::Job;
 pub use report::Report;
 use settings::LeftOut;
@@ -155,6 +155,8 @@ impl Encoder {
     /// Nothing is written when an error is returned. The error is:
     ///
     /// - [`Error::Source`] if the pixels aren't RGBA8, BGRA8 or RGB8;
+    /// - [`Error::Weights`] if the settings' weights count no channel the
+    ///   format holds ([`Metric::Weights`](crate::Metric::Weights));
     /// - [`Error::Blocks`] if `blocks` isn't the image's size;
     /// - [`Error::Stride`] if the image's stride is less than a row of its
     ///   pixels;
@@ -168,12 +170,8 @@ impl Encoder {
     /// Starts an encode of the image `pixels` into `blocks`, with options.
     ///
     /// The [`Job`] it returns can be spread over a thread pool
-    /// ([`Job::parallel`], [`Job::parallel_in`]), and [`Job::encode`] runs
-    /// it.
-    ///
-    /// Needs the `parallel` feature.
-    #[cfg(feature = "parallel")]
-    #[cfg_attr(docsrs, doc(cfg(feature = "parallel")))]
+    /// (`Job::parallel` and `Job::parallel_in`, with the `parallel` feature),
+    /// and [`Job::encode`] runs it.
     #[inline]
     pub fn job<'a>(&'a self, pixels: Pixels<'a>, blocks: &'a mut [u8]) -> Job<'a> {
         Job::new(self, pixels, blocks)
@@ -209,6 +207,7 @@ impl Encoder {
     fn sized(&self, pixels: &Pixels<'_>, blocks: &[u8]) -> Result<Option<usize>, Error> {
         let format = self.settings.format();
         readable(format, pixels)?;
+        counted(format, self.settings.metric())?;
         Size::of(format, pixels, blocks)?.across(pixels)
     }
 

@@ -75,7 +75,7 @@ pub struct pnblock_bc7_settings {
     /// A `pnblock_metric`.
     pub metric: u32,
     /// With `PNBLOCK_METRIC_WEIGHTS`, what a unit of squared error counts for
-    /// in red, green, blue and alpha.
+    /// in red, green, blue and alpha. All 0 is refused.
     pub weights: [u16; 4],
     /// A `pnblock_rdo`.
     pub rdo: u32,
@@ -125,9 +125,10 @@ pub struct pnblock_bc7_encode_params {
 /// What an encode did.
 ///
 /// Errors are in the metric's own unit: reports of different metrics, or of
-/// `PNBLOCK_METRIC_PERCEPTUAL` at different efforts, do not compare.
+/// `PNBLOCK_METRIC_PERCEPTUAL` at different efforts, do not compare but by
+/// their `psnr`.
 #[repr(C)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct pnblock_bc7_report {
     /// `sizeof(pnblock_bc7_report)`.
     pub struct_size: usize,
@@ -154,6 +155,11 @@ pub struct pnblock_bc7_report {
     pub counted: u32,
     /// Written zero; reserved for a later field.
     pub reserved: u32,
+    /// The peak signal-to-noise ratio in decibels, of the four channels
+    /// together, each counted by its weight: higher is closer. An opaque
+    /// image's alpha counts too, unless its weight is 0. It is infinite where
+    /// the error is 0.
+    pub psnr: f64,
 }
 
 /// The encoder's working memory, about 260 KB, made by
@@ -180,7 +186,7 @@ unsafe impl Plain for pnblock_bc7_encode_params {
         self.reserved == 0
     }
 }
-// SAFETY: integers alone.
+// SAFETY: integers and a float.
 unsafe impl Plain for pnblock_bc7_report {
     fn reserved_zero(&self) -> bool {
         self.reserved == 0
@@ -295,6 +301,7 @@ impl pnblock_bc7_report {
             rewritten: 0,
             counted,
             reserved: 0,
+            psnr: report.psnr(),
         }
     }
 }
@@ -564,9 +571,9 @@ fn least_shared(encoder: &Encoder) -> usize {
 
 /// Adds `band`, the report of another band of the same image, to `into`.
 ///
-/// A count that either lacks, of a band that has blocks, is lacking in the
-/// sum. A report of zeros, its `struct_size` set, is that of no blocks, to
-/// start from.
+/// A count that either lacks, of a band that has blocks, is lacking in the sum.
+/// A report of zeros, its `struct_size` set, is that of no blocks, to start
+/// from. The `psnr` is that of the bands together, to a rounding.
 ///
 /// # Safety
 ///
@@ -587,6 +594,28 @@ pub unsafe extern "C" fn pnblock_bc7_report_merge(
         out.write(&merged(&a, &b));
         Ok(())
     })
+}
+
+/// The PSNR of the blocks of `a` and of `b` together.
+fn merged_psnr(a: &pnblock_bc7_report, b: &pnblock_bc7_report) -> f64 {
+    // What a report's pixels weigh, which it doesn't say but its error and its
+    // PSNR do between them; none where it has no error to say it.
+    let weight = |report: &pnblock_bc7_report| {
+        let error = report.error as f64;
+        (error != 0.0).then(|| error * 10f64.powf(report.psnr / 10.0))
+    };
+    // Those of one without an error weigh as the other's do.
+    let like = |report: &pnblock_bc7_report, other: f64, of: &pnblock_bc7_report| {
+        // No encode has an error of no pixels, but a caller's struct may.
+        other / of.pixels.max(1) as f64 * report.pixels as f64
+    };
+    let weight = match (weight(a), weight(b)) {
+        (Some(a), Some(b)) => a + b,
+        (Some(own), None) => own + like(b, own, a),
+        (None, Some(own)) => own + like(a, own, b),
+        (None, None) => return f64::INFINITY,
+    };
+    10.0 * (weight / (a.error as f64 + b.error as f64)).log10()
 }
 
 /// The report of the blocks of `a` and of `b` together, as
@@ -616,5 +645,6 @@ fn merged(a: &pnblock_bc7_report, b: &pnblock_bc7_report) -> pnblock_bc7_report 
         rewritten: count(PNBLOCK_COUNTED_REWRITTEN, a.rewritten, b.rewritten),
         counted,
         reserved: 0,
+        psnr: merged_psnr(a, b),
     }
 }

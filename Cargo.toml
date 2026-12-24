@@ -244,6 +244,10 @@ name = "encode"
 required-features = ["encode"]
 
 [[test]]
+name = "pool"
+required-features = ["parallel"]
+
+[[test]]
 name = "rgtc"
 required-features = ["encode"]
 

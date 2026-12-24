@@ -8,7 +8,7 @@ use wasm_bindgen::prelude::*;
 
 use crate::format::{PIXEL_FORMATS, block_format};
 use crate::js::{self, Options};
-use crate::types::{BlockBytes, BlockDecodeOptions, BlockFormat, DecodedBlocks};
+use crate::types::{BlockBytes, BlockDecodeOptions, BlockFormat, DecodedBlocks, JsNumber};
 
 /// The keys of `BlockDecodeOptions`.
 const KEYS: &[&str] = &["pixelFormat", "profile", "flipRows"];
@@ -52,8 +52,8 @@ const fn usual(format: Format) -> PixelFormat {
 pub fn decode_blocks(
     format: &BlockFormat,
     blocks: &BlockBytes,
-    width: f64,
-    height: f64,
+    width: &JsNumber,
+    height: &JsNumber,
     options: Option<BlockDecodeOptions>,
 ) -> Result<DecodedBlocks, JsValue> {
     let options = Options::new(options, KEYS)?;

@@ -116,13 +116,20 @@ pub(crate) fn check(data: &[u8]) {
     let encoder = Encoder::new(settings);
     let result = encoder.encode(image, &mut blocks);
     let what = format!("{settings:?} of {image:?}");
-    if !format.encodes_from(pixels) || short != 0 {
+    // Whether the weights count a channel the format holds: BC1 has no alpha
+    // to fit.
+    let colors = format.block_bytes() == 8;
+    let counts = !matches!(metric, Metric::Weights([0, 0, 0, alpha]) if colors || alpha == 0);
+    if !format.encodes_from(pixels) || !counts || short != 0 {
         let error = result.expect_err(&what);
-        if format.encodes_from(pixels) {
-            assert!(matches!(error, Error::Pixels { .. }), "{error}: {what}");
+        let expected = if !format.encodes_from(pixels) {
+            matches!(error, Error::Source { .. })
+        } else if !counts {
+            matches!(error, Error::Weights { .. })
         } else {
-            assert!(matches!(error, Error::Source { .. }), "{error}: {what}");
-        }
+            matches!(error, Error::Pixels { .. })
+        };
+        assert!(expected, "{error}: {what}");
         assert!(blocks.iter().all(|&byte| byte == UNTOUCHED), "{what}");
         return;
     }

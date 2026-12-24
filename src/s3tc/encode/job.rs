@@ -1,10 +1,9 @@
-//! An encode with options: [`Job`], which spreads one over threads.
-
-use std::panic::AssertUnwindSafe;
+//! An encode with options: [`Job`], which spreads one over threads where
+//! the crate is built to (`parallel`).
 
 use super::{Encoder, Report};
-use crate::encode::Effort;
-use crate::encode::threads::{Spread, Threads, bands};
+#[cfg(feature = "parallel")]
+use crate::encode::threads::Threads;
 use crate::error::Error;
 use crate::pixels::Pixels;
 
@@ -12,6 +11,10 @@ use crate::pixels::Pixels;
 ///
 /// It encodes nothing until [`Job::encode`] runs it. With no options, it
 /// encodes just as [`Encoder::encode`] does.
+///
+/// The options are `Job::parallel` and `Job::parallel_in`, which spread the
+/// encode over a rayon thread pool. They need the `parallel` feature, and
+/// without it a job has none.
 ///
 /// ```
 /// use pnblock::s3tc::{Encoder, Settings};
@@ -21,20 +24,22 @@ use crate::pixels::Pixels;
 /// let pixels = Pixels::packed(&rgba, 1024, 1024, PixelFormat::Rgba8);
 /// let mut blocks = vec![0; 256 * 256 * 8];
 /// let encoder = Encoder::new(Settings::bc1(Effort::Default));
-/// let report = encoder.job(pixels, &mut blocks).parallel().encode()?;
+/// let job = encoder.job(pixels, &mut blocks);
+/// # #[cfg(feature = "parallel")]
+/// let job = job.parallel();
+/// let report = job.encode()?;
 /// assert_eq!(report.blocks(), 256 * 256);
 /// # Ok::<(), pnblock::Error>(())
 /// ```
-///
-/// Needs the `parallel` feature.
 #[must_use = "a job encodes nothing until `encode` runs it"]
 pub struct Job<'a> {
     encoder: &'a Encoder,
     pixels: Pixels<'a>,
     blocks: &'a mut [u8],
-    /// A pool is safe to use after a panic unwinds past it: rayon's own
-    /// calls assert as much.
-    threads: Option<AssertUnwindSafe<Threads<'a>>>,
+    /// The threads the encode is spread over, where it is. A pool is safe to
+    /// use after a panic unwinds past it: rayon's own calls assert as much.
+    #[cfg(feature = "parallel")]
+    threads: Option<core::panic::AssertUnwindSafe<Threads<'a>>>,
 }
 
 impl<'a> Job<'a> {
@@ -49,6 +54,7 @@ impl<'a> Job<'a> {
             encoder,
             pixels,
             blocks,
+            #[cfg(feature = "parallel")]
             threads: None,
         }
     }
@@ -68,9 +74,13 @@ impl<'a> Job<'a> {
     /// to take up its jobs, so neither would go on.
     ///
     /// Of this and [`Job::parallel_in`], the one called last counts.
+    ///
+    /// Needs the `parallel` feature.
+    #[cfg(feature = "parallel")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "parallel")))]
     #[inline]
     pub fn parallel(mut self) -> Self {
-        self.threads = Some(AssertUnwindSafe(Threads::Current));
+        self.threads = Some(core::panic::AssertUnwindSafe(Threads::Current));
         self
     }
 
@@ -80,9 +90,13 @@ impl<'a> Job<'a> {
     /// This is [`Job::parallel`] with the pool named. pnblock re-exports
     /// rayon as [`pnblock::rayon`](crate::rayon), so you can build the pool
     /// without a rayon dependency of your own.
+    ///
+    /// Needs the `parallel` feature.
+    #[cfg(feature = "parallel")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "parallel")))]
     #[inline]
     pub fn parallel_in(mut self, pool: &'a rayon::ThreadPool) -> Self {
-        self.threads = Some(AssertUnwindSafe(Threads::Pool(pool)));
+        self.threads = Some(core::panic::AssertUnwindSafe(Threads::Pool(pool)));
         self
     }
 
@@ -93,75 +107,11 @@ impl<'a> Job<'a> {
     /// Those of [`Encoder::encode`]. Nothing is written when an error is
     /// returned.
     pub fn encode(self) -> Result<Report, Error> {
-        let Some(AssertUnwindSafe(threads)) = self.threads else {
-            return self.encoder.encode(self.pixels, self.blocks);
-        };
-        let spread = Spread {
-            workers: threads.count(),
-            band: None,
-        };
-        self.encoder
-            .run_spread(threads, spread, &self.pixels, self.blocks)
-    }
-}
-
-/// The fewest blocks a band holds at `effort`: about a tenth of a millisecond
-/// of work, against a few hundred nanoseconds to set a band up.
-const fn band_blocks(effort: Effort) -> usize {
-    match effort {
-        Effort::Fastest => 32_768,
-        Effort::Faster => 16_384,
-        Effort::Fast => 4_096,
-        Effort::Default => 2_048,
-        Effort::Reference => 1,
-    }
-}
-
-impl Encoder {
-    /// [`Encoder::encode`], spread over `threads` as `spread` says, but for
-    /// an image too small to share.
-    pub(crate) fn run_spread(
-        &self,
-        threads: Threads<'_>,
-        spread: Spread,
-        pixels: &Pixels<'_>,
-        blocks: &mut [u8],
-    ) -> Result<Report, Error> {
-        let Some(across) = self.sized(pixels, blocks)? else {
-            return Ok(self.of_nothing());
-        };
-        Ok(if self.settings.format().block_bytes() == 8 {
-            let (blocks, _) = blocks.as_chunks_mut::<8>();
-            self.spread(threads, spread, pixels, blocks, across)
-        } else {
-            let (blocks, _) = blocks.as_chunks_mut::<16>();
-            self.spread(threads, spread, pixels, blocks, across)
-        })
-    }
-
-    /// [`Encoder::run_spread`] into `blocks`, `across` a row, whose sizes are
-    /// checked.
-    fn spread<const BYTES: usize>(
-        &self,
-        threads: Threads<'_>,
-        spread: Spread,
-        pixels: &Pixels<'_>,
-        blocks: &mut [[u8; BYTES]],
-        across: usize,
-    ) -> Report {
-        let rows = spread.rows(band_blocks(self.settings.effort()), across);
-        if spread.workers <= 1 || blocks.len() <= rows * across {
-            return self.blocks(pixels, blocks, across, true);
+        #[cfg(feature = "parallel")]
+        if let Some(core::panic::AssertUnwindSafe(threads)) = self.threads {
+            return self.encoder.run_on(threads, &self.pixels, self.blocks);
         }
-        let shape = (across, rows, spread.workers);
-        bands(
-            threads,
-            shape,
-            pixels,
-            blocks,
-            None::<&mut ()>,
-            &|pixels, blocks, _, _| self.blocks(pixels, blocks, across, true),
-        )
+        self.encoder.encode(self.pixels, self.blocks)
     }
 }
 
@@ -169,11 +119,17 @@ impl Encoder {
 // rather than their bytes.
 impl core::fmt::Debug for Job<'_> {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        f.debug_struct("Job")
-            .field("encoder", self.encoder)
+        let mut job = f.debug_struct("Job");
+        job.field("encoder", self.encoder)
             .field("pixels", &self.pixels)
-            .field("blocks_len", &self.blocks.len())
-            .field("parallel", &self.threads.as_ref().map(|threads| threads.0))
-            .finish()
+            .field("blocks_len", &self.blocks.len());
+        // Only where the encode is spread, so that turning the feature on,
+        // which Cargo does for every crate in a build, changes nothing
+        // printed.
+        #[cfg(feature = "parallel")]
+        if let Some(core::panic::AssertUnwindSafe(threads)) = &self.threads {
+            job.field("parallel", threads);
+        }
+        job.finish()
     }
 }

@@ -315,13 +315,20 @@ export interface Bc7AlphaCounts {
  * What an encode did.
  *
  * Errors are in the metric's own unit. Those of different metrics, or of
- * `"perceptual"` at different efforts, do not compare.
+ * `"perceptual"` at different efforts, do not compare, but `psnr` does.
  */
 export interface Bc7Report {
   /** The squared error of the blocks as they decode, summed. */
   error: number;
   /** The same of the block with the most. */
   worst: number;
+  /**
+   * The peak signal-to-noise ratio in decibels, of the four channels
+   * together, each counted as the metric counts it: higher is closer. An
+   * opaque image's alpha counts too, unless its weight is 0. `Infinity`
+   * where every pixel is exact, which JSON writes as `null`.
+   */
+  psnr: number;
   /** The pixels encoded, which `error` is over. */
   pixels: number;
   /** The blocks encoded. */
@@ -778,6 +785,10 @@ extern "C" {
     /// The name of a block format.
     #[wasm_bindgen(typescript_type = "BlockFormat")]
     pub type BlockFormat;
+
+    /// An argument that must be a number.
+    #[wasm_bindgen(typescript_type = "number")]
+    pub type JsNumber;
 
     /// The bytes of an image's blocks.
     #[wasm_bindgen(typescript_type = "Uint8Array | Uint8ClampedArray")]

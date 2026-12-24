@@ -4,7 +4,7 @@
 mod input;
 
 use pnblock::s3tc::{Encoder, Mode, Report, Settings};
-use pnblock::{Effort, Format, Level, Metric, PixelFormat, Pixels};
+use pnblock::{Effort, Error, Format, Level, Metric, PixelFormat, Pixels};
 use proptest::prelude::*;
 
 const EFFORTS: [Effort; 5] = [
@@ -453,4 +453,49 @@ fn an_option_of_another_format_changes_nothing() {
             encode(plain, pixels)
         );
     }
+}
+
+/// Weights that count no channel a format holds are refused, and nothing is
+/// written: for BC1 alpha's alone is none.
+#[test]
+fn weights_that_count_nothing_are_refused() {
+    let pixels = Pixels::packed(&[7; 64], 4, 4, PixelFormat::Rgba8);
+    for effort in EFFORTS {
+        for (settings, len, alpha) in [
+            (Settings::bc1(effort), 8, false),
+            (Settings::bc1_alpha(effort), 8, false),
+            (Settings::bc2(effort), 16, true),
+            (Settings::bc3(effort), 16, true),
+        ] {
+            let encode = |weights| {
+                let mut blocks = vec![9; len];
+                let settings = settings.with_metric(Metric::Weights(weights));
+                let result = Encoder::new(settings).encode(pixels, &mut blocks);
+                (result, blocks == vec![9; len])
+            };
+            let (result, untouched) = encode([0; 4]);
+            assert!(
+                matches!(result, Err(Error::Weights { .. })) && untouched,
+                "{settings:?}: {result:?}"
+            );
+            let (result, untouched) = encode([0, 0, 0, 5]);
+            assert_eq!(result.is_ok(), alpha, "{settings:?}: {result:?}");
+            assert_eq!(untouched, !alpha, "{settings:?}");
+            assert!(encode([0, 0, 1, 0]).0.is_ok(), "{settings:?}");
+        }
+    }
+}
+
+/// A job with no options encodes as the encoder does, in every build.
+#[test]
+fn a_job_is_an_encode() {
+    let pixels = image(20 * 12, 20, 5);
+    let pixels = Pixels::packed(&pixels, 20, 12, PixelFormat::Rgba8);
+    let encoder = Encoder::new(Settings::bc3(Effort::Fast));
+    let (mut want, mut got) = ([0; 5 * 3 * 16], [0; 5 * 3 * 16]);
+    let report = encoder.encode(pixels, &mut want);
+    let job = encoder.job(pixels, &mut got);
+    assert!(!format!("{job:?}").contains("parallel"), "{job:?}");
+    assert_eq!(job.encode(), report);
+    assert_eq!(got, want);
 }

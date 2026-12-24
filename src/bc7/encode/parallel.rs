@@ -53,6 +53,38 @@ const fn band_blocks(effort: Effort) -> usize {
 pub(crate) const SEGMENT: usize = 16;
 
 impl Encoder {
+    /// The fewest blocks a band holds, by the slower of the efforts the
+    /// settings name: an escalation can encode every block again.
+    fn band_blocks(&self) -> usize {
+        let own = band_blocks(self.settings.effort);
+        match self.settings.threshold.and(self.settings.escalation) {
+            Some(again) => own.min(band_blocks(again)),
+            None => own,
+        }
+    }
+
+    /// Whether an image of `count` blocks, `across` a row, is large enough
+    /// for threads to share in the bands of `spread`: otherwise it stays on
+    /// the caller's.
+    fn shares(
+        &self,
+        spread: Spread,
+        choices: Option<&[Choice]>,
+        count: usize,
+        across: usize,
+    ) -> bool {
+        let rows = count / across;
+        // The pass for size shares an image of any two rows.
+        #[cfg(feature = "unstable-rdo")]
+        let rewrite = choices.is_none() && self.pass().is_some();
+        #[cfg(not(feature = "unstable-rdo"))]
+        let rewrite = {
+            let _ = choices;
+            false
+        };
+        rows > spread.rows(self.band_blocks(), across) || (rewrite && rows > 1)
+    }
+
     /// [`Encoder::run`], spread over `threads`, the caller's thread among
     /// them.
     pub(super) fn run_on(
@@ -64,15 +96,22 @@ impl Encoder {
         scratch: Option<&mut Scratch>,
         above: &[[u8; 16]],
     ) -> Result<Report, Error> {
-        let workers = threads.count();
-        if workers <= 1 {
+        let mut spread = Spread {
+            workers: 1,
+            band: None,
+        };
+        // The threads are counted only for an image large enough to share: to
+        // ask rayon for its global pool starts it.
+        if let Some(across) = self.sized(pixels, choices, blocks)?
+            && self.shares(spread, choices, blocks.len() / 16, across)
+        {
+            spread.workers = threads.count();
+        }
+        if spread.workers <= 1 {
             return self.run(pixels, choices, blocks, scratch, above);
         }
         let pieces = Pieces {
-            spread: Spread {
-                workers,
-                band: None,
-            },
+            spread,
             segment: SEGMENT,
         };
         self.run_spread(threads, pieces, pixels, choices, blocks, scratch, above)
@@ -93,12 +132,10 @@ impl Encoder {
         scratch: Option<&mut Scratch>,
         above: &[[u8; 16]],
     ) -> Result<Report, Error> {
-        let Some(across) = Self::sized(pixels, choices, blocks)? else {
+        let Some(across) = self.sized(pixels, choices, blocks)? else {
             return self.run(pixels, choices, blocks, scratch, above);
         };
-        let rows = blocks.len() / 16 / across;
-        let blocks_a_band = band_blocks(self.settings.effort);
-        let band = pieces.spread.rows(blocks_a_band, across);
+        let band = pieces.spread.rows(self.band_blocks(), across);
         #[cfg(feature = "unstable-rdo")]
         let pass = choices.is_none().then(|| self.pass()).flatten();
         // Whether the pass for size rewrites the blocks once every band is
@@ -107,8 +144,7 @@ impl Encoder {
         let rewrite = pass.is_some();
         #[cfg(not(feature = "unstable-rdo"))]
         let rewrite = false;
-        // An image too small to share stays on the caller's thread.
-        if rows <= band && (!rewrite || rows < 2) {
+        if !self.shares(pieces.spread, choices, blocks.len() / 16, across) {
             return self.run(pixels, choices, blocks, scratch, above);
         }
         let level = self.level.unwrap_or_else(crate::level::best);

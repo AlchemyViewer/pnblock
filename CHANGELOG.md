@@ -33,6 +33,9 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   for (every one but BC6H) with one call, and `pnblock::encode_to_vec`
   does so into a new buffer. `bc7::Encoder`, `rgtc::Encoder` and
   `s3tc::Encoder` have an `encode_to_vec` too, which also returns the report.
+- `bc7::Report::psnr` gives a BC7 encode's peak signal-to-noise ratio, as the
+  other encoders' reports do. It is of all four channels, each counted by its
+  weight in the metric.
 - `Pixels::packed` wraps an image whose rows have nothing between them. An
   encode refuses a buffer that isn't exactly the image's size, so an image
   given the wrong pixel format is an error.
@@ -132,6 +135,9 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   is lower, so a block's squared error can now grow: that took at most 0.4 dB
   off a texture's PSNR, and 0.003 dB at the median. The blocks an escalation
   writes differ from 0.1.0's.
+- An encode under weights that count nothing, `Metric::Weights([0, 0, 0, 0])`,
+  returns the new `Error::Weights`. It used to succeed, with an error of 0 and
+  blocks fitted to nothing. For BC1, red, green or blue needs a weight.
 - RDO is now behind the `unstable-rdo` feature, because it's still being
   tuned: `Settings::with_rdo`, `Settings::without_rdo`, `Settings::rdo`,
   `bc7::Rdo` and `Report::rewritten` need it. The feature isn't covered by

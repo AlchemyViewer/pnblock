@@ -469,3 +469,21 @@ fn job_parallel_returns_the_serial_encodes_errors() {
     assert_eq!(named.unwrap_err(), want);
     assert!(short.iter().all(|&byte| byte == 7));
 }
+
+/// An encode that escalates is in bands of the slower effort's size, as it
+/// may encode every block at that; one that never escalates is not.
+#[test]
+fn bands_are_sized_by_the_slower_effort() {
+    let quick = Settings::new(Effort::Fastest);
+    let blocks = |settings| Encoder::new(settings).band_blocks();
+    let own = blocks(quick);
+    let again = quick.with_escalation(Effort::Reference);
+    // Without a threshold no block is encoded again.
+    assert_eq!(blocks(again), own);
+    assert_eq!(blocks(quick.with_threshold(4)), own);
+    assert_eq!(blocks(again.with_threshold(4)), 1);
+    // Nor do bands grow for an escalation to a quicker effort.
+    let slow = Settings::new(Effort::Default).with_threshold(4);
+    let back = slow.with_escalation(Effort::Fastest);
+    assert_eq!(blocks(back), blocks(slow));
+}

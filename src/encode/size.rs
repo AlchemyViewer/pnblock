@@ -1,6 +1,7 @@
 //! The sizes of an image to encode and of its blocks, checked before a
 //! pixel is read.
 
+use crate::encode::Metric;
 use crate::error::Error;
 use crate::format::Format;
 use crate::pixels::Pixels;
@@ -93,6 +94,15 @@ pub(crate) const fn readable(format: Format, pixels: &Pixels<'_>) -> Result<(), 
         Err(Error::Source { format, pixels })
     } else {
         Err(Error::NoEncoder { format })
+    }
+}
+
+/// Refuses a `metric` that counts nothing of blocks of `format`.
+pub(crate) const fn counted(format: Format, metric: Metric) -> Result<(), Error> {
+    if metric.counts(format) {
+        Ok(())
+    } else {
+        Err(Error::Weights { format })
     }
 }
 

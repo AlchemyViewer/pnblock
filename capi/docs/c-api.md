@@ -773,9 +773,11 @@ error is lower. It needs `PNBLOCK_BC7_THRESHOLD`.
 ### The report
 
 Pass a `pnblock_bc7_report` to learn what an encode did: the squared error
-of the blocks as they decode, the worst block's, and how many blocks took
-each of BC7's eight modes. Its other counts are made only when a setting
-asks for them, and `counted` says which were:
+of the blocks as they decode, the worst block's, the `psnr` in decibels, and
+how many blocks took each of BC7's eight modes. The PSNR is of all four
+channels, each counted by its weight. An opaque image's alpha counts in it
+unless its weight is 0. The other counts are made only when a setting asks for
+them, and `counted` says which were:
 
 | `counted` has | Asked for by | Fields |
 |---|---|---|
@@ -971,7 +973,7 @@ one does. A pool's threads have room to spare, 2 MB each.
 | Status | What was wrong |
 |---|---|
 | `PNBLOCK_OK` | Nothing. |
-| `PNBLOCK_INVALID_ARGUMENT` | A pointer is NULL, a value or flag names nothing, a `struct_size` or `reserved` field is wrong, or two buffers overlap. |
+| `PNBLOCK_INVALID_ARGUMENT` | A pointer is NULL, a value or flag names nothing, a `struct_size` or `reserved` field is wrong, two buffers overlap, or `weights` are all 0. |
 | `PNBLOCK_BAD_BLOCKS_SIZE` | `blocks_size` isn't what `pnblock_blocks_size` gives. |
 | `PNBLOCK_BAD_STRIDE` | The stride is shorter than a row of pixels. |
 | `PNBLOCK_BAD_PIXELS_SIZE` | The pixels' buffer is smaller than `pnblock_pixels_size` gives. |

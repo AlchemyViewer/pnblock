@@ -2,7 +2,8 @@
 //! pixels are ever at fault, since any block's bytes decode to something
 //! and any pixels encode to something. What can be wrong is the sizes of
 //! what a caller passes, a pixel format asked of blocks that do not decode
-//! to it, and pixels given to an encoder that does not read their format.
+//! to it, pixels given to an encoder that does not read their format, and
+//! weights that count nothing.
 
 use crate::format::Format;
 use crate::pixels::PixelFormat;
@@ -11,8 +12,8 @@ use crate::pixels::PixelFormat;
 ///
 /// The blocks and pixels themselves are never at fault: any bytes decode
 /// to something, and any pixels encode to something. What can go wrong is
-/// a size that doesn't fit, a pixel format the blocks don't decode to, or
-/// pixels the encoder can't read.
+/// a size that doesn't fit, a pixel format the blocks don't decode to,
+/// pixels the encoder can't read, or weights that count nothing.
 ///
 /// Later releases may add variants, and fields to a variant, so a `match`
 /// needs a wildcard arm, and a variant's pattern needs `..`:
@@ -128,6 +129,15 @@ pub enum Error {
         format: Format,
         /// The pixels' format.
         pixels: PixelFormat,
+    },
+    /// The metric's weights count no channel the blocks hold
+    /// ([`Metric::Weights`](crate::Metric::Weights)): all four are 0 or, for
+    /// BC1, those of red, green and blue are.
+    #[error("weights of 0 on every channel that {format:?} blocks hold count no error")]
+    #[non_exhaustive]
+    Weights {
+        /// The blocks' format.
+        format: Format,
     },
     /// The image is larger, in bytes, than this platform can address.
     #[error("an image of {width} by {height} is more than this platform can address")]

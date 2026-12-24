@@ -526,3 +526,17 @@ fn settings_and_encoders_say_what_they_were_given() {
     assert_eq!(Settings::bc5(Effort::Fast).format(), Format::Bc5Unorm);
     assert_eq!(Settings::bc5_snorm(Effort::Fast).format(), Format::Bc5Snorm);
 }
+
+/// A job with no options encodes as the encoder does, in every build.
+#[test]
+fn a_job_is_an_encode() {
+    let grey: Vec<u8> = (0..20 * 12).map(|i| i as u8).collect();
+    let pixels = Pixels::packed(&grey, 20, 12, PixelFormat::R8);
+    let encoder = Encoder::new(Settings::bc4(Effort::Fast));
+    let (mut want, mut got) = ([0; 5 * 3 * 8], [0; 5 * 3 * 8]);
+    let report = encoder.encode(pixels, &mut want);
+    let job = encoder.job(pixels, &mut got);
+    assert!(!format!("{job:?}").contains("parallel"), "{job:?}");
+    assert_eq!(job.encode(), report);
+    assert_eq!(got, want);
+}
