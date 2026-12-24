@@ -6,11 +6,14 @@ use std::vec::Vec;
 
 use super::nearest;
 use crate::bc7::block::tests::Random;
-use crate::encode::Effort;
+use crate::encode::color::texels::Texels;
+use crate::encode::{Effort, Metric};
+use crate::level::Level;
 use crate::pixels::{PixelFormat, Pixels};
+use crate::profile::Profile;
 use crate::rgtc::{self, Channel};
 use crate::s3tc::block::{Color, Explicit, Mode};
-use crate::s3tc::{Encoder, Report, Settings};
+use crate::s3tc::{Encoder, Report, Settings, reference};
 
 const EFFORTS: [Effort; 5] = [
     Effort::Fastest,
@@ -143,6 +146,115 @@ fn an_image_without_alpha_is_opaque() {
     }
 }
 
+/// Holds the figures of `report`, those of `blocks` as `encoder` made them of
+/// `pixels`, to what the reference decoder makes of the blocks.
+fn figures_hold(encoder: &Encoder, pixels: &Pixels<'_>, blocks: &[[u8; 16]], report: &Report) {
+    let (settings, weights) = (encoder.settings, encoder.counting.own.weights);
+    let across = (pixels.width as usize).div_ceil(4);
+    let (mut error, mut worst, mut weighed, mut over) = (0u64, 0, 0u64, 0);
+    for (n, block) in blocks.iter().enumerate() {
+        let texels = Texels::cut(pixels, 4 * (n % across), 4 * (n / across));
+        let decoded = reference::texels(Profile::Exact, settings.format(), block);
+        let (mut own, mut furthest) = (0, 0);
+        for pixel in (0..16).filter(|&pixel| texels.has(pixel)) {
+            let (texel, decoded) = (texels.rgba[pixel], decoded[pixel]);
+            let unseen = settings.clear_color_ignored() && texel[3] == 0;
+            for channel in if unseen { 3 } else { 0 }..4 {
+                let off = texel[channel].abs_diff(decoded[channel]);
+                own += u64::from(weights[channel]) * u64::from(off).pow(2);
+                weighed += u64::from(weights[channel]);
+                if weights[channel] != 0 {
+                    furthest = furthest.max(off);
+                }
+            }
+        }
+        error += own;
+        worst = worst.max(own);
+        over += u64::from(settings.threshold().is_some_and(|most| furthest > most));
+    }
+    let what = (settings, pixels);
+    assert_eq!((report.error(), report.worst()), (error, worst), "{what:?}");
+    let counted = settings.threshold().map(|_| over);
+    assert_eq!(report.over(), counted, "{what:?}");
+    let psnr = if error == 0 {
+        f64::INFINITY
+    } else {
+        10.0 * libm::log10(255.0 * 255.0 * weighed as f64 / error as f64)
+    };
+    assert_eq!(report.psnr().to_bits(), psnr.to_bits(), "{what:?}");
+}
+
+/// What a report says comes from the fits and from the pixels, and is what the
+/// blocks decode to all the same: under every setting, and at every level.
+#[test]
+fn a_report_is_of_what_the_blocks_decode_to() {
+    let metrics = [
+        Metric::Uniform,
+        Metric::Perceptual,
+        Metric::Weights([3, 6, 1, 2]),
+        // The colours' have a common divisor, and alpha's another.
+        Metric::Weights([600, 1200, 300, 7]),
+        Metric::Weights([299, 587, 114, 1000]),
+        Metric::Weights([u16::MAX; 4]),
+        Metric::Weights([4, 0, 0, 0]),
+        Metric::Weights([0, 0, 0, 9]),
+    ];
+    let ways: [fn(Settings) -> Settings; 6] = [
+        |settings| settings,
+        |settings| settings.with_exact_extremes(true),
+        |settings| settings.with_clear_color_ignored(true),
+        |settings| settings.with_threshold(12),
+        |settings| {
+            let settings = settings.with_threshold(12);
+            settings.with_escalation(Effort::Default)
+        },
+        |settings| {
+            let settings = settings.with_exact_extremes(true).with_threshold(6);
+            let settings = settings.with_clear_color_ignored(true);
+            settings.with_escalation(Effort::Fast)
+        },
+    ];
+    let mut random = Random(fresh(626));
+    for effort in EFFORTS {
+        for (m, metric) in metrics.into_iter().enumerate() {
+            for (w, way) in ways.iter().enumerate() {
+                // The search is slow, so it has a few blocks, by each metric
+                // and in each way but not by both.
+                let reference = effort == Effort::Reference;
+                if reference && m % ways.len() != w {
+                    continue;
+                }
+                let size = if reference { (9, 3) } else { SIZE };
+                let mut data = image(&mut random, size);
+                if random.below(4) == 0 {
+                    // Alphas all but alike, as most of a texture's are.
+                    for pixel in data.chunks_mut(4) {
+                        pixel[3] = 252 + random.below(4) as u8;
+                    }
+                }
+                let format = [PixelFormat::Rgba8, PixelFormat::Bgra8, PixelFormat::Rgb8]
+                    [random.below(3) as usize];
+                if format == PixelFormat::Rgb8 {
+                    data = data.chunks(4).flat_map(|p| [p[0], p[1], p[2]]).collect();
+                }
+                let pixels = Pixels::packed(&data, size.0, size.1, format);
+                for settings in [Settings::bc2(effort), Settings::bc3(effort)] {
+                    let settings = way(settings.with_metric(metric));
+                    let (blocks, report) = encoded(settings, pixels);
+                    figures_hold(&Encoder::new(settings), &pixels, &blocks, &report);
+                    for level in Level::available().filter(|_| !reference) {
+                        let encoder = Encoder::at(settings, level).expect("a level it has");
+                        let mut again = blocks.clone();
+                        let found = encoder.encode(pixels, again.as_flattened_mut());
+                        assert_eq!(found, Ok(report), "{level:?}, {settings:?}");
+                        assert_eq!(again, blocks, "{level:?}, {settings:?}");
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// Every decoder reads the colours of these formats as four, whatever the
 /// order of their endpoints, but one that reads them as BC1's does too.
 #[test]
@@ -172,9 +284,11 @@ fn colors_are_in_the_order_of_four() {
 }
 
 /// The colour of a clear pixel changes nothing where it is ignored, and the
-/// pixels that show come out no further off.
+/// pixels that show come out closer over an image, though not in every block
+/// but by the search for the best.
 #[test]
 fn the_color_of_clear_pixels_can_be_left_out() {
+    const SIZE: (u32, u32) = (70, 103);
     let mut random = Random(fresh(624));
     let mut rgba = image(&mut random, SIZE);
     for (n, pixel) in rgba.chunks_mut(4).enumerate() {
@@ -189,41 +303,49 @@ fn the_color_of_clear_pixels_can_be_left_out() {
     for effort in EFFORTS {
         // The search is slow, so it has the first blocks alone, clear ones
         // among them.
-        let wide = if effort == Effort::Reference {
-            22
+        let (wide, high) = if effort == Effort::Reference {
+            (22, 7)
         } else {
-            SIZE.0
+            SIZE
         };
         let stride = 4 * SIZE.0 as usize;
         let [one, two] =
-            [&rgba, &other].map(|data| Pixels::new(data, wide, SIZE.1, stride, PixelFormat::Rgba8));
-        let shown = |settings: Settings, blocks: &[[u8; 16]]| -> u64 {
-            let mut decoded = std::vec![0; 72 * 8 * 4];
-            let across = wide.next_multiple_of(4);
+            [&rgba, &other].map(|data| Pixels::new(data, wide, high, stride, PixelFormat::Rgba8));
+        // The error of each block, in the colours that show.
+        let shown = |settings: Settings, blocks: &[[u8; 16]]| -> Vec<u64> {
+            let [across, down] = [wide, high].map(|size| size.next_multiple_of(4));
             let row = 4 * across as usize;
-            let into = crate::PixelsMut::new(&mut decoded, across, 8, row, PixelFormat::Rgba8);
+            let mut decoded = std::vec![0; row * down as usize];
+            let into = crate::PixelsMut::new(&mut decoded, across, down, row, PixelFormat::Rgba8);
             crate::decode(settings.format(), blocks.as_flattened(), into).expect("sizes");
-            let mut error = 0;
-            for (y, own) in rgba.chunks(stride).enumerate() {
+            let mut errors = std::vec![0; blocks.len()];
+            for (y, own) in rgba.chunks(stride).take(high as usize).enumerate() {
                 let own = own.chunks(4).take(wide as usize).enumerate();
                 for (x, own) in own.filter(|(_, own)| own[3] != 0) {
                     let got = &decoded[y * row + 4 * x..];
                     for channel in 0..3 {
-                        error += u64::from(own[channel].abs_diff(got[channel])).pow(2);
+                        let off = own[channel].abs_diff(got[channel]);
+                        errors[y / 4 * (row / 16) + x / 4] += u64::from(off).pow(2);
                     }
                 }
             }
-            error
+            errors
         };
         for settings in [Settings::bc2(effort), Settings::bc3(effort)] {
             let ignoring = settings.with_clear_color_ignored(true);
             let [plain, ignored] = [settings, ignoring].map(|s| encoded(s, one).0);
             assert_eq!(ignored, encoded(ignoring, two).0, "{ignoring:?}");
             assert_ne!(plain, encoded(settings, two).0);
-            assert!(
-                shown(ignoring, &ignored) < shown(settings, &plain),
-                "{settings:?}"
-            );
+            let (less, more) = (shown(ignoring, &ignored), shown(settings, &plain));
+            let closer = if effort == Effort::Reference {
+                // The search finds the best block, but where it ends early:
+                // it may in noise, which every third block is.
+                let mut pairs = less.iter().zip(&more).enumerate();
+                pairs.all(|(n, (less, more))| n % 3 == 2 || less <= more)
+            } else {
+                less.iter().sum::<u64>() < more.iter().sum()
+            };
+            assert!(closer, "{settings:?}: {less:?}, {more:?}");
         }
     }
 }

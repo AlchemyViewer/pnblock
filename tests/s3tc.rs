@@ -204,10 +204,10 @@ fn every_machine_makes_the_same_blocks_with_alpha_apart() {
     assert_eq!(
         digests,
         [
-            0x45b3_a715_09c6_a4df,
-            0x5b2b_f4f2_a56e_7c79,
-            0x1dee_fc59_a373_96ea,
-            0x9cba_97b3_edce_d490,
+            0x3723_ee0e_6e5b_103e,
+            0xb562_5577_5ab7_2d91,
+            0x254c_3c59_f099_2830,
+            0xe391_13fb_e051_e7dc,
         ]
     );
 }

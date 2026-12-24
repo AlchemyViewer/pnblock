@@ -352,18 +352,17 @@ pub(in crate::bc7::encode::analytic) struct Binned {
     pub(in crate::bc7::encode::analytic) start: usize,
     pub(in crate::bc7::encode::analytic) jobs: usize,
     pub(in crate::bc7::encode::analytic) bins: [usize; BINS + 1],
+    /// Those of Scaled blocks, which are counted apart from the rest.
+    #[cfg(any(feature = "unstable-measure", test))]
+    pub(in crate::bc7::encode::analytic) scaled: [usize; BINS + 1],
 }
 
 /// The bins planes are put in order by: by kind, and in each kind those
 /// whose alpha's ends are pinned after the rest, so that a group of the
 /// rest is not fitted free as well, nor priced. A kind's planes are fitted
 /// sixteen at a time in that order, the fewest groups, of which one at
-/// most holds planes of both. The planes of Scaled blocks are binned
-/// likewise after every kind of the rest, in a build that has them.
-#[cfg(any(feature = "unstable-measure", test))]
-pub(in crate::bc7::encode::analytic) const BINS: usize = 4 * KINDS;
-
-#[cfg(not(any(feature = "unstable-measure", test)))]
+/// most holds planes of both. The planes of Scaled blocks take as many bins
+/// again, after every kind of the rest, in a build that has them.
 pub(in crate::bc7::encode::analytic) const BINS: usize = 2 * KINDS;
 
 impl Binned {
@@ -372,6 +371,8 @@ impl Binned {
         start: 0,
         jobs: 0,
         bins: [0; BINS + 1],
+        #[cfg(any(feature = "unstable-measure", test))]
+        scaled: [0; BINS + 1],
     };
 
     /// No plane yet, after those of `before`.
@@ -380,6 +381,8 @@ impl Binned {
             start: before.jobs,
             jobs: before.jobs,
             bins: [0; BINS + 1],
+            #[cfg(any(feature = "unstable-measure", test))]
+            scaled: [0; BINS + 1],
         }
     }
 
@@ -429,15 +432,15 @@ impl Binned {
                 pins,
             };
             let bin = usize::from(layout.kinds[index]) % KINDS * 2 + usize::from(pins != 0);
-            // A Scaled block's planes after every kind of the rest.
-            #[cfg(any(feature = "unstable-measure", test))]
-            let bin = if work.scaled[at] {
-                bin + 2 * KINDS
-            } else {
-                bin
-            };
             work.kinds[job] = bin as u8;
-            self.bins[bin + 1] += 1;
+            let bins = &mut self.bins;
+            #[cfg(any(feature = "unstable-measure", test))]
+            let bins = if work.scaled[at] {
+                &mut self.scaled
+            } else {
+                bins
+            };
+            bins[bin + 1] += 1;
             self.jobs += 1;
         }
     }
@@ -489,8 +492,26 @@ pub(in crate::bc7::encode::analytic) fn fit_planes<S: Simd>(
         *bin += binned.start;
     }
     let starts = bins;
+    // The planes of Scaled blocks likewise, after every kind of the rest.
+    #[cfg(any(feature = "unstable-measure", test))]
+    let mut scaled = binned.scaled;
+    #[cfg(any(feature = "unstable-measure", test))]
+    let scaled_starts = {
+        scaled[0] = starts[BINS];
+        for bin in 0..BINS {
+            scaled[bin + 1] += scaled[bin];
+        }
+        scaled
+    };
     for job in binned.start..binned.jobs {
         let bin = usize::from(work.kinds[job]) % BINS;
+        let bins = &mut bins;
+        #[cfg(any(feature = "unstable-measure", test))]
+        let bins = if work.scaled[usize::from(work.jobs[job].block)] {
+            &mut scaled
+        } else {
+            bins
+        };
         let place = bins[bin] & (PLANES - 1);
         work.order[place] = job as u16;
         work.place[job & (PLANES - 1)] = place as u16;
@@ -521,10 +542,7 @@ pub(in crate::bc7::encode::analytic) fn fit_planes<S: Simd>(
     #[cfg(any(feature = "unstable-measure", test))]
     if let Some(shown) = shown {
         for (index, kind) in KIND_LIST.iter().enumerate() {
-            let (from, to) = (
-                starts[2 * KINDS + 2 * index],
-                starts[2 * KINDS + 2 * index + 2],
-            );
+            let (from, to) = (scaled_starts[2 * index], scaled_starts[2 * index + 2]);
             let mut at = from;
             while at < to {
                 let count = (to - at).min(LANES);

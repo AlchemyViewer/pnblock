@@ -4,7 +4,7 @@
 use fearless_simd::prelude::*;
 use fearless_simd::{i32x16, i64x8, u32x16};
 
-use super::{BARRED, Batch, F, Fits, How, LANES, M, Plan, ROUND, Samples, Sums};
+use super::{BARRED, Batch, F, Fits, How, LANES, M, Plan, ROUND, Samples, Stage, Sums};
 use super::{codes, fitted, packed, parts, round};
 use crate::pixels::Pixels;
 use crate::rgtc::encode::read::{self, Slot};
@@ -12,7 +12,7 @@ use crate::rgtc::encode::values::{Source, Values};
 
 /// Sixteen blocks' values as floats, aligned as the widest vectors are, and
 /// first in the struct, since every pair tried reads all of them.
-#[derive(Clone, Debug)]
+#[derive(Clone, Copy, Debug)]
 #[repr(C, align(64))]
 pub(crate) struct FloatBatch {
     /// For each pixel, every block's value in steps of an endpoint.
@@ -33,13 +33,13 @@ impl FloatBatch {
         simd: S,
         plan: &Plan,
         how: How,
-        least: u32,
+        stage: Stage<'_>,
     ) -> Fits {
         simd.vectorize(
             #[inline(always)]
             || {
                 let lanes = Lanes::of(simd, self);
-                let (keep, how) = (how.keep, (plan, how.measured, least));
+                let (keep, how) = (how.keep, (plan, how.measured, stage));
                 match (self.weighted, keep) {
                     (false, false) => fitted::<S, _, SEARCH, false, false>(simd, lanes, how),
                     (false, true) => fitted::<S, _, SEARCH, false, true>(simd, lanes, how),
@@ -90,7 +90,12 @@ impl Batch for FloatBatch {
     fn take(&mut self, to: usize, other: &Self, lane: usize) {
         for pixel in 0..16 {
             self.steps[pixel][to] = other.steps[pixel][lane];
-            self.weights[pixel][to] = other.weights[pixel][lane];
+        }
+        // Every value here counts as one until told otherwise.
+        if other.weighted {
+            for pixel in 0..16 {
+                self.weights[pixel][to] = other.weights[pixel][lane];
+            }
         }
         self.weighted |= other.weighted;
     }
@@ -114,11 +119,11 @@ impl Batch for FloatBatch {
     }
 
     #[inline(always)]
-    fn blocks<S: Simd>(&self, simd: S, plan: &Plan, how: How, least: u32) -> Fits {
+    fn blocks<S: Simd>(&self, simd: S, plan: &Plan, how: How, stage: Stage<'_>) -> Fits {
         if plan.starts.is_empty() {
-            self.fits::<S, false>(simd, plan, how, least)
+            self.fits::<S, false>(simd, plan, how, stage)
         } else {
-            self.fits::<S, true>(simd, plan, how, least)
+            self.fits::<S, true>(simd, plan, how, stage)
         }
     }
 }
@@ -185,6 +190,33 @@ impl<S: Simd> Samples<S> for Lanes<'_, S> {
     #[cfg_attr(not(debug_assertions), inline(always))]
     fn range(&self) -> [F<S>; 2] {
         [self.least, self.most]
+    }
+
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    fn maybe_striped(&self, simd: S) -> M<S> {
+        let first = self.x(simd, 0);
+        first.simd_eq(self.x(simd, 3)) | first.simd_eq(self.x(simd, 12))
+    }
+
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    fn striped<const WEIGHTED: bool>(&self, simd: S) -> M<S> {
+        let mut across = self.counts::<WEIGHTED>(simd, 0);
+        let mut down = across;
+        for pixel in 1..16 {
+            let x = self.x(simd, pixel);
+            if pixel % 4 != 0 {
+                across &= x.simd_eq(self.x(simd, pixel - 1));
+            }
+            if pixel >= 4 {
+                down &= x.simd_eq(self.x(simd, pixel - 4));
+            }
+            if WEIGHTED {
+                let counts = self.counts::<WEIGHTED>(simd, pixel);
+                across &= counts;
+                down &= counts;
+            }
+        }
+        across | down
     }
 
     #[cfg_attr(not(debug_assertions), inline(always))]
@@ -289,6 +321,7 @@ impl<S: Simd> Samples<S> for Lanes<'_, S> {
         simd: S,
         [low, high]: [F<S>; 2],
         alone: M<S>,
+        [done, begun]: [u16; 2],
     ) -> Fits {
         // What `ROUND`'s own bits come to in a word of eight places.
         const UNITS: u32 = {
@@ -324,7 +357,8 @@ impl<S: Simd> Samples<S> for Lanes<'_, S> {
             halves: packed(simd, [high, low], words),
             errors: if MEASURED { tally.errors() } else { [0; LANES] },
             six: alone.to_bitmask() as u16,
-            done: u16::MAX,
+            done,
+            begun,
         }
     }
 
@@ -335,6 +369,7 @@ impl<S: Simd> Samples<S> for Lanes<'_, S> {
         [low, high]: [F<S>; 2],
         six: M<S>,
         alone: M<S>,
+        [done, begun]: [u16; 2],
     ) -> Fits {
         let zero = F::splat(simd, 0.0);
         let one = F::splat(simd, 1.0);
@@ -376,7 +411,8 @@ impl<S: Simd> Samples<S> for Lanes<'_, S> {
             halves: packed(simd, ends, words),
             errors: if MEASURED { tally.errors() } else { [0; LANES] },
             six: six.to_bitmask() as u16,
-            done: u16::MAX,
+            done,
+            begun,
         }
     }
 }

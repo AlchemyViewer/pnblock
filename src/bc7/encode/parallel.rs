@@ -111,7 +111,7 @@ impl Encoder {
         if rows <= band && (!rewrite || rows < 2) {
             return self.run(pixels, choices, blocks, scratch, above);
         }
-        let level = self.level.unwrap_or_else(crate::decode::best);
+        let level = self.level.unwrap_or_else(crate::level::best);
         let again = choices.is_none() && self.settings.escalation.is_some();
         let limit = self.settings.threshold.map(|threshold| Limit {
             threshold,

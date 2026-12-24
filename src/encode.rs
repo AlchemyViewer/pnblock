@@ -9,6 +9,7 @@
 pub(crate) mod color;
 mod effort;
 mod metric;
+pub(crate) mod plane;
 pub(crate) mod size;
 #[cfg(feature = "parallel")]
 pub(crate) mod threads;

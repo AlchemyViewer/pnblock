@@ -34,7 +34,7 @@ use crate::level::Level;
 use crate::pixels::Pixels;
 use fit::bytes::ByteBatch;
 use fit::floats::FloatBatch;
-use fit::{Batch, Fits, How, LANES, NEVER, Plan};
+use fit::{Batch, Begun, Fits, How, LANES, NEVER, Plan, Stage};
 #[cfg(feature = "parallel")]
 pub use job::Job;
 use read::Slot;
@@ -228,7 +228,7 @@ impl Settings {
 /// values lie between its 8-bit endpoints.
 ///
 /// An encoder holds only its settings. It's small, can be copied, and can be
-/// shared between threads. An encode allocates nothing, and needs up to 50 KB
+/// shared between threads. An encode allocates nothing, and needs up to 35 KB
 /// of stack in an optimised x86-64 build.
 ///
 /// ```
@@ -407,11 +407,11 @@ impl Encoder {
             let how = How { keep, measured };
             if slots[0].source.whole() {
                 dispatch!(self.vectors(), simd => {
-                    fitted::<_, ByteBatch, _, _>(simd, pixels, slots, across, blocks, (&plan, how))
+                    apart::<_, ByteBatch, _, _>(simd, pixels, slots, across, blocks, (&plan, how))
                 })
             } else {
                 dispatch!(self.vectors(), simd => {
-                    fitted::<_, FloatBatch, _, _>(simd, pixels, slots, across, blocks, (&plan, how))
+                    apart::<_, FloatBatch, _, _>(simd, pixels, slots, across, blocks, (&plan, how))
                 })
             }
         } else if REFERENCE {
@@ -453,15 +453,17 @@ enum Slots {
     Two([Slot; 2]),
 }
 
-/// The most blocks of a row fitted before the blocks gathered from them are
-/// searched, however few those are.
-const RUN: usize = 16 * LANES;
+/// The most blocks fitted before the blocks gathered from them are searched,
+/// however few those are: a part of a row, or as many whole rows as have no
+/// more.
+const RUN: usize = 64 * LANES;
 
 /// [`Encoder::blocks`] by a plan, sixteen blocks at a time.
 ///
 /// Blocks of 8-bit values are often exact by rule. Where a batch has enough of
 /// those, the others are gathered with other batches', so that a search has a
-/// block in every lane.
+/// block in every lane. Where few of a batch's blocks need the search in the
+/// second mode, they are gathered for that too.
 #[inline(always)]
 fn fitted<S: Simd, B: Batch, const CHANNELS: usize, const BYTES: usize>(
     simd: S,
@@ -472,89 +474,185 @@ fn fitted<S: Simd, B: Batch, const CHANNELS: usize, const BYTES: usize>(
     (plan, how): (&Plan, How),
 ) -> Report {
     let mut report = Report::default();
+    // The channels are of one source.
     let source = slots[0].source;
-    let mut batches = slots.map(|slot| B::new(slot.source));
-    let mut gathered = slots.map(|slot| Gathered::<B>::new(slot.source));
-    let least = plan.worth_gathering();
+    let mut batches = [B::new(source); CHANNELS];
+    let mut gathered = [Gathered::<B>::new(source, plan); CHANNELS];
+    let mut errors = Errors([0; RUN]);
     let (width, height) = (pixels.width as usize, pixels.height as usize);
-    for (row, blocks) in blocks.chunks_mut(across).enumerate() {
-        let top = 4 * row;
-        for (r, run) in blocks.chunks_mut(RUN).enumerate() {
-            let mut errors = [0; RUN];
+    let rows = (RUN / across).max(1);
+    for (band, blocks) in blocks.chunks_mut(rows * across).enumerate() {
+        for (part, run) in blocks.chunks_mut(RUN).enumerate() {
+            errors.0[..run.len()].fill(0);
             let mut six = 0;
-            for first in (0..run.len()).step_by(LANES) {
-                let count = LANES.min(run.len() - first);
-                let left = 4 * (RUN * r + first);
-                if left + 4 * LANES <= width && top + 4 <= height {
-                    B::read(simd, pixels, slots, [left, top], &mut batches);
-                } else {
-                    for (batch, slot) in batches.iter_mut().zip(slots) {
-                        batch.put((0..count).map(|n| slot.block(pixels, left + 4 * n, top)));
-                    }
-                }
-                for channel in 0..CHANNELS {
-                    let batch = &batches[channel];
-                    let mut written = Written {
-                        run: &mut *run,
-                        errors: &mut errors,
-                        six: &mut six,
-                        channel,
-                        measured: how.measured,
-                    };
-                    let all = u16::MAX >> (LANES - count);
-                    let fits = batch.blocks(simd, plan, how, least);
-                    let done = all & fits.done;
-                    if done == u16::MAX {
-                        written.put_all(&fits, first);
-                        continue;
-                    }
-                    written.put(&fits, done, |lane| first + lane);
-                    let mut rest = all & !done;
-                    while rest != 0 {
-                        let lane = rest.trailing_zeros() as usize;
-                        rest &= rest - 1;
-                        let gathered = &mut gathered[channel];
-                        if gathered.add(batch, lane, first + lane) {
-                            let fits = gathered.batch.blocks(simd, plan, how, NEVER);
-                            gathered.write(&fits, &mut written);
+            for (y, line) in (0..run.len()).step_by(across).enumerate() {
+                let top = 4 * (rows * band + y);
+                let end = run.len().min(line + across);
+                for first in (line..end).step_by(LANES) {
+                    let count = LANES.min(end - first);
+                    let left = 4 * (RUN * part + first - line);
+                    if left + 4 * LANES <= width && top + 4 <= height {
+                        B::read(simd, pixels, slots, [left, top], &mut batches);
+                    } else {
+                        for (batch, slot) in batches.iter_mut().zip(slots) {
+                            batch.put((0..count).map(|n| slot.block(pixels, left + 4 * n, top)));
                         }
+                    }
+                    for channel in 0..CHANNELS {
+                        let mut written = Written {
+                            run: &mut *run,
+                            errors: &mut errors.0,
+                            six: &mut six,
+                            channel,
+                            measured: how.measured,
+                        };
+                        let (batch, gathered) = (&batches[channel], &mut gathered[channel]);
+                        gathered.fit(simd, (plan, how), batch, (first, count), &mut written);
                     }
                 }
             }
             for (channel, gathered) in gathered.iter_mut().enumerate() {
-                if gathered.count != 0 {
-                    gathered.batch.fill(gathered.count);
-                    let fits = gathered.batch.blocks(simd, plan, how, NEVER);
-                    gathered.write(
-                        &fits,
-                        &mut Written {
-                            run: &mut *run,
-                            errors: &mut errors,
-                            six: &mut six,
-                            channel,
-                            measured: how.measured,
-                        },
-                    );
-                }
+                let mut written = Written {
+                    run: &mut *run,
+                    errors: &mut errors.0,
+                    six: &mut six,
+                    channel,
+                    measured: how.measured,
+                };
+                gathered.finish(simd, (plan, how), &mut written);
             }
             if how.measured {
                 let halves = (run.len() * CHANNELS) as u32;
-                report.count(source, &errors[..run.len()], by_mode(halves - six, six));
+                report.count(source, &errors.0[..run.len()], by_mode(halves - six, six));
             }
         }
     }
     report
 }
 
-/// Blocks of a channel gathered from several batches, and where in a run
-/// each came from.
+/// [`fitted`], in a function of its own at every level. The one at the level
+/// the build is for would else be part of its caller, and its arrays on the
+/// stack under those of every other.
+#[inline(never)]
+fn apart<S: Simd, B: Batch, const CHANNELS: usize, const BYTES: usize>(
+    simd: S,
+    pixels: &Pixels<'_>,
+    slots: &[Slot; CHANNELS],
+    across: usize,
+    blocks: &mut [[u8; BYTES]],
+    how: (&Plan, How),
+) -> Report {
+    simd.vectorize(
+        #[inline(always)]
+        || fitted::<S, B, CHANNELS, BYTES>(simd, pixels, slots, across, blocks, how),
+    )
+}
+
+/// The lanes whose bits are set in `mask`, from the first.
+fn lanes(mut mask: u16) -> impl Iterator<Item = usize> {
+    core::iter::from_fn(move || {
+        let lane = mask.trailing_zeros() as usize;
+        mask &= mask.wrapping_sub(1);
+        (lane < LANES).then_some(lane)
+    })
+}
+
+/// The blocks of a channel gathered from several batches, by what they need.
+#[derive(Clone, Copy)]
 struct Gathered<B> {
+    /// Those that need the whole search.
+    new: Group<B>,
+    /// Those that need the search in the second mode alone.
+    begun: Half<B>,
+    /// Room for what the search in the first mode finds of a batch.
+    found: Begun,
+    /// [`Plan::worth_gathering`] and [`Plan::worth_leaving`].
+    worth: [u32; 2],
+}
+
+impl<B: Batch> Gathered<B> {
+    /// None yet, of `source`, to be fitted to `plan`.
+    fn new(source: values::Source, plan: &Plan) -> Self {
+        Self {
+            new: Group::new(source),
+            begun: Half {
+                group: Group::new(source),
+                found: Begun::default(),
+            },
+            found: Begun::default(),
+            worth: [plan.worth_gathering(), plan.worth_leaving()],
+        }
+    }
+
+    /// Fits the blocks of `batch` as `how` says, the first `count` of which
+    /// are the run's from `first` on, writes those that are done, and adds the
+    /// others to these, fitting sixteen of a kind once there are as many.
+    #[inline(always)]
+    fn fit<S: Simd, const BYTES: usize>(
+        &mut self,
+        simd: S,
+        (plan, how): (&Plan, How),
+        batch: &B,
+        (first, count): (usize, usize),
+        written: &mut Written<'_, BYTES>,
+    ) {
+        let Self {
+            new,
+            begun,
+            found,
+            worth: [exact, second],
+        } = self;
+        let stage = Stage::New {
+            exact: *exact,
+            second: *second,
+            begun: found,
+        };
+        let fits = batch.blocks(simd, plan, how, stage);
+        let all = u16::MAX >> (LANES - count);
+        if all & fits.done == u16::MAX {
+            written.put_all(&fits, first);
+            return;
+        }
+        written.put(&fits, all & fits.done, |lane| first + lane);
+        for lane in lanes(all & fits.begun) {
+            if begun.add(batch, lane, first + lane, found) {
+                begun.finish(simd, (plan, how), written);
+            }
+        }
+        for lane in lanes(all & !(fits.done | fits.begun)) {
+            if new.add(batch, lane, first + lane) {
+                new.finish(simd, (plan, how), begun, written);
+            }
+        }
+    }
+
+    /// Fits the blocks there still are as `how` says, however few, and writes
+    /// them.
+    fn finish<S: Simd, const BYTES: usize>(
+        &mut self,
+        simd: S,
+        how: (&Plan, How),
+        written: &mut Written<'_, BYTES>,
+    ) {
+        if self.new.count != 0 {
+            self.new.finish(simd, how, &mut self.begun, written);
+        }
+        if self.begun.group.count != 0 {
+            self.begun.finish(simd, how, written);
+        }
+    }
+}
+
+/// Up to sixteen blocks gathered from several batches, and where in a run
+/// each came from.
+#[derive(Clone, Copy)]
+struct Group<B> {
     batch: B,
     places: [usize; LANES],
     count: usize,
 }
 
-impl<B: Batch> Gathered<B> {
+impl<B: Batch> Group<B> {
     /// None yet, of `source`.
     fn new(source: values::Source) -> Self {
         Self {
@@ -574,17 +672,78 @@ impl<B: Batch> Gathered<B> {
         self.count == LANES
     }
 
-    /// Writes the gathered blocks, as `fits`, and leaves none.
-    #[inline(always)]
-    fn write<const BYTES: usize>(&mut self, fits: &Fits, written: &mut Written<'_, BYTES>) {
-        let lanes = u16::MAX >> (LANES - self.count);
-        written.put(fits, lanes, |lane| self.places[lane]);
+    /// Fits the blocks as `how` says, writes those that are done, adds the
+    /// others to `begun`, and leaves none here.
+    fn finish<S: Simd, const BYTES: usize>(
+        &mut self,
+        simd: S,
+        (plan, how): (&Plan, How),
+        begun: &mut Half<B>,
+        written: &mut Written<'_, BYTES>,
+    ) {
+        self.batch.fill(self.count);
+        let mut found = Begun::default();
+        let stage = Stage::New {
+            exact: NEVER,
+            second: plan.worth_leaving(),
+            begun: &mut found,
+        };
+        let fits = self.batch.blocks(simd, plan, how, stage);
+        let all = u16::MAX >> (LANES - self.count);
+        written.put(&fits, all & fits.done, |lane| self.places[lane]);
+        for lane in lanes(all & fits.begun) {
+            if begun.add(&self.batch, lane, self.places[lane], &found) {
+                begun.finish(simd, (plan, how), written);
+            }
+        }
         self.count = 0;
         self.batch.clear();
     }
 }
 
-/// What a run of a row's blocks has come to so far, for one channel of it.
+/// Blocks gathered for the search in the second mode.
+#[derive(Clone, Copy)]
+struct Half<B> {
+    group: Group<B>,
+    /// What the search in the first mode found of each.
+    found: Begun,
+}
+
+impl<B: Batch> Half<B> {
+    /// [`Group::add`], of a block of which the search in the first mode found
+    /// what `found` has in its `lane`.
+    #[inline(always)]
+    fn add(&mut self, batch: &B, lane: usize, place: usize, found: &Begun) -> bool {
+        self.found.take(self.group.count, found, lane);
+        self.group.add(batch, lane, place)
+    }
+
+    /// Fits the blocks as `how` says, writes them, and leaves none.
+    fn finish<S: Simd, const BYTES: usize>(
+        &mut self,
+        simd: S,
+        (plan, how): (&Plan, How),
+        written: &mut Written<'_, BYTES>,
+    ) {
+        let Self { group, found } = self;
+        group.batch.fill(group.count);
+        found.fill(group.count);
+        let stage = Stage::Begun(found);
+        let fits = group.batch.blocks(simd, plan, how, stage);
+        let all = u16::MAX >> (LANES - group.count);
+        written.put(&fits, all, |lane| group.places[lane]);
+        group.count = 0;
+        group.batch.clear();
+    }
+}
+
+/// The error of each block of a run, aligned as the widest vectors are: the
+/// second channel's are added to the first's just after those are written,
+/// and would wait for them across two lines of the cache.
+#[repr(C, align(64))]
+struct Errors([u64; RUN]);
+
+/// What a run of blocks has come to so far, for one channel of it.
 struct Written<'a, const BYTES: usize> {
     run: &'a mut [[u8; BYTES]],
     /// Each block's error, its channels' added up.

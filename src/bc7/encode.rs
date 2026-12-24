@@ -49,7 +49,6 @@ mod visible;
 
 use crate::bc7::block::Mode;
 use crate::bc7::choice::Choice;
-use crate::decode::Level;
 use crate::encode::color::check::{Checks, Limit};
 use crate::encode::color::texels::Texels;
 use crate::encode::color::weigh::Weigh;
@@ -58,6 +57,7 @@ use crate::encode::size::{Size, readable};
 use crate::encode::{Effort, Metric, REFERENCE, no_reference};
 use crate::error::Error;
 use crate::format::Format;
+use crate::level::Level;
 use crate::pixels::Pixels;
 use fit::Fitted;
 pub use job::Job;
@@ -977,7 +977,7 @@ impl Encoder {
     #[must_use]
     pub fn at(settings: Settings, level: Level) -> Option<Self> {
         let mut encoder = Self::new(settings);
-        encoder.level = Some(level.within(crate::decode::best())?);
+        encoder.level = Some(level.within(crate::level::best())?);
         Some(encoder)
     }
 
@@ -1000,7 +1000,7 @@ impl Encoder {
     /// target runs SSE2 code. The blocks are the same either way.
     #[must_use]
     pub fn level(&self) -> Option<Level> {
-        crate::decode::named(self.level.unwrap_or_else(crate::decode::best))
+        crate::level::named(self.level.unwrap_or_else(crate::level::best))
     }
 
     /// Returns the settings the encoder was made with.
@@ -1171,7 +1171,7 @@ impl Encoder {
             alpha: self.settings.alpha_counts,
         };
         if checks.limit.is_some() || checks.alpha {
-            let level = self.level.unwrap_or_else(crate::decode::best);
+            let level = self.level.unwrap_or_else(crate::level::best);
             let across = (pixels.width as usize).div_ceil(4);
             let (blocks, _) = blocks.as_chunks::<16>();
             self.check(level, pixels, blocks, across, checks, &mut report);
@@ -1194,7 +1194,7 @@ impl Encoder {
         let Some(pass) = self.pass() else {
             return;
         };
-        let level = self.level.unwrap_or_else(crate::decode::best);
+        let level = self.level.unwrap_or_else(crate::level::best);
         let tally = rdo::rewrite_below(level, pixels, blocks, above, &self.weigh, &pass);
         report.error = tally.error_after;
         report.worst = tally.worst_after;
@@ -1295,7 +1295,7 @@ impl Encoder {
         across: usize,
         scratch: Option<&mut Scratch>,
     ) -> Report {
-        let level = self.level.unwrap_or_else(crate::decode::best);
+        let level = self.level.unwrap_or_else(crate::level::best);
         let weigh = &self.weigh;
         let holds = |exact| analytic::Holds {
             exact,
@@ -1424,7 +1424,7 @@ impl Encoder {
         // tuning's curves laid out once.
         let mut stats = analytic::stats::Stats::EMPTY;
         let families = analytic::model::Families::of(&tuning.model);
-        let (level, weigh) = (self.level.unwrap_or_else(crate::decode::best), &self.weigh);
+        let (level, weigh) = (self.level.unwrap_or_else(crate::level::best), &self.weigh);
         let report = fit::blockwise(pixels, blocks, (across, weigh, false), |_, texels| {
             analytic::encode_by(level, &mut stats, texels, weigh, tuning, &families)
         });

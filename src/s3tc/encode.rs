@@ -33,7 +33,6 @@ use fearless_simd::dispatch;
 use fearless_simd::prelude::*;
 
 use super::block::Color;
-use crate::encode::color::check;
 use crate::encode::color::texels::Texels;
 use crate::encode::size::{Size, readable};
 use crate::encode::{REFERENCE, no_reference};
@@ -41,11 +40,11 @@ use crate::error::Error;
 use crate::format::Format;
 use crate::level::Level;
 use crate::pixels::Pixels;
+use alpha::Alphas;
 use colors::{Colors, Palettes};
 use fit::{Batch, Fits, How, LANES, Plan};
 #[cfg(feature = "parallel")]
 pub use job::Job;
-use over::Stored;
 pub use report::Report;
 use settings::LeftOut;
 pub use settings::Settings;
@@ -250,40 +249,26 @@ impl Encoder {
             let report = self.colored(pixels, blocks, across, measured);
             return report.of_image(count, counting.sum(), counting.factor);
         }
-        // Each row of blocks is made whole, its two halves and what they come
-        // to, while its pixels are at hand.
+        // Each row of blocks is made whole, its two halves, while its pixels are
+        // at hand.
         let mut report = Report::default();
-        // The pixels whose colour counts nowhere.
-        let mut unseen = 0;
         for (row, blocks) in blocks.chunks_mut(across).enumerate() {
             let pixels = &pixels.block_row(row);
             alpha::encode(self.vectors(), &self.settings, pixels, blocks);
-            let mut own = self.colored(pixels, blocks, across, false).of_four();
-            if measured {
-                let stored = Stored::of(self.settings.format());
-                let weigh = &counting.own;
-                let shown = self.settings.left_out() == Some(LeftOut::Clear);
-                let level = self.vectors();
-                let (error, worst) =
-                    check::measure(level, stored, pixels, blocks, across, weigh, shown);
-                own = own.with_errors(error, worst);
-                if shown {
-                    unseen += alpha::clear(pixels);
-                }
-            }
+            let mut own = self.colored(pixels, blocks, across, measured).of_four();
             if self.settings.format() == Format::Bc3 {
                 own = own.with_alpha(alpha::modes(blocks));
             }
             report.merge(&own);
         }
         let colors = counting.sum() - counting.own.weights[3];
-        report
-            .of_image(count, counting.sum(), 1)
-            .without(unseen, colors)
+        report.of_image_apart(count, counting.sum(), colors)
     }
 
     /// Fits the colours of [`Encoder::fitted`]'s blocks, into the last eight
-    /// bytes of each.
+    /// bytes of each. The error reported is by the fit's weights; or where the
+    /// blocks have an alpha of their own, already encoded, by the metric's, and
+    /// of both. The pixels whose colour is left out are reported transparent.
     fn colored<const BYTES: usize>(
         &self,
         pixels: &Pixels<'_>,
@@ -298,9 +283,8 @@ impl Encoder {
                 palettes: settings.palettes(),
                 measured,
             };
-            let left_out = settings.left_out();
             dispatch!(self.vectors(), simd => {
-                planned(simd, pixels, (blocks, across), (&plan, &how), left_out)
+                self.planned(simd, pixels, (blocks, across), (&plan, &how))
             })
         } else if REFERENCE {
             self.searched(pixels, blocks, across)
@@ -320,6 +304,9 @@ impl Encoder {
     }
 
     /// [`Encoder::colored`] by the exhaustive search, a block at a time.
+    ///
+    /// Out of line, so that no other encode has the stack this takes.
+    #[inline(never)]
     fn searched<const BYTES: usize>(
         &self,
         pixels: &Pixels<'_>,
@@ -333,39 +320,84 @@ impl Encoder {
             let colors = self.colors(&texels);
             let best = exhaustive::best(level, &colors);
             *color_half(block) = best.block.pack();
-            let transparent = colors.clear.count_ones();
-            report.count_one(best.block.mode(), best.error, transparent);
+            let mut error = [best.error];
+            if BYTES == 16 {
+                let mut alphas = Alphas::new();
+                for (pixel, texel) in texels.rgba.iter().enumerate() {
+                    alphas.rows[pixel / 4][pixel % 4] = texel[3];
+                }
+                let at = [4 * (n % across), 4 * (n / across)];
+                let there = read::there(pixels, at, 1);
+                let run = core::slice::from_ref(block);
+                dispatch!(level, simd => self.add_alphas(simd, &alphas, there, run, &mut error));
+            }
+            let unseen = (0..16).filter(|&pixel| texels.has(pixel) && !colors.counts(pixel));
+            report.count_one(best.block.mode(), error[0], unseen.count() as u32);
         }
         report
     }
-}
 
-/// [`Encoder::colored`] by a plan, sixteen blocks at a time.
-#[inline(always)]
-fn planned<S: Simd, const BYTES: usize>(
-    simd: S,
-    pixels: &Pixels<'_>,
-    (blocks, across): (&mut [[u8; BYTES]], usize),
-    (plan, how): (&Plan, &How),
-    left_out: Option<LeftOut>,
-) -> Report {
-    let mut report = Report::default();
-    let mut batch = Batch::new();
-    let mut fits = Fits::NONE;
-    for (row, blocks) in blocks.chunks_mut(across).enumerate() {
-        for (n, run) in blocks.chunks_mut(LANES).enumerate() {
-            let (at, count) = ([4 * LANES * n, 4 * row], run.len());
-            read::batch(simd, pixels, at, count, left_out, &mut batch);
-            if how.palettes == Palettes::Black {
-                fits = black::blocks(simd, &batch, plan, how);
-            } else {
-                batch.blocks_into(simd, plan, how, &mut fits);
+    /// [`Encoder::colored`] by a plan, sixteen blocks at a time.
+    #[inline(always)]
+    fn planned<S: Simd, const BYTES: usize>(
+        &self,
+        simd: S,
+        pixels: &Pixels<'_>,
+        (blocks, across): (&mut [[u8; BYTES]], usize),
+        (plan, how): (&Plan, &How),
+    ) -> Report {
+        let left_out = self.settings.left_out();
+        let mut report = Report::default();
+        let mut batch = Batch::new();
+        let mut fits = Fits::NONE;
+        // The pixels' alphas, where the blocks have them apart and are measured.
+        let apart = BYTES == 16 && how.measured;
+        let mut alphas = Alphas::new();
+        for (row, blocks) in blocks.chunks_mut(across).enumerate() {
+            for (n, run) in blocks.chunks_mut(LANES).enumerate() {
+                let (at, count) = ([4 * LANES * n, 4 * row], run.len());
+                let read = apart.then_some(&mut alphas);
+                read::batch(simd, pixels, at, count, left_out, read, &mut batch);
+                if how.palettes == Palettes::Black {
+                    fits = black::blocks(simd, &batch, plan, how);
+                } else {
+                    batch.blocks_into(simd, plan, how, &mut fits);
+                }
+                if apart {
+                    // Before the colours are put beside them: a vector of bytes
+                    // just written a few at a time has to wait for them.
+                    let there = read::there(pixels, at, count);
+                    self.add_alphas(simd, &alphas, there, run, &mut fits.errors);
+                }
+                put(&fits, run);
+                let unseen = batch.transparent(count) + alphas.clear;
+                report.count(&fits, count, unseen, how.measured);
             }
-            put(&fits, run);
-            report.count(&fits, count, batch.transparent(count), how.measured);
+        }
+        report
+    }
+
+    /// Adds what the alpha of the blocks `run` is off by to `errors`, those of
+    /// their colours by the fit's weights, and counts both by the metric's.
+    /// `alphas` are those of the blocks' pixels, and `there` the pixels the
+    /// image has, across and down.
+    #[inline(always)]
+    fn add_alphas<S: Simd, const BYTES: usize>(
+        &self,
+        simd: S,
+        alphas: &Alphas,
+        there: [usize; 2],
+        run: &[[u8; BYTES]],
+        errors: &mut [u64],
+    ) {
+        let counting = &self.counting;
+        let [.., weight] = counting.own.weights;
+        let (run, _) = run.as_flattened().as_chunks::<16>();
+        let alphas = alpha::errors(simd, self.settings.format(), alphas, there, run);
+        for (error, alpha) in errors.iter_mut().zip(alphas) {
+            *error = *error * u64::from(counting.factor) + u64::from(alpha) * u64::from(weight);
         }
     }
-    report
 }
 
 /// The half of a block that holds its colours: the last eight bytes, after

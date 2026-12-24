@@ -445,7 +445,7 @@ pub fn encode_default(
         matches!(metric, Metric::Uniform | Metric::Perceptual),
         "a metric that counts a block with alpha every channel alike"
     );
-    let best = crate::decode::best();
+    let best = crate::level::best();
     let level = level.and_then(|level| level.within(best)).unwrap_or(best);
     let visible = match visibility {
         Visibility::Linear => Visible::Linear,

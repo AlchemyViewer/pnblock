@@ -4,18 +4,21 @@
 //! BC2's is each pixel's nearest value of sixteen, by rule. BC3's is a block of
 //! BC4, and [BC4's encoder](crate::rgtc) makes it at the same effort.
 
+mod errors;
 #[cfg(test)]
 mod tests;
 
 use fearless_simd::prelude::*;
-use fearless_simd::{Level, dispatch, u8x16, u8x64, u16x32, u32x16};
+use fearless_simd::{Level, dispatch, u8x64, u16x32, u32x16};
 
 use super::Settings;
 use crate::encode::color::texels::Texels;
+use crate::encode::plane;
 use crate::format::Format;
 use crate::pixels::{PixelFormat, Pixels};
 use crate::rgtc;
 use crate::s3tc::block::Explicit;
+pub(super) use errors::errors;
 
 /// Encodes the alpha of `pixels`, a row of blocks, into the first half of
 /// each of `blocks`, in the settings' format; or does nothing of a format whose
@@ -76,6 +79,29 @@ fn half<const BYTES: usize>(block: &mut [u8; BYTES]) -> &mut [u8; 8] {
 /// The blocks fitted at once.
 const LANES: usize = 16;
 
+/// The alphas of the pixels of sixteen blocks, as [the reader](super::read)
+/// leaves them: aligned as the widest vectors are.
+#[derive(Clone, Debug)]
+#[repr(C, align(64))]
+pub(super) struct Alphas {
+    /// The blocks' four rows, one block's four pixels after another's; 0 for
+    /// the pixels the image lacks.
+    pub(super) rows: [[u8; 4 * LANES]; 4],
+    /// How many of the image's own are 0, where the colour of some pixels is
+    /// left out.
+    pub(super) clear: u32,
+}
+
+impl Alphas {
+    /// Those of opaque blocks, as pixels without an alpha are.
+    pub(super) const fn new() -> Self {
+        Self {
+            rows: [[255; 4 * LANES]; 4],
+            clear: 0,
+        }
+    }
+}
+
 /// BC2's alpha of `runs` of sixteen blocks, all of whose pixels the image
 /// has, the first of them at its left.
 #[inline(always)]
@@ -106,19 +132,11 @@ fn together<S: Simd, const BYTES: usize>(
 /// block's four in the low bits of its lane, the first the lowest.
 #[inline(always)]
 fn quantized<S: Simd>(simd: S, row: &[u8]) -> u32x16<S> {
-    // Each block's four alphas, the highest bytes of its pixels, together.
-    const ALPHAS: [u8; 16] = [3, 7, 11, 15, 3, 7, 11, 15, 3, 7, 11, 15, 3, 7, 11, 15];
-    let alphas = u8x64::block_splat(u8x16::load_array_ref(simd, &ALPHAS));
-    let mut words = [u32x16::splat(simd, 0); 4];
-    for (words, chunk) in words.iter_mut().zip(row.as_chunks::<64>().0) {
-        let bytes = u8x64::load_array_ref(simd, chunk);
-        *words = bytes.swizzle_dyn_within_blocks(alphas).bitcast();
-    }
-    let [a, b, c, d] = words;
-    let four = a.unzip_low(b).unzip_low(c.unzip_low(d));
+    // The last of a pixel's bytes, of RGBA and of BGRA.
+    const ALPHA: u8 = 3;
+    let pairs = plane::of_fours(simd, row, ALPHA).bitcast::<u16x32<S>>();
     // A 17th, of numbers up to 263, is the product's high bits.
     let (half, part) = (u16x32::splat(simd, 8), u16x32::splat(simd, 241));
-    let pairs = four.bitcast::<u16x32<S>>();
     let even = (((pairs & u16x32::splat(simd, 0xFF)) + half) * part) >> 12;
     let odd = (((pairs >> 8) + half) * part) >> 12;
     let bytes = (even | (odd << 4)).bitcast::<u32x16<S>>();
@@ -128,23 +146,6 @@ fn quantized<S: Simd>(simd: S, row: &[u8]) -> u32x16<S> {
 /// The alpha of sixteen that decodes nearest to `alpha`, as 17 times itself.
 const fn nearest(alpha: u8) -> u8 {
     ((alpha as u16 + 8) / 17) as u8
-}
-
-/// The pixels of `pixels` whose alpha is 0.
-pub(super) fn clear(pixels: &Pixels<'_>) -> u64 {
-    if pixels.format == PixelFormat::Rgb8 {
-        return 0;
-    }
-    let wide = 4 * pixels.width as usize;
-    let rows = pixels
-        .data
-        .chunks(pixels.stride)
-        .take(pixels.height as usize);
-    let count = |row: &[u8]| {
-        let (pixels, _) = row[..wide].as_chunks::<4>();
-        pixels.iter().filter(|pixel| pixel[3] == 0).count() as u64
-    };
-    rows.map(count).sum()
 }
 
 /// The blocks of BC3 whose alpha is in each mode, each at its place in a

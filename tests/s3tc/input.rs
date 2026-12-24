@@ -42,7 +42,8 @@ const PIXELS: [PixelFormat; 4] = [
 /// whether extremes are exact and the colour of clear pixels ignored; the
 /// width less one; the height less one; the bytes past each row, with whether
 /// the buffer is a byte short; the alpha cutoff; and the threshold. Then the
-/// weights of red, green and blue, two bytes each.
+/// weights of red, green and blue, two bytes each, and of heavy ones, alpha's
+/// is made of green's.
 pub(crate) fn check(data: &[u8]) {
     let Some((header, bytes)) = data.split_first_chunk::<HEADER>() else {
         return;
@@ -56,7 +57,12 @@ pub(crate) fn check(data: &[u8]) {
         1 => Metric::Perceptual,
         // Light weights and any.
         2 => Metric::Weights([weights[0] % 60, weights[1] % 60, weights[2] % 60, 7]),
-        _ => Metric::Weights([weights[0], weights[1], weights[2], 0]),
+        _ => Metric::Weights([
+            weights[0],
+            weights[1],
+            weights[2],
+            weights[1].rotate_left(7),
+        ]),
     };
     let pixels = PIXELS[usize::from(from & 3)];
     let (packed, held, again) = (from & 4 != 0, from & 8 != 0, from & 16 != 0);

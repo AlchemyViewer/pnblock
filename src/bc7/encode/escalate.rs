@@ -52,7 +52,7 @@ impl Encoder {
         let Some(effort) = self.settings.escalation else {
             return;
         };
-        let level = self.level.unwrap_or_else(crate::decode::best);
+        let level = self.level.unwrap_or_else(crate::level::best);
         let encoder = Encoder {
             level: Some(level),
             limit: Some(limit),

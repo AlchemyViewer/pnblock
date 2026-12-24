@@ -58,21 +58,26 @@
 //! between them. In 8-bit material maps, that is about half of all blocks.
 //!
 //! - [`Fastest`] takes the block's least and greatest values, each drawn in
-//!   by a 32nd of the way between them, unless it is the least or greatest the
+//!   by a 45th of the way between them, unless it is the least or greatest the
 //!   format has. A block that holds one of those is tried in the second mode
-//!   too.
+//!   too. A block whose rows, or columns, are each a single value, as in a
+//!   straight gradient, is also tried with endpoints well outside its values:
+//!   four values evenly apart then come out almost exact.
 //! - [`Faster`] also solves for the endpoints that best fit the choices those
 //!   made, by least squares, and keeps the better pair. It tries the second
 //!   mode where a block only comes near the format's least or greatest value.
-//! - [`Fast`] then tries the four pairs with one endpoint a step away.
-//! - [`Default`] starts from four pairs, and tries all eight pairs a step
-//!   away from the best.
+//! - [`Fast`] then tries the four pairs with one endpoint a step away. In the
+//!   second mode, where all but one of a block's values are close to the
+//!   format's least or greatest, it also tries an endpoint among the close
+//!   ones.
+//! - [`Default`] starts from four pairs, one of them with an endpoint outside
+//!   the block's values, and tries all eight pairs a step away from the best.
 //! - [`Reference`] tries every pair of endpoints in both modes, so its blocks
 //!   are the best there are. It takes up to about 0.3 ms per block.
 //!
 //! Against [`Reference`], over the maps of 17 materials, [`Default`] loses
-//! 0.12 to 0.24 dB of PSNR in the mean of each kind of map, [`Fast`] 0.3 to
-//! 0.5, [`Faster`] 0.8 to 0.9 and [`Fastest`] 1.2 to 1.5.
+//! 0.07 to 0.18 dB of PSNR in the mean of each kind of map, [`Fast`] 0.3 to
+//! 0.5, [`Faster`] about 0.8 and [`Fastest`] 1.2 to 1.5.
 //!
 //! [`Fastest`]: crate::Effort::Fastest
 //! [`Faster`]: crate::Effort::Faster
@@ -88,7 +93,7 @@ pub(crate) mod fast;
 pub(crate) mod palette;
 pub(crate) mod reference;
 
-use crate::decode::Profiled;
+use crate::profile::Profiled;
 
 #[cfg(feature = "encode")]
 pub use block::Mode;

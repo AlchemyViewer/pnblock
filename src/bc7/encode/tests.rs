@@ -80,7 +80,7 @@ fn lean_encodes_fit_a_main_threads_stack() {
             if alpha { 255 } else { (state >> 56) as u8 }
         })
         .collect();
-    for level in crate::decode::every_level() {
+    for level in crate::level::every_level() {
         let fallback = level.is_fallback();
         let rgba = &rgba;
         std::thread::scope(|scope| {
@@ -170,9 +170,9 @@ fn weights_in_a_larger_unit_make_the_same_blocks() {
         Effort::Reference,
     ] {
         let (pixels, levels): (_, Vec<_>) = if effort == Effort::Reference {
-            (tiny, vec![crate::decode::best()])
+            (tiny, vec![crate::level::best()])
         } else {
-            (pixels, crate::decode::every_level().collect())
+            (pixels, crate::level::every_level().collect())
         };
         // Weights all 1 but an opaque block's, apart.
         let apart = Weigh {

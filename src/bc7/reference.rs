@@ -12,8 +12,8 @@
 //! 255, which [`image`](super::image) puts in after either decoder.
 
 use crate::bc7::block::Block;
-use crate::decode::walk;
 use crate::pixels::PixelFormat;
+use crate::walk;
 
 /// The sixteen pixels of the block `bytes` as RGBA, in rows from the top
 /// left.

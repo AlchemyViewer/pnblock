@@ -1303,7 +1303,7 @@ pub(crate) fn encode_with(
     tuning: &Tuning,
     families: &model::Families,
 ) -> Fitted {
-    let (level, weigh) = (crate::decode::best(), &Weigh::weights(*weights));
+    let (level, weigh) = (crate::level::best(), &Weigh::weights(*weights));
     encode_by(level, stats, texels, weigh, tuning, families)
 }
 

@@ -10,6 +10,7 @@ use crate::bc7::block::tests::Random;
 use crate::encode::color::texels::Texels;
 use crate::level::every_level;
 use crate::pixels::{PixelFormat, Pixels};
+use crate::s3tc::encode::alpha::Alphas;
 use crate::s3tc::encode::colors::{Colors, Palettes};
 use crate::s3tc::encode::fit::{Batch, LANES};
 use crate::s3tc::encode::settings::LeftOut;
@@ -34,6 +35,21 @@ fn alone(
     let mut batch = Batch::new();
     batch.put(&blocks);
     batch
+}
+
+/// Holds `alphas` to those of the `count` blocks from `at` on, and where asked,
+/// how many of them are `clear`.
+fn alphas_hold(alphas: &Alphas, clear: bool, pixels: &Pixels<'_>, at: [usize; 2], count: usize) {
+    let mut none = 0;
+    for n in 0..count {
+        let texels = Texels::cut(pixels, at[0] + 4 * n, at[1]);
+        for (pixel, own) in texels.rgba.iter().enumerate() {
+            let found = alphas.rows[pixel / 4][4 * n + pixel % 4];
+            assert_eq!(found, own[3], "block {n}, pixel {pixel} of {pixels:?}");
+            none += u32::from(texels.has(pixel) && found == 0);
+        }
+    }
+    assert_eq!(alphas.clear, if clear { none } else { 0 }, "{pixels:?}");
 }
 
 #[test]
@@ -70,12 +86,21 @@ fn blocks_read_together_as_each_alone() {
                         let expected = alone(&pixels, at, count, left_out);
                         for level in every_level() {
                             let mut found = Batch::new();
+                            let mut alphas = Alphas::new();
                             // What a batch at an edge leaves behind.
                             found.counts[2][7] = 0;
                             found.clear[3] = 12;
                             found.weighted = true;
                             dispatch!(level, simd => {
-                                batch(simd, &pixels, at, count, left_out, &mut found);
+                                batch(
+                                    simd,
+                                    &pixels,
+                                    at,
+                                    count,
+                                    left_out,
+                                    Some(&mut alphas),
+                                    &mut found,
+                                );
                             });
                             let what = (level, at, count, left_out, pixels);
                             // What lies in the lanes past the blocks is let be.
@@ -89,6 +114,9 @@ fn blocks_read_together_as_each_alone() {
                             assert_eq!(found.clear[..count], expected.clear[..count], "{what:?}");
                             assert!(found.weighted || !expected.weighted, "{what:?}");
                             assert_eq!(found.transparent(count), expected.transparent(count));
+                            if format != PixelFormat::Rgb8 {
+                                alphas_hold(&alphas, left_out.is_some(), &pixels, at, count);
+                            }
                         }
                     }
                 }

@@ -9,10 +9,10 @@
 //! chapter's `(R, 0, 0, 1)` and `(R, G, 0, 1)`.
 
 use super::palette::{self, Value};
-use crate::decode::walk;
 use crate::format::Format;
 use crate::pixels::PixelFormat;
 use crate::profile::Profile;
+use crate::walk;
 
 /// The sixteen codes of a channel's block, in rows from the top left: the
 /// 48 bits after its two endpoints, three to a pixel from the lowest.
