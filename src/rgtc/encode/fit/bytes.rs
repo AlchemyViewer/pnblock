@@ -11,7 +11,7 @@
 use fearless_simd::prelude::*;
 use fearless_simd::{i16x32, i32x16, mask16x32, u8x64, u16x32, u32x16};
 
-use super::{BARRED, Batch, F, Fits, How, LANES, M, Plan, Samples, Sums};
+use super::{BARRED, Batch, F, Fits, How, LANES, M, Plan, Samples, Stage, Sums};
 use super::{codes, fitted, packed, parts};
 use crate::pixels::Pixels;
 use crate::rgtc::encode::read::{self, Slot};
@@ -20,7 +20,7 @@ use crate::rgtc::encode::values::{Source, Values};
 /// Sixteen blocks' values as bytes, aligned as the widest vectors are, and
 /// first in the struct, so that no vector of them straddles two lines of the
 /// cache.
-#[derive(Clone, Debug)]
+#[derive(Clone, Copy, Debug)]
 #[repr(C, align(64))]
 pub(crate) struct ByteBatch {
     /// The blocks' four rows, one block's four pixels after another's.
@@ -46,13 +46,13 @@ impl ByteBatch {
         simd: S,
         plan: &Plan,
         how: How,
-        least: u32,
+        stage: Stage<'_>,
     ) -> Fits {
         simd.vectorize(
             #[inline(always)]
             || {
                 let lanes = Lanes::of(simd, self);
-                let (keep, how) = (how.keep, (plan, how.measured, least));
+                let (keep, how) = (how.keep, (plan, how.measured, stage));
                 match (self.weighted, keep) {
                     (false, false) => fitted::<S, _, SEARCH, false, false>(simd, lanes, how),
                     (false, true) => fitted::<S, _, SEARCH, false, true>(simd, lanes, how),
@@ -106,7 +106,13 @@ impl Batch for ByteBatch {
     fn take(&mut self, to: usize, other: &Self, lane: usize) {
         for row in 0..4 {
             self.rows[row][4 * to..][..4].copy_from_slice(&other.rows[row][4 * lane..][..4]);
-            self.counts[row][4 * to..][..4].copy_from_slice(&other.counts[row][4 * lane..][..4]);
+        }
+        // Every value here counts until told otherwise.
+        if other.weighted {
+            for row in 0..4 {
+                let counts = &other.counts[row][4 * lane..][..4];
+                self.counts[row][4 * to..][..4].copy_from_slice(counts);
+            }
         }
         self.weighted |= other.weighted;
     }
@@ -130,11 +136,11 @@ impl Batch for ByteBatch {
     }
 
     #[inline(always)]
-    fn blocks<S: Simd>(&self, simd: S, plan: &Plan, how: How, least: u32) -> Fits {
+    fn blocks<S: Simd>(&self, simd: S, plan: &Plan, how: How, stage: Stage<'_>) -> Fits {
         if plan.starts.is_empty() {
-            self.fits::<S, false>(simd, plan, how, least)
+            self.fits::<S, false>(simd, plan, how, stage)
         } else {
-            self.fits::<S, true>(simd, plan, how, least)
+            self.fits::<S, true>(simd, plan, how, stage)
         }
     }
 }
@@ -299,6 +305,36 @@ impl<S: Simd> Samples<S> for Lanes<'_, S> {
     }
 
     #[cfg_attr(not(debug_assertions), inline(always))]
+    fn maybe_striped(&self, simd: S) -> M<S> {
+        let zero = u32x16::splat(simd, 0);
+        let first = u8x64::load_array_ref(simd, &self.batch.rows[0]);
+        let last = u8x64::load_array_ref(simd, &self.batch.rows[3]);
+        let down = (first ^ last).bitcast::<u32x16<S>>();
+        uneven(first).simd_eq(zero) | down.simd_eq(zero)
+    }
+
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    fn striped<const WEIGHTED: bool>(&self, simd: S) -> M<S> {
+        let zero = u32x16::splat(simd, 0);
+        let first = u8x64::load_array_ref(simd, &self.batch.rows[0]);
+        let (mut across, mut down) = (zero, zero);
+        for row in &self.batch.rows {
+            let x = u8x64::load_array_ref(simd, row);
+            across |= uneven(x);
+            down |= (x ^ first).bitcast::<u32x16<S>>();
+        }
+        let mut striped = across.simd_eq(zero) | down.simd_eq(zero);
+        if WEIGHTED {
+            let mut out = u8x64::splat(simd, 0);
+            for counts in &self.batch.counts {
+                out |= !u8x64::load_array_ref(simd, counts);
+            }
+            striped &= out.bitcast::<u32x16<S>>().simd_eq(zero);
+        }
+        striped
+    }
+
+    #[cfg_attr(not(debug_assertions), inline(always))]
     fn bounds<const WEIGHTED: bool, const INSIDE: bool>(
         &self,
         simd: S,
@@ -415,6 +451,7 @@ impl<S: Simd> Samples<S> for Lanes<'_, S> {
         simd: S,
         [low, high]: [F<S>; 2],
         alone: M<S>,
+        [done, begun]: [u16; 2],
     ) -> Fits {
         let zero = I::splat(simd, 0);
         let seven = I::splat(simd, 7);
@@ -454,7 +491,8 @@ impl<S: Simd> Samples<S> for Lanes<'_, S> {
                 [0; LANES]
             },
             six: alone.to_bitmask() as u16,
-            done: u16::MAX,
+            done,
+            begun,
         }
     }
 
@@ -465,6 +503,7 @@ impl<S: Simd> Samples<S> for Lanes<'_, S> {
         [low, high]: [F<S>; 2],
         six: M<S>,
         alone: M<S>,
+        [done, begun]: [u16; 2],
     ) -> Fits {
         let zero = I::splat(simd, 0);
         let one = I::splat(simd, 1);
@@ -519,7 +558,8 @@ impl<S: Simd> Samples<S> for Lanes<'_, S> {
                 [0; LANES]
             },
             six: six.to_bitmask() as u16,
-            done: u16::MAX,
+            done,
+            begun,
         }
     }
 }
@@ -528,6 +568,13 @@ impl<S: Simd> Samples<S> for Lanes<'_, S> {
 #[cfg_attr(not(debug_assertions), inline(always))]
 fn along<S: Simd>(x: u8x64<S>, by: u32) -> u8x64<S> {
     (x.bitcast::<u32x16<S>>() >> by).bitcast()
+}
+
+/// 0 for each block whose four bytes of `x` are one value.
+#[cfg_attr(not(debug_assertions), inline(always))]
+fn uneven<S: Simd>(x: u8x64<S>) -> u32x16<S> {
+    // The last has none after it, and is dropped.
+    (x ^ along(x, 8)).bitcast::<u32x16<S>>() << 8
 }
 
 /// Each of `x`, whole numbers of a byte, as all four of a block's bytes in a

@@ -453,70 +453,70 @@ encode bc2-rgba-unorm from rgb8, default, threshold: 572d11cee381f267
 encode bc2-rgba-unorm from rgb8, default, escalation: d29399e3aa928292
 encode bc2-rgba-unorm from rgb8, default, clear colour ignored: 3e3570342ebc3cdc
 encode bc2-rgba-unorm from rgb8, default, every option: 22ac5ac2747a42d8
-encode bc3-rgba-unorm from rgba8, fastest, plain: d19f78b92ed07709
-encode bc3-rgba-unorm from rgba8, fastest, light weights: 52c66056d65efff6
-encode bc3-rgba-unorm from rgba8, fastest, heavy weights: 7697d21b7218390d
-encode bc3-rgba-unorm from rgba8, fastest, threshold: 6ba3328a13c92d85
-encode bc3-rgba-unorm from rgba8, fastest, escalation: 627aa9664a5c7f7c
-encode bc3-rgba-unorm from rgba8, fastest, clear colour ignored: cfc8a1c0f1b4c744
-encode bc3-rgba-unorm from rgba8, fastest, exact extremes: d19f78b92ed07709
-encode bc3-rgba-unorm from rgba8, fastest, every option: 4f1da937ca5a92b7
-encode bc3-rgba-unorm from rgba8, faster, plain: 812bdd475291e6b2
-encode bc3-rgba-unorm from rgba8, faster, light weights: 051509d4358bdb0a
-encode bc3-rgba-unorm from rgba8, faster, heavy weights: 495ac26bbf9e3c2b
-encode bc3-rgba-unorm from rgba8, faster, threshold: 4bda6160a06daa0b
-encode bc3-rgba-unorm from rgba8, faster, escalation: 6aa89e7975387abe
-encode bc3-rgba-unorm from rgba8, faster, clear colour ignored: de0386e15ffb54ea
-encode bc3-rgba-unorm from rgba8, faster, exact extremes: fa20c1ffbed0a06e
-encode bc3-rgba-unorm from rgba8, faster, every option: b96a4c6b7d4cb6cc
-encode bc3-rgba-unorm from rgba8, fast, plain: 14ca56a8779558d1
-encode bc3-rgba-unorm from rgba8, fast, light weights: 0ebeebf4c3af747f
-encode bc3-rgba-unorm from rgba8, fast, heavy weights: 3492bd88e3b52c9a
-encode bc3-rgba-unorm from rgba8, fast, threshold: 52459a46d23f4470
-encode bc3-rgba-unorm from rgba8, fast, escalation: 98b444894121c234
-encode bc3-rgba-unorm from rgba8, fast, clear colour ignored: 46637452716ddec1
-encode bc3-rgba-unorm from rgba8, fast, exact extremes: e9bf70592edcd96f
-encode bc3-rgba-unorm from rgba8, fast, every option: 6f17c83595f7fb96
-encode bc3-rgba-unorm from rgba8, default, plain: 255fb4169b3a0e68
-encode bc3-rgba-unorm from rgba8, default, light weights: 9dd77540121ef6ba
-encode bc3-rgba-unorm from rgba8, default, heavy weights: 2ed780c73c9b1d57
-encode bc3-rgba-unorm from rgba8, default, threshold: 7c4ce3c365de5835
-encode bc3-rgba-unorm from rgba8, default, escalation: 5a93fa7870e5610e
-encode bc3-rgba-unorm from rgba8, default, clear colour ignored: 0fb309e89eb99017
-encode bc3-rgba-unorm from rgba8, default, exact extremes: 4d91ed5c7a9bc292
-encode bc3-rgba-unorm from rgba8, default, every option: be7263f08f397fb4
-encode bc3-rgba-unorm from bgra8, fastest, plain: d19f78b92ed07709
-encode bc3-rgba-unorm from bgra8, fastest, light weights: 52c66056d65efff6
-encode bc3-rgba-unorm from bgra8, fastest, heavy weights: 7697d21b7218390d
-encode bc3-rgba-unorm from bgra8, fastest, threshold: 6ba3328a13c92d85
-encode bc3-rgba-unorm from bgra8, fastest, escalation: 627aa9664a5c7f7c
-encode bc3-rgba-unorm from bgra8, fastest, clear colour ignored: cfc8a1c0f1b4c744
-encode bc3-rgba-unorm from bgra8, fastest, exact extremes: d19f78b92ed07709
-encode bc3-rgba-unorm from bgra8, fastest, every option: 4f1da937ca5a92b7
-encode bc3-rgba-unorm from bgra8, faster, plain: 812bdd475291e6b2
-encode bc3-rgba-unorm from bgra8, faster, light weights: 051509d4358bdb0a
-encode bc3-rgba-unorm from bgra8, faster, heavy weights: 495ac26bbf9e3c2b
-encode bc3-rgba-unorm from bgra8, faster, threshold: 4bda6160a06daa0b
-encode bc3-rgba-unorm from bgra8, faster, escalation: 6aa89e7975387abe
-encode bc3-rgba-unorm from bgra8, faster, clear colour ignored: de0386e15ffb54ea
-encode bc3-rgba-unorm from bgra8, faster, exact extremes: fa20c1ffbed0a06e
-encode bc3-rgba-unorm from bgra8, faster, every option: b96a4c6b7d4cb6cc
-encode bc3-rgba-unorm from bgra8, fast, plain: 14ca56a8779558d1
-encode bc3-rgba-unorm from bgra8, fast, light weights: 0ebeebf4c3af747f
-encode bc3-rgba-unorm from bgra8, fast, heavy weights: 3492bd88e3b52c9a
-encode bc3-rgba-unorm from bgra8, fast, threshold: 52459a46d23f4470
-encode bc3-rgba-unorm from bgra8, fast, escalation: 98b444894121c234
-encode bc3-rgba-unorm from bgra8, fast, clear colour ignored: 46637452716ddec1
-encode bc3-rgba-unorm from bgra8, fast, exact extremes: e9bf70592edcd96f
-encode bc3-rgba-unorm from bgra8, fast, every option: 6f17c83595f7fb96
-encode bc3-rgba-unorm from bgra8, default, plain: 255fb4169b3a0e68
-encode bc3-rgba-unorm from bgra8, default, light weights: 9dd77540121ef6ba
-encode bc3-rgba-unorm from bgra8, default, heavy weights: 2ed780c73c9b1d57
-encode bc3-rgba-unorm from bgra8, default, threshold: 7c4ce3c365de5835
-encode bc3-rgba-unorm from bgra8, default, escalation: 5a93fa7870e5610e
-encode bc3-rgba-unorm from bgra8, default, clear colour ignored: 0fb309e89eb99017
-encode bc3-rgba-unorm from bgra8, default, exact extremes: 4d91ed5c7a9bc292
-encode bc3-rgba-unorm from bgra8, default, every option: be7263f08f397fb4
+encode bc3-rgba-unorm from rgba8, fastest, plain: 8bec295605626df2
+encode bc3-rgba-unorm from rgba8, fastest, light weights: f3b094d0d72ff992
+encode bc3-rgba-unorm from rgba8, fastest, heavy weights: e72226fca401e078
+encode bc3-rgba-unorm from rgba8, fastest, threshold: ecaf78900fb3d876
+encode bc3-rgba-unorm from rgba8, fastest, escalation: 01feb42ea9830349
+encode bc3-rgba-unorm from rgba8, fastest, clear colour ignored: 0ce478b975324caa
+encode bc3-rgba-unorm from rgba8, fastest, exact extremes: 8bec295605626df2
+encode bc3-rgba-unorm from rgba8, fastest, every option: 73180d8d9c0661ed
+encode bc3-rgba-unorm from rgba8, faster, plain: add078dff3b8efa1
+encode bc3-rgba-unorm from rgba8, faster, light weights: 33ca82c47531752f
+encode bc3-rgba-unorm from rgba8, faster, heavy weights: 65dbfae23065220a
+encode bc3-rgba-unorm from rgba8, faster, threshold: eb4bbc7e4e62db40
+encode bc3-rgba-unorm from rgba8, faster, escalation: bb4ad0b628188d35
+encode bc3-rgba-unorm from rgba8, faster, clear colour ignored: e200040864e9a215
+encode bc3-rgba-unorm from rgba8, faster, exact extremes: 5b64c36269f3a786
+encode bc3-rgba-unorm from rgba8, faster, every option: 388d73cc0e8e5751
+encode bc3-rgba-unorm from rgba8, fast, plain: af9af018289cf01a
+encode bc3-rgba-unorm from rgba8, fast, light weights: e7fa1d6da21154d6
+encode bc3-rgba-unorm from rgba8, fast, heavy weights: 3fa6a91712aab69e
+encode bc3-rgba-unorm from rgba8, fast, threshold: 8fd5fa95d839f063
+encode bc3-rgba-unorm from rgba8, fast, escalation: 83c18aee0df64a06
+encode bc3-rgba-unorm from rgba8, fast, clear colour ignored: e1c1885c7963f901
+encode bc3-rgba-unorm from rgba8, fast, exact extremes: 6d1ff4cd43dd8c8c
+encode bc3-rgba-unorm from rgba8, fast, every option: fa198bd1fe3f89a3
+encode bc3-rgba-unorm from rgba8, default, plain: d3fbe795c200c89d
+encode bc3-rgba-unorm from rgba8, default, light weights: f17ab3ba88bcb149
+encode bc3-rgba-unorm from rgba8, default, heavy weights: fe584d30f2af43ad
+encode bc3-rgba-unorm from rgba8, default, threshold: 04146c87636f2644
+encode bc3-rgba-unorm from rgba8, default, escalation: 032a6f10e227f6a6
+encode bc3-rgba-unorm from rgba8, default, clear colour ignored: ffd7ee375367e55c
+encode bc3-rgba-unorm from rgba8, default, exact extremes: 629ec42f06de5821
+encode bc3-rgba-unorm from rgba8, default, every option: 83e7305e8eb6f903
+encode bc3-rgba-unorm from bgra8, fastest, plain: 8bec295605626df2
+encode bc3-rgba-unorm from bgra8, fastest, light weights: f3b094d0d72ff992
+encode bc3-rgba-unorm from bgra8, fastest, heavy weights: e72226fca401e078
+encode bc3-rgba-unorm from bgra8, fastest, threshold: ecaf78900fb3d876
+encode bc3-rgba-unorm from bgra8, fastest, escalation: 01feb42ea9830349
+encode bc3-rgba-unorm from bgra8, fastest, clear colour ignored: 0ce478b975324caa
+encode bc3-rgba-unorm from bgra8, fastest, exact extremes: 8bec295605626df2
+encode bc3-rgba-unorm from bgra8, fastest, every option: 73180d8d9c0661ed
+encode bc3-rgba-unorm from bgra8, faster, plain: add078dff3b8efa1
+encode bc3-rgba-unorm from bgra8, faster, light weights: 33ca82c47531752f
+encode bc3-rgba-unorm from bgra8, faster, heavy weights: 65dbfae23065220a
+encode bc3-rgba-unorm from bgra8, faster, threshold: eb4bbc7e4e62db40
+encode bc3-rgba-unorm from bgra8, faster, escalation: bb4ad0b628188d35
+encode bc3-rgba-unorm from bgra8, faster, clear colour ignored: e200040864e9a215
+encode bc3-rgba-unorm from bgra8, faster, exact extremes: 5b64c36269f3a786
+encode bc3-rgba-unorm from bgra8, faster, every option: 388d73cc0e8e5751
+encode bc3-rgba-unorm from bgra8, fast, plain: af9af018289cf01a
+encode bc3-rgba-unorm from bgra8, fast, light weights: e7fa1d6da21154d6
+encode bc3-rgba-unorm from bgra8, fast, heavy weights: 3fa6a91712aab69e
+encode bc3-rgba-unorm from bgra8, fast, threshold: 8fd5fa95d839f063
+encode bc3-rgba-unorm from bgra8, fast, escalation: 83c18aee0df64a06
+encode bc3-rgba-unorm from bgra8, fast, clear colour ignored: e1c1885c7963f901
+encode bc3-rgba-unorm from bgra8, fast, exact extremes: 6d1ff4cd43dd8c8c
+encode bc3-rgba-unorm from bgra8, fast, every option: fa198bd1fe3f89a3
+encode bc3-rgba-unorm from bgra8, default, plain: d3fbe795c200c89d
+encode bc3-rgba-unorm from bgra8, default, light weights: f17ab3ba88bcb149
+encode bc3-rgba-unorm from bgra8, default, heavy weights: fe584d30f2af43ad
+encode bc3-rgba-unorm from bgra8, default, threshold: 04146c87636f2644
+encode bc3-rgba-unorm from bgra8, default, escalation: 032a6f10e227f6a6
+encode bc3-rgba-unorm from bgra8, default, clear colour ignored: ffd7ee375367e55c
+encode bc3-rgba-unorm from bgra8, default, exact extremes: 629ec42f06de5821
+encode bc3-rgba-unorm from bgra8, default, every option: 83e7305e8eb6f903
 encode bc3-rgba-unorm from rgb8, fastest, plain: d6771bfa1b1e4741
 encode bc3-rgba-unorm from rgb8, fastest, light weights: 4fba330e975fc2b7
 encode bc3-rgba-unorm from rgb8, fastest, heavy weights: 15641f1c6c5bdbca
@@ -549,151 +549,151 @@ encode bc3-rgba-unorm from rgb8, default, escalation: d1c158208978f9d4
 encode bc3-rgba-unorm from rgb8, default, clear colour ignored: b1960a425fde792e
 encode bc3-rgba-unorm from rgb8, default, exact extremes: b1960a425fde792e
 encode bc3-rgba-unorm from rgb8, default, every option: b4adf844f06b74d2
-encode bc4-r-unorm from rgba8, fastest, plain: 3caf1ad5bff853df
-encode bc4-r-unorm from rgba8, fastest, exact extremes: 3caf1ad5bff853df
-encode bc4-r-unorm from rgba8, fastest, green: c94bdba9c3d2774d
-encode bc4-r-unorm from rgba8, fastest, blue: 86a140071b53b5e5
-encode bc4-r-unorm from rgba8, fastest, alpha: e0213c661ead35da
-encode bc4-r-unorm from rgba8, faster, plain: 93d76f2c234b66d1
-encode bc4-r-unorm from rgba8, faster, exact extremes: 98240a6590fab68b
-encode bc4-r-unorm from rgba8, faster, green: d38c450489f84939
-encode bc4-r-unorm from rgba8, faster, blue: f636c2fc60171279
-encode bc4-r-unorm from rgba8, faster, alpha: 2b1e211c5d91ff45
-encode bc4-r-unorm from rgba8, fast, plain: 20fee637b17849c9
-encode bc4-r-unorm from rgba8, fast, exact extremes: dec6ff7aec37c262
-encode bc4-r-unorm from rgba8, fast, green: f7c15ef14ea1b1dd
-encode bc4-r-unorm from rgba8, fast, blue: 723d77c10baa1bc5
-encode bc4-r-unorm from rgba8, fast, alpha: 2980782ed9364ba5
-encode bc4-r-unorm from rgba8, default, plain: 4fe9dcf87b87b144
-encode bc4-r-unorm from rgba8, default, exact extremes: 8f6dea83cb482e77
-encode bc4-r-unorm from rgba8, default, green: 3806275d67c927be
-encode bc4-r-unorm from rgba8, default, blue: 83a1b65a0e561777
-encode bc4-r-unorm from rgba8, default, alpha: d2e213147c855ee4
-encode bc4-r-unorm from bgra8, fastest, plain: 3caf1ad5bff853df
-encode bc4-r-unorm from bgra8, fastest, exact extremes: 3caf1ad5bff853df
-encode bc4-r-unorm from bgra8, fastest, green: c94bdba9c3d2774d
-encode bc4-r-unorm from bgra8, fastest, blue: 86a140071b53b5e5
-encode bc4-r-unorm from bgra8, fastest, alpha: e0213c661ead35da
-encode bc4-r-unorm from bgra8, faster, plain: 93d76f2c234b66d1
-encode bc4-r-unorm from bgra8, faster, exact extremes: 98240a6590fab68b
-encode bc4-r-unorm from bgra8, faster, green: d38c450489f84939
-encode bc4-r-unorm from bgra8, faster, blue: f636c2fc60171279
-encode bc4-r-unorm from bgra8, faster, alpha: 2b1e211c5d91ff45
-encode bc4-r-unorm from bgra8, fast, plain: 20fee637b17849c9
-encode bc4-r-unorm from bgra8, fast, exact extremes: dec6ff7aec37c262
-encode bc4-r-unorm from bgra8, fast, green: f7c15ef14ea1b1dd
-encode bc4-r-unorm from bgra8, fast, blue: 723d77c10baa1bc5
-encode bc4-r-unorm from bgra8, fast, alpha: 2980782ed9364ba5
-encode bc4-r-unorm from bgra8, default, plain: 4fe9dcf87b87b144
-encode bc4-r-unorm from bgra8, default, exact extremes: 8f6dea83cb482e77
-encode bc4-r-unorm from bgra8, default, green: 3806275d67c927be
-encode bc4-r-unorm from bgra8, default, blue: 83a1b65a0e561777
-encode bc4-r-unorm from bgra8, default, alpha: d2e213147c855ee4
-encode bc4-r-unorm from rgb8, fastest, plain: 3caf1ad5bff853df
-encode bc4-r-unorm from rgb8, fastest, exact extremes: 3caf1ad5bff853df
-encode bc4-r-unorm from rgb8, fastest, green: c94bdba9c3d2774d
-encode bc4-r-unorm from rgb8, fastest, blue: 86a140071b53b5e5
+encode bc4-r-unorm from rgba8, fastest, plain: 45d377e57404fd6f
+encode bc4-r-unorm from rgba8, fastest, exact extremes: 45d377e57404fd6f
+encode bc4-r-unorm from rgba8, fastest, green: 2ef31f0a17339681
+encode bc4-r-unorm from rgba8, fastest, blue: 1bf40be3beb44c1f
+encode bc4-r-unorm from rgba8, fastest, alpha: a3cc133fb9497e5d
+encode bc4-r-unorm from rgba8, faster, plain: 0842851656fc5526
+encode bc4-r-unorm from rgba8, faster, exact extremes: 0dac81f435a7af06
+encode bc4-r-unorm from rgba8, faster, green: 1b9da8bdc4c35402
+encode bc4-r-unorm from rgba8, faster, blue: 0fd2def605c18228
+encode bc4-r-unorm from rgba8, faster, alpha: abe54add74a09076
+encode bc4-r-unorm from rgba8, fast, plain: 18a1c2be0d5e59d2
+encode bc4-r-unorm from rgba8, fast, exact extremes: 6cbf2cf0c448e76d
+encode bc4-r-unorm from rgba8, fast, green: eb6df2bcf138a495
+encode bc4-r-unorm from rgba8, fast, blue: 7a4d078bd22420bb
+encode bc4-r-unorm from rgba8, fast, alpha: 0c97d8f5807d2a19
+encode bc4-r-unorm from rgba8, default, plain: 7713cd8b5eab8335
+encode bc4-r-unorm from rgba8, default, exact extremes: 14dfef3689caed56
+encode bc4-r-unorm from rgba8, default, green: bad900d6bf1c4858
+encode bc4-r-unorm from rgba8, default, blue: 39078a053f608571
+encode bc4-r-unorm from rgba8, default, alpha: 943e1e65fa43b64b
+encode bc4-r-unorm from bgra8, fastest, plain: 45d377e57404fd6f
+encode bc4-r-unorm from bgra8, fastest, exact extremes: 45d377e57404fd6f
+encode bc4-r-unorm from bgra8, fastest, green: 2ef31f0a17339681
+encode bc4-r-unorm from bgra8, fastest, blue: 1bf40be3beb44c1f
+encode bc4-r-unorm from bgra8, fastest, alpha: a3cc133fb9497e5d
+encode bc4-r-unorm from bgra8, faster, plain: 0842851656fc5526
+encode bc4-r-unorm from bgra8, faster, exact extremes: 0dac81f435a7af06
+encode bc4-r-unorm from bgra8, faster, green: 1b9da8bdc4c35402
+encode bc4-r-unorm from bgra8, faster, blue: 0fd2def605c18228
+encode bc4-r-unorm from bgra8, faster, alpha: abe54add74a09076
+encode bc4-r-unorm from bgra8, fast, plain: 18a1c2be0d5e59d2
+encode bc4-r-unorm from bgra8, fast, exact extremes: 6cbf2cf0c448e76d
+encode bc4-r-unorm from bgra8, fast, green: eb6df2bcf138a495
+encode bc4-r-unorm from bgra8, fast, blue: 7a4d078bd22420bb
+encode bc4-r-unorm from bgra8, fast, alpha: 0c97d8f5807d2a19
+encode bc4-r-unorm from bgra8, default, plain: 7713cd8b5eab8335
+encode bc4-r-unorm from bgra8, default, exact extremes: 14dfef3689caed56
+encode bc4-r-unorm from bgra8, default, green: bad900d6bf1c4858
+encode bc4-r-unorm from bgra8, default, blue: 39078a053f608571
+encode bc4-r-unorm from bgra8, default, alpha: 943e1e65fa43b64b
+encode bc4-r-unorm from rgb8, fastest, plain: 45d377e57404fd6f
+encode bc4-r-unorm from rgb8, fastest, exact extremes: 45d377e57404fd6f
+encode bc4-r-unorm from rgb8, fastest, green: 2ef31f0a17339681
+encode bc4-r-unorm from rgb8, fastest, blue: 1bf40be3beb44c1f
 encode bc4-r-unorm from rgb8, fastest, alpha: e2000737a92f3fef
-encode bc4-r-unorm from rgb8, faster, plain: 93d76f2c234b66d1
-encode bc4-r-unorm from rgb8, faster, exact extremes: 98240a6590fab68b
-encode bc4-r-unorm from rgb8, faster, green: d38c450489f84939
-encode bc4-r-unorm from rgb8, faster, blue: f636c2fc60171279
+encode bc4-r-unorm from rgb8, faster, plain: 0842851656fc5526
+encode bc4-r-unorm from rgb8, faster, exact extremes: 0dac81f435a7af06
+encode bc4-r-unorm from rgb8, faster, green: 1b9da8bdc4c35402
+encode bc4-r-unorm from rgb8, faster, blue: 0fd2def605c18228
 encode bc4-r-unorm from rgb8, faster, alpha: e2000737a92f3fef
-encode bc4-r-unorm from rgb8, fast, plain: 20fee637b17849c9
-encode bc4-r-unorm from rgb8, fast, exact extremes: dec6ff7aec37c262
-encode bc4-r-unorm from rgb8, fast, green: f7c15ef14ea1b1dd
-encode bc4-r-unorm from rgb8, fast, blue: 723d77c10baa1bc5
+encode bc4-r-unorm from rgb8, fast, plain: 18a1c2be0d5e59d2
+encode bc4-r-unorm from rgb8, fast, exact extremes: 6cbf2cf0c448e76d
+encode bc4-r-unorm from rgb8, fast, green: eb6df2bcf138a495
+encode bc4-r-unorm from rgb8, fast, blue: 7a4d078bd22420bb
 encode bc4-r-unorm from rgb8, fast, alpha: e2000737a92f3fef
-encode bc4-r-unorm from rgb8, default, plain: 4fe9dcf87b87b144
-encode bc4-r-unorm from rgb8, default, exact extremes: 8f6dea83cb482e77
-encode bc4-r-unorm from rgb8, default, green: 3806275d67c927be
-encode bc4-r-unorm from rgb8, default, blue: 83a1b65a0e561777
+encode bc4-r-unorm from rgb8, default, plain: 7713cd8b5eab8335
+encode bc4-r-unorm from rgb8, default, exact extremes: 14dfef3689caed56
+encode bc4-r-unorm from rgb8, default, green: bad900d6bf1c4858
+encode bc4-r-unorm from rgb8, default, blue: 39078a053f608571
 encode bc4-r-unorm from rgb8, default, alpha: e2000737a92f3fef
-encode bc4-r-unorm from r8, fastest, plain: 3caf1ad5bff853df
-encode bc4-r-unorm from r8, fastest, exact extremes: 3caf1ad5bff853df
-encode bc4-r-unorm from r8, faster, plain: 93d76f2c234b66d1
-encode bc4-r-unorm from r8, faster, exact extremes: 98240a6590fab68b
-encode bc4-r-unorm from r8, fast, plain: 20fee637b17849c9
-encode bc4-r-unorm from r8, fast, exact extremes: dec6ff7aec37c262
-encode bc4-r-unorm from r8, default, plain: 4fe9dcf87b87b144
-encode bc4-r-unorm from r8, default, exact extremes: 8f6dea83cb482e77
-encode bc4-r-unorm from r16, fastest, plain: b63e84fd78ab493c
-encode bc4-r-unorm from r16, fastest, exact extremes: b63e84fd78ab493c
-encode bc4-r-unorm from r16, faster, plain: c0234ca39e844916
-encode bc4-r-unorm from r16, faster, exact extremes: c0234ca39e844916
-encode bc4-r-unorm from r16, fast, plain: c76ab04aec274b37
-encode bc4-r-unorm from r16, fast, exact extremes: 16a582f9fc49789b
-encode bc4-r-unorm from r16, default, plain: cc5a4883f81d7517
-encode bc4-r-unorm from r16, default, exact extremes: c5bf74cfa2081a33
-encode bc4-r-snorm from r8, fastest, plain: bb68afecf5de988c
-encode bc4-r-snorm from r8, fastest, exact extremes: bb68afecf5de988c
-encode bc4-r-snorm from r8, faster, plain: 2861856c59cd617e
-encode bc4-r-snorm from r8, faster, exact extremes: 26d10ab7fb7967d9
-encode bc4-r-snorm from r8, fast, plain: 31fb770ae9f65567
-encode bc4-r-snorm from r8, fast, exact extremes: c8d8dfa053b1b60d
-encode bc4-r-snorm from r8, default, plain: 8852c454f85b45f6
-encode bc4-r-snorm from r8, default, exact extremes: 9bb4927ca8e24a3c
-encode bc4-r-snorm from r16, fastest, plain: abb583976f0f5567
-encode bc4-r-snorm from r16, fastest, exact extremes: abb583976f0f5567
-encode bc4-r-snorm from r16, faster, plain: 4f6bcfa771be9417
-encode bc4-r-snorm from r16, faster, exact extremes: 4f6bcfa771be9417
-encode bc4-r-snorm from r16, fast, plain: 0a5299a8407ad07e
-encode bc4-r-snorm from r16, fast, exact extremes: 3c03699865c12670
-encode bc4-r-snorm from r16, default, plain: ee74345924a3d472
-encode bc4-r-snorm from r16, default, exact extremes: 3846b7ba16b51588
-encode bc5-rg-unorm from rgba8, fastest, plain: 9112d6573a42d25d
-encode bc5-rg-unorm from rgba8, fastest, exact extremes: 9112d6573a42d25d
-encode bc5-rg-unorm from rgba8, faster, plain: 9d0cc91fbfe5f7d0
-encode bc5-rg-unorm from rgba8, faster, exact extremes: df5c09af1e3f005e
-encode bc5-rg-unorm from rgba8, fast, plain: 26276c89e6503909
-encode bc5-rg-unorm from rgba8, fast, exact extremes: c450fd0e3a290794
-encode bc5-rg-unorm from rgba8, default, plain: fc47f98d28df4af7
-encode bc5-rg-unorm from rgba8, default, exact extremes: eb8865d7a0c1577f
-encode bc5-rg-unorm from bgra8, fastest, plain: 9112d6573a42d25d
-encode bc5-rg-unorm from bgra8, fastest, exact extremes: 9112d6573a42d25d
-encode bc5-rg-unorm from bgra8, faster, plain: 9d0cc91fbfe5f7d0
-encode bc5-rg-unorm from bgra8, faster, exact extremes: df5c09af1e3f005e
-encode bc5-rg-unorm from bgra8, fast, plain: 26276c89e6503909
-encode bc5-rg-unorm from bgra8, fast, exact extremes: c450fd0e3a290794
-encode bc5-rg-unorm from bgra8, default, plain: fc47f98d28df4af7
-encode bc5-rg-unorm from bgra8, default, exact extremes: eb8865d7a0c1577f
-encode bc5-rg-unorm from rgb8, fastest, plain: 9112d6573a42d25d
-encode bc5-rg-unorm from rgb8, fastest, exact extremes: 9112d6573a42d25d
-encode bc5-rg-unorm from rgb8, faster, plain: 9d0cc91fbfe5f7d0
-encode bc5-rg-unorm from rgb8, faster, exact extremes: df5c09af1e3f005e
-encode bc5-rg-unorm from rgb8, fast, plain: 26276c89e6503909
-encode bc5-rg-unorm from rgb8, fast, exact extremes: c450fd0e3a290794
-encode bc5-rg-unorm from rgb8, default, plain: fc47f98d28df4af7
-encode bc5-rg-unorm from rgb8, default, exact extremes: eb8865d7a0c1577f
-encode bc5-rg-unorm from rg8, fastest, plain: 9112d6573a42d25d
-encode bc5-rg-unorm from rg8, fastest, exact extremes: 9112d6573a42d25d
-encode bc5-rg-unorm from rg8, faster, plain: 9d0cc91fbfe5f7d0
-encode bc5-rg-unorm from rg8, faster, exact extremes: df5c09af1e3f005e
-encode bc5-rg-unorm from rg8, fast, plain: 26276c89e6503909
-encode bc5-rg-unorm from rg8, fast, exact extremes: c450fd0e3a290794
-encode bc5-rg-unorm from rg8, default, plain: fc47f98d28df4af7
-encode bc5-rg-unorm from rg8, default, exact extremes: eb8865d7a0c1577f
-encode bc5-rg-unorm from rg16, fastest, plain: 143e0e83a75bfa29
-encode bc5-rg-unorm from rg16, fastest, exact extremes: 143e0e83a75bfa29
-encode bc5-rg-unorm from rg16, faster, plain: d00229854190646b
-encode bc5-rg-unorm from rg16, faster, exact extremes: 4bc0783f4f5901dc
-encode bc5-rg-unorm from rg16, fast, plain: 0dc4210c18e77c54
-encode bc5-rg-unorm from rg16, fast, exact extremes: 1b00a07a841b6c1c
-encode bc5-rg-unorm from rg16, default, plain: e3742e5ce51b6cbc
-encode bc5-rg-unorm from rg16, default, exact extremes: 1c409f9ff8681c17
-encode bc5-rg-snorm from rg8, fastest, plain: 7725b616a10fae42
-encode bc5-rg-snorm from rg8, fastest, exact extremes: 7725b616a10fae42
-encode bc5-rg-snorm from rg8, faster, plain: b62c7ea98e7c6219
-encode bc5-rg-snorm from rg8, faster, exact extremes: 2a840a94244fa4cd
-encode bc5-rg-snorm from rg8, fast, plain: 34a19ef810a6e401
-encode bc5-rg-snorm from rg8, fast, exact extremes: 7ee0f005e10f7c93
-encode bc5-rg-snorm from rg8, default, plain: fc4b0e0778a91f7f
-encode bc5-rg-snorm from rg8, default, exact extremes: ba9ac41b1d5d7ab6
-encode bc5-rg-snorm from rg16, fastest, plain: 085675ede512f74f
-encode bc5-rg-snorm from rg16, fastest, exact extremes: 085675ede512f74f
-encode bc5-rg-snorm from rg16, faster, plain: d474fdea67fcd54e
-encode bc5-rg-snorm from rg16, faster, exact extremes: ae33e47f23c99f91
-encode bc5-rg-snorm from rg16, fast, plain: 055f79acfa5606e2
-encode bc5-rg-snorm from rg16, fast, exact extremes: b2b6fd915423a251
-encode bc5-rg-snorm from rg16, default, plain: ac2b970361b50591
-encode bc5-rg-snorm from rg16, default, exact extremes: 392b947407668bad
+encode bc4-r-unorm from r8, fastest, plain: 45d377e57404fd6f
+encode bc4-r-unorm from r8, fastest, exact extremes: 45d377e57404fd6f
+encode bc4-r-unorm from r8, faster, plain: 0842851656fc5526
+encode bc4-r-unorm from r8, faster, exact extremes: 0dac81f435a7af06
+encode bc4-r-unorm from r8, fast, plain: 18a1c2be0d5e59d2
+encode bc4-r-unorm from r8, fast, exact extremes: 6cbf2cf0c448e76d
+encode bc4-r-unorm from r8, default, plain: 7713cd8b5eab8335
+encode bc4-r-unorm from r8, default, exact extremes: 14dfef3689caed56
+encode bc4-r-unorm from r16, fastest, plain: 59c17c0c4970a34a
+encode bc4-r-unorm from r16, fastest, exact extremes: 59c17c0c4970a34a
+encode bc4-r-unorm from r16, faster, plain: aea6fecf80a5f83a
+encode bc4-r-unorm from r16, faster, exact extremes: aea6fecf80a5f83a
+encode bc4-r-unorm from r16, fast, plain: fa341d55763a7e7c
+encode bc4-r-unorm from r16, fast, exact extremes: 33dbd00ff9ae95a6
+encode bc4-r-unorm from r16, default, plain: 1eca0c26ed4b14d4
+encode bc4-r-unorm from r16, default, exact extremes: bd33320c2f60e0d9
+encode bc4-r-snorm from r8, fastest, plain: d2091627f4c1b648
+encode bc4-r-snorm from r8, fastest, exact extremes: d2091627f4c1b648
+encode bc4-r-snorm from r8, faster, plain: 0ac11fbeb3882890
+encode bc4-r-snorm from r8, faster, exact extremes: beffd145a4e4f905
+encode bc4-r-snorm from r8, fast, plain: 81bdc9c4b77f8938
+encode bc4-r-snorm from r8, fast, exact extremes: ea363c6e83d72d2f
+encode bc4-r-snorm from r8, default, plain: 1cd304c09f9bb933
+encode bc4-r-snorm from r8, default, exact extremes: 7c84815603bccdd7
+encode bc4-r-snorm from r16, fastest, plain: 8a53ccafe152632e
+encode bc4-r-snorm from r16, fastest, exact extremes: 8a53ccafe152632e
+encode bc4-r-snorm from r16, faster, plain: 49c70f140d0f0dd5
+encode bc4-r-snorm from r16, faster, exact extremes: 49c70f140d0f0dd5
+encode bc4-r-snorm from r16, fast, plain: f0777588202e379c
+encode bc4-r-snorm from r16, fast, exact extremes: 4218c348cbf8b7be
+encode bc4-r-snorm from r16, default, plain: b8e82f090170848c
+encode bc4-r-snorm from r16, default, exact extremes: e9d712537d4f174e
+encode bc5-rg-unorm from rgba8, fastest, plain: 7256e49f476cd1f5
+encode bc5-rg-unorm from rgba8, fastest, exact extremes: 7256e49f476cd1f5
+encode bc5-rg-unorm from rgba8, faster, plain: 1fe1d853b3803210
+encode bc5-rg-unorm from rgba8, faster, exact extremes: fb3dae5d389a047e
+encode bc5-rg-unorm from rgba8, fast, plain: e01730b96d087f94
+encode bc5-rg-unorm from rgba8, fast, exact extremes: 0ba90f6570f477cd
+encode bc5-rg-unorm from rgba8, default, plain: b97af2d592a800ea
+encode bc5-rg-unorm from rgba8, default, exact extremes: 147b490592eb892f
+encode bc5-rg-unorm from bgra8, fastest, plain: 7256e49f476cd1f5
+encode bc5-rg-unorm from bgra8, fastest, exact extremes: 7256e49f476cd1f5
+encode bc5-rg-unorm from bgra8, faster, plain: 1fe1d853b3803210
+encode bc5-rg-unorm from bgra8, faster, exact extremes: fb3dae5d389a047e
+encode bc5-rg-unorm from bgra8, fast, plain: e01730b96d087f94
+encode bc5-rg-unorm from bgra8, fast, exact extremes: 0ba90f6570f477cd
+encode bc5-rg-unorm from bgra8, default, plain: b97af2d592a800ea
+encode bc5-rg-unorm from bgra8, default, exact extremes: 147b490592eb892f
+encode bc5-rg-unorm from rgb8, fastest, plain: 7256e49f476cd1f5
+encode bc5-rg-unorm from rgb8, fastest, exact extremes: 7256e49f476cd1f5
+encode bc5-rg-unorm from rgb8, faster, plain: 1fe1d853b3803210
+encode bc5-rg-unorm from rgb8, faster, exact extremes: fb3dae5d389a047e
+encode bc5-rg-unorm from rgb8, fast, plain: e01730b96d087f94
+encode bc5-rg-unorm from rgb8, fast, exact extremes: 0ba90f6570f477cd
+encode bc5-rg-unorm from rgb8, default, plain: b97af2d592a800ea
+encode bc5-rg-unorm from rgb8, default, exact extremes: 147b490592eb892f
+encode bc5-rg-unorm from rg8, fastest, plain: 7256e49f476cd1f5
+encode bc5-rg-unorm from rg8, fastest, exact extremes: 7256e49f476cd1f5
+encode bc5-rg-unorm from rg8, faster, plain: 1fe1d853b3803210
+encode bc5-rg-unorm from rg8, faster, exact extremes: fb3dae5d389a047e
+encode bc5-rg-unorm from rg8, fast, plain: e01730b96d087f94
+encode bc5-rg-unorm from rg8, fast, exact extremes: 0ba90f6570f477cd
+encode bc5-rg-unorm from rg8, default, plain: b97af2d592a800ea
+encode bc5-rg-unorm from rg8, default, exact extremes: 147b490592eb892f
+encode bc5-rg-unorm from rg16, fastest, plain: de375f960f73f7bd
+encode bc5-rg-unorm from rg16, fastest, exact extremes: de375f960f73f7bd
+encode bc5-rg-unorm from rg16, faster, plain: cad664b9663c251b
+encode bc5-rg-unorm from rg16, faster, exact extremes: 4c1247cefa6cb672
+encode bc5-rg-unorm from rg16, fast, plain: 6c3683445af66cb5
+encode bc5-rg-unorm from rg16, fast, exact extremes: b0c5110473289c04
+encode bc5-rg-unorm from rg16, default, plain: b7d1885d687c46c9
+encode bc5-rg-unorm from rg16, default, exact extremes: 371b465556f17321
+encode bc5-rg-snorm from rg8, fastest, plain: 3f7f895862e63d61
+encode bc5-rg-snorm from rg8, fastest, exact extremes: 3f7f895862e63d61
+encode bc5-rg-snorm from rg8, faster, plain: 69f2d9d7d201b84d
+encode bc5-rg-snorm from rg8, faster, exact extremes: a9dc0ba52c63ff7f
+encode bc5-rg-snorm from rg8, fast, plain: 3c982fa58d50669c
+encode bc5-rg-snorm from rg8, fast, exact extremes: 50010ff91f45a153
+encode bc5-rg-snorm from rg8, default, plain: 3ed3d54de558db1e
+encode bc5-rg-snorm from rg8, default, exact extremes: 95c79a82d1fe8664
+encode bc5-rg-snorm from rg16, fastest, plain: 40b5b9e0216b1aed
+encode bc5-rg-snorm from rg16, fastest, exact extremes: 40b5b9e0216b1aed
+encode bc5-rg-snorm from rg16, faster, plain: fecb3395b091ed9b
+encode bc5-rg-snorm from rg16, faster, exact extremes: e132147b51520417
+encode bc5-rg-snorm from rg16, fast, plain: e84506f66fdab756
+encode bc5-rg-snorm from rg16, fast, exact extremes: 58574da17a470fc1
+encode bc5-rg-snorm from rg16, default, plain: a2e4c3fd442729c7
+encode bc5-rg-snorm from rg16, default, exact extremes: eddd9732da6cb427

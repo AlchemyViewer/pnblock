@@ -4,7 +4,6 @@
 
 #[cfg(test)]
 mod tests;
-pub(crate) mod walk;
 
 use core::fmt;
 
@@ -12,9 +11,7 @@ use crate::bc6h;
 use crate::bc7;
 use crate::error::Error;
 use crate::format::Format;
-#[cfg(test)]
-pub(crate) use crate::level::every_level;
-pub(crate) use crate::level::{Level, best, named};
+use crate::level::{Level, best, named};
 use crate::pixels::{PixelFormat, PixelsMut};
 use crate::profile::Profile;
 use crate::rgtc;
@@ -198,70 +195,6 @@ impl Decoder {
             }
         }
         Ok(())
-    }
-}
-
-/// The decoders of a family of formats whose arithmetic a [`Profile`]
-/// says, S3TC's or RGTC's: of an image, the fast one at a level, and the
-/// reference.
-#[derive(Clone, Copy)]
-pub(crate) struct Profiled {
-    /// The fast decoder, at a level where `runs` says it beats the
-    /// reference.
-    pub(crate) fast: FastImage,
-    /// The reference decoder.
-    pub(crate) reference: ReferenceImage,
-    /// Whether the fast decoder runs at a level: S3TC's, built on the
-    /// shuffle of bytes, where the level has it as an instruction
-    /// ([`shuffles`](crate::level::shuffles)); RGTC's wherever there are
-    /// vectors ([`vectors`](crate::level::vectors)).
-    pub(crate) runs: fn(fearless_simd::Level) -> bool,
-}
-
-/// A family's fast decoder of an image: at a level, by a profile, the
-/// blocks of a format into pixels of a width and height, rows a stride
-/// apart.
-type FastImage =
-    fn(fearless_simd::Level, Profile, Format, PixelFormat, &[u8], usize, usize, &mut [u8], usize);
-
-/// A family's reference decoder of an image, as [`FastImage`] but for the
-/// level.
-type ReferenceImage = fn(Profile, Format, PixelFormat, &[u8], usize, usize, &mut [u8], usize);
-
-impl Profiled {
-    /// Decodes `blocks` of `format`, rows of them from the top, into the
-    /// `width` by `height` pixels of `out`, whose rows are `stride` bytes
-    /// apart, as `pixels`, by `profile`'s arithmetic: with the fast decoder
-    /// at `level` where the family's `runs` says so, or with the reference.
-    /// The caller has checked the sizes, and that `format` decodes to
-    /// `pixels`.
-    #[expect(clippy::too_many_arguments, reason = "an image, and how to read it")]
-    pub(crate) fn image(
-        self,
-        level: Option<fearless_simd::Level>,
-        profile: Profile,
-        format: Format,
-        pixels: PixelFormat,
-        blocks: &[u8],
-        width: usize,
-        height: usize,
-        out: &mut [u8],
-        stride: usize,
-    ) {
-        match level {
-            Some(level) if (self.runs)(level) => {
-                (self.fast)(
-                    level, profile, format, pixels, blocks, width, height, out, stride,
-                );
-            }
-            _ => (self.reference)(profile, format, pixels, blocks, width, height, out, stride),
-        }
-    }
-}
-
-impl core::fmt::Debug for Profiled {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        f.debug_struct("Profiled").finish_non_exhaustive()
     }
 }
 

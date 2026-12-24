@@ -49,11 +49,11 @@ use core::marker::PhantomData;
 use fearless_simd::prelude::*;
 use fearless_simd::{Level, i16x16, u8x16, u8x64, u16x16, u16x32, u32x16};
 
-use crate::decode::walk::{Kernel, block8, run};
 use crate::format::Format;
 use crate::pixels::PixelFormat;
 use crate::profile::Profile;
 use crate::rgtc::fast::{self as channel, TOP, codes_at_top, look8, low_bytes};
+use crate::walk::{Kernel, block8, run};
 
 /// A colour block's endpoints and shape, as the scalar part of a block's
 /// decode reads them.

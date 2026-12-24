@@ -388,6 +388,7 @@ pub mod rgtc;
 pub mod s3tc;
 #[cfg(test)]
 mod testing;
+mod walk;
 
 #[cfg(feature = "unstable-measure")]
 #[cfg_attr(docsrs, doc(cfg(feature = "unstable-measure")))]

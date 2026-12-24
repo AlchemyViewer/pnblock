@@ -6,7 +6,7 @@ use fearless_simd::dispatch;
 /// at every level.
 #[test]
 fn the_greatest_errors_at_the_weights_limit_fit_the_lanes() {
-    for level in crate::decode::every_level() {
+    for level in crate::level::every_level() {
         dispatch!(level, simd => greatest(simd));
     }
 }

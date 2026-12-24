@@ -16,7 +16,7 @@ fn by_block(
 ) -> Report {
     let mut report = Report::default();
     let mut stats = Stats::EMPTY;
-    let level = crate::decode::best();
+    let level = crate::level::best();
     for (n, bytes) in blocks.iter_mut().enumerate() {
         let texels = Texels::cut(pixels, 4 * (n % across), 4 * (n / across));
         let fitted = encode_within(level, &mut stats, &texels, weigh, tuning, &FAMILIES, limit);
@@ -102,7 +102,7 @@ fn every_level_alike() {
                     by_block(&pixels, &mut plain, across, (&weigh, tuning, None));
                     brought += plain.iter().zip(&first).filter(|(a, b)| a != b).count();
                 }
-                for level in crate::decode::every_level() {
+                for level in crate::level::every_level() {
                     let mut blocks = vec![[0u8; 16]; count];
                     let report = super::super::super::encode_listed(
                         level,

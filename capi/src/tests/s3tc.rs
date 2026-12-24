@@ -497,25 +497,25 @@ fn the_c_programs_blocks_are_the_rust_apis() {
             0x4ec4_dce8_917d_3d6c,
             0x4b10_ba12_6456_db40,
             0x02e0_87e6_0272_51ec,
-            0xf281_177e_42cc_866c,
+            0x5a77_a949_8d28_6632,
         ],
         [
             0xbde7_09fb_d6bc_6bdf,
             0x1186_639b_be95_d00e,
             0x2f40_8c91_2866_952f,
-            0xf4f8_c6e1_5bb4_acaf,
+            0xc95f_b4f8_d2fb_0955,
         ],
         [
             0x7543_76e9_5696_c711,
             0xe5d6_dff3_4d53_f401,
             0x867e_c6f1_290a_db32,
-            0xd623_c5a9_2579_a40e,
+            0xe723_6cb6_627f_e3dc,
         ],
         [
             0x6aa4_0ecd_dbeb_e976,
             0xb7d5_4937_7de7_0d4d,
             0xd55c_57a2_8079_2c76,
-            0xd4b8_fada_977e_37f2,
+            0xc1f8_9102_877a_8be2,
         ],
     ];
     assert_eq!(digests, expected, "{digests:#018x?}");

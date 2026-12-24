@@ -14,6 +14,7 @@ mod tests;
 use fearless_simd::prelude::*;
 use fearless_simd::{u8x16, u8x64, u32x16};
 
+use super::alpha::Alphas;
 use super::fit::{Batch, LANES, codes};
 use super::settings::LeftOut;
 use crate::encode::color::source::Order;
@@ -24,7 +25,8 @@ const ACROSS: usize = 4 * LANES;
 
 /// Reads the `count` blocks of a row whose first has its top left pixel at
 /// `at`, across and down, in `pixels` into `batch`. The colour of the pixels
-/// `left_out` doesn't count.
+/// `left_out` doesn't count. Where `alphas` are given, reads the pixels' into
+/// them too; those of pixels of three bytes are left as they are.
 ///
 /// The image has some pixel of each of them.
 #[cfg_attr(not(debug_assertions), inline(always))]
@@ -34,22 +36,31 @@ pub(crate) fn batch<S: Simd>(
     at: [usize; 2],
     count: usize,
     left_out: Option<LeftOut>,
+    alphas: Option<&mut Alphas>,
     batch: &mut Batch,
 ) {
     // What tells the ways apart is settled here, once a batch.
     let none = LeftOut::Clear;
     match (Order::of(pixels), left_out) {
-        (Order::Rgba, None) => of::<S, 4, 0, false>(simd, pixels, at, count, none, batch),
+        (Order::Rgba, None) => of::<S, 4, 0, false>(simd, pixels, at, count, none, alphas, batch),
         (Order::Rgba, Some(those)) => {
-            of::<S, 4, 0, true>(simd, pixels, at, count, those, batch);
+            of::<S, 4, 0, true>(simd, pixels, at, count, those, alphas, batch);
         }
-        (Order::Bgra, None) => of::<S, 4, 2, false>(simd, pixels, at, count, none, batch),
+        (Order::Bgra, None) => of::<S, 4, 2, false>(simd, pixels, at, count, none, alphas, batch),
         (Order::Bgra, Some(those)) => {
-            of::<S, 4, 2, true>(simd, pixels, at, count, those, batch);
+            of::<S, 4, 2, true>(simd, pixels, at, count, those, alphas, batch);
         }
         // Every pixel of three bytes is opaque.
-        (Order::Rgb, _) => of::<S, 3, 0, false>(simd, pixels, at, count, none, batch),
+        (Order::Rgb, _) => of::<S, 3, 0, false>(simd, pixels, at, count, none, None, batch),
     }
+}
+
+/// The pixels the image `pixels` has of the `count` blocks from `at` on, across
+/// and down.
+#[inline(always)]
+pub(crate) fn there(pixels: &Pixels<'_>, [left, top]: [usize; 2], count: usize) -> [usize; 2] {
+    let (width, height) = (pixels.width as usize, pixels.height as usize);
+    [(width - left).min(4 * count), (height - top).min(4)]
 }
 
 /// [`batch`] of pixels of `SIZE` bytes, whose channels are red, green and
@@ -62,45 +73,54 @@ fn of<S: Simd, const SIZE: usize, const RED: usize, const ALPHA: bool>(
     [left, top]: [usize; 2],
     count: usize,
     left_out: LeftOut,
+    mut alphas: Option<&mut Alphas>,
     batch: &mut Batch,
 ) {
     batch.all_count();
+    if let Some(alphas) = alphas.as_deref_mut() {
+        alphas.clear = 0;
+    }
     let (width, height) = (pixels.width as usize, pixels.height as usize);
     let mut clear = u32x16::splat(simd, 0);
     if left + ACROSS <= width && top + 4 <= height {
         for y in 0..4 {
             let from = &pixels.data[(top + y) * pixels.stride + left * SIZE..];
-            clear |= row::<S, SIZE, RED, ALPHA>(simd, from, (y, left_out), batch);
+            let (at, alphas) = ((y, 4 * count), alphas.as_deref_mut());
+            clear |= row::<S, SIZE, RED, ALPHA>(simd, from, at, left_out, alphas, batch);
         }
         if ALPHA && batch.weighted {
             clear.store_array(&mut batch.clear);
         }
         return;
     }
-    let across = (width - left).min(4 * count);
+    let [across, down] = there(pixels, [left, top], count);
     for y in 0..4 {
         let mut copied = [0; 4 * ACROSS];
-        let there = if top + y < height { across } else { 0 };
+        let there = if y < down { across } else { 0 };
         if there != 0 {
             let from = (top + y) * pixels.stride + left * SIZE;
             copied[..there * SIZE].copy_from_slice(&pixels.data[from..][..there * SIZE]);
         }
-        clear |= row::<S, SIZE, RED, ALPHA>(simd, &copied, (y, left_out), batch);
+        let (at, alphas) = ((y, there), alphas.as_deref_mut());
+        clear |= row::<S, SIZE, RED, ALPHA>(simd, &copied, at, left_out, alphas, batch);
     }
     clear.store_array(&mut batch.clear);
     for y in 0..4 {
-        batch.absent(y, if top + y < height { across } else { 0 }, count);
+        batch.absent(y, if y < down { across } else { 0 }, count);
     }
     batch.fill(count);
 }
 
-/// Reads the row `y` of a batch from the first bytes of `from`, and gives its
-/// transparent pixels, both bits of each one's code.
+/// Reads the row `y` of a batch, whose first `there` pixels are the image's,
+/// from the first bytes of `from`, and gives its transparent pixels, both bits
+/// of each one's code.
 #[cfg_attr(not(debug_assertions), inline(always))]
 fn row<S: Simd, const SIZE: usize, const RED: usize, const ALPHA: bool>(
     simd: S,
     from: &[u8],
-    (y, left_out): (usize, LeftOut),
+    (y, there): (usize, usize),
+    left_out: LeftOut,
+    alphas: Option<&mut Alphas>,
     batch: &mut Batch,
 ) -> u32x16<S> {
     let [a, b, c, d] = if SIZE == 3 {
@@ -117,8 +137,16 @@ fn row<S: Simd, const SIZE: usize, const RED: usize, const ALPHA: bool>(
     first.store_array(&mut batch.rows[RED][y]);
     green.store_array(&mut batch.rows[1][y]);
     third.store_array(&mut batch.rows[2 - RED][y]);
+    let alpha = odd.unzip_high(later_odd).bitcast::<u8x64<S>>();
+    if let Some(alphas) = alphas {
+        alpha.store_array(&mut alphas.rows[y]);
+        if ALPHA {
+            let clear = alpha.simd_eq(u8x64::splat(simd, 0)).to_bitmask();
+            let own = u64::MAX.checked_shr(64 - there as u32).unwrap_or(0);
+            alphas.clear += (clear & own).count_ones();
+        }
+    }
     if ALPHA {
-        let alpha = odd.unzip_high(later_odd).bitcast::<u8x64<S>>();
         let (least, transparent) = match left_out {
             LeftOut::Transparent(cutoff) => (cutoff, true),
             LeftOut::Clear => (1, false),

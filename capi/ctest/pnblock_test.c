@@ -544,10 +544,10 @@ static void test_rgtc(void) {
     /* By effort, from PNBLOCK_EFFORT_FASTEST: BC4's, then BC5's. The crate's
      * test holds them too. */
     static const uint64_t digests[4][2] = {
-        {DIGEST(0xde398bf3, 0x47aa473d), DIGEST(0x020f576b, 0x88d2227d)},
-        {DIGEST(0x2343164b, 0xb0220516), DIGEST(0xa75573b0, 0xd1ca34aa)},
-        {DIGEST(0x05176dd8, 0xda117026), DIGEST(0xb5810691, 0x11b6f223)},
-        {DIGEST(0x73cceb0b, 0xfc04ea2e), DIGEST(0xfe48b915, 0xa0b72641)},
+        {DIGEST(0xe0c0cd19, 0x0a06b425), DIGEST(0x36754e4e, 0x205740d9)},
+        {DIGEST(0x4eba9723, 0x38368998), DIGEST(0x53c329d3, 0xc36ef190)},
+        {DIGEST(0xa8028e03, 0xb45b919b), DIGEST(0x2ce734ea, 0x0c46d7f6)},
+        {DIGEST(0x22f994ac, 0x5271ad29), DIGEST(0x04ed56f2, 0xb8432bb8)},
     };
     static uint8_t image[PIXELS], turned[PIXELS];
     static uint8_t blocks[BLOCKS], other[BLOCKS];
@@ -657,13 +657,13 @@ static void test_s3tc(void) {
      * PNBLOCK_FORMAT_BC1_RGB. The crate's test holds them too. */
     static const uint64_t digests[4][4] = {
         {DIGEST(0x4ec4dce8, 0x917d3d6c), DIGEST(0x4b10ba12, 0x6456db40),
-         DIGEST(0x02e087e6, 0x027251ec), DIGEST(0xf281177e, 0x42cc866c)},
+         DIGEST(0x02e087e6, 0x027251ec), DIGEST(0x5a77a949, 0x8d286632)},
         {DIGEST(0xbde709fb, 0xd6bc6bdf), DIGEST(0x1186639b, 0xbe95d00e),
-         DIGEST(0x2f408c91, 0x2866952f), DIGEST(0xf4f8c6e1, 0x5bb4acaf)},
+         DIGEST(0x2f408c91, 0x2866952f), DIGEST(0xc95fb4f8, 0xd2fb0955)},
         {DIGEST(0x754376e9, 0x5696c711), DIGEST(0xe5d6dff3, 0x4d53f401),
-         DIGEST(0x867ec6f1, 0x290adb32), DIGEST(0xd623c5a9, 0x2579a40e)},
+         DIGEST(0x867ec6f1, 0x290adb32), DIGEST(0xe7236cb6, 0x627fe3dc)},
         {DIGEST(0x6aa40ecd, 0xdbebe976), DIGEST(0xb7d54937, 0x7de70d4d),
-         DIGEST(0xd55c57a2, 0x80792c76), DIGEST(0xd4b8fada, 0x977e37f2)},
+         DIGEST(0xd55c57a2, 0x80792c76), DIGEST(0xc1f89102, 0x877a8be2)},
     };
     static uint8_t image[PIXELS], turned[PIXELS], decoded[PIXELS];
     static uint8_t blocks[BLOCKS], other[BLOCKS];

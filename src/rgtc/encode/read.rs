@@ -13,6 +13,7 @@ use super::fit::bytes::ByteBatch;
 use super::fit::floats::FloatBatch;
 use super::fit::{Batch, LANES};
 use super::values::{Source, Values};
+use crate::encode::plane;
 use crate::pixels::{PixelFormat, Pixels};
 
 /// Where a channel's values lie in a pixel, and what they are.
@@ -165,32 +166,19 @@ fn bytes_of<S: Simd, const CHANNELS: usize, const SIZE: usize>(
 /// two or four.
 #[cfg_attr(not(debug_assertions), inline(always))]
 fn plane<S: Simd, const SIZE: usize>(simd: S, row: &[u8], at: u8) -> u8x64<S> {
+    if SIZE == 4 {
+        return plane::of_fours(simd, row, at);
+    }
     let chunks = row.as_chunks::<64>().0;
     let a = u8x64::load_array_ref(simd, &chunks[0]);
     if SIZE == 1 {
         return a;
     }
     let b = u8x64::load_array_ref(simd, &chunks[1]);
-    let even = at.is_multiple_of(2);
-    let half = if even {
+    if at == 0 {
         a.unzip_low(b)
     } else {
         a.unzip_high(b)
-    };
-    if SIZE == 2 {
-        return half;
-    }
-    let c = u8x64::load_array_ref(simd, &chunks[2]);
-    let d = u8x64::load_array_ref(simd, &chunks[3]);
-    let later = if even {
-        c.unzip_low(d)
-    } else {
-        c.unzip_high(d)
-    };
-    if at < 2 {
-        half.unzip_low(later)
-    } else {
-        half.unzip_high(later)
     }
 }
 

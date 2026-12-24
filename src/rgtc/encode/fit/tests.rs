@@ -9,7 +9,7 @@ use fearless_simd::{Level, dispatch, f32x16, i16x32};
 
 use super::bytes::{ByteBatch, factor, place};
 use super::floats::FloatBatch;
-use super::{Batch, Fits, How, LANES, NEVER, Plan};
+use super::{Batch, Begun, Fits, How, LANES, NEVER, Plan, Stage};
 use crate::bc7::block::tests::Random;
 use crate::level::{best as best_level, every_level};
 use crate::rgtc::block::{Block, Mode};
@@ -50,12 +50,18 @@ fn some(random: &mut Random, source: Source, count: usize) -> Vec<Values> {
 }
 
 /// Up to sixteen blocks of `values` fitted to `plan`, as an encode fits them:
-/// those of 8 bits as bytes, and those of 16 as floats.
+/// those of 8 bits as bytes, and those of 16 as floats. Where `least` or more
+/// are exact by rule, the others are left.
 fn fits(level: Level, values: &[Values], plan: &Plan, how: How, least: u32) -> Fits {
     fn of<B: Batch>(level: Level, values: &[Values], plan: &Plan, how: How, least: u32) -> Fits {
         let mut batch = B::new(values[0].source());
         batch.put(values.iter().copied());
-        dispatch!(level, simd => batch.blocks(simd, plan, how, least))
+        let stage = Stage::New {
+            exact: least,
+            second: 0,
+            begun: &mut Begun::default(),
+        };
+        dispatch!(level, simd => batch.blocks(simd, plan, how, stage))
     }
     if values[0].source().whole() {
         of::<ByteBatch>(level, values, plan, how, least)
@@ -370,6 +376,78 @@ fn a_cut_out_uses_the_mode_with_both_extremes() {
     }
 }
 
+/// How many times what the best blocks lose of `values` those fitted to each
+/// of `plans` do, all together.
+fn ratios<const N: usize>(values: &[Values], plans: [Plan; N]) -> [f64; N] {
+    let least: u64 = values.iter().map(|one| best(one, false).error).sum();
+    plans.map(|plan| {
+        let blocks = fitted(values, &plan, false);
+        let errors = values.iter().zip(&blocks);
+        let error: u64 = errors.map(|(values, block)| values.error(block)).sum();
+        error as f64 / least as f64
+    })
+}
+
+/// A gradient along one axis: four values, a row or a column of each, all
+/// but as far from one to the next. They are nearly exact between endpoints
+/// well outside them, and far off between any near the first and the last.
+#[test]
+fn a_gradient_along_an_axis_comes_near_the_best() {
+    let mut random = Random(fresh(543));
+    for source in SOURCES {
+        let step = source.scale().end / source.scale().value;
+        let values: Vec<Values> = (0..16 * LANES)
+            .map(|_| {
+                let first = between(&mut random, source, [70, 100]);
+                let apart = step * (4 + random.below(12) as i32);
+                let four = [0, 1, 2, 3].map(|n| first + n * apart + random.below(2) as i32);
+                let down = random.below(2) == 0;
+                let raw =
+                    core::array::from_fn(|pixel| four[if down { pixel / 4 } else { pixel % 4 }]);
+                Values::new(source, raw, [1; 16])
+            })
+            .collect();
+        // Values of 16 bits lose next to nothing in the best blocks, and
+        // endpoints a step off cost them the more for it.
+        let most = if source.whole() { 2.0 } else { 6.0 };
+        let ratios = ratios(&values, PLANS);
+        assert!(
+            ratios.iter().all(|&ratio| ratio < most),
+            "{source:?}: {ratios:?}"
+        );
+    }
+}
+
+/// Values at the channel's least or its greatest and close by, and one far
+/// from both: the second mode has the first and an endpoint for the last,
+/// so that its other endpoint is free for those close by.
+#[test]
+fn values_close_by_an_extreme_get_an_endpoint() {
+    let mut random = Random(fresh(544));
+    for source in SOURCES {
+        let step = source.scale().end / source.scale().value;
+        let values: Vec<Values> = (0..16 * LANES)
+            .map(|_| {
+                let [end, inwards] = match random.below(2) {
+                    0 => [least(source), step],
+                    _ => [source.top(), -step],
+                };
+                let raw = core::array::from_fn(|pixel| match pixel {
+                    0 => between(&mut random, source, [20, 236]),
+                    1..6 => end,
+                    _ => end + inwards * random.below(5) as i32,
+                });
+                Values::new(source, raw, [1; 16])
+            })
+            .collect();
+        let ratios = ratios(&values, [Plan::FAST, Plan::DEFAULT]);
+        assert!(
+            ratios.iter().all(|&ratio| ratio < 1.2),
+            "{source:?}: {ratios:?}"
+        );
+    }
+}
+
 /// A batch told to leave the blocks that aren't exact by rule leaves just
 /// those, and makes of the others what a fit of the whole batch does.
 #[test]
@@ -409,6 +487,80 @@ fn a_batch_leaves_only_what_the_rule_does_not_settle() {
                     }
                 }
             }
+        }
+    }
+}
+
+/// Blocks left once the first mode is searched, and gathered with others for
+/// the second, come out as they do from one fit.
+#[test]
+fn a_block_left_for_the_second_mode_comes_out_the_same() {
+    fn check<B: Batch>(random: &mut Random, source: Source) {
+        let how = How {
+            keep: random.below(2) == 0,
+            measured: true,
+        };
+        for plan in &PLANS {
+            let values = some(random, source, 6 * LANES);
+            let mut left = 0;
+            for level in every_level() {
+                // Those left, from the last lane down.
+                let mut places = Vec::new();
+                let (mut gathered, mut found) = (B::new(source), Begun::default());
+                let whole: Vec<Fits> = values
+                    .chunks(LANES)
+                    .map(|values| fits(level, values, plan, how, NEVER))
+                    .collect();
+                for (n, values) in values.chunks(LANES).enumerate() {
+                    let mut batch = B::new(source);
+                    batch.put(values.iter().copied());
+                    let mut begun = Begun::default();
+                    let stage = Stage::New {
+                        exact: NEVER,
+                        second: [4, NEVER][n % 2],
+                        begun: &mut begun,
+                    };
+                    let some = dispatch!(level, simd => batch.blocks(simd, plan, how, stage));
+                    assert_eq!(some.done, !some.begun);
+                    for lane in (0..LANES).rev() {
+                        if some.done >> lane & 1 == 1 {
+                            same(&some, lane, &whole[n], lane);
+                        } else if places.len() < LANES {
+                            gathered.take(places.len(), &batch, lane);
+                            found.take(places.len(), &begun, lane);
+                            places.push((n, lane));
+                        }
+                    }
+                }
+                left += places.len();
+                if places.is_empty() {
+                    continue;
+                }
+                gathered.fill(places.len());
+                found.fill(places.len());
+                let stage = Stage::Begun(&found);
+                let fits = dispatch!(level, simd => gathered.blocks(simd, plan, how, stage));
+                assert_eq!((fits.done, fits.begun), (u16::MAX, 0));
+                for (at, &(n, lane)) in places.iter().enumerate() {
+                    same(&fits, at, &whole[n], lane);
+                }
+            }
+            // A plan that searches nothing leaves nothing.
+            assert_eq!(left == 0, plan.starts.is_empty(), "{plan:?}");
+        }
+    }
+    /// Holds the block in lane `a` of `one` to that in lane `b` of `two`.
+    fn same(one: &Fits, a: usize, two: &Fits, b: usize) {
+        assert_eq!(one.block(a), two.block(b));
+        assert_eq!(one.errors[a], two.errors[b]);
+        assert_eq!(one.six >> a & 1, two.six >> b & 1);
+    }
+    let mut random = Random(fresh(542));
+    for source in SOURCES {
+        if source.whole() {
+            check::<ByteBatch>(&mut random, source);
+        } else {
+            check::<FloatBatch>(&mut random, source);
         }
     }
 }

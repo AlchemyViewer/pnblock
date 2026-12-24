@@ -7,7 +7,7 @@ use std::vec::Vec;
 
 use super::fit::Plan;
 use super::fit::tests::fit;
-use super::{Channel, Encoder, Report, Settings, exhaustive, read};
+use super::{Channel, Encoder, RUN, Report, Settings, exhaustive, read};
 use crate::bc7::block::tests::Random;
 use crate::encode::Effort;
 use crate::error::Error;
@@ -141,6 +141,47 @@ fn an_image_is_its_blocks_each_encoded_alone() {
                     assert!(found == expected, "{what:?}");
                 }
             }
+        }
+    }
+}
+
+/// An image with a row of more blocks than are gathered from at once, and one
+/// of more rows, are their tiles each encoded alone.
+#[test]
+fn a_large_image_is_its_tiles_each_encoded_alone() {
+    const TILE: usize = 64;
+    let mut random = Random(fresh(554));
+    for (width, height) in [(4 * RUN + 90, 7), (200, 4 * RUN / 50 + 30)] {
+        for (settings, format) in [
+            (Settings::bc4(Effort::Fast), PixelFormat::R8),
+            (Settings::bc5_snorm(Effort::Default), PixelFormat::Rg16),
+        ] {
+            let encoder = Encoder::new(settings);
+            let encode = |data: &[u8], width: usize, height: usize, stride| {
+                let (width, height) = (width as u32, height as u32);
+                let pixels = Pixels::new(data, width, height, stride, format);
+                let len = settings.format().blocks_len(width, height);
+                let mut blocks = vec![0; len.expect("a size")];
+                let report = encoder.encode(pixels, &mut blocks).expect("a size");
+                (blocks, report)
+            };
+            let size = format.bytes_per_pixel();
+            let stride = width * size;
+            let data = image(&mut random, stride * height, size, width);
+            let (whole, expected) = encode(&data, width, height, stride);
+            let bytes = settings.format().block_bytes();
+            let mut merged = Report::default();
+            for (row, blocks) in whole.chunks(width.div_ceil(4) * bytes).enumerate() {
+                for (tile, blocks) in blocks.chunks(TILE / 4 * bytes).enumerate() {
+                    let (left, top) = (TILE * tile, 4 * row);
+                    let (wide, high) = (TILE.min(width - left), 4.min(height - top));
+                    let data = &data[top * stride + left * size..];
+                    let (alone, report) = encode(data, wide, high, stride);
+                    assert!(alone == blocks, "{settings:?}, {left}, {top}");
+                    merged.merge(&report);
+                }
+            }
+            assert_eq!(merged, expected, "{settings:?}");
         }
     }
 }

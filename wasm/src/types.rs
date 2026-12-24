@@ -250,7 +250,8 @@ export interface Bc7Options {
   threshold?: number;
   /**
    * Encode the blocks over `threshold` again at this effort, and keep each
-   * new block that has less error. Without `threshold` it changes nothing.
+   * new block that is within the threshold, or has less error. Without
+   * `threshold` it changes nothing.
    */
   escalation?: Bc7Effort;
   /**
