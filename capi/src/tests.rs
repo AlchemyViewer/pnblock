@@ -172,9 +172,9 @@ fn the_structs_keep_their_layouts() {
             flags 32, reserved 36, pool 40
         );
         layout!(
-            pnblock_bc7_report, 144, struct_size 0, error 8, worst 16, pixels 24, modes 32,
+            pnblock_bc7_report, 152, struct_size 0, error 8, worst 16, pixels 24, modes 32,
             over 96, alpha_clear 104, alpha_opaque 112, alpha_partial 120, rewritten 128,
-            counted 136, reserved 140
+            counted 136, reserved 140, psnr 144
         );
         layout!(
             pnblock_rgtc_settings, 24, struct_size 0, format 8, effort 12, channel 16, flags 20
@@ -793,7 +793,12 @@ mod encode {
     };
 
     /// Settings that an encode refuses as wrong.
-    const WRONG: [pnblock_bc7_settings; 7] = [
+    const WRONG: [pnblock_bc7_settings; 8] = [
+        // Weights that count nothing, as a zeroed struct's are.
+        pnblock_bc7_settings {
+            metric: 2,
+            ..SETTINGS
+        },
         pnblock_bc7_settings {
             effort: 5,
             ..SETTINGS
@@ -836,6 +841,7 @@ mod encode {
         struct_size: size_of::<pnblock_bc7_report>(),
         error: 0,
         worst: 0,
+        psnr: 0.0,
         pixels: 0,
         modes: [0; 8],
         over: 0,
@@ -903,6 +909,13 @@ mod encode {
         assert_eq!(
             (got.error, got.worst, got.pixels),
             (want.error(), want.worst(), want.pixels())
+        );
+        // To a rounding, as a merged report's is worked out from two.
+        let (psnr, wanted) = (got.psnr, want.psnr());
+        let exact = psnr == f64::INFINITY && wanted == f64::INFINITY;
+        assert!(
+            exact || (psnr - wanted).abs() < 1e-9,
+            "{psnr} dB, not {wanted}"
         );
         assert_eq!(got.modes.iter().sum::<u64>(), want.blocks());
         for (m, &blocks) in (0..).zip(&got.modes) {
@@ -1563,6 +1576,9 @@ mod encode {
                 assert_eq!(status, PNBLOCK_OK);
             }
             assert!(got == want, "flags {flags}: the blocks");
+            // To a rounding, as a merged report's is worked out from two.
+            assert!((total.psnr - whole.psnr).abs() < 1e-9, "flags {flags}");
+            total.psnr = whole.psnr;
             assert_eq!(total, whole, "flags {flags}");
         }
     }
@@ -2009,7 +2025,11 @@ mod encode {
                 let params = pnblock_bc7_encode_params { flags, ..PARAMS };
                 let image = source(&[], size, RGBA8);
                 let (status, report) = run(&SETTINGS, &image, &mut [], &params);
-                assert_eq!((status, report), (PNBLOCK_OK, REPORT), "{size:?}");
+                let nothing = pnblock_bc7_report {
+                    psnr: f64::INFINITY,
+                    ..REPORT
+                };
+                assert_eq!((status, report), (PNBLOCK_OK, nothing), "{size:?}");
             }
         }
     }
@@ -2072,6 +2092,49 @@ mod encode {
                 assert!(blocks.iter().all(|&b| b == 7), "no block written");
             }
         }
+    }
+
+    /// A report of the header before `psnr` is filled in and merged as far as
+    /// it goes, and nothing past it is written.
+    #[test]
+    fn a_report_of_an_earlier_header_has_no_psnr() {
+        let size = (16, 8);
+        let data = picture(size, PixelFormat::Rgba8);
+        let (image, mut blocks) = (source(&data, size, RGBA8), vec![0; 8 * 16]);
+        let (_, whole) = run(&SETTINGS, &image, &mut blocks, &PARAMS);
+        let earlier = pnblock_bc7_report {
+            struct_size: 144,
+            psnr: 7.0,
+            ..REPORT
+        };
+        let (status, report) = run_over(earlier, &SETTINGS, &image, &mut blocks, &PARAMS);
+        let want = pnblock_bc7_report {
+            struct_size: 144,
+            psnr: 7.0,
+            ..whole
+        };
+        assert_eq!((status, report), (PNBLOCK_OK, want));
+        let (status, sum) = merge(earlier, whole);
+        assert_eq!((status, sum), (PNBLOCK_OK, want));
+        // Added to a report that has one, it doesn't say what its error is
+        // of, and nor does the sum from then on.
+        assert_ne!(whole.error, 0);
+        for total in [REPORT, whole] {
+            let (status, sum) = merge(total, report);
+            assert_eq!(status, PNBLOCK_OK);
+            assert!(sum.psnr.is_nan(), "{} dB", sum.psnr);
+            assert_eq!(sum.error, total.error + report.error);
+            assert!(merge(sum, whole).1.psnr.is_nan());
+        }
+        // With no error, its pixels count as the other's do.
+        let exact = pnblock_bc7_report {
+            error: 0,
+            worst: 0,
+            ..report
+        };
+        let twice = whole.psnr + 10.0 * 2f64.log10();
+        assert!((merge(whole, exact).1.psnr - twice).abs() < 1e-9);
+        assert_eq!(merge(REPORT, exact).1.psnr, f64::INFINITY);
     }
 
     /// Each refusal, flipped and not, with neither the blocks nor the report

@@ -14,8 +14,9 @@
 
 pub(crate) mod exhaustive;
 pub(crate) mod fit;
-#[cfg(feature = "parallel")]
 mod job;
+#[cfg(feature = "parallel")]
+mod parallel;
 mod read;
 mod report;
 #[cfg(test)]
@@ -35,7 +36,6 @@ use crate::pixels::Pixels;
 use fit::bytes::ByteBatch;
 use fit::floats::FloatBatch;
 use fit::{Batch, Begun, Fits, How, LANES, NEVER, Plan, Stage};
-#[cfg(feature = "parallel")]
 pub use job::Job;
 use read::Slot;
 pub use report::Report;
@@ -334,12 +334,8 @@ impl Encoder {
     /// Starts an encode of the image `pixels` into `blocks`, with options.
     ///
     /// The [`Job`] it returns can be spread over a thread pool
-    /// ([`Job::parallel`], [`Job::parallel_in`]), and [`Job::encode`] runs
-    /// it.
-    ///
-    /// Needs the `parallel` feature.
-    #[cfg(feature = "parallel")]
-    #[cfg_attr(docsrs, doc(cfg(feature = "parallel")))]
+    /// (`Job::parallel` and `Job::parallel_in`, with the `parallel` feature),
+    /// and [`Job::encode`] runs it.
     #[inline]
     pub fn job<'a>(&'a self, pixels: Pixels<'a>, blocks: &'a mut [u8]) -> Job<'a> {
         Job::new(self, pixels, blocks)

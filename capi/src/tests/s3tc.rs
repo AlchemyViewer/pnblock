@@ -834,6 +834,23 @@ fn an_encode_refuses_what_is_wrong() {
             assert_eq!(after, before, "no report written");
         };
         for (want, settings) in [
+            // Weights that count nothing, as a zeroed struct's are.
+            (
+                bad,
+                pnblock_s3tc_settings {
+                    metric: 2,
+                    ..SETTINGS
+                },
+            ),
+            // Nor does alpha's alone in BC1.
+            (
+                bad,
+                pnblock_s3tc_settings {
+                    metric: 2,
+                    weights: [0, 0, 0, 1],
+                    ..SETTINGS
+                },
+            ),
             // A zeroed struct names no format.
             (bad, format(0)),
             (bad, format(12)),

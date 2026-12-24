@@ -9,7 +9,9 @@ use wasm_bindgen::prelude::*;
 
 use super::{EFFORTS, Image, SOURCES, metric};
 use crate::js::{self, Options};
-use crate::types::{Bc7EncodeOptions, Bc7ImageOptions, Bc7Options, EncodedBc7, PixelBytes};
+use crate::types::{
+    Bc7EncodeOptions, Bc7ImageOptions, Bc7Options, EncodedBc7, JsNumber, PixelBytes,
+};
 
 /// The keys of `Bc7Options`.
 const SETTINGS_KEYS: [&str; 8] = [
@@ -79,7 +81,7 @@ pub(super) fn above(options: &Options) -> Result<Vec<u8>, JsValue> {
 fn encode_pixels(
     encoder: &Encoder,
     pixels: &PixelBytes,
-    (width, height): (f64, f64),
+    (width, height): (&JsNumber, &JsNumber),
     options: &Options,
     scratch: Option<&mut Scratch>,
 ) -> Result<EncodedBc7, JsValue> {
@@ -118,6 +120,7 @@ fn report(report: &Report) -> Object {
     let o = Object::new();
     js::set(&o, "error", report.error() as f64);
     js::set(&o, "worst", report.worst() as f64);
+    js::set(&o, "psnr", report.psnr());
     js::set(&o, "pixels", report.pixels() as f64);
     js::set(&o, "blocks", report.blocks() as f64);
     let modes: Array = (0..8)
@@ -183,8 +186,8 @@ impl Bc7Encoder {
     pub fn encode(
         &mut self,
         pixels: &PixelBytes,
-        width: f64,
-        height: f64,
+        width: &JsNumber,
+        height: &JsNumber,
         options: Option<Bc7ImageOptions>,
     ) -> Result<EncodedBc7, JsValue> {
         let options = Options::new(options, &IMAGE_KEYS)?;
@@ -213,8 +216,8 @@ impl Bc7Encoder {
 #[wasm_bindgen(js_name = encodeBc7)]
 pub fn encode_bc7(
     pixels: &PixelBytes,
-    width: f64,
-    height: f64,
+    width: &JsNumber,
+    height: &JsNumber,
     options: Option<Bc7EncodeOptions>,
 ) -> Result<EncodedBc7, JsValue> {
     let options = Options::new(options, &keys())?;

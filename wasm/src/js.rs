@@ -155,16 +155,13 @@ pub(crate) fn choice<T: Copy>(
 }
 
 /// The number `value` as an integer from 0 to `max`.
-#[cfg(feature = "encode")]
+///
+/// An argument that is to be one comes here as it was passed, and not as an
+/// `f64`: JavaScript would make a number of it, of `null` a 0.
 pub(crate) fn integer(value: &JsValue, name: &str, max: u32) -> Result<u32, JsValue> {
     let number = value
         .as_f64()
         .ok_or_else(|| type_error(&format!("{name} must be a number")))?;
-    whole(number, name, max)
-}
-
-/// `number` as an integer from 0 to `max`.
-pub(crate) fn whole(number: f64, name: &str, max: u32) -> Result<u32, JsValue> {
     if number.fract() == 0.0 && number >= 0.0 && number <= f64::from(max) {
         Ok(number as u32)
     } else {
@@ -179,10 +176,10 @@ pub(crate) fn whole(number: f64, name: &str, max: u32) -> Result<u32, JsValue> {
 }
 
 /// An image's width and height.
-pub(crate) fn size(width: f64, height: f64) -> Result<(u32, u32), JsValue> {
+pub(crate) fn size(width: &JsValue, height: &JsValue) -> Result<(u32, u32), JsValue> {
     Ok((
-        whole(width, "width", u32::MAX)?,
-        whole(height, "height", u32::MAX)?,
+        integer(width, "width", u32::MAX)?,
+        integer(height, "height", u32::MAX)?,
     ))
 }
 
@@ -315,7 +312,7 @@ pub(crate) fn blocks_size(width: u32, height: u32, expected: usize, found: usize
 }
 
 /// A pnblock error as a `PnblockError`, with the code its C API's status
-/// has.
+/// has, or as a `RangeError` where an option alone is wrong.
 pub(crate) fn thrown(e: Error) -> JsValue {
     let code = match e {
         Error::Blocks { .. } => "badBlocksSize",
@@ -324,6 +321,8 @@ pub(crate) fn thrown(e: Error) -> JsValue {
         Error::Format { .. } | Error::Source { .. } => "badPixelFormat",
         Error::Above { .. } => "badAboveSize",
         Error::TooLarge { .. } => "tooLarge",
+        // Wrong by themselves, whatever the image is.
+        Error::Weights { .. } => return range_error(&format!("options.metric: {e}")),
         _ => "other",
     };
     error(code, &e.to_string())

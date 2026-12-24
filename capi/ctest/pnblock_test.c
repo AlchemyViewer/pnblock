@@ -207,7 +207,8 @@ static void test_layouts(void) {
     LAYOUT_FIELD(pnblock_bc7_report, rewritten, 128);
     LAYOUT_FIELD(pnblock_bc7_report, counted, 136);
     LAYOUT_FIELD(pnblock_bc7_report, reserved, 140);
-    LAYOUT_END(pnblock_bc7_report, 144);
+    LAYOUT_FIELD(pnblock_bc7_report, psnr, 144);
+    LAYOUT_END(pnblock_bc7_report, 152);
 
     LAYOUT_FIELD(pnblock_rgtc_settings, struct_size, 0);
     LAYOUT_FIELD(pnblock_rgtc_settings, format, 8);
@@ -498,6 +499,9 @@ static void test_encode(void) {
         CHECK_STATUS(pnblock_bc7_report_merge(&total, &band), PNBLOCK_OK);
     }
     CHECK(memcmp(bands, blocks, sizeof blocks) == 0);
+    /* The PSNR to a rounding, and everything else exactly. */
+    CHECK(total.psnr - report.psnr < 1e-9 && report.psnr - total.psnr < 1e-9);
+    total.psnr = report.psnr;
     CHECK(memcmp(&total, &report, sizeof report) == 0);
     CHECK_STATUS(pnblock_bc7_report_merge(&total, NULL), PNBLOCK_INVALID_ARGUMENT);
 

@@ -349,6 +349,13 @@ pub(crate) fn check(data: &[u8]) {
         1 => Metric::Perceptual,
         _ => Metric::Weights(weights),
     };
+    // Weights that count nothing are refused, whatever the image.
+    if metric == Metric::Weights([0; 4]) {
+        let encoder = Encoder::new(Settings::new(effort).with_metric(metric));
+        let refused = encoder.encode(Pixels::rgba8(&[0; 4], 1, 1, 4), &mut [0; 16]);
+        assert!(matches!(refused, Err(Error::Weights { .. })), "{refused:?}");
+        return;
+    }
     // RDO where the build has it (`unstable-rdo`); none where it hasn't.
     #[cfg(feature = "unstable-rdo")]
     let rdo = match how >> 5 & 3 {

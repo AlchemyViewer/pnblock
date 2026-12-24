@@ -1240,11 +1240,19 @@ fn weights_count_each_channel(
     let encoder = Encoder::new(settings);
     prop_assert_eq!(encoder.settings(), settings);
     let mut bytes = [0u8; 16];
-    let report = encoder
+    let encoded = encoder
         .job(image.pixels(), &mut bytes)
         .choices(&[choice])
-        .encode()
-        .expect("sizes that agree");
+        .encode();
+    if weights == [0; 4] {
+        prop_assert!(
+            matches!(encoded, Err(Error::Weights { .. })),
+            "{:?}",
+            encoded
+        );
+        return Ok(());
+    }
+    let report = encoded.expect("sizes that agree");
     let decoded = decode(&bytes, 4, 4);
     let weighted = errors(image, &decoded, weights.map(u64::from));
     prop_assert_eq!(report.error(), weighted[0]);
@@ -1321,14 +1329,58 @@ fn weights_count_each_channel_where_they_once_did_not() -> Result<(), TestCaseEr
     )
 }
 
+/// The PSNR is the four channels', each counted by its weight, against what
+/// the blocks decode to; reports of bands add up to the whole image's; and an
+/// exact image's is infinite.
 #[test]
-fn weights_of_one_are_the_uniform_metric_and_weights_of_none_count_nothing() {
+fn the_psnr_is_of_the_channels_as_they_are_weighed() {
+    let image = Image::made(32, 24, 1, 1, 77);
+    let mut blocks = [0u8; 8 * 6 * 16];
+    for effort in [Effort::Fastest, Effort::Default] {
+        for weights in [[1u16; 4], [1, 1, 1, 0], [2, 2, 2, 2], [299, 587, 114, 1000]] {
+            let settings = Settings::new(effort).with_metric(Metric::Weights(weights));
+            let encoder = Encoder::new(settings);
+            let report = encoder.encode(image.pixels(), &mut blocks).expect("sizes");
+            let weights = weights.map(u64::from);
+            let error: u64 = errors(&image, &decode(&blocks, 32, 24), weights)
+                .iter()
+                .sum();
+            let weight = 32 * 24 * weights.iter().sum::<u64>();
+            let psnr = 10.0 * (255.0 * 255.0 * weight as f64 / error as f64).log10();
+            assert!(
+                (report.psnr() - psnr).abs() < 1e-9,
+                "{} dB, not {psnr}",
+                report.psnr()
+            );
+        }
+        // The perceptual metric is on the same scale as the uniform one.
+        let [uniform, perceptual] = [Metric::Uniform, Metric::Perceptual].map(|metric| {
+            let encoder = Encoder::new(Settings::new(effort).with_metric(metric));
+            encoder
+                .encode(image.pixels(), &mut blocks)
+                .expect("sizes")
+                .psnr()
+        });
+        assert!(
+            (uniform - perceptual).abs() < 3.0,
+            "{uniform} and {perceptual} dB"
+        );
+    }
+    let flat = [90u8, 160, 220, 255].repeat(8 * 8);
+    let encoder = Encoder::new(Settings::new(Effort::Fastest));
+    let exact = encoder.encode(Pixels::rgba8(&flat, 8, 8, 32), &mut blocks[..64]);
+    assert_eq!(exact.map(|report| report.psnr()), Ok(f64::INFINITY));
+    assert_eq!(Report::default().psnr(), f64::INFINITY);
+}
+
+#[test]
+fn weights_of_one_are_the_uniform_metric_and_weights_of_none_are_refused() {
     for effort in EFFORTS {
-        weights_of_one_are_uniform_and_of_none_count_nothing(effort);
+        weights_of_one_are_uniform_and_of_none_are_refused(effort);
     }
 }
 
-fn weights_of_one_are_uniform_and_of_none_count_nothing(effort: Effort) {
+fn weights_of_one_are_uniform_and_of_none_are_refused(effort: Effort) {
     let image = Image::made(8, 4, 2, 2, 5);
     let mut uniform = [0u8; 32];
     let report = Encoder::new(Settings::new(effort)).encode(image.pixels(), &mut uniform);
@@ -1338,11 +1390,22 @@ fn weights_of_one_are_uniform_and_of_none_count_nothing(effort: Effort) {
     assert_eq!(weighted, uniform);
 
     let none = Encoder::new(Settings::new(effort).with_metric(Metric::Weights([0; 4])));
-    let report = none
-        .encode(image.pixels(), &mut weighted)
-        .expect("sizes that agree");
-    assert_eq!((report.error(), report.worst()), (0, 0));
-    check(&image, &weighted, &report, [0; 4]);
+    let before = weighted;
+    let refused = none.encode(image.pixels(), &mut weighted);
+    assert!(
+        matches!(
+            refused,
+            Err(Error::Weights {
+                format: Format::Bc7,
+                ..
+            })
+        ),
+        "{refused:?}"
+    );
+    assert_eq!(weighted, before);
+    // Whatever the image's size, none at all too.
+    let refused = none.encode(Pixels::rgba8(&[], 0, 0, 0), &mut []);
+    assert!(matches!(refused, Err(Error::Weights { .. })), "{refused:?}");
 
     // Alpha alone: the colours cost nothing, so the alpha is fitted as
     // well as a block can fit it.

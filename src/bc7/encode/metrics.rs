@@ -384,8 +384,24 @@ pub fn encode(
         debug_assert_eq!(error, fitted.error, "the fit's account against a decode");
         *bytes = packed;
         report.count(fitted.block.mode, texels.mask.count_ones(), error);
+        report.weight = report.weight.saturating_add(weight(&texels, &inner));
     }
     Ok(report)
+}
+
+/// What the pixels of `texels` weigh under `measure`: their error with each
+/// channel off by one, but for what the colours' errors do to one another.
+fn weight(texels: &Texels, measure: &Form) -> u64 {
+    let form = &measure.form;
+    let color = form[0][0] + form[1][1] + form[2][2];
+    let alpha = form[3][3];
+    let weights = (0..16).filter(|&pixel| texels.has(pixel)).map(|pixel| {
+        let (shows, whole) = measure
+            .visible
+            .map_or((1, 1), |visible| (i64::from(visible[pixel]), 255));
+        (shows * color + whole * alpha).unsigned_abs()
+    });
+    weights.sum()
 }
 
 /// How [`encode_default`] counts colour by what shows.
@@ -453,9 +469,12 @@ pub fn encode_default(
         Visibility::Floor(floor) => Visible::Floor(floor.min(32)),
     };
     let (blocks, _) = blocks.as_chunks_mut::<16>();
-    Ok(analytic::predict::encode_listed_visible(
+    let mut report = analytic::predict::encode_listed_visible(
         level, &pixels, blocks, across, &weigh, visible, false,
-    ))
+    );
+    // Each channel's error in 32nds, at most.
+    report.weight = report.pixels * 4 * 32;
+    Ok(report)
 }
 
 /// The error under `measure` of `decoded`, the decode of the image

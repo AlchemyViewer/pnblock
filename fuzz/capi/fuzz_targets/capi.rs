@@ -492,17 +492,24 @@ impl Given {
         !self.null && (self.wrong || self.extra)
     }
 
-    /// What a call wrote to it: its `struct_size` stays, and what is past
-    /// the fields the library knows is zero.
+    /// What a call wrote to it: its `struct_size` stays, what is past the
+    /// fields the library knows is zero, and so here is what an earlier header
+    /// lacks.
     fn written<T: Copy>(&self) -> T {
         assert!(!self.unwritable());
         let bytes = self.memory.bytes();
         assert_eq!(bytes[..8], self.memory.before[..8], "the struct_size");
-        let past = &bytes[size_of::<T>()..];
+        let known = bytes.len().min(size_of::<T>());
+        let past = &bytes[known..];
         assert!(past.iter().all(|&b| b == 0), "past the known fields");
-        // SAFETY: a `T`'s bytes, aligned as `Memory` is, which the library
-        // wrote from a `T` of its own.
-        unsafe { bytes.as_ptr().cast::<T>().read() }
+        let mut value = std::mem::MaybeUninit::<T>::zeroed();
+        // SAFETY: `known` bytes are readable in one and writable in the other,
+        // which are apart; and they are a `T`'s, which the library wrote from a
+        // `T` of its own, of numbers alone, that may be zero.
+        unsafe {
+            ptr::copy_nonoverlapping(bytes.as_ptr(), value.as_mut_ptr().cast::<u8>(), known);
+            value.assume_init()
+        }
     }
 }
 
@@ -767,7 +774,8 @@ fn metric(value: u32, weights: [u16; 4]) -> Option<Metric> {
     match value {
         0 => Some(Metric::Uniform),
         1 => Some(Metric::Perceptual),
-        2 => Some(Metric::Weights(weights)),
+        // Weights that count nothing are refused.
+        2 if weights != [0; 4] => Some(Metric::Weights(weights)),
         _ => None,
     }
 }
@@ -808,6 +816,7 @@ const STALE: pnblock_bc7_report = pnblock_bc7_report {
     struct_size: size_of::<pnblock_bc7_report>(),
     error: 0x11 << 56,
     worst: 0x22 << 56,
+    psnr: -1.0,
     pixels: 0x33 << 56,
     modes: [0x44 << 56; 8],
     over: 0x55 << 56,
@@ -832,6 +841,7 @@ fn some_report(choices: &mut Choices<'_>) -> pnblock_bc7_report {
         struct_size: size_of::<pnblock_bc7_report>(),
         error: count(),
         worst: count(),
+        psnr: f64::from((count() % 100) as u8),
         pixels: count(),
         modes: std::array::from_fn(|_| if empty { 0 } else { count() }),
         over: count(),
@@ -856,10 +866,13 @@ fn rewritten(report: &Report) -> Option<u64> {
     }
 }
 
-/// Holds a report to the Rust API's.
-fn same(got: &pnblock_bc7_report, want: &Report) {
+/// Holds a report to the Rust API's, but for the PSNR where it is one of an
+/// `earlier` header, which had none.
+fn same(got: &pnblock_bc7_report, want: &Report, earlier: bool) {
     let sums = (got.error, got.worst, got.pixels, got.reserved);
     assert_eq!(sums, (want.error(), want.worst(), want.pixels(), 0));
+    let psnr = if earlier { 0.0 } else { want.psnr() };
+    assert_eq!(got.psnr.to_bits(), psnr.to_bits());
     for (m, &blocks) in (0..).zip(&got.modes) {
         let mode = Mode::new(m).expect("one of eight modes");
         assert_eq!(blocks, want.blocks_of(mode), "mode {m}");
@@ -1055,7 +1068,7 @@ fn encode(choices: &mut Choices<'_>, content: &[u8], scratch: &mut Scratch, pool
         let job = encoder.job(from, &mut want).below(above_bytes);
         let done = job.encode().expect("what the C API encodes");
         if !report.null {
-            same(&report.written(), &done);
+            same(&report.written(), &done, report.earlier);
         }
         want
     });
@@ -1349,6 +1362,11 @@ fn s3tc_settings(from: &pnblock_s3tc_settings, format: Format) -> Option<s3tc::S
         return None;
     }
     let flag = |flag: u32| from.flags & flag != 0;
+    // BC1 has no alpha for a weight to count.
+    let colors = matches!(format, Format::Bc1Rgb | Format::Bc1Rgba);
+    if from.metric == 2 && colors && from.weights[..3] == [0; 3] {
+        return None;
+    }
     let mut settings = s3tc::Settings::for_format(format, effort(from.effort)?)?
         .with_metric(metric(from.metric, from.weights)?)
         .with_black(flag(PNBLOCK_S3TC_BLACK))
@@ -1416,7 +1434,8 @@ fn encode_s3tc(choices: &mut Choices<'_>, content: &[u8], pool: &mut Pool) {
     shared.faults(format, encodes, &mut faults);
     // With BC1 in place of a format that is not of the family, only another
     // field can be what is wrong.
-    let fields_wrong = s3tc_settings(&asked, Format::Bc1Rgb).is_none();
+    let family = format.filter(|_| encodes).unwrap_or(Format::Bc1Rgb);
+    let fields_wrong = s3tc_settings(&asked, family).is_none();
     let wrong = settings_given.unreadable() || fields_wrong || (!report.null && report.wrong);
     faults.when(wrong, PNBLOCK_INVALID_ARGUMENT);
     // SAFETY: as in `encode`.
@@ -1473,10 +1492,10 @@ fn merge(choices: &mut Choices<'_>) {
     // A report may be added to itself.
     let own = choices.seldom(8);
     let band = Given::new(&b, choices);
-    let (from, b, b_wrong) = if own {
-        (into.ptr(), a, into.unreadable())
+    let (from, b, b_wrong, b_earlier) = if own {
+        (into.ptr(), a, into.unreadable(), into.earlier)
     } else {
-        (band.ptr(), b, band.unreadable())
+        (band.ptr(), b, band.unreadable(), band.earlier)
     };
     let mut faults = Faults::default();
     let wrong = into.unreadable() || b_wrong || a.reserved != 0 || b.reserved != 0;
@@ -1490,6 +1509,11 @@ fn merge(choices: &mut Choices<'_>) {
         assert_eq!(sum.error, a.error.saturating_add(b.error));
         assert_eq!(sum.worst, a.worst.max(b.worst));
         assert_eq!(sum.pixels, a.pixels.saturating_add(b.pixels));
+        let exact = !into.earlier && a.error == 0 && b.error == 0;
+        assert_eq!(sum.psnr == f64::INFINITY, exact, "{} dB", sum.psnr);
+        // An error whose report has no PSNR doesn't say what it is of.
+        let untold = !into.earlier && b_earlier && b.error != 0;
+        assert_eq!(sum.psnr.is_nan(), untold, "{} dB", sum.psnr);
         for (m, &blocks) in sum.modes.iter().enumerate() {
             assert_eq!(blocks, a.modes[m].saturating_add(b.modes[m]));
         }

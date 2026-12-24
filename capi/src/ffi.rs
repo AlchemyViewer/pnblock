@@ -29,6 +29,7 @@ pub(crate) fn status(error: Error) -> pnblock_status {
         Error::Above { .. } => PNBLOCK_BAD_ABOVE_SIZE,
         Error::NoEncoder { .. } => PNBLOCK_NO_ENCODER,
         Error::TooLarge { .. } => PNBLOCK_TOO_LARGE,
+        Error::Weights { .. } => PNBLOCK_INVALID_ARGUMENT,
         // An error this version of the API does not name, or one of a
         // request it never makes.
         _ => PNBLOCK_INTERNAL,
@@ -40,7 +41,7 @@ pub(crate) fn message(status: pnblock_status) -> &'static CStr {
     match status {
         PNBLOCK_OK => c"success",
         PNBLOCK_INVALID_ARGUMENT => {
-            c"an argument is NULL, unknown or overlaps another, or a struct's size or reserved field is wrong"
+            c"an argument is NULL, unknown or overlaps another, a struct's size or reserved field is wrong, or no weight is above 0"
         }
         PNBLOCK_BAD_BLOCKS_SIZE => c"the blocks are not the size the image's take",
         PNBLOCK_BAD_STRIDE => c"the stride is shorter than a row of pixels",
@@ -87,7 +88,7 @@ pub(crate) trait Versioned: Copy {
 /// # Safety
 ///
 /// Every bit pattern of the struct's bytes, all zeros included, is a valid
-/// value of it: it holds only integers and raw pointers.
+/// value of it: it holds only numbers and raw pointers.
 pub(crate) unsafe trait Plain: Versioned {
     /// Whether the struct's reserved fields, if it has any, are zero.
     fn reserved_zero(&self) -> bool {

@@ -425,8 +425,10 @@ These say how the pixels are laid out:
 | `above` | The last row of blocks of the band above, where an image is encoded a band of rows at a time. |
 
 **The report** says what the encode did: the squared `error` of the blocks
-as they decode, the `worst` block's, how many `pixels` and `blocks` there
-were, and how many blocks took each of BC7's eight `modes`. The other
+as they decode, the `worst` block's, the `psnr` in decibels, how many
+`pixels` and `blocks` there were, and how many blocks took each of BC7's
+eight `modes`. The PSNR is of all four channels, each counted by its weight,
+so an opaque image's alpha counts in it unless its weight is 0. The other
 counts are there only where an option asked for them.
 
 ### In a worker

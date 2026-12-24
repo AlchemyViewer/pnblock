@@ -1,5 +1,7 @@
 //! What an encode counts as error: [`Metric`].
 
+use crate::format::Format;
+
 /// What an encode counts as error.
 // `Eq` and `Hash` are promises once published: every variant, now and
 // later, carries integer or fixed-point values, never floats, as
@@ -24,6 +26,11 @@ pub enum Metric {
     /// that has none. BC7's blocks then don't hold the image's alpha
     /// ([`bc7`](crate::bc7#weights-and-the-error-reported)). BC2's and BC3's
     /// always do.
+    ///
+    /// At least one channel that the format holds needs a weight above 0, or
+    /// there would be nothing to fit: an encode returns
+    /// [`Error::Weights`](crate::Error::Weights) otherwise. BC1's blocks are
+    /// fitted to red, green and blue alone, so for BC1 it is one of those.
     ///
     /// Some weights cost BC7's encoder speed or a feature:
     /// [`bc7`](crate::bc7#heavy-weights) says which.
@@ -51,4 +58,19 @@ pub enum Metric {
     /// colour by how much of it shows, for alpha that means opacity, would be a
     /// different measure from this one.
     Perceptual,
+}
+
+impl Metric {
+    /// Whether this counts any channel of blocks of `format`.
+    pub(crate) const fn counts(self, format: Format) -> bool {
+        let Self::Weights([red, green, blue, alpha]) = self else {
+            return true;
+        };
+        // BC1's fit looks at no weight on alpha.
+        let alpha = match format {
+            Format::Bc1Rgb | Format::Bc1Rgba => 0,
+            _ => alpha,
+        };
+        red | green | blue | alpha != 0
+    }
 }

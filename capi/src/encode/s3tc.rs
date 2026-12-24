@@ -89,7 +89,8 @@ pub struct pnblock_s3tc_settings {
     pub metric: u32,
     /// With `PNBLOCK_METRIC_WEIGHTS`, what a unit of squared error counts for
     /// in red, green, blue and alpha. Alpha's changes no fit. BC1 does not
-    /// look at it, and for BC2 and BC3 it counts in the error.
+    /// look at it, and for BC2 and BC3 it counts in the error. All 0 is
+    /// refused, and so for BC1 are red, green and blue all 0.
     pub weights: [u16; 4],
     /// With `PNBLOCK_S3TC_ALPHA_CUTOFF`, the alpha under which a pixel of
     /// `PNBLOCK_FORMAT_BC1_RGBA` becomes transparent, 0 to 255. With 0, none

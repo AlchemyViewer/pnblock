@@ -116,11 +116,8 @@ use crate::profile::Profiled;
 
 #[cfg(feature = "encode")]
 pub use block::Mode;
-#[cfg(feature = "parallel")]
-#[cfg_attr(docsrs, doc(cfg(feature = "parallel")))]
-pub use encode::Job;
 #[cfg(feature = "encode")]
-pub use encode::{Encoder, Report, Settings};
+pub use encode::{Encoder, Job, Report, Settings};
 
 /// The family's decoders, which [`Profiled::image`] chooses between.
 pub(crate) const DECODERS: Profiled = Profiled {

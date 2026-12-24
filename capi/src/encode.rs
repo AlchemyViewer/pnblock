@@ -80,7 +80,8 @@ fn read_metric(value: u32, weights: [u16; 4]) -> Result<Metric> {
     match value {
         UNIFORM => Ok(Metric::Uniform),
         PERCEPTUAL => Ok(Metric::Perceptual),
-        WEIGHTS => Ok(Metric::Weights(weights)),
+        // All 0 is what a zeroed struct has where they are forgotten.
+        WEIGHTS if weights != [0; 4] => Ok(Metric::Weights(weights)),
         _ => Err(PNBLOCK_INVALID_ARGUMENT),
     }
 }

@@ -713,7 +713,7 @@ typedef struct pnblock_bc7_settings {
   uint32_t metric;
   /**
    * With `PNBLOCK_METRIC_WEIGHTS`, what a unit of squared error counts for
-   * in red, green, blue and alpha.
+   * in red, green, blue and alpha. All 0 is refused.
    */
   uint16_t weights[4];
   /**
@@ -787,7 +787,8 @@ typedef struct pnblock_bc7_encode_params {
  * What an encode did.
  *
  * Errors are in the metric's own unit: reports of different metrics, or of
- * `PNBLOCK_METRIC_PERCEPTUAL` at different efforts, do not compare.
+ * `PNBLOCK_METRIC_PERCEPTUAL` at different efforts, do not compare but by
+ * their `psnr`.
  */
 typedef struct pnblock_bc7_report {
   /**
@@ -839,6 +840,13 @@ typedef struct pnblock_bc7_report {
    * Written zero; reserved for a later field.
    */
   uint32_t reserved;
+  /**
+   * The peak signal-to-noise ratio in decibels, of the four channels
+   * together, each counted by its weight: higher is closer. An opaque
+   * image's alpha counts too, unless its weight is 0. It is infinite where
+   * the error is 0.
+   */
+  double psnr;
 } pnblock_bc7_report;
 
 /**
@@ -964,7 +972,8 @@ typedef struct pnblock_s3tc_settings {
   /**
    * With `PNBLOCK_METRIC_WEIGHTS`, what a unit of squared error counts for
    * in red, green, blue and alpha. Alpha's changes no fit. BC1 does not
-   * look at it, and for BC2 and BC3 it counts in the error.
+   * look at it, and for BC2 and BC3 it counts in the error. All 0 is
+   * refused, and so for BC1 are red, green and blue all 0.
    */
   uint16_t weights[4];
   /**
@@ -1350,9 +1359,11 @@ pnblock_status pnblock_bc7_encode(const struct pnblock_bc7_settings *settings,
 /**
  * Adds `band`, the report of another band of the same image, to `into`.
  *
- * A count that either lacks, of a band that has blocks, is lacking in the
- * sum. A report of zeros, its `struct_size` set, is that of no blocks, to
- * start from.
+ * A count that either lacks, of a band that has blocks, is lacking in the sum.
+ * A report of zeros, its `struct_size` set, is that of no blocks, to start
+ * from. The `psnr` is that of the bands together, to a rounding. It is NaN,
+ * not a number, where one with an error is of an earlier header, whose
+ * report has no `psnr`.
  *
  * # Safety
  *

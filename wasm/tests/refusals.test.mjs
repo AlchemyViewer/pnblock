@@ -365,7 +365,7 @@ test("bytes that are not in an array of bytes", () => {
 });
 
 test("sizes that are not whole numbers of pixels", () => {
-  for (const wrong of [-1, 1.5, NaN, Infinity, 2 ** 32, undefined]) {
+  for (const wrong of [-1, 1.5, NaN, Infinity, 2 ** 32]) {
     for (const [name, size] of [["width", [wrong, 4]], ["height", [4, wrong]]]) {
       const message = new RegExp(`^${name} is .*, not an integer from 0 to 4294967295$`);
       throws(RangeError, message, () => blocksLength(BC7, ...size));
@@ -376,8 +376,39 @@ test("sizes that are not whole numbers of pixels", () => {
   }
 });
 
+test("sizes that are not numbers", () => {
+  // JavaScript would make a number of most of these.
+  for (const wrong of [undefined, null, "4", true, [4], {}, 4n]) {
+    for (const [name, size] of [["width", [wrong, 4]], ["height", [4, wrong]]]) {
+      const message = new RegExp(`^${name} must be a number$`);
+      throws(TypeError, message, () => blocksLength(BC7, ...size));
+      throws(TypeError, message, () => decodeBlocks(BC7, block, ...size));
+      throws(TypeError, message, () => encodeBc7(pixels, ...size));
+      throws(TypeError, message, () => encodeBlocks("bc4-r-unorm", pixels, ...size));
+      throws(TypeError, message, () => new Bc7Encoder().encode(pixels, ...size));
+    }
+  }
+});
+
+test("weights that count nothing", () => {
+  const message = /^options\.metric: weights of 0 on every channel/;
+  const nothing = { metric: [0, 0, 0, 0] };
+  throws(RangeError, message, () => encodeBc7(pixels, 4, 4, nothing));
+  throws(RangeError, message, () => encodeBlocks(BC1, pixels, 4, 4, nothing));
+  throws(RangeError, message, () => encodeBlocks(BC3, pixels, 4, 4, nothing));
+  const encoder = new Bc7Encoder(nothing);
+  throws(RangeError, message, () => encoder.encode(pixels, 4, 4));
+  // BC1 has no alpha for a weight to count, and BC3 has.
+  const alpha = { metric: [0, 0, 0, 1] };
+  throws(RangeError, message, () => encodeBlocks(BC1, pixels, 4, 4, alpha));
+  assert.equal(encodeBlocks(BC3, pixels, 4, 4, alpha).blocks.length, 16);
+});
+
 test("container codes that are not codes", () => {
   for (const from of [blockFormatFromVk, blockFormatFromDxgi]) {
+    for (const wrong of [undefined, null, "98", true]) {
+      throws(TypeError, /^code must be a number$/, () => from(wrong));
+    }
     for (const wrong of [-1, 0.5, NaN, 2 ** 32]) {
       throws(RangeError, /^code is .*, not an integer/, () => from(wrong));
     }
@@ -611,8 +642,8 @@ test("sizes of an array's own making are refused, and leave the encoder working"
     });
     throws(SyntaxError, /^the caller's$/, () => encoder.encode(own, 4, 4));
   }
-  // A width is made a number before the encoder is asked for anything.
-  throws(SyntaxError, /^the caller's$/, () => encoder.encode(pixels, thrower, 4));
+  // A width is never made a number.
+  throws(TypeError, /^width must be a number$/, () => encoder.encode(pixels, thrower, 4));
   assert.equal(encoder.encode(pixels, 4, 4).blocks.length, 16);
   encoder.free();
 });
