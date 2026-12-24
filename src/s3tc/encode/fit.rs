@@ -1465,17 +1465,23 @@ fn number<S: Simd>(ends: &Ends<S>, end: usize) -> W<S> {
 }
 
 /// The blocks of `batch` that can't have four colours, its transparent
-/// pixels, and those of more colours than one, between `bounds`.
+/// pixels, and those of more colours than one, between `bounds`, in the
+/// channels that have one of `weights`.
 #[cfg_attr(not(debug_assertions), inline(always))]
 fn kinds<S: Simd, const WEIGHTED: bool>(
     simd: S,
     batch: &Batch,
     bounds: &[[W<S>; 2]; 3],
+    weights: [u32; 3],
 ) -> (M<S>, u32x16<S>, M<S>) {
     let zero = u32x16::splat(simd, 0);
-    let apart = bounds[0][1].simd_gt(bounds[0][0])
-        | bounds[1][1].simd_gt(bounds[1][0])
-        | bounds[2][1].simd_gt(bounds[2][0]);
+    let mut apart = M::splat(simd, false);
+    for channel in 0..3 {
+        if weights[channel] != 0 {
+            let [low, high] = bounds[channel];
+            apart |= high.simd_gt(low);
+        }
+    }
     if WEIGHTED {
         let clear = u32x16::load_array_ref(simd, &batch.clear);
         (clear.simd_gt(zero), clear, apart)
@@ -1505,7 +1511,7 @@ fn beside<S: Simd>(simd: S, channel: usize, bounds: &[W<S>; 2], must: M<S>) -> F
 #[cfg_attr(not(debug_assertions), inline(always))]
 fn boxed<S: Simd, const WEIGHTED: bool>(simd: S, batch: &Batch, how: &How, fits: &mut Fits) {
     let bounds = bounds::<S, WEIGHTED>(simd, batch);
-    let (must, clear, apart) = kinds::<S, WEIGHTED>(simd, batch, &bounds);
+    let (must, clear, apart) = kinds::<S, WEIGHTED>(simd, batch, &bounds, how.weights);
     let colors = Lanes::of(simd, batch, batch, how.weights);
     let weights = &Weights::of(how.weights);
     let falls = colors.falling::<WEIGHTED>(simd, &bounds, how.weights);
@@ -1559,7 +1565,7 @@ fn fitted<S: Simd, const WEIGHTED: bool>(
 ) {
     let zero = F::splat(simd, 0.0);
     let bounds = bounds::<S, WEIGHTED>(simd, batch);
-    let (must, clear, apart) = kinds::<S, WEIGHTED>(simd, batch, &bounds);
+    let (must, clear, apart) = kinds::<S, WEIGHTED>(simd, batch, &bounds, how.weights);
     let split = Split([
         split(simd, &batch.rows[0]),
         split(simd, &batch.rows[1]),

@@ -629,7 +629,10 @@ impl Block {
                     continue;
                 }
                 self.endpoints[subset].swap(0, 1);
-                self.p_bits[subset].swap(0, 1);
+                // One that both ends share is the first end's, and stays.
+                if self.mode.p_bits() == PBits::Endpoint {
+                    self.p_bits[subset].swap(0, 1);
+                }
                 for pixel in 0..16 {
                     if self.subset(pixel) == subset {
                         self.indices[pixel] ^= 2 * top - 1;
@@ -640,8 +643,9 @@ impl Block {
         }
         // Two sets of indices, and one subset: the colours' endpoints turn
         // with the indices that interpolate them, and the alphas' with
-        // theirs.
-        let (color, alpha) = if self.index_selector { (1, 0) } else { (0, 1) };
+        // theirs. A mode without an index selector takes no notice of one.
+        let turned = self.index_selector && self.mode.selects_indices();
+        let (color, alpha) = if turned { (1, 0) } else { (0, 1) };
         for (set, channels) in [(color, 0..3), (alpha, 3..4)] {
             let (indices, bits) = if set == 0 {
                 (&mut self.indices, m.index_bits)

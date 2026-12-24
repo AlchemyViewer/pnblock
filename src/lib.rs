@@ -192,6 +192,8 @@
 //! |---|---|---|
 //! | [`Bc1Rgb`](Format::Bc1Rgb) | Opaque colour, at half the size of BC7 | [`Rgba8`](PixelFormat::Rgba8), [`Bgra8`](PixelFormat::Bgra8), [`Rgb8`](PixelFormat::Rgb8) |
 //! | [`Bc1Rgba`](Format::Bc1Rgba) | Cut-outs, whose pixels are opaque or transparent | `Rgba8`, `Bgra8`, `Rgb8` |
+//! | [`Bc2`](Format::Bc2) | Colour with 16 steps of alpha, for programs that need it | `Rgba8`, `Bgra8`, `Rgb8` |
+//! | [`Bc3`](Format::Bc3) | Colour with smooth alpha, where BC7 can't be used | `Rgba8`, `Bgra8`, `Rgb8` |
 //! | [`Bc4Unorm`](Format::Bc4Unorm) | Roughness, metalness, occlusion, masks, heights | [`R8`](PixelFormat::R8), [`R16`](PixelFormat::R16); the red of `Rgba8`, `Bgra8` or `Rgb8` |
 //! | [`Bc4Snorm`](Format::Bc4Snorm) | Heights and offsets from -1 to 1 | `R8`, `R16`, signed |
 //! | [`Bc5Unorm`](Format::Bc5Unorm) | Normal maps | [`Rg8`](PixelFormat::Rg8), [`Rg16`](PixelFormat::Rg16); the red and green of `Rgba8`, `Bgra8` or `Rgb8` |

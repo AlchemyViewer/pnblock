@@ -29,20 +29,28 @@ Fixes go into the latest 0.1 release.
 
 ## Scope
 
-pnblock has no `unsafe` code, starts no threads and allocates nothing but
-the box `Scratch::boxed` makes. Any block's bytes decode to something and
-any pixels encode to something, so a call fails only with an `Error` for
-sizes that don't fit or formats that don't go together.
+The `pnblock` crate has no `unsafe` code and starts no threads. It allocates
+only the buffers that `encode_to_vec` returns, the box that `Scratch::boxed`
+makes, and the little that spreading an encode over your thread pool takes.
+The C API, `pnblock-capi`, has `unsafe` code, to read and write the memory
+that C callers point to.
 
-In scope, on any input, however malformed or hostile, through the
-crate's public API with its default features or without them:
+Any block's bytes decode to something and any pixels encode to something, so
+a call fails only with an `Error` for sizes that don't fit, formats that
+don't go together, or weights that count nothing.
+
+In scope, on any input, however malformed or hostile:
 
 - decoding BC1 to BC7 blocks with `pnblock::decode` or a `Decoder`, at
   any profile and instruction set;
-- encoding BC7 with `bc7::Encoder`, at any effort and settings;
+- encoding BC1 to BC5 and BC7 with `pnblock::encode` or an `Encoder`, at
+  any effort and settings, on one thread or, with the `parallel` feature,
+  on a pool;
 - reading a format from a file's header (`Format::from_vk_format`,
   `Format::from_dxgi_format`, `Format::from_dds_four_cc`), and the size
-  helpers on `Format` and `PixelFormat`.
+  helpers on `Format` and `PixelFormat`;
+- the same through the C API, called as its header says, and through the
+  JavaScript package, `pnblock-wasm`, called with anything at all.
 
 Each of these is a security bug there:
 
@@ -52,12 +60,18 @@ Each of these is a security bug there:
 - a hang, or work out of proportion to the image's size and the effort
   chosen;
 - writing to bytes of the output outside the image's rows, such as the
-  padding at the end of a row's stride.
+  padding at the end of a row's stride;
+- in the C API, reading or writing memory outside what the caller
+  described, or using memory after it is freed;
+- in the JavaScript package, a call that leaves the module or a
+  `Bc7Encoder` unusable.
 
 Out of scope:
 
 - the `unstable-measure` feature's hooks, which serve this repository's
   own tools and fall outside semantic versioning;
+- a C call that breaks the header's rules, such as a pointer to less memory
+  than the size given with it;
 - `gpu-check`, the tools in `tools/` and the fuzz targets, which are
   development tools that never ship;
 - the time `Effort::Reference` takes, which searches every way to code a

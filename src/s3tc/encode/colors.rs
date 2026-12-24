@@ -149,13 +149,15 @@ impl Colors {
     }
 
     /// The one colour all that count are, black where none does; `None`
-    /// where they differ.
+    /// where they differ in a channel that has a weight.
     pub(crate) fn one(&self) -> Option<[u8; 3]> {
         let mut counted = self.counted().map(|(_, color)| color);
         let Some(first) = counted.next() else {
             return Some([0; 3]);
         };
-        counted.all(|color| color == first).then_some(first)
+        let weights = self.weights;
+        let same = |color: [u8; 3]| (0..3).all(|c| weights[c] == 0 || color[c] == first[c]);
+        counted.all(same).then_some(first)
     }
 
     /// The nearest code to each colour that counts of `palette` between

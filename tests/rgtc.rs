@@ -540,3 +540,37 @@ fn a_job_is_an_encode() {
     assert_eq!(job.encode(), report);
     assert_eq!(got, want);
 }
+
+/// An encode fits a thread of the size its docs' figures come to in a
+/// release build on Windows, where a thread keeps about 33 KB for itself and
+/// has its stack in steps of 64. The figures are of an optimised build, so a
+/// build of any other has no such test. An overflow ends the program, and
+/// names the thread.
+#[test]
+#[cfg(all(target_arch = "x86_64", not(debug_assertions)))]
+fn an_encode_fits_the_stack_the_docs_give() {
+    let values: Vec<u8> = (0..70 * 37 * 4u32).map(|i| (i * i / 7) as u8).collect();
+    for level in Level::available() {
+        for effort in EFFORTS {
+            for (settings, format) in [
+                (Settings::bc4(effort), PixelFormat::R16),
+                (Settings::bc5(effort), PixelFormat::Rg8),
+                (Settings::bc5_snorm(effort), PixelFormat::Rg16),
+            ] {
+                let pixels = Pixels::new(&values, 70, 37, 70 * 4, format);
+                let count = settings.format().blocks_len(70, 37).expect("a size");
+                std::thread::scope(|scope| {
+                    std::thread::Builder::new()
+                        .name(format!("{level:?} {settings:?}"))
+                        .stack_size(128 * 1024)
+                        .spawn_scoped(scope, move || {
+                            let encoder = Encoder::at(settings, level).expect("a level it has");
+                            let report = encoder.encode(pixels, &mut vec![0; count]);
+                            report.expect("sizes that agree");
+                        })
+                        .expect("a thread starts");
+                });
+            }
+        }
+    }
+}

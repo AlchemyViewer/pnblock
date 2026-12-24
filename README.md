@@ -662,7 +662,7 @@ Run one with, for example,
 
 pnblock 0.1.0 is the first release. Coming next:
 
-- encoders for BC2 and BC3, then for BC6H;
+- an encoder for BC6H;
 - two slower BC7 efforts, for higher quality.
 
 See the [changelog](CHANGELOG.md) for what each release brings.
