@@ -22,6 +22,9 @@ env:
   CARGO_NET_RETRY: 10
   RUSTUP_MAX_RETRIES: 10
   RUST_BACKTRACE: short
+  # Line tables are all that short backtraces read of the debug information
+  # the dev profile, and the ci profile after it, would write.
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
   # The stable compiler every job but MSRV's builds with, pinned so that a
   # new lint or a change to code generation fails CI only in the change
   # that moves it. The nightly jobs follow nightly, as docs.rs and
