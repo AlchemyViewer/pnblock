@@ -65,8 +65,11 @@ pub(crate) struct Spread {
 
 impl Spread {
     /// The rows of blocks of a band of an image `across` blocks a row,
-    /// where the encoder's own bands hold `blocks` at the fewest.
+    /// where the encoder's own bands hold `blocks` at the fewest: one row in
+    /// a build for fuzzing, whose images are all far smaller than a band and
+    /// would never be spread.
     pub(crate) fn rows(self, blocks: usize, across: usize) -> usize {
+        let blocks = if cfg!(fuzzing) { 1 } else { blocks };
         self.band.unwrap_or(blocks).div_ceil(across).max(1)
     }
 }

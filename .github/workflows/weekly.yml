@@ -122,7 +122,7 @@ jobs:
       matrix:
         os: [ubuntu-latest, ubuntu-24.04-arm]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 75
+    timeout-minutes: 150
     permissions:
       contents: read
     steps:
@@ -151,9 +151,12 @@ jobs:
           restore-keys: |
             fuzz-corpus-${{ runner.arch }}-
             fuzz-corpus-
-      # Twenty minutes a target, against CI's 45 seconds.
+      # An hour for each of the encoders' targets and twenty minutes for the
+      # decoders', against CI's ten minutes and 45 seconds.
       - name: Fuzz every target
-        run: bash fuzz/run.sh 1200
+        run: bash fuzz/run.sh 3600
+        env:
+          DECODE_SECONDS: 1200
       # The corpus cut to the fewest inputs that reach everything it
       # reaches, so that it stays small however long it is kept, and saved
       # for CI's runs to start from.

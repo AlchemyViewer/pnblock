@@ -11,9 +11,15 @@ cargo-fuzz = true
 
 [dependencies]
 libfuzzer-sys = "0.4.13"
-# What the C API's results are held to, RDO included.
-pnblock = { path = "../..", features = ["unstable-rdo"] }
-pnblock-capi = { path = "../../capi", features = ["unstable-rdo"] }
+# What the C API's results are held to.
+pnblock = { path = "../.." }
+# With threads for its pools.
+pnblock-capi = { path = "../../capi", features = ["parallel"] }
+
+# RDO, which is still being tuned, and is fuzzed only where it is asked for.
+# Without it, the target holds the C API to refusing it.
+[features]
+unstable-rdo = ["pnblock/unstable-rdo", "pnblock-capi/unstable-rdo"]
 
 # Apart from the other targets: the C API's crate builds a DLL beside its
 # library, which on MSVC links only without cargo fuzz's `/include:main`

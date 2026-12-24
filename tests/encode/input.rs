@@ -12,18 +12,20 @@
 //! The same blocks and report come again from an encode with a scratch
 //! reused from input to input, of the pixels with every byte outside the
 //! image changed, from bands of block rows encoded each below the last,
-//! every other band with the scratch, and at every instruction set the
-//! machine has. Told each block's choice (`Job::choices`), with the
-//! scratch or without, an encode obeys it, whatever it costs, and
-//! reports the blocks it made, with the counts its settings ask for; told
-//! the choices an encode made, it makes the same blocks and report again,
-//! but where an escalation or the pass for size changed blocks; told one
-//! choice too few or too many, it refuses and writes nothing.
+//! every other band with the scratch, spread over a pool of threads, and at
+//! every instruction set the machine has. Told each block's choice
+//! (`Job::choices`), with the scratch or without, an encode obeys it,
+//! whatever it costs, and reports the blocks it made, with the counts its
+//! settings ask for; told the choices an encode made, it makes the same
+//! blocks and report again, but where an escalation or the pass for size
+//! changed blocks; told one choice too few or too many, it refuses and
+//! writes nothing.
 //!
 //! The input's first sixteen bytes choose the encode: the first, the
 //! image's width in bits 0-4 and the bytes a row's stride runs past it in
 //! bits 5-7; the second, the height in bits 0-4, the pixel order in bits
-//! 5-6 (RGBA, BGRA, RGB, RGBA) and the bands' block rows less 1 in bit 7;
+//! 5-6 (RGBA, BGRA, RGB, or RGBA in a large image, whose sizes [`size`]
+//! says) and the bands' block rows less 1 in bit 7;
 //! the third, the effort in bits 0-2 (`Effort`'s order, modulo 5), the
 //! metric in bits 3-4 (uniform, perceptual, weights, weights), the pass
 //! for size in bits 5-6 (none, standard, normal map, none) and exact
@@ -45,10 +47,15 @@
 //! block's pixels are then all its top left pixel, so that blocks of one
 //! colour lie beside others. The reference effort, at milliseconds a
 //! block, encodes an image of one block or two; of more, the default
-//! effort takes its place.
+//! effort takes its place. A large image is encoded at the machine's best
+//! instruction set and the one chosen alone, for the time it takes.
 //!
 //! The fuzz target `encode` checks libFuzzer's inputs here, and the
 //! encoder's tests inputs they make up.
+
+#[cfg(feature = "parallel")]
+#[path = "../threads/mod.rs"]
+mod threads;
 
 use std::collections::HashMap;
 use std::sync::{Mutex, PoisonError};
@@ -285,6 +292,24 @@ fn obeyed(blocks: &[u8], choices: &[Choice], report: &Report, settings: &Setting
     }
 }
 
+/// Whether the header's second byte chooses a large image.
+const fn large(tall: u8) -> bool {
+    tall >> 5 & 3 == 3
+}
+
+/// The width and height of the image that the header's first two bytes
+/// choose: up to 31 pixels a side; or, large, 253 to 284 across and 13 to 20
+/// down. Those are 256 blocks to 355, and the encoder takes a batch of 256 at
+/// a time: a full one, most often with another after it.
+pub(crate) fn size(shape: u8, tall: u8) -> (u32, u32) {
+    let (x, y) = (u32::from(shape & 31), u32::from(tall & 31));
+    if large(tall) {
+        (253 + x, 13 + y % 8)
+    } else {
+        (x, y)
+    }
+}
+
 /// Encodes as `data` chooses and holds the encode to its promises; panics
 /// where one is broken.
 pub(crate) fn check(data: &[u8]) {
@@ -302,7 +327,7 @@ pub(crate) fn check(data: &[u8]) {
         flat,
         weights @ ..,
     ] = *header;
-    let (width, height) = (u32::from(shape & 31), u32::from(tall & 31));
+    let (width, height) = size(shape, tall);
     let (w, h) = (width as usize, height as usize);
     let order = [Order::Rgba, Order::Bgra, Order::Rgb, Order::Rgba][usize::from(tall >> 5 & 3)];
     let band = 1 + usize::from(tall >> 7);
@@ -616,13 +641,26 @@ pub(crate) fn check(data: &[u8]) {
         "bands of {band}: {settings:?}"
     );
 
+    // Spread over threads, the caller's with the scratch. Where the crate is
+    // fuzzed, each row of blocks is a band of its own; elsewhere only RDO's
+    // pass and the reference effort spread an image this small.
+    #[cfg(feature = "parallel")]
+    {
+        let mut blocks = vec![0x3Cu8; expected];
+        let job = chosen.job(image, &mut blocks).scratch(scratch);
+        let report = job.parallel_in(threads::pool()).encode();
+        let report = report.expect("sizes that agree");
+        assert!((blocks, report) == whole, "threads: {settings:?}");
+    };
+
     // At every instruction set the machine has, but the best, at which the
-    // first encode ran.
+    // first encode ran; not a large image, whose encodes above were at the
+    // one chosen.
     for level in LEVELS {
         let Some(at) = Encoder::at(settings, level) else {
             continue;
         };
-        if at.level() == encoder.level() {
+        if large(tall) || at.level() == encoder.level() {
             continue;
         }
         let mut blocks = vec![0x3Cu8; expected];

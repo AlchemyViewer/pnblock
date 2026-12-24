@@ -207,9 +207,14 @@ fn images(side: u32) -> impl Strategy<Value = Image> {
 
 /// Made-up images of sixteen blocks and up, as many as the vector code
 /// takes at once: wide ones, whose every row of blocks is more than that,
-/// and ones of several rows.
+/// ones of several rows, and ones of 256 blocks and up, as many as an
+/// encode's batch.
 fn large_images() -> impl Strategy<Value = Image> {
-    let size = prop_oneof![(61..=90u32, 1..=9u32), (13..=29u32, 13..=29u32)];
+    let size = prop_oneof![
+        (61..=90u32, 1..=9u32),
+        (13..=29u32, 13..=29u32),
+        (253..=284u32, 13..=20u32),
+    ];
     let alpha = prop_oneof![4 => Just(4u8), 1 => Just(5u8), 2 => 0..4u8];
     (size, 0..4u8, alpha, any::<u64>()).prop_map(|((width, height), color, alpha, seed)| {
         Image::made(width, height, color, alpha, seed)
@@ -495,7 +500,7 @@ struct Header {
     height: u8,
     /// The bytes a row's stride runs past it, up to 7.
     past: u8,
-    /// RGBA, BGRA or RGB.
+    /// RGBA, BGRA, RGB, or RGBA in a large image ([`input::size`]).
     order: u8,
     /// The bands' block rows less 1.
     band: u8,
@@ -560,12 +565,14 @@ impl Header {
 }
 
 /// Headers of images up to 31 pixels a side, most up to 9 and one in four
-/// of sixteen blocks or more, in every pixel order, with every setting and
-/// at every level, of sizes that agree but for one in eight.
+/// of sixteen blocks or more, and one in sixteen of 256 blocks or more, in
+/// every pixel order, with every setting and at every level, of sizes that
+/// agree but for one in eight.
 fn headers() -> impl Strategy<Value = Header> {
     let side = || prop_oneof![3 => 1..=9u8, 1 => 0..32u8];
     let sides = prop_oneof![3 => (side(), side()), 1 => (13..32u8, 13..32u8)];
-    let image = (sides, 0..8u8, 0..3u8, 0..2u8);
+    let order = prop_oneof![15 => 0..3u8, 1 => Just(3u8)];
+    let image = (sides, 0..8u8, order, 0..2u8);
     let settings = (
         0..5u8,
         0..3u8,
@@ -629,7 +636,9 @@ impl Source {
     /// The bytes for `header`'s image: a made-up image's run past it, so
     /// that none is repeated.
     fn bytes(&self, header: &Header) -> Vec<u8> {
-        let (width, height) = (usize::from(header.width), usize::from(header.height));
+        let [shape, tall, ..] = header.bytes();
+        let (width, height) = input::size(shape, tall);
+        let (width, height) = (width as usize, height as usize);
         match *self {
             Self::Repeated(ref bytes) => bytes.clone(),
             Self::Made { .. } if width == 0 || height == 0 => Vec::new(),

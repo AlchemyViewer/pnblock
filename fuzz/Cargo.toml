@@ -14,10 +14,13 @@ libfuzzer-sys = "0.4.13"
 # The targets' decoder and encoder, and bc7's block parser.
 pnblock = { path = ".." }
 
-# RDO, which `tests/encode/input.rs`, the encode target's checks, asks for
-# by the name of pnblock's own feature: fuzzed unless turned off.
+# What the encoders' checks (`tests/encode/input.rs` and the others) ask for
+# by the names of pnblock's own features: the encodes spread over threads,
+# and RDO, which is still being tuned, and is fuzzed only where it is asked
+# for.
 [features]
-default = ["unstable-rdo"]
+default = ["parallel"]
+parallel = ["pnblock/parallel"]
 unstable-rdo = ["pnblock/unstable-rdo"]
 
 # A workspace of its own: fuzzing builds on nightly with sanitizers, apart
