@@ -285,12 +285,12 @@ cargo machete
 
 [cargo-deny] checks the dependencies against `deny.toml`: security
 advisories, licences, banned or duplicated crates, and where crates come
-from. The crate is checked with its `parallel` feature, for the thread
-pool's dependencies. The side packages ship nothing, so their licences
-are not checked:
+from. The whole workspace is checked, the C API and the JavaScript package
+too, with the `parallel` feature, for the thread pool's dependencies. The
+side packages ship nothing, so their licences are not checked:
 
 ```
-cargo deny --features parallel check
+cargo deny --workspace --features parallel check
 cargo deny --manifest-path fuzz/Cargo.toml check advisories bans sources
 cargo deny --manifest-path fuzz/capi/Cargo.toml check advisories bans sources
 cargo deny --manifest-path gpu-check/Cargo.toml check advisories bans sources

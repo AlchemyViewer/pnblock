@@ -44,7 +44,7 @@ jobs:
         with:
           tool: cargo-deny
       - run: |
-          cargo deny --locked --features parallel check advisories
+          cargo deny --workspace --locked --features parallel check advisories
           for package in fuzz fuzz/capi gpu-check tools/regret; do
             cargo deny --manifest-path "$package/Cargo.toml" --locked check advisories
           done

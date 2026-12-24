@@ -147,6 +147,7 @@ proptest! {
         prop_assert_eq!(block.decode(), cut(block).decode());
         let mut ordered = block;
         ordered.order_anchors();
+        prop_assert_eq!(ordered.decode(), block.decode());
         match block.pack() {
             Ok(bytes) => {
                 prop_assert_eq!(Block::parse(&bytes), Some(block));

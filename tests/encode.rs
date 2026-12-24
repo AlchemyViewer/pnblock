@@ -2756,6 +2756,75 @@ fn quick_efforts_fit_half_a_main_threads_stack() {
         .expect("the encodes fit the stack");
 }
 
+/// An encode fits a thread of the size [`Scratch`]'s docs say it needs in a
+/// release build on Windows, where a thread keeps the most of its stack for
+/// itself: with a scratch and without, told its choices, and escalating, at
+/// every level the machine has.
+///
+/// The figures are of an optimised build, so a build of any other has no such
+/// test. An overflow ends the program, and names the thread.
+#[test]
+#[cfg(all(target_arch = "x86_64", not(debug_assertions)))]
+fn an_encode_fits_the_stack_the_docs_give() {
+    let image = Image::made(70, 37, 0, 5, 9);
+    let all: Vec<Choice> = Choice::all().collect();
+    let told: Vec<Choice> = (0..image.blocks())
+        .map(|n| all[37 * n % all.len()])
+        .collect();
+    // Whether it has a scratch, its choices, and an escalation; and the
+    // thread's KB for the lean efforts, for the other two, and for Reference.
+    let cases = [
+        (true, false, false, [128, 128, 64]),
+        (true, false, true, [128, 128, 128]),
+        (false, false, false, [192, 256, 64]),
+        (false, false, true, [320, 320, 320]),
+        (false, true, false, [192, 256, 64]),
+    ];
+    for level in Level::available() {
+        for (kept, given, again, sizes) in cases {
+            for effort in EFFORTS {
+                let kb = match effort {
+                    Effort::Fastest | Effort::Faster => sizes[0],
+                    Effort::Reference => sizes[2],
+                    _ => sizes[1],
+                };
+                let mut settings = Settings::new(effort);
+                if again {
+                    settings = settings.with_threshold(0).with_escalation(Effort::Default);
+                }
+                // The reference effort takes as much for one block as for all.
+                let (width, height) = match effort {
+                    Effort::Reference => (4, 4),
+                    _ => (image.width, image.height),
+                };
+                let pixels = Pixels::rgba8(&image.rgba, width, height, 4 * image.width as usize);
+                let count = Format::Bc7.blocks_len(width, height).expect("a size");
+                let told = &told[..count / 16];
+                let name = format!("{level:?} {effort:?} {kept} {given} {again}, {kb} KB");
+                std::thread::scope(|scope| {
+                    std::thread::Builder::new()
+                        .name(name)
+                        .stack_size(kb * 1024)
+                        .spawn_scoped(scope, move || {
+                            let encoder = Encoder::at(settings, level).expect("a level it has");
+                            let mut blocks = vec![0; count];
+                            let mut scratch = kept.then(Scratch::boxed);
+                            let mut job = encoder.job(pixels, &mut blocks);
+                            if let Some(scratch) = &mut scratch {
+                                job = job.scratch(scratch);
+                            }
+                            if given {
+                                job = job.choices(told);
+                            }
+                            job.encode().expect("sizes that agree");
+                        })
+                        .expect("a thread starts");
+                });
+            }
+        }
+    }
+}
+
 #[test]
 fn bands_of_an_image_encode_apart_and_their_reports_add_up() {
     let image = Image::made(10, 12, 2, 0, 3);

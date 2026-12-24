@@ -181,10 +181,10 @@ fn every_machine_makes_the_same_blocks() {
     assert_eq!(
         digests,
         [
-            0x0a05_faf1_6f08_2e7f,
-            0x7806_680e_710b_214b,
-            0x712e_0efc_f7c5_2092,
-            0xa5ce_51c4_6194_b4f4,
+            0x6679_b783_5f37_92f6,
+            0xe6b4_2b06_0c25_fb39,
+            0x5bea_d1f8_d740_f08a,
+            0xccac_100a_2ade_1770,
         ]
     );
 }
@@ -204,10 +204,10 @@ fn every_machine_makes_the_same_blocks_with_alpha_apart() {
     assert_eq!(
         digests,
         [
-            0xf085_7fdb_c37a_151a,
-            0x7b08_052e_6405_dac5,
-            0x2044_7829_70bc_26c1,
-            0xd10c_a02c_38e7_13d9,
+            0x52ff_b578_51b9_03ae,
+            0xfaaa_564a_c4e1_cb89,
+            0x8bd9_81b5_57e5_41a9,
+            0xfd88_3c13_561d_6ced,
         ]
     );
 }
@@ -498,4 +498,72 @@ fn a_job_is_an_encode() {
     assert!(!format!("{job:?}").contains("parallel"), "{job:?}");
     assert_eq!(job.encode(), report);
     assert_eq!(got, want);
+}
+
+/// A block of one colour in the channels that have a weight is as near to it
+/// as a block can be at every effort, whatever is in the channel without one.
+#[test]
+fn a_channel_of_no_weight_leaves_a_flat_block_flat() {
+    let mut random = Random(41);
+    for _ in 0..200 {
+        let [red, green, blue, without, ..] = random.next().to_le_bytes();
+        let without = usize::from(without % 3);
+        let mut weights = [3, 5, 2, 0];
+        weights[without] = 0;
+        let flat = [red, green, blue, 255].repeat(16);
+        let mut noisy = flat.clone();
+        for pixel in noisy.as_chunks_mut::<4>().0 {
+            pixel[without] = random.next() as u8;
+        }
+        for effort in EFFORTS {
+            let settings = Settings::bc1(effort).with_metric(Metric::Weights(weights));
+            let [flat, noisy] = [&flat, &noisy].map(|image| {
+                let pixels = Pixels::packed(image, 4, 4, PixelFormat::Rgba8);
+                let report = Encoder::new(settings).encode(pixels, &mut [0; 8]);
+                report.expect("sizes that agree").error()
+            });
+            assert_eq!(noisy, flat, "{effort:?}, {weights:?}, {red} {green} {blue}");
+        }
+    }
+}
+
+/// An encode fits a thread of the size its docs' figures come to in a
+/// release build on Windows, where a thread keeps about 33 KB for itself and
+/// has its stack in steps of 64. The figures are of an optimised build, so a
+/// build of any other has no such test. An overflow ends the program, and
+/// names the thread.
+#[test]
+#[cfg(all(target_arch = "x86_64", not(debug_assertions)))]
+fn an_encode_fits_the_stack_the_docs_give() {
+    let rgba = image(70 * 37, 70, 8);
+    for level in Level::available() {
+        for effort in EFFORTS {
+            // The reference effort takes as much for one block as for all.
+            let (kb, width, height) = match effort {
+                Effort::Reference => (256, 4, 4),
+                _ => (128, 70, 37),
+            };
+            for settings in [
+                Settings::bc1(effort).with_black(true),
+                Settings::bc1_alpha(effort),
+                Settings::bc2(effort),
+                Settings::bc3(effort).with_exact_extremes(true),
+            ] {
+                let settings = settings.with_threshold(0);
+                let pixels = Pixels::new(&rgba, width, height, 70 * 4, PixelFormat::Rgba8);
+                let count = settings.format().blocks_len(width, height).expect("a size");
+                std::thread::scope(|scope| {
+                    std::thread::Builder::new()
+                        .name(format!("{level:?} {settings:?}, {kb} KB"))
+                        .stack_size(kb * 1024)
+                        .spawn_scoped(scope, move || {
+                            let encoder = Encoder::at(settings, level).expect("a level it has");
+                            let report = encoder.encode(pixels, &mut vec![0; count]);
+                            report.expect("sizes that agree");
+                        })
+                        .expect("a thread starts");
+                });
+            }
+        }
+    }
 }

@@ -149,6 +149,12 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   where they are set, so turning `unstable-rdo` on changes nothing
   printed.
 
+### Fixed
+
+- `bc7::Block::order_anchors` keeps the pixels of every block, as it says. It
+  changed them for a block of mode 5 with `index_selector` set, and for one of
+  mode 1 whose two P-bits differ. `Block::parse` gives neither.
+
 ## [0.1.0] - 2026-12-18
 
 The first release.

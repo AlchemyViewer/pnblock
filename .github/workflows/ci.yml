@@ -190,14 +190,15 @@ jobs:
       - uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # v2.91.2
         with:
           tool: cargo-deny
-      # With the threaded encode's dependencies, which only the `parallel`
-      # feature brings in. The packages below have no such feature.
-      - name: Check the crate
+      # With the C API's and the JavaScript package's dependencies, and the
+      # threaded encode's, which only the `parallel` feature brings in. The
+      # packages below have no such feature.
+      - name: Check the crate, the C API and the JavaScript package
         env:
           CHECKS: ${{ matrix.crate }}
         run: |
           read -ra checks <<< "$CHECKS"
-          cargo deny --locked --features parallel check "${checks[@]}"
+          cargo deny --workspace --locked --features parallel check "${checks[@]}"
       # The fuzz targets, the GPU check and the regret tool are workspaces
       # of their own, with lockfiles the step above never reads. They ship
       # nothing, so their licences are not held to the policy
@@ -292,11 +293,11 @@ jobs:
       - if: matrix.os == 'ubuntu-latest'
         run: cargo nextest run --locked --no-fail-fast --no-default-features --features encode --cargo-profile ci
       # The encoder's tests again with the measuring hooks, which one of
-      # them holds to the pass for size's blocks. The hooks are a build of
-      # their own, and nothing in them depends on the system: Linux alone runs
-      # them, on both architectures.
+      # them holds to the pass for size's blocks, and the hooks' own. The
+      # hooks are a build of their own, and nothing in them depends on the
+      # system: Linux alone runs them, on both architectures.
       - if: runner.os == 'Linux'
-        run: cargo nextest run --locked --no-fail-fast --cargo-profile ci --features unstable-measure --test encode
+        run: cargo nextest run --locked --no-fail-fast --cargo-profile ci --features unstable-measure --test encode --test measure
       # The C API, held to the Rust one, with pools' threads and RDO; and,
       # on Linux alone, with the encoder and neither, and without the
       # encoder, which share another build of pnblock.
@@ -564,8 +565,9 @@ jobs:
       # so a miscompile that moved every level alike would pass both. With
       # `std` the digests take the sweeps' build of the encoder's tests,
       # RDO's among them; without it, the target's instruction sets alone,
-      # and no RDO.
-      - run: cargo test --release --locked --features unstable-rdo --test encode --test rgtc --test s3tc every_machine
+      # and no RDO. The first build also holds the encoders to the stack
+      # their docs give, which are an optimised build's.
+      - run: cargo test --release --locked --features unstable-rdo --test encode --test rgtc --test s3tc -- every_machine the_stack_the_docs_give
       - run: cargo test --release --locked --no-default-features --features encode --test encode --test rgtc --test s3tc every_machine
       # The property tests of BC1 to BC5's encoders at their release case
       # counts, ten times the test job's, on the first of those builds.
