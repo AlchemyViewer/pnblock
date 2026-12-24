@@ -67,6 +67,17 @@ fn search(level: fearless_simd::Level, colors: &Colors, steps: u64) -> (Fitted, 
     if let Some(color) = colors.one() {
         return (solid::block(colors, color), true);
     }
+    let quick = quick(level, colors);
+    if Colors::light(colors.weights()) {
+        dispatch!(level, _simd => every::<u32>(colors, &quick, steps))
+    } else {
+        // Seldom asked for, so one copy does for every level.
+        every::<f64>(colors, &quick, steps)
+    }
+}
+
+/// The blocks of the faster efforts, which a search begins with.
+fn quick(level: fearless_simd::Level, colors: &Colors) -> [Color; Plan::EVERY.len()] {
     let mut batch = Batch::new();
     batch.put([colors]);
     let how = How {
@@ -76,20 +87,14 @@ fn search(level: fearless_simd::Level, colors: &Colors, steps: u64) -> (Fitted, 
     };
     // With black where the block may have it, as the efforts themselves do.
     let dark = how.palettes == Palettes::Black;
-    let quick = dispatch!(level, simd => Plan::EVERY.map(|plan| {
+    dispatch!(level, simd => Plan::EVERY.map(|plan| {
         let fits = if dark {
             black::blocks(simd, &batch, &plan, &how)
         } else {
             batch.blocks(simd, &plan, &how)
         };
         Color::parse(fits.block(0))
-    }));
-    if Colors::light(colors.weights()) {
-        dispatch!(level, _simd => every::<u32>(colors, &quick, steps))
-    } else {
-        // Seldom asked for, so one copy does for every level.
-        every::<f64>(colors, &quick, steps)
-    }
+    }))
 }
 
 /// A number that the search counts errors in. By [light](Colors::light)
@@ -205,19 +210,28 @@ struct Best {
 
 /// [`search`] for colours that differ, from the best of the blocks `quick`.
 #[inline(always)]
-fn every<N: Number>(colors: &Colors, quick: &[Color], mut steps: u64) -> (Fitted, bool) {
-    let mut best = first(colors, quick);
-    let mut tables = Tables::NONE;
-    for &palette in colors.palettes() {
-        between::<N>(colors, palette, &mut tables, &mut best, &mut steps);
-    }
+fn every<N: Number>(colors: &Colors, quick: &[Color], steps: u64) -> (Fitted, bool) {
+    let (best, whole) = found::<N>(colors, quick, steps);
     // The best of a search that ended first may yet have better endpoints.
     let (best, codes) = settled(colors, best.palette, best.ends);
     let fitted = Fitted {
         block: colors.block(best.palette, &best.ends, codes),
         error: best.error,
     };
-    (fitted, steps > 0)
+    (fitted, whole)
+}
+
+/// The best that a search of at most `steps` finds, from the best of the
+/// blocks `quick`, and whether it tried every pair that could be better. More
+/// steps never find worse.
+#[inline(always)]
+fn found<N: Number>(colors: &Colors, quick: &[Color], mut steps: u64) -> (Best, bool) {
+    let mut best = first(colors, quick);
+    let mut tables = Tables::NONE;
+    for &palette in colors.palettes() {
+        between::<N>(colors, palette, &mut tables, &mut best, &mut steps);
+    }
+    (best, steps > 0)
 }
 
 /// What the endpoints of the best of the blocks `quick` come to.
