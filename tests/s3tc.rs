@@ -131,13 +131,21 @@ fn digests(settings: impl Fn(Effort) -> Vec<Settings>) -> Vec<u64> {
             (hash ^ u64::from(byte)).wrapping_mul(0x100_0000_01B3)
         })
     }
-    let (width, height) = (77, 38);
     let bytes = image(77 * 38, 77, 7);
-    let pixels = Pixels::packed(&bytes, width, height, PixelFormat::Rgba8);
+    let whole = Pixels::packed(&bytes, 77, 38, PixelFormat::Rgba8);
+    // The search is slow, so it has three blocks alone, from where four kinds of
+    // colour and two of alpha meet.
+    let first = 4 * (7 * 77 + 8);
+    let part = Pixels::new(&bytes[first..], 11, 3, 4 * 77, PixelFormat::Rgba8);
     let mut digests = Vec::new();
-    for effort in &EFFORTS[..4] {
+    for effort in EFFORTS {
+        let pixels = if effort == Effort::Reference {
+            part
+        } else {
+            whole
+        };
         let mut all = Vec::new();
-        for settings in settings(*effort) {
+        for settings in settings(effort) {
             for metric in [
                 Metric::Uniform,
                 Metric::Perceptual,
@@ -185,6 +193,7 @@ fn every_machine_makes_the_same_blocks() {
             0xe6b4_2b06_0c25_fb39,
             0x5bea_d1f8_d740_f08a,
             0xccac_100a_2ade_1770,
+            0x3fde_4413_eaaf_2d23,
         ]
     );
 }
@@ -208,6 +217,7 @@ fn every_machine_makes_the_same_blocks_with_alpha_apart() {
             0xfaaa_564a_c4e1_cb89,
             0x8bd9_81b5_57e5_41a9,
             0xfd88_3c13_561d_6ced,
+            0x650f_dddc_0ac7_16dd,
         ]
     );
 }
