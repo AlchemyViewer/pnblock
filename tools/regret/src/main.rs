@@ -8,6 +8,7 @@
 //! regret oracle IN.blocks OUT.oracle [--threads T] [--first N]
 //! regret report IN.blocks IN.oracle [--threads T] [TUNING]
 //! regret calibrate IN.blocks [--threads T] [--out CURVES] [TUNING]
+//! regret lists IN.blocks LISTS [--threads T] [SEARCH] [--out CURVES] [TUNING]
 //! regret images [--threads T] [TUNING | --effort E] FILE.png...
 //! regret exact [--threads T] [TUNING | --effort E] FILE.png...
 //! regret show IN.blocks [--per STEP] [--first N] [TUNING]
@@ -74,6 +75,18 @@
 //! `calibrate` takes `--kinds K,...` to search only those kinds' curves,
 //! and always prints the regret of the plan's curves beside the curves
 //! given.
+//!
+//! `lists` judges what an encode is offered: the few choices it fits of each
+//! block, against those that `Default` fits. It takes every choice's quick
+//! fit from the file `LISTS`, which it makes the first time, and prints what
+//! the tuning's lists cost to fit and what they lose, summed by texture and
+//! for the worst one. `SEARCH` is `--search`, which looks for the curves that
+//! cost least where no texture loses more than `--tolerance DB`, and any of:
+//! `--search-margin` (the margin searched too), `--penalty P` and `--quality
+//! Q` (what a decibel lost past the tolerance, and one lost at all, count
+//! for), `--kinds K,...` (those curves alone), `--keep N` (the first N of each
+//! block's list alone) and `--half 0|1` (half the textures searched, the
+//! others held out).
 //!
 //! `planes` measures the ordered cluster fit of planes with two-bit
 //! indices against the reference fit and the quick fit (`Default`'s, with
