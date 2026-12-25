@@ -20,10 +20,11 @@ use crate::encode::color::weigh::Weigh;
 use super::super::kernel::layout::{ROUND, Shape};
 #[cfg(debug_assertions)]
 use super::super::kernel::load::floats;
+use super::super::model::{Scatter, pick, scatter};
 use super::super::quick::ends::{BESIDE, row};
-use super::super::stats::{Moments, SECOND, Stats, THIRD};
-use super::super::{UNLIMITED, bytes_of, opaque, price_in};
-use super::{Lean, outline};
+use super::super::stats::{Moments, PAIR, SECOND, Stats, THIRD};
+use super::super::{UNLIMITED, bytes_of, opaque, price_in, sqrt};
+use super::{Lean, Outline, least};
 
 /// What the estimates found on the way that the fit would find again: the
 /// axis of the whole block in mode 6's channels, and the partition into two
@@ -64,7 +65,7 @@ pub(super) const fn clear(stats: &Stats) -> bool {
 /// assertions check each block told its choice against this fit of one
 /// block. A release build of the tests has no use for it, and leaves it out.
 #[cfg(debug_assertions)]
-pub(crate) fn fit_chosen(
+pub(super) fn fit_chosen(
     stats: &Stats,
     choice: Choice,
     weigh: &Weigh,
@@ -79,6 +80,57 @@ pub(crate) fn fit_chosen(
         );
         fit_in(simd, stats, &xf, choice, weigh, lean, &Known::NONE)
     })
+}
+
+/// The outline of the scatter matrix of `moments` in `channels`, each
+/// channel's unit of error counted as its weight in `wf`: [`outline_in`]
+/// of its entries.
+#[cfg_attr(not(debug_assertions), inline(always))]
+pub(super) fn outline<const N: usize>(
+    moments: &Moments,
+    channels: [usize; N],
+    wf: &[f32; 4],
+    turns: u8,
+) -> Outline {
+    outline_in::<N>(&scatter(moments), channels, wf, turns)
+}
+
+/// [`super::outline_in`] of any number of channels: one is its own axis, and
+/// two have their larger eigenvalue in closed form.
+#[cfg_attr(not(debug_assertions), inline(always))]
+pub(super) fn outline_in<const N: usize>(
+    entries: &Scatter,
+    channels: [usize; N],
+    wf: &[f32; 4],
+    turns: u8,
+) -> Outline {
+    if N > 2 {
+        return super::outline_in::<N>(entries, channels, wf, turns);
+    }
+    // The second of one channel is the first again, and not read.
+    let [c, d] = [channels[0] & 3, channels[N - 1] & 3];
+    let (a, e) = (wf[c] * entries[PAIR[c][c]], wf[d] * entries[PAIR[d][d]]);
+    if N == 1 {
+        let some = a > 0.0;
+        return Outline {
+            trace: pick(some, a, 0.0),
+            l1: pick(some, a, 0.0),
+            axis: [1.0, 0.0, 0.0, 0.0],
+        };
+    }
+    let apart = entries[PAIR[c][d]];
+    let trace = a + e;
+    let some = trace > 0.0;
+    let half = 0.5 * (a - e);
+    let root = sqrt(half * half + wf[c] * wf[d] * apart * apart);
+    let l1 = least(0.5 * trace + root, trace);
+    let (x, y) = (apart * wf[d], l1 - a);
+    let alone = x == 0.0 && y <= 0.0;
+    Outline {
+        trace: pick(some, trace, 0.0),
+        l1: pick(some, l1, 0.0),
+        axis: [pick(alone, 1.0, x), pick(alone, 0.0, y), 0.0, 0.0],
+    }
 }
 
 /// A plane as fitted.

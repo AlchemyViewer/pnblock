@@ -280,7 +280,7 @@ fn encode_in<S: Simd>(
 
 /// [`encode_in`] for blocks told their choices, `told` a block: each
 /// block coded as its choice says, as an encode told its choices codes it a
-/// block at a time (`fit_chosen`). Where the choice is a rule's,
+/// block at a time (`one::fit_chosen`). Where the choice is a rule's,
 /// the rule's block: one colour as the solid block's choice, one channel as
 /// mode 6, and two greys as mode 3's first partition. Otherwise the
 /// choice's lean fit, its planes fitted in the lanes with the rest.
@@ -438,7 +438,7 @@ fn check_told(
     let texels = texels_at(work, at);
     let stats = Stats::of(&texels);
     let weigh = &weigh.at(texels.opaque());
-    let fitted = super::fit_chosen(&stats, choice_of(bits), weigh, lean, level);
+    let fitted = super::one::fit_chosen(&stats, choice_of(bits), weigh, lean, level);
     assert_eq!(
         (packed, error),
         (fitted.block.bytes(), fitted.error),

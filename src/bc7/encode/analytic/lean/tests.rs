@@ -1,6 +1,8 @@
+use super::block::encode_by_block;
 use super::*;
 use crate::bc7::encode::perceptual;
 use crate::encode::Metric;
+use crate::encode::color::texels::Texels;
 use crate::testing::fresh;
 use std::vec;
 use std::vec::Vec;
