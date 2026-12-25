@@ -65,11 +65,10 @@ use crate::pixels::Pixels;
 
 use super::super::bins::{self, Bin, Bins, Estimates};
 use super::super::cut;
-use super::super::kernel::assign::{
-    Outline, column_of, greatest_row, nearest, part, scatter, sums, times, weighed,
-};
+use super::super::kernel::assign::{nearest, part, scatter, sums, weighed};
 use super::super::kernel::layout::LANE_WEIGHT;
 use super::super::kernel::load::{gather_in, vector};
+use super::super::kernel::outline::{Outline, alone, outline, paired};
 use super::super::kernel::{BATCH, F, LANES, M, Room, U, bit, channels, pick, repeated};
 use super::super::model::Principal;
 use super::super::model::lanes::{CURVES, Reading, costs};
@@ -1211,13 +1210,6 @@ fn check_list<const LISTED: bool>(stats: &mut Stats, work: &Work, at: usize, wei
     assert_eq!(bits(whole), bits(&outline), "the predictor's outline");
 }
 
-/// Whether each lane is not at or under nothing: [`super::something`],
-/// which takes no number as some.
-#[cfg_attr(not(debug_assertions), inline(always))]
-fn something<S: Simd>(x: F<S>) -> M<S> {
-    !x.simd_le(F::splat(x.simd, 0.0))
-}
-
 /// The mean weight of `channels`, as the predictor reads it: their
 /// weights summed in their order, over their count.
 #[cfg_attr(not(debug_assertions), inline(always))]
@@ -1227,100 +1219,6 @@ fn mean_of(wf: &[f32; 4], channels: &[usize]) -> f32 {
         sum += wf[channel & 3];
     }
     sum / channels.len() as f32
-}
-
-/// The outline [`principal`](super::super::model::principal) finds of the
-/// matrix `s` of `N` channels, three or four, weighed by `w`, by `turns`
-/// multiplications before the one the eigenvalue is read from, a lane a
-/// plane. Its axis is the vector after those turns.
-///
-/// Each step is a function of its own in a debug build, whose frames hold
-/// every value a function names: one after another, their frames are never
-/// on the stack together.
-#[cfg_attr(debug_assertions, inline(never))]
-#[cfg_attr(not(debug_assertions), inline(always))]
-fn turned<S: Simd, const N: usize>(s: &[[F<S>; N]; N], w: &[F<S>; N], turns: u8) -> Outline<S> {
-    let (trace, first) = greatest_row(s, w);
-    let some = something(trace);
-    let (m, mut column) = column_of(s, trace, &first);
-    for _ in 0..turns {
-        column = times(&m, w, &column);
-    }
-    let next = times(&m, w, &column);
-    outline_of(w, (trace, some), (&column, &next))
-}
-
-/// The outline of planes whose matrices' trace is `trace`, from the vector
-/// `column` after the turns and `next` one multiplication on, by the
-/// channels' weights `w`, nothing in the lanes `some` leaves out, for
-/// [`turned`]: the eigenvalue read from the two, within the trace.
-#[cfg_attr(debug_assertions, inline(never))]
-#[cfg_attr(not(debug_assertions), inline(always))]
-fn outline_of<S: Simd, const N: usize>(
-    w: &[F<S>; N],
-    (trace, some): (F<S>, M<S>),
-    (column, next): (&[F<S>; N], &[F<S>; N]),
-) -> Outline<S> {
-    let zero = F::splat(trace.simd, 0.0);
-    let mut over = w[0] * column[0] * next[0];
-    let mut under = w[0] * column[0] * column[0];
-    for k in 1..N {
-        over += w[k] * column[k] * next[k];
-        under += w[k] * column[k] * column[k];
-    }
-    let estimate = trace * (over / under);
-    let l1 = pick(
-        under.simd_gt(zero),
-        pick(estimate.simd_lt(trace), estimate, trace),
-        zero,
-    );
-    let mut axis = [zero; 4];
-    for k in 0..N {
-        axis[k] = pick(some, column[k], zero);
-    }
-    Outline {
-        trace: pick(some, trace, zero),
-        l1: pick(some, l1, zero),
-        axis,
-    }
-}
-
-/// The outline of a plane of one channel whose entry of the scatter
-/// matrix is `s`, of weight `w`, in closed form, a lane a plane: what
-/// [`super::closed_of`] gives of it.
-#[cfg_attr(not(debug_assertions), inline(always))]
-fn alone<S: Simd>(s: F<S>, w: F<S>) -> Outline<S> {
-    let zero = F::splat(s.simd, 0.0);
-    let trace = w * s;
-    let some = something(trace);
-    let trace = pick(some, trace, zero);
-    Outline {
-        trace,
-        l1: trace,
-        axis: [pick(some, F::splat(s.simd, 1.0), zero), zero, zero, zero],
-    }
-}
-
-/// The outline of a plane of two channels whose part of the scatter
-/// matrix is `s`, weighed by `w`, in closed form, a lane a plane: what
-/// [`super::closed_of`] gives of it.
-#[cfg_attr(debug_assertions, inline(never))]
-#[cfg_attr(not(debug_assertions), inline(always))]
-fn paired<S: Simd>(s: &[[F<S>; 2]; 2], w: &[F<S>; 2]) -> Outline<S> {
-    let simd = s[0][0].simd;
-    let zero = F::splat(simd, 0.0);
-    let (a, e) = (w[0] * s[0][0], w[1] * s[1][1]);
-    let trace = a + e;
-    let some = something(trace);
-    let half = F::splat(simd, 0.5) * (a - e);
-    let root = (half * half + w[0] * w[1] * s[0][1] * s[0][1]).sqrt();
-    let sum = F::splat(simd, 0.5) * trace + root;
-    let l1 = pick(sum.simd_lt(trace), sum, trace);
-    Outline {
-        trace: pick(some, trace, zero),
-        l1: pick(some, l1, zero),
-        axis: [zero; 4],
-    }
 }
 
 /// What the model reads of a plane of `n` pixels with the outline
@@ -1559,7 +1457,7 @@ fn held_whole<S: Simd, const KEPT: usize, const HELD_SIX: bool>(
 ) -> u64 {
     let colors = [0, 1, 2];
     let mean = mean_of(wf, &colors);
-    let six = turned::<S, 3>(s, &weighed(simd, wf, colors), tuning.model_turns);
+    let six = outline::<S, 3>(s, &weighed(simd, wf, colors), tuning.model_turns);
     let reading = read(&six, n, mean);
     let laid = &CURVES;
     // Mode 6's kind, alpha held or not: the first of the family or the
@@ -1621,7 +1519,7 @@ fn free_whole<S: Simd, const KEPT: usize>(
     let every = [0, 1, 2, 3];
     let mean = mean_of(wf, &every);
     let turns = tuning.model_turns;
-    let six = turned::<S, 4>(s, &weighed(simd, wf, every), turns);
+    let six = outline::<S, 4>(s, &weighed(simd, wf, every), turns);
     let laid = &CURVES;
     let six_cost = costs(
         &laid.six,
@@ -1636,7 +1534,7 @@ fn free_whole<S: Simd, const KEPT: usize>(
         let colors = COLORS[rotation];
         let alone_at = ALONE[rotation];
         let w = weighed(simd, wf, colors);
-        let three = turned::<S, 3>(&part(s, colors), &w, turns);
+        let three = outline::<S, 3>(&part(s, colors), &w, turns);
         let one = alone(s[alone_at][alone_at], F::splat(simd, wf[alone_at]));
         let mean_three = mean_of(wf, &colors);
         let color = costs(
@@ -1909,7 +1807,7 @@ fn partition_of<S: Simd, const C: usize, const K: usize>(
         (second_n, &second_sum, &second_products),
     ]) {
         let s = part(&scatter::<S, C>(count, sum, products), channels);
-        let outline = turned::<S, C>(&s, &w, Tuning::FAST.model_turns);
+        let outline = outline::<S, C>(&s, &w, Tuning::FAST.model_turns);
         let parts = costs(
             &CURVES.two,
             count,

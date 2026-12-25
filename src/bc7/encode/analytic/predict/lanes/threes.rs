@@ -12,7 +12,7 @@ use crate::bc7::encode::analytic::stats::THIRD;
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 use super::entries;
 
-use super::{F, LANES, Offered, Outline, Reading, U, mean_of, scatter, sums, turned, weighed};
+use super::{F, LANES, Offered, Outline, Reading, U, mean_of, outline, scatter, sums, weighed};
 
 /// Each pixel's products of two colours of sixteen blocks whose pixels are
 /// `x`, in the order [`Whole::pairs`] holds them: red by red, by green and
@@ -315,7 +315,7 @@ fn subset_costs<S: Simd, const BOTH: bool>(simd: S, whole: &Whole<'_, S>, at: us
     }
     let count = F::splat(simd, f32::from(SUBSETS_OF.size[at]));
     let s = scatter::<S, 3>(count, &sum, &products);
-    let outline = turned::<S, 3>(&s, whole.w, whole.turns);
+    let outline = outline::<S, 3>(&s, whole.w, whole.turns);
     let reading = read_counted(&outline, SUBSETS_OF.size[at], whole.mean);
     three_costs::<S, BOTH>(count, &reading, whole.mean)
 }

@@ -43,8 +43,8 @@ use crate::bc7::encode::analytic::stats::{PAIR, SECOND};
 use super::super::super::super::kernel::channels;
 use super::super::super::{MARGIN, Shortlist, Tuning};
 use super::super::{
-    F, LANES, M, Ranked, Rooms, U, Work, bit, entries_at, gather_in, mean_of, offer_threes, pick,
-    read, scatter, sums, turned, weighed,
+    F, LANES, M, Ranked, Rooms, U, Work, bit, entries_at, gather_in, mean_of, offer_threes,
+    outline, pick, read, scatter, sums, weighed,
 };
 
 type I<S> = fearless_simd::i32x16<S>;
@@ -708,7 +708,7 @@ fn partition_lanes<S: Simd, const C: usize, const SEVEN: bool>(
         (second_n, &second_sum, &second_products),
     ]) {
         let s = scatter::<S, C>(count, sum, products);
-        let outline = turned::<S, C>(&s, &block.w, Tuning::DEFAULT.model_turns);
+        let outline = outline::<S, C>(&s, &block.w, Tuning::DEFAULT.model_turns);
         let reading = read(&outline, count, block.mean);
         *cost = costs(&CURVES.two, count, &reading, block.mean, kinds);
     }

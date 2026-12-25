@@ -58,9 +58,10 @@ use crate::pixels::Pixels;
 use super::super::bins::{self, Bin, Bins, Estimates};
 use super::super::cut;
 use super::super::kernel;
-use super::super::kernel::assign::{Outline, nearest, outline, part, scatter, sums, weighed};
+use super::super::kernel::assign::{nearest, part, scatter, sums, weighed};
 use super::super::kernel::layout::{KIND_LIST, KINDS, LAYOUTS, PLACES};
 use super::super::kernel::load::{gather_in, lanes_in, turn, vector};
+use super::super::kernel::outline::{Outline, outline_ahead};
 use super::super::kernel::place::fields;
 use super::super::kernel::settle::lean::Extremes;
 use super::super::kernel::{BATCH, F, LANES, M, Room, U, bit, channels, pick};
@@ -942,7 +943,7 @@ fn held_estimate<S: Simd>(
     let count = Count::of(n);
     let colors = [0, 1, 2];
     let mean = (wf[0] + wf[1] + wf[2]) / 3.0;
-    let six = outline::<S, 3>(s, &weighed(simd, wf, colors), lean.turns);
+    let six = outline_ahead::<S, 3>(s, &weighed(simd, wf, colors), lean.turns);
     let read = reading(&six, &count, mean);
     // With alpha held, or free where it has no weight.
     let six_cost = if wf[3].to_bits() == 0 {
@@ -970,8 +971,8 @@ fn held_estimate<S: Simd>(
     for rotation in 1..4u8 {
         let alone = usize::from(rotation - 1);
         let pair = [[1, 2], [0, 2], [0, 1]][alone];
-        let two = outline::<S, 2>(&part(s, pair), &weighed(simd, wf, pair), lean.turns);
-        let one = outline::<S, 1>(&part(s, [alone]), &weighed(simd, wf, [alone]), lean.turns);
+        let two = outline_ahead::<S, 2>(&part(s, pair), &weighed(simd, wf, pair), lean.turns);
+        let one = outline_ahead::<S, 1>(&part(s, [alone]), &weighed(simd, wf, [alone]), lean.turns);
         let mean_two = f32::midpoint(wf[pair[0]], wf[pair[1]]);
         let paired = costs(
             &CURVES.paired,
@@ -1020,7 +1021,7 @@ fn free_estimate<S: Simd>(
     let count = Count::of(n);
     let every = [0, 1, 2, 3];
     let mean = (wf[0] + wf[1] + wf[2] + wf[3]) / 4.0;
-    let six = outline::<S, 4>(s, &weighed(simd, wf, every), lean.turns);
+    let six = outline_ahead::<S, 4>(s, &weighed(simd, wf, every), lean.turns);
     let read = reading(&six, &count, mean);
     let six_cost = costs(
         &CURVES.six,
@@ -1041,8 +1042,8 @@ fn free_estimate<S: Simd>(
         let mut source = [0usize, 1, 2, 3];
         source.swap(3, alone);
         let colors = [source[0], source[1], source[2]];
-        let three = outline::<S, 3>(&part(s, colors), &weighed(simd, wf, colors), lean.turns);
-        let one = outline::<S, 1>(&part(s, [alone]), &weighed(simd, wf, [alone]), lean.turns);
+        let three = outline_ahead::<S, 3>(&part(s, colors), &weighed(simd, wf, colors), lean.turns);
+        let one = outline_ahead::<S, 1>(&part(s, [alone]), &weighed(simd, wf, [alone]), lean.turns);
         let mean_three = (wf[colors[0]] + wf[colors[1]] + wf[colors[2]]) / 3.0;
         let color = costs(
             &CURVES.color,
@@ -1234,7 +1235,7 @@ fn partition_of<S: Simd, const C: usize>(
         (second_n, &second_sum, &second_products),
     ] {
         let s = scatter::<S, C>(count, sum, products);
-        let outline = outline::<S, C>(&s, &w, lean.turns);
+        let outline = outline_ahead::<S, C>(&s, &w, lean.turns);
         let counted = Count::of(count);
         let parts = costs(
             curves,

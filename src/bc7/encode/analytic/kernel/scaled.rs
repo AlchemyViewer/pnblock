@@ -47,8 +47,9 @@ use crate::bc7::encode::fit::planes::Shape;
 use crate::bptc;
 
 use super::super::{Tuning, price_in};
-use super::assign::{axis, under};
+use super::assign::under;
 use super::index::{levels_at, line_of, nearer_at, turned_at};
+use super::outline::axis;
 use super::round::{Candidates, Form, ends_of, least_form};
 use super::settle::{OneValue, Pins, Priced, Weights, extremes_of, kept_of, pins_of, priced};
 use super::solve::clamp;

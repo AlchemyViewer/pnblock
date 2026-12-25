@@ -32,7 +32,7 @@ use fearless_simd::{f32x16, i32x16, mask32x16, u32x16};
 use super::{Tuning, UNLIMITED, price_in};
 use crate::bc7::encode::fit::planes::Shape;
 use crate::encode::color::weigh::Weigh;
-use assign::{even, outline, scatter, sums};
+use assign::{even, scatter, sums};
 use index::along;
 use layout::WEIGHT_MAGIC;
 use round::to_nearest;
@@ -43,6 +43,7 @@ pub(in crate::bc7::encode::analytic) mod assign;
 pub(in crate::bc7::encode::analytic) mod index;
 pub(in crate::bc7::encode::analytic) mod layout;
 pub(in crate::bc7::encode::analytic) mod load;
+pub(in crate::bc7::encode::analytic) mod outline;
 pub(in crate::bc7::encode::analytic) mod place;
 pub(in crate::bc7::encode::analytic) mod round;
 #[cfg(any(feature = "unstable-measure", test))]
@@ -550,7 +551,7 @@ pub(in crate::bc7::encode::analytic) fn fit_lean<S: Simd, const N: usize>(
         sums::<S, N>(kept)
     };
     let s = scatter::<S, N>(n, &sum, &products);
-    let axis = outline::<S, N>(&s, wv, lean.turns).axis;
+    let axis = outline::outline_ahead::<S, N>(&s, wv, lean.turns).axis;
     let top = f32::from((1u16 << shape.index_bits) - 1);
     let pixels = (x, keep);
     let (targets, flat) = if full {
