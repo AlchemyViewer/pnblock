@@ -7,7 +7,8 @@ use std::vec::Vec;
 
 use super::fit::Plan;
 use super::fit::tests::fit;
-use super::{Channel, Encoder, RUN, Report, Settings, exhaustive, read};
+use super::gather::RUN;
+use super::{Channel, Encoder, Report, Settings, exhaustive, read};
 use crate::bc7::block::tests::Random;
 use crate::encode::Effort;
 use crate::error::Error;
