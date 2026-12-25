@@ -27,7 +27,8 @@
 use super::fields::Fields;
 use super::tables::MODES;
 use crate::bptc;
-use crate::pixels::{PixelFormat, Rows};
+use crate::decode::Image;
+use crate::pixels::PixelFormat;
 use crate::walk;
 
 /// 1.0 as a half float: every pixel's alpha.
@@ -165,22 +166,12 @@ pub(crate) const fn single(half: u16) -> u32 {
     sign | bits
 }
 
-/// Decodes `blocks`, rows of them from the top, of the signed format where
-/// `signed` is set, into the `width` by `height` pixels of `out`, whose
-/// rows lie as `rows` says, as `pixels` lays a pixel out:
-/// [`PixelFormat::Rgba16f`] or [`PixelFormat::Rgba32f`]. The caller has
-/// checked the sizes.
-pub(crate) fn image(
-    blocks: &[[u8; 16]],
-    width: usize,
-    height: usize,
-    out: &mut [u8],
-    rows: Rows,
-    signed: bool,
-    pixels: PixelFormat,
-) {
-    if pixels == PixelFormat::Rgba32f {
-        walk::reference(blocks, width, height, out, rows, |bytes| {
+/// Decodes `image`, of BC6H, to [`PixelFormat::Rgba16f`] or
+/// [`PixelFormat::Rgba32f`].
+pub(crate) fn image(image: &mut Image<'_>) {
+    let signed = image.format.is_signed();
+    if image.pixels == PixelFormat::Rgba32f {
+        walk::reference(image, |bytes| {
             texels(bytes, signed).map(|texel| {
                 let mut bytes = [0; 16];
                 for (to, half) in bytes.as_chunks_mut::<4>().0.iter_mut().zip(texel) {
@@ -190,7 +181,7 @@ pub(crate) fn image(
             })
         });
     } else {
-        walk::reference(blocks, width, height, out, rows, |bytes| {
+        walk::reference(image, |bytes| {
             texels(bytes, signed).map(|texel| {
                 let mut bytes = [0; 8];
                 for (to, half) in bytes.as_chunks_mut::<2>().0.iter_mut().zip(texel) {

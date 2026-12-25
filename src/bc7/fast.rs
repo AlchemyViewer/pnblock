@@ -69,14 +69,13 @@
 mod tests;
 
 use fearless_simd::prelude::*;
-use fearless_simd::{Level, dispatch, u8x16, u8x32, u8x64, u16x8, u16x16, u16x32, u64x8};
+use fearless_simd::{Level, u8x16, u8x32, u8x64, u16x8, u16x16, u16x32, u64x8};
 
-use crate::bc7::reference;
 use crate::bc7::tables::{LAYOUTS, MODES};
 use crate::bptc::{self, HIGH, shape_of};
-use crate::level::shuffles;
-use crate::pixels::{PixelFormat, Rows};
-use crate::walk::{self, Kernel};
+use crate::decode::Image;
+use crate::pixels::PixelFormat;
+use crate::walk::{Kernel, run};
 
 /// What decoding a block of one mode takes. The vectors are four blocks
 /// of eight 16-bit lanes: a block a channel, red to alpha, and a lane an
@@ -639,7 +638,7 @@ fn texels_wide<S: Simd>(
 }
 
 /// The sixteen pixels of the block `bytes` as RGBA, four rows of four
-/// pixels, as [`decode`] decodes them with `simd`'s instruction set.
+/// pixels, as [`image`] decodes them with `simd`'s instruction set.
 #[cfg(feature = "encode")]
 #[inline(always)]
 pub(crate) fn block<S: Simd>(simd: S, bytes: &[u8; 16]) -> [u8x16<S>; 4] {
@@ -863,7 +862,7 @@ mod x86 {
     }
 }
 
-/// BC7's kernel for [the walk](walk::image): a block's scalar part is
+/// BC7's kernel for [the walk](run): a block's scalar part is
 /// [`parse`], and its vector part [`texels`].
 #[derive(Clone, Copy)]
 struct Bc7 {
@@ -896,38 +895,9 @@ impl Kernel<16, 16> for Bc7 {
     }
 }
 
-/// Decodes the rows of blocks `blocks` into `out`, as
-/// [`reference::image`] does.
-#[inline(always)]
-fn decode<S: Simd>(
-    simd: S,
-    blocks: &[[u8; 16]],
-    width: usize,
-    height: usize,
-    out: &mut [u8],
-    rows: Rows,
-    format: PixelFormat,
-) {
-    let kernel = Bc7 {
-        order: order(format),
-    };
-    walk::image(simd, kernel, blocks, width, height, out, rows);
-}
-
-/// Decodes `blocks`, rows of them from the top, into the `width` by
-/// `height` pixels of `out`, whose rows lie as `rows` says, with
-/// `level`'s instruction set. The caller has checked the sizes.
-pub(crate) fn image(
-    level: Level,
-    blocks: &[[u8; 16]],
-    width: usize,
-    height: usize,
-    out: &mut [u8],
-    rows: Rows,
-    format: PixelFormat,
-) {
-    if !shuffles(level) {
-        return reference::image(blocks, width, height, out, rows, format);
-    }
-    dispatch!(level, simd => decode(simd, blocks, width, height, out, rows, format));
+/// Decodes `image`, of BC7, at `level`'s instruction set, with every
+/// profile's arithmetic but for a reserved block's alpha.
+pub(crate) fn image(level: Level, image: &mut Image<'_>) {
+    let order = order(image.pixels);
+    run(level, Bc7 { order }, image);
 }

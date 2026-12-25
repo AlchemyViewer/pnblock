@@ -62,8 +62,9 @@ use fearless_simd::{Level, f32x8, i16x16, i32x8, u8x16, u8x32, u8x64, u16x16, u1
 use super::palette::{
     AMD_LOW, NVIDIA_WIDEN, Place, nvidia_step, nvidia_steps, place, signed_end, weight,
 };
+use crate::decode::Image;
 use crate::format::Format;
-use crate::pixels::{PixelFormat, Rows};
+use crate::pixels::PixelFormat;
 use crate::profile::Profile;
 use crate::walk::{Kernel, block8, run};
 
@@ -1917,113 +1918,48 @@ impl<P: Palette> Kernel<16, 16> for PairRgba<P> {
     }
 }
 
-/// Decodes `blocks` of `format`, BC4 or BC5, rows of them from the top,
-/// into the `width` by `height` pixels of `out`, whose rows lie as
-/// `rows` says, as `pixels`, by `profile`'s palettes at `level`'s
-/// instruction set. The caller has checked the sizes and the pair, and
-/// that `level` has the shuffle of bytes the code is built on.
-#[expect(clippy::too_many_arguments, reason = "an image, and how to read it")]
-pub(crate) fn image(
-    level: Level,
-    profile: Profile,
-    format: Format,
-    pixels: PixelFormat,
-    blocks: &[u8],
-    width: usize,
-    height: usize,
-    out: &mut [u8],
-    rows: Rows,
-) {
-    let at = (level, format, pixels, blocks, width, height, out, rows);
-    let unsigned = matches!(format, Format::Bc4Unorm | Format::Bc5Unorm);
-    if unsigned && !matches!(pixels, PixelFormat::R32f | PixelFormat::Rg32f) {
-        match profile {
-            Profile::Exact => narrow_by::<Exact>(at),
-            Profile::Intel => narrow_by::<Intel>(at),
-            // Apple's differ from AMD's only in floats and where signed.
-            Profile::Amd | Profile::Apple => narrow_by::<Amd>(at),
-            Profile::Nvidia => narrow_by::<Nvidia>(at),
+/// Decodes `image`, of BC4 or BC5, at `level`'s instruction set.
+pub(crate) fn image(level: Level, image: &mut Image<'_>) {
+    let floats = matches!(image.pixels, PixelFormat::R32f | PixelFormat::Rg32f);
+    if image.format.is_signed() || floats {
+        match image.profile {
+            Profile::Exact => image_by::<Exact>(level, image),
+            Profile::Intel => image_by::<Intel>(level, image),
+            Profile::Amd => image_by::<Amd>(level, image),
+            Profile::Nvidia => image_by::<Nvidia>(level, image),
+            Profile::Apple => image_by::<Apple>(level, image),
         }
     } else {
-        match profile {
-            Profile::Exact => image_by::<Exact>(at),
-            Profile::Intel => image_by::<Intel>(at),
-            Profile::Amd => image_by::<Amd>(at),
-            Profile::Nvidia => image_by::<Nvidia>(at),
-            Profile::Apple => image_by::<Apple>(at),
+        match image.profile {
+            Profile::Exact => narrow_by::<Exact>(level, image),
+            Profile::Intel => narrow_by::<Intel>(level, image),
+            // Apple's differ from AMD's only in floats and where signed.
+            Profile::Amd | Profile::Apple => narrow_by::<Amd>(level, image),
+            Profile::Nvidia => narrow_by::<Nvidia>(level, image),
         }
     }
 }
 
-/// An image to decode, and how: [`image`]'s arguments but the profile.
-type Image<'a> = (
-    Level,
-    Format,
-    PixelFormat,
-    &'a [u8],
-    usize,
-    usize,
-    &'a mut [u8],
-    Rows,
-);
-
 /// [`image`] by the palettes `P`, unsigned to eight or sixteen bits: apart
 /// from the rest, so that two profiles whose palettes are alike there take
 /// the same kernels, compiled once.
-fn narrow_by<P: Palette>((level, format, pixels, blocks, width, height, out, rows): Image<'_>) {
+fn narrow_by<P: Palette>(level: Level, image: &mut Image<'_>) {
     use Format::{Bc4Unorm, Bc5Unorm};
     use PixelFormat::{Bgra8, R8, R16, Rg8, Rg16, Rgba8};
-    let fill = usize::from(pixels == Bgra8);
+    let (format, pixels, palette) = (image.format, image.pixels, PhantomData::<P>);
+    let bgra = usize::from(pixels == Bgra8);
     match (format, pixels) {
-        (Bc4Unorm, R8) => run(
-            level,
-            Red8::<P, false>(PhantomData),
-            blocks,
-            width,
-            height,
-            out,
-            rows,
-        ),
-        (Bc4Unorm, R16) => run(
-            level,
-            Red16::<P, false>(PhantomData),
-            blocks,
-            width,
-            height,
-            out,
-            rows,
-        ),
+        (Bc4Unorm, R8) => run(level, Red8::<P, false>(palette), image),
+        (Bc4Unorm, R16) => run(level, Red16::<P, false>(palette), image),
         (Bc4Unorm, Rgba8 | Bgra8) => {
-            let kernel = RedRgba::<P> {
-                fill: &FILLS[0][fill],
-                palette: PhantomData,
-            };
-            run(level, kernel, blocks, width, height, out, rows);
+            let fill = &FILLS[0][bgra];
+            run(level, RedRgba { fill, palette }, image);
         }
-        (Bc5Unorm, Rg8) => run(
-            level,
-            Pair8::<P, false>(PhantomData),
-            blocks,
-            width,
-            height,
-            out,
-            rows,
-        ),
-        (Bc5Unorm, Rg16) => run(
-            level,
-            Pair16::<P, false>(PhantomData),
-            blocks,
-            width,
-            height,
-            out,
-            rows,
-        ),
+        (Bc5Unorm, Rg8) => run(level, Pair8::<P, false>(palette), image),
+        (Bc5Unorm, Rg16) => run(level, Pair16::<P, false>(palette), image),
         (Bc5Unorm, Rgba8 | Bgra8) => {
-            let kernel = PairRgba::<P> {
-                fill: &FILLS[1][fill],
-                palette: PhantomData,
-            };
-            run(level, kernel, blocks, width, height, out, rows);
+            let fill = &FILLS[1][bgra];
+            run(level, PairRgba { fill, palette }, image);
         }
         _ => unreachable!("{format:?} does not decode to {pixels:?}, and was refused"),
     }
@@ -2031,82 +1967,19 @@ fn narrow_by<P: Palette>((level, format, pixels, blocks, width, height, out, row
 
 /// [`image`] by the palettes `P`, to what [`narrow_by`] does not take:
 /// signed, or to floats.
-fn image_by<P: Palette>((level, format, pixels, blocks, width, height, out, rows): Image<'_>) {
+fn image_by<P: Palette>(level: Level, image: &mut Image<'_>) {
     use Format::{Bc4Snorm, Bc4Unorm, Bc5Snorm, Bc5Unorm};
     use PixelFormat::{R8, R16, R32f, Rg8, Rg16, Rg32f};
+    let (format, pixels, palette) = (image.format, image.pixels, PhantomData::<P>);
     match (format, pixels) {
-        (Bc4Snorm, R8) => run(
-            level,
-            Red8::<P, true>(PhantomData),
-            blocks,
-            width,
-            height,
-            out,
-            rows,
-        ),
-        (Bc4Snorm, R16) => run(
-            level,
-            Red16::<P, true>(PhantomData),
-            blocks,
-            width,
-            height,
-            out,
-            rows,
-        ),
-        (Bc4Unorm, R32f) => run(
-            level,
-            Red32::<P, false>(PhantomData),
-            blocks,
-            width,
-            height,
-            out,
-            rows,
-        ),
-        (Bc4Snorm, R32f) => run(
-            level,
-            Red32::<P, true>(PhantomData),
-            blocks,
-            width,
-            height,
-            out,
-            rows,
-        ),
-        (Bc5Snorm, Rg8) => run(
-            level,
-            Pair8::<P, true>(PhantomData),
-            blocks,
-            width,
-            height,
-            out,
-            rows,
-        ),
-        (Bc5Snorm, Rg16) => run(
-            level,
-            Pair16::<P, true>(PhantomData),
-            blocks,
-            width,
-            height,
-            out,
-            rows,
-        ),
-        (Bc5Unorm, Rg32f) => run(
-            level,
-            Pair32::<P, false>(PhantomData),
-            blocks,
-            width,
-            height,
-            out,
-            rows,
-        ),
-        (Bc5Snorm, Rg32f) => run(
-            level,
-            Pair32::<P, true>(PhantomData),
-            blocks,
-            width,
-            height,
-            out,
-            rows,
-        ),
+        (Bc4Snorm, R8) => run(level, Red8::<P, true>(palette), image),
+        (Bc4Snorm, R16) => run(level, Red16::<P, true>(palette), image),
+        (Bc4Unorm, R32f) => run(level, Red32::<P, false>(palette), image),
+        (Bc4Snorm, R32f) => run(level, Red32::<P, true>(palette), image),
+        (Bc5Snorm, Rg8) => run(level, Pair8::<P, true>(palette), image),
+        (Bc5Snorm, Rg16) => run(level, Pair16::<P, true>(palette), image),
+        (Bc5Unorm, Rg32f) => run(level, Pair32::<P, false>(palette), image),
+        (Bc5Snorm, Rg32f) => run(level, Pair32::<P, true>(palette), image),
         _ => unreachable!("{format:?} does not decode to {pixels:?}, and was refused"),
     }
 }

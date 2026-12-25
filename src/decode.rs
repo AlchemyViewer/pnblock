@@ -4,7 +4,7 @@
 
 pub(crate) mod size;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 use core::fmt;
 
@@ -12,8 +12,8 @@ use crate::bc6h;
 use crate::bc7;
 use crate::error::Error;
 use crate::format::Format;
-use crate::level::{Level, best, named};
-use crate::pixels::{PixelsMut, Rows};
+use crate::level::{Level, best, named, shuffles, vectors};
+use crate::pixels::{PixelFormat, PixelsMut, Rows};
 use crate::profile::Profile;
 use crate::rgtc;
 use crate::s3tc;
@@ -171,36 +171,36 @@ impl Decoder {
             height,
             stride,
         };
-        let Some((w, h)) = checked(format, sizes, blocks.len(), data.len())? else {
+        let Some((width, height)) = checked(format, sizes, blocks.len(), data.len())? else {
             return Ok(());
         };
-        let rows = Rows {
-            stride,
-            height: h,
-            flipped,
+        let image = &mut Image {
+            format,
+            profile: self.profile,
+            blocks,
+            width,
+            height,
+            pixels,
+            out: data,
+            rows: Rows {
+                stride,
+                height,
+                flipped,
+            },
         };
         let level = match self.path {
             Path::Reference => None,
             Path::Fast(level) => Some(level),
         };
         match format {
-            Format::Bc7 => {
-                let blocks = blocks.as_chunks().0;
-                bc7::image(level, self.profile, blocks, w, h, data, rows, pixels);
-            }
             Format::Bc1Rgb | Format::Bc1Rgba | Format::Bc2 | Format::Bc3 => {
-                let profile = self.profile;
-                s3tc::DECODERS.image(level, profile, format, pixels, blocks, w, h, data, rows);
+                s3tc::image(level, image);
             }
             Format::Bc4Unorm | Format::Bc4Snorm | Format::Bc5Unorm | Format::Bc5Snorm => {
-                let profile = self.profile;
-                rgtc::DECODERS.image(level, profile, format, pixels, blocks, w, h, data, rows);
+                rgtc::image(level, image);
             }
-            Format::Bc6hUfloat | Format::Bc6hSfloat => {
-                let signed = format == Format::Bc6hSfloat;
-                let blocks = blocks.as_chunks().0;
-                bc6h::image(level, blocks, w, h, data, rows, signed, pixels);
-            }
+            Format::Bc6hUfloat | Format::Bc6hSfloat => bc6h::image(level, image),
+            Format::Bc7 => bc7::image(level, image),
         }
         Ok(())
     }
@@ -223,6 +223,61 @@ fn checked(
     sizes.data(data, false)?;
     // Neither is more than the bytes the pixels take, which a `usize` holds.
     Ok(Some((sizes.width as usize, sizes.height as usize)))
+}
+
+/// An image to decode. Its sizes are checked, neither its width nor its
+/// height is 0, and its format decodes to how its pixels are laid out.
+pub(crate) struct Image<'a> {
+    /// The format of its blocks.
+    pub(crate) format: Format,
+    /// Whose arithmetic the decode follows.
+    pub(crate) profile: Profile,
+    /// Its blocks, in rows from its top.
+    pub(crate) blocks: &'a [u8],
+    /// The pixels across.
+    pub(crate) width: usize,
+    /// The rows of them.
+    pub(crate) height: usize,
+    /// How its pixels are laid out.
+    pub(crate) pixels: PixelFormat,
+    /// Where its pixels go.
+    pub(crate) out: &'a mut [u8],
+    /// Where each row of them starts in `out`.
+    pub(crate) rows: Rows,
+}
+
+impl Image<'_> {
+    /// Decodes the image with one of its format's two decoders: `fast` where
+    /// there is a `level` and it [`runs`] at it, and otherwise `reference`.
+    pub(crate) fn decode_by(
+        &mut self,
+        level: Option<fearless_simd::Level>,
+        fast: fn(fearless_simd::Level, &mut Image<'_>),
+        reference: fn(&mut Image<'_>),
+    ) {
+        match level {
+            Some(level) if runs(self.format, level) => fast(level, self),
+            _ => reference(self),
+        }
+    }
+}
+
+/// Whether the fast decoder of `format` runs at `level`, or leaves its blocks
+/// to the reference: BC1 to BC3's and BC7's run where the level has their
+/// shuffles of bytes as an instruction ([`shuffles`]), and BC4 to BC6H's
+/// wherever it has vectors ([`vectors`]).
+fn runs(format: Format, level: fearless_simd::Level) -> bool {
+    match format {
+        Format::Bc1Rgb | Format::Bc1Rgba | Format::Bc2 | Format::Bc3 | Format::Bc7 => {
+            shuffles(level)
+        }
+        Format::Bc4Unorm
+        | Format::Bc4Snorm
+        | Format::Bc5Unorm
+        | Format::Bc5Snorm
+        | Format::Bc6hUfloat
+        | Format::Bc6hSfloat => vectors(level),
+    }
 }
 
 impl Default for Decoder {

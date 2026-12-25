@@ -77,17 +77,15 @@ mod tests;
 
 use fearless_simd::prelude::*;
 use fearless_simd::{
-    Level, dispatch, i16x16, i16x32, i32x8, i32x16, u8x16, u8x32, u8x64, u16x16, u32x8, u32x16,
-    u64x4,
+    Level, i16x16, i16x32, i32x8, i32x16, u8x16, u8x32, u8x64, u16x16, u32x8, u32x16, u64x4,
 };
 
-use super::reference;
 use super::tables::{FIELDS, MODES, PB};
 use crate::bptc;
 use crate::bptc::HIGH;
-use crate::level::vectors;
-use crate::pixels::{PixelFormat, Rows};
-use crate::walk::{self, Kernel};
+use crate::decode::Image;
+use crate::pixels::PixelFormat;
+use crate::walk::{Kernel, run};
 
 /// The runs of bits each lane gathers.
 const SLOTS: usize = 4;
@@ -887,7 +885,7 @@ mod x86 {
     }
 }
 
-/// BC6H's kernel for [the walk](walk::image), to half floats.
+/// BC6H's kernel for [the walk](run), to half floats.
 #[derive(Clone, Copy)]
 struct Halves<const SIGNED: bool>;
 
@@ -922,7 +920,7 @@ impl<const SIGNED: bool> Kernel<16, 32> for Halves<SIGNED> {
     }
 }
 
-/// BC6H's kernel for [the walk](walk::image), to single floats.
+/// BC6H's kernel for [the walk](run), to single floats.
 #[derive(Clone, Copy)]
 struct Singles<const SIGNED: bool>;
 
@@ -952,46 +950,14 @@ impl<const SIGNED: bool> Kernel<16, 64> for Singles<SIGNED> {
     }
 }
 
-/// Decodes the rows of blocks `blocks` into `out`, as [`reference::image`]
-/// does.
-#[inline(always)]
-#[expect(clippy::too_many_arguments, reason = "an image and its format")]
-fn decode<S: Simd>(
-    simd: S,
-    blocks: &[[u8; 16]],
-    width: usize,
-    height: usize,
-    out: &mut [u8],
-    rows: Rows,
-    signed: bool,
-    pixels: PixelFormat,
-) {
-    match (pixels == PixelFormat::Rgba32f, signed) {
-        (false, false) => walk::image(simd, Halves::<false>, blocks, width, height, out, rows),
-        (false, true) => walk::image(simd, Halves::<true>, blocks, width, height, out, rows),
-        (true, false) => walk::image(simd, Singles::<false>, blocks, width, height, out, rows),
-        (true, true) => walk::image(simd, Singles::<true>, blocks, width, height, out, rows),
+/// Decodes `image`, of BC6H, to [`PixelFormat::Rgba16f`] or
+/// [`PixelFormat::Rgba32f`], at `level`'s instruction set.
+pub(crate) fn image(level: Level, image: &mut Image<'_>) {
+    let signed = image.format.is_signed();
+    match (image.pixels == PixelFormat::Rgba32f, signed) {
+        (false, false) => run(level, Halves::<false>, image),
+        (false, true) => run(level, Halves::<true>, image),
+        (true, false) => run(level, Singles::<false>, image),
+        (true, true) => run(level, Singles::<true>, image),
     }
-}
-
-/// Decodes `blocks`, rows of them from the top, of the signed format where
-/// `signed` is set, into the `width` by `height` pixels of `out`, whose
-/// rows lie as `rows` says, with `level`'s instruction set. The
-/// caller has checked the sizes, and that `pixels` is
-/// [`PixelFormat::Rgba16f`] or [`PixelFormat::Rgba32f`].
-#[expect(clippy::too_many_arguments, reason = "an image and its format")]
-pub(crate) fn image(
-    level: Level,
-    blocks: &[[u8; 16]],
-    width: usize,
-    height: usize,
-    out: &mut [u8],
-    rows: Rows,
-    signed: bool,
-    pixels: PixelFormat,
-) {
-    if !vectors(level) {
-        return reference::image(blocks, width, height, out, rows, signed, pixels);
-    }
-    dispatch!(level, simd => decode(simd, blocks, width, height, out, rows, signed, pixels));
 }

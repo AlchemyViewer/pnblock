@@ -10,8 +10,10 @@ use fearless_simd::{Level, dispatch};
 
 use super::{Amd, Colors, Ends, Exact, Intel, Nvidia, image, palette_bytes};
 use crate::bc7::block::tests::Random;
+use crate::decode::Image;
+use crate::decode::tests::upright;
 use crate::format::Format;
-use crate::pixels::{PixelFormat, Rows};
+use crate::pixels::PixelFormat;
 use crate::profile::Profile;
 use crate::s3tc::palette::tests::{every_pair, pack};
 use crate::s3tc::{palette, reference};
@@ -61,33 +63,14 @@ fn decode(
 ) -> Vec<u8> {
     let count = blocks.len() / format.block_bytes();
     let (width, height) = (4 * across, 4 * count / across);
-    let mut out = vec![0x5A; 4 * width * height];
-    if let Some(level) = level {
+    let mut out = vec![if level.is_some() { 0x5A } else { 0xA5 }; 4 * width * height];
+    let upright = upright(format, blocks, (width, height), pixels, &mut out, 4 * width);
+    let to = &mut Image { profile, ..upright };
+    match level {
         // The vector code even where the decoder runs the reference: a
         // target with vectors this host cannot run compiles the same code.
-        image(
-            level,
-            profile,
-            format,
-            pixels,
-            blocks,
-            width,
-            height,
-            &mut out,
-            Rows::upright(4 * width),
-        );
-    } else {
-        out.fill(0xA5);
-        reference::image(
-            profile,
-            format,
-            pixels,
-            blocks,
-            width,
-            height,
-            &mut out,
-            Rows::upright(4 * width),
-        );
+        Some(level) => image(level, to),
+        None => reference::image(to),
     }
     out
 }
@@ -309,34 +292,17 @@ fn blocks_at_the_edges_are_cut_to_the_image() {
                                 .copy_from_slice(&whole[from..from + 4 * width]);
                         }
                         let mut out = vec![0xC3u8; len];
-                        let blocks = &blocks;
-                        reference::image(
-                            Profile::Exact,
-                            format,
-                            pixels,
-                            blocks,
-                            width,
-                            height,
-                            &mut out,
-                            Rows::upright(stride),
-                        );
+                        let size = (width, height);
+                        let to = &mut upright(format, &blocks, size, pixels, &mut out, stride);
+                        reference::image(to);
                         assert_eq!(
                             out, expected,
                             "the reference at {width}x{height}, stride {stride}"
                         );
                         for level in host_levels() {
                             let mut out = vec![0xC3u8; len];
-                            image(
-                                level,
-                                Profile::Exact,
-                                format,
-                                pixels,
-                                blocks,
-                                width,
-                                height,
-                                &mut out,
-                                Rows::upright(stride),
-                            );
+                            let to = &mut upright(format, &blocks, size, pixels, &mut out, stride);
+                            image(level, to);
                             assert_eq!(
                                 out, expected,
                                 "{format:?} to {pixels:?} at {level:?}, {width}x{height}, stride {stride}"
@@ -373,17 +339,10 @@ fn decodes_at_every_level_fit_a_main_threads_stack() {
                             // edges.
                             let (width, height) = (19, 31);
                             let mut out = vec![0; 4 * width * height];
-                            crate::s3tc::DECODERS.image(
-                                Some(level),
-                                profile,
-                                *format,
-                                pixels,
-                                blocks,
-                                width,
-                                height,
-                                &mut out,
-                                Rows::upright(4 * width),
-                            );
+                            let size = (width, height);
+                            let upright =
+                                upright(*format, blocks, size, pixels, &mut out, 4 * width);
+                            crate::s3tc::image(Some(level), &mut Image { profile, ..upright });
                         }
                     }
                 }

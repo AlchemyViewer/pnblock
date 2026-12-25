@@ -112,16 +112,15 @@ pub(crate) mod fast;
 pub(crate) mod palette;
 pub(crate) mod reference;
 
-use crate::profile::Profiled;
+use crate::decode::Image;
 
 #[cfg(feature = "encode")]
 pub use block::Mode;
 #[cfg(feature = "encode")]
 pub use encode::{Encoder, Job, Report, Settings};
 
-/// The family's decoders, which [`Profiled::image`] chooses between.
-pub(crate) const DECODERS: Profiled = Profiled {
-    fast: fast::image,
-    reference: reference::image,
-    runs: crate::level::shuffles,
-};
+/// Decodes `image`, of BC1 to BC3, at `level` or by the reference
+/// ([`Image::decode_by`]).
+pub(crate) fn image(level: Option<fearless_simd::Level>, image: &mut Image<'_>) {
+    image.decode_by(level, fast::image, reference::image);
+}

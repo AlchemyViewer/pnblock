@@ -9,27 +9,10 @@ pub(crate) mod fields;
 pub(crate) mod reference;
 pub(crate) mod tables;
 
-use crate::pixels::{PixelFormat, Rows};
+use crate::decode::Image;
 
-/// Decodes `blocks`, rows of them from the top, of the signed format where
-/// `signed` is set, into the `width` by `height` pixels of `out`, whose
-/// rows lie as `rows` says, as `pixels` lays a pixel out: with the
-/// fast decoder at `level`, or with the reference where there is none.
-/// The caller has checked the sizes, and that `pixels` is
-/// [`PixelFormat::Rgba16f`] or [`PixelFormat::Rgba32f`].
-#[expect(clippy::too_many_arguments, reason = "an image and its format")]
-pub(crate) fn image(
-    level: Option<fearless_simd::Level>,
-    blocks: &[[u8; 16]],
-    width: usize,
-    height: usize,
-    out: &mut [u8],
-    rows: Rows,
-    signed: bool,
-    pixels: PixelFormat,
-) {
-    match level {
-        Some(level) => fast::image(level, blocks, width, height, out, rows, signed, pixels),
-        None => reference::image(blocks, width, height, out, rows, signed, pixels),
-    }
+/// Decodes `image`, of BC6H, at `level` or by the reference
+/// ([`Image::decode_by`]).
+pub(crate) fn image(level: Option<fearless_simd::Level>, image: &mut Image<'_>) {
+    image.decode_by(level, fast::image, reference::image);
 }

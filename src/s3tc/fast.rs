@@ -49,8 +49,9 @@ use core::marker::PhantomData;
 use fearless_simd::prelude::*;
 use fearless_simd::{Level, i16x16, u8x16, u8x64, u16x16, u16x32, u32x16};
 
+use crate::decode::Image;
 use crate::format::Format;
-use crate::pixels::{PixelFormat, Rows};
+use crate::pixels::PixelFormat;
 use crate::profile::Profile;
 use crate::rgtc::fast::{self as channel, TOP, codes_at_top, look8, low_bytes};
 use crate::walk::{Kernel, block8, run};
@@ -719,71 +720,41 @@ impl<C: Colors, A: channel::Palette> Kernel<16, 16> for Bc3<C, A> {
     }
 }
 
-/// Decodes `blocks` of `format`, BC1 to BC3, rows of them from the top,
-/// into the `width` by `height` pixels of `out`, whose rows lie as
-/// `rows` says, as `pixels`, RGBA8 or BGRA8, by `profile`'s palettes at
-/// `level`'s instruction set. The caller has checked the sizes and the
-/// pair, and that `level` has the shuffle of bytes the code is built on.
-#[expect(clippy::too_many_arguments, reason = "an image, and how to read it")]
-pub(crate) fn image(
-    level: Level,
-    profile: Profile,
-    format: Format,
-    pixels: PixelFormat,
-    blocks: &[u8],
-    width: usize,
-    height: usize,
-    out: &mut [u8],
-    rows: Rows,
-) {
-    let at = (level, format, pixels, blocks, width, height, out, rows);
-    match profile {
-        Profile::Exact => image_by::<Exact, channel::Exact>(at),
-        Profile::Intel => image_by::<Intel, channel::Intel>(at),
-        Profile::Amd | Profile::Apple => image_by::<Amd, channel::Amd>(at),
-        Profile::Nvidia => image_by::<Nvidia, channel::Nvidia>(at),
+/// Decodes `image`, of BC1 to BC3, at `level`'s instruction set.
+pub(crate) fn image(level: Level, image: &mut Image<'_>) {
+    match image.profile {
+        Profile::Exact => image_by::<Exact, channel::Exact>(level, image),
+        Profile::Intel => image_by::<Intel, channel::Intel>(level, image),
+        Profile::Amd | Profile::Apple => image_by::<Amd, channel::Amd>(level, image),
+        Profile::Nvidia => image_by::<Nvidia, channel::Nvidia>(level, image),
     }
 }
 
-/// An image to decode, and how: [`image`]'s arguments but the profile.
-type Image<'a> = (
-    Level,
-    Format,
-    PixelFormat,
-    &'a [u8],
-    usize,
-    usize,
-    &'a mut [u8],
-    Rows,
-);
-
 /// [`image`] by the colours `C` and BC3's alpha by `A`.
-fn image_by<C: Colors, A: channel::Palette>(
-    (level, format, pixels, blocks, width, height, out, rows): Image<'_>,
-) {
-    let bgra = usize::from(pixels == PixelFormat::Bgra8);
-    match format {
+fn image_by<C: Colors, A: channel::Palette>(level: Level, image: &mut Image<'_>) {
+    let bgra = usize::from(image.pixels == PixelFormat::Bgra8);
+    match image.format {
         Format::Bc1Rgb | Format::Bc1Rgba => {
             let kernel = Bc1::<C> {
                 pick: &PICKS[0][bgra],
-                transparent: format == Format::Bc1Rgba,
+                transparent: image.format == Format::Bc1Rgba,
                 colors: PhantomData,
             };
-            run(level, kernel, blocks, width, height, out, rows);
+            run(level, kernel, image);
         }
         Format::Bc2 => {
             let kernel = Bc2::<C> {
                 pick: &PICKS[1][bgra],
                 colors: PhantomData,
             };
-            run(level, kernel, blocks, width, height, out, rows);
+            run(level, kernel, image);
         }
         _ => {
             let kernel = Bc3::<C, A> {
                 pick: &PICKS[1][bgra],
                 palettes: PhantomData,
             };
-            run(level, kernel, blocks, width, height, out, rows);
+            run(level, kernel, image);
         }
     }
 }

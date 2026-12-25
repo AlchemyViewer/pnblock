@@ -1,11 +1,36 @@
 //! What holds for every format: the sizes a decode checks, by the bytes a
-//! block takes and the bytes a pixel takes.
+//! block takes and the bytes a pixel takes, and the levels its fast decoder
+//! runs at.
 
-use super::checked;
 use super::size::Sizes;
+use super::{Image, checked, runs};
 use crate::error::Error;
 use crate::format::Format;
-use crate::pixels::PixelFormat;
+use crate::pixels::{PixelFormat, Rows};
+use crate::profile::Profile;
+use crate::testing::fallback;
+
+/// The image `width` by `height` pixels of `blocks`, to decode upright into
+/// `out`, its rows `stride` bytes apart, by [`Profile::Exact`].
+pub(crate) fn upright<'a>(
+    format: Format,
+    blocks: &'a [u8],
+    (width, height): (usize, usize),
+    pixels: PixelFormat,
+    out: &'a mut [u8],
+    stride: usize,
+) -> Image<'a> {
+    Image {
+        format,
+        profile: Profile::Exact,
+        blocks,
+        width,
+        height,
+        pixels,
+        out,
+        rows: Rows::upright(stride),
+    }
+}
 
 const FORMATS: [Format; 11] = [
     Format::Bc1Rgb,
@@ -82,6 +107,29 @@ fn each_format_decodes_to_the_pixel_formats_of_the_table() {
                 "{format:?} to {pixels:?}"
             );
             assert_eq!(format.pixel_formats().contains(&pixels), decodes);
+        }
+    }
+}
+
+/// BC4 to BC6H's fast decoders run at x86's SSE2, where BC1 to BC3's and
+/// BC7's leave their blocks to the reference. Every one runs at the levels
+/// above it, and none at the scalar fallback.
+#[test]
+fn a_fast_decoder_runs_at_the_levels_that_suit_its_format() {
+    use fearless_simd::Level;
+    let best = crate::level::best();
+    let named = crate::level::Level::available().filter_map(|level| level.within(best));
+    for level in fallback().chain([Level::baseline()]).chain(named) {
+        for format in FORMATS {
+            let expected = match level {
+                #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+                Level::Sse2(_) => !matches!(
+                    format,
+                    Format::Bc1Rgb | Format::Bc1Rgba | Format::Bc2 | Format::Bc3 | Format::Bc7
+                ),
+                _ => !level.is_fallback(),
+            };
+            assert_eq!(runs(format, level), expected, "{format:?} at {level:?}");
         }
     }
 }

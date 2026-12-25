@@ -180,32 +180,16 @@ pub use encode::Rdo;
 #[cfg_attr(docsrs, doc(cfg(feature = "encode")))]
 pub use encode::{Encoder, Job, Report, Scratch, Settings};
 
-use crate::pixels::{PixelFormat, Rows};
+use crate::decode::Image;
 use crate::profile::Profile;
 
-/// Decodes `blocks`, rows of them from the top, into the `width` by
-/// `height` pixels of `out`, whose rows lie as `rows` says, as
-/// `pixels` orders a pixel's bytes: with the fast decoder at `level`, or
-/// with the reference where there is none. `profile` says only the alpha
-/// of a reserved block. The caller has checked the sizes, that neither is
-/// 0, and that `pixels` is RGBA8 or BGRA8.
-#[expect(clippy::too_many_arguments, reason = "an image, and how to read it")]
-pub(crate) fn image(
-    level: Option<fearless_simd::Level>,
-    profile: Profile,
-    blocks: &[[u8; 16]],
-    width: usize,
-    height: usize,
-    out: &mut [u8],
-    rows: Rows,
-    pixels: PixelFormat,
-) {
-    match level {
-        Some(level) => fast::image(level, blocks, width, height, out, rows, pixels),
-        None => reference::image(blocks, width, height, out, rows, pixels),
-    }
-    if profile == Profile::Apple {
-        opaque_reserved(blocks, width, height, out, rows);
+/// Decodes `image`, of BC7, at `level` or by the reference
+/// ([`Image::decode_by`]). Its profile says only the alpha of a reserved
+/// block.
+pub(crate) fn image(level: Option<fearless_simd::Level>, image: &mut Image<'_>) {
+    image.decode_by(level, fast::image, reference::image);
+    if image.profile == Profile::Apple {
+        opaque_reserved(image);
     }
 }
 
@@ -214,7 +198,9 @@ pub(crate) fn image(
 /// zeros, which the BPTC chapter allows as well as this. A pass of its own,
 /// over a byte a block, costs the decoders nothing where it isn't wanted.
 /// Alpha is a pixel's last byte in RGBA8 and in BGRA8.
-fn opaque_reserved(blocks: &[[u8; 16]], width: usize, height: usize, out: &mut [u8], rows: Rows) {
+fn opaque_reserved(image: &mut Image<'_>) {
+    let (width, height) = (image.width, image.height);
+    let (blocks, _) = image.blocks.as_chunks::<16>();
     for (down, row) in blocks.chunks_exact(width.div_ceil(4)).enumerate() {
         for (across, block) in row.iter().enumerate() {
             if block[0] != 0 {
@@ -222,7 +208,7 @@ fn opaque_reserved(blocks: &[[u8; 16]], width: usize, height: usize, out: &mut [
             }
             for y in 4 * down..(4 * down + 4).min(height) {
                 for x in 4 * across..(4 * across + 4).min(width) {
-                    out[rows.start(y) + 4 * x + 3] = 255;
+                    image.out[image.rows.start(y) + 4 * x + 3] = 255;
                 }
             }
         }

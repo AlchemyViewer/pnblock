@@ -5,13 +5,16 @@ use crate::testing::{fallback, fresh};
 use std::vec;
 use std::vec::Vec;
 
-use fearless_simd::{Level, dispatch};
+use fearless_simd::Level;
 
-use super::{decode, image, shuffles};
+use super::image;
 use crate::bc7::block::tests::{Random, random_fields};
 use crate::bc7::block::{Block, Mode};
 use crate::bc7::reference;
-use crate::pixels::{PixelFormat, Rows};
+use crate::decode::Image;
+use crate::decode::tests::upright;
+use crate::format::Format;
+use crate::pixels::PixelFormat;
 
 /// Half the stack of a Windows program's main thread, the least a main
 /// thread has among the platforms the workspace is tested on.
@@ -36,42 +39,48 @@ fn host_levels() -> Vec<Level> {
     all
 }
 
-/// Decodes `blocks` as an image `across` blocks wide with the fast decoder
-/// at `level`. At a level where [`image`] runs the reference, with the
-/// vector code as well: a target with vectors this host cannot run
-/// compiles that same code.
-fn fast(level: Level, blocks: &[[u8; 16]], across: usize, format: PixelFormat) -> Vec<u8> {
+/// Decodes `blocks` as an image `across` blocks wide with the vector code at
+/// `level`, even where the decoder runs the reference instead: a target with
+/// vectors this host cannot run compiles the same code.
+fn fast(level: Level, blocks: &[[u8; 16]], across: usize, pixels: PixelFormat) -> Vec<u8> {
     let (width, height) = (4 * across, 4 * blocks.len() / across);
     let mut out = vec![0x5A; 4 * width * height];
     image(
         level,
-        blocks,
-        width,
-        height,
-        &mut out,
-        Rows::upright(4 * width),
-        format,
+        &mut whole(blocks, (width, height), pixels, &mut out, 4 * width),
     );
-    if !shuffles(level) {
-        let mut lanes = vec![0x5A; out.len()];
-        dispatch!(level, simd => decode(simd, blocks, width, height, &mut lanes, Rows::upright(4 * width), format));
-        assert_eq!(lanes, out, "the vector code at {level:?}");
-    }
     out
 }
 
-fn slow(blocks: &[[u8; 16]], across: usize, format: PixelFormat) -> Vec<u8> {
+fn slow(blocks: &[[u8; 16]], across: usize, pixels: PixelFormat) -> Vec<u8> {
     let (width, height) = (4 * across, 4 * blocks.len() / across);
     let mut out = vec![0xA5; 4 * width * height];
-    reference::image(
+    reference::image(&mut whole(
         blocks,
-        width,
-        height,
+        (width, height),
+        pixels,
         &mut out,
-        Rows::upright(4 * width),
-        format,
-    );
+        4 * width,
+    ));
     out
+}
+
+/// An image of `blocks` to decode: [`upright`], of BC7.
+fn whole<'a>(
+    blocks: &'a [[u8; 16]],
+    size: (usize, usize),
+    pixels: PixelFormat,
+    out: &'a mut [u8],
+    stride: usize,
+) -> Image<'a> {
+    upright(
+        Format::Bc7,
+        blocks.as_flattened(),
+        size,
+        pixels,
+        out,
+        stride,
+    )
 }
 
 /// Holds every level's decode of `blocks` to the reference's, and names
@@ -202,7 +211,7 @@ fn blocks_at_the_edges_are_cut_to_the_image() {
             let (across, down) = (width.div_ceil(4), height.div_ceil(4));
             let blocks = random_blocks(&mut random, across * down);
             // A whole image of the blocks, to cut the expected pixels from.
-            let whole = slow(&blocks, across, PixelFormat::Rgba8);
+            let all = slow(&blocks, across, PixelFormat::Rgba8);
             for (pad, tail) in [(0, 0), (3, 0), (16, 5), (64, 64)] {
                 let stride = 4 * width + pad;
                 let len = stride * (height - 1) + 4 * width + tail;
@@ -210,43 +219,23 @@ fn blocks_at_the_edges_are_cut_to_the_image() {
                 for y in 0..height {
                     let from = 16 * across * y;
                     expected[y * stride..y * stride + 4 * width]
-                        .copy_from_slice(&whole[from..from + 4 * width]);
+                        .copy_from_slice(&all[from..from + 4 * width]);
                 }
+                let rgba = PixelFormat::Rgba8;
                 let mut out = vec![0xC3u8; len];
-                reference::image(
-                    &blocks,
-                    width,
-                    height,
-                    &mut out,
-                    Rows::upright(stride),
-                    PixelFormat::Rgba8,
-                );
+                reference::image(&mut whole(&blocks, (width, height), rgba, &mut out, stride));
                 assert_eq!(
                     out, expected,
                     "the reference at {width}x{height}, stride {stride}"
                 );
                 for level in host_levels() {
                     let mut out = vec![0xC3u8; len];
-                    image(
-                        level,
-                        &blocks,
-                        width,
-                        height,
-                        &mut out,
-                        Rows::upright(stride),
-                        PixelFormat::Rgba8,
-                    );
+                    let to = &mut whole(&blocks, (width, height), rgba, &mut out, stride);
+                    image(level, to);
                     assert_eq!(
                         out, expected,
                         "{level:?} at {width}x{height}, stride {stride}"
                     );
-                }
-                for level in fallback() {
-                    let mut out = vec![0xC3u8; len];
-                    dispatch!(level, simd => {
-                        decode(simd, &blocks, width, height, &mut out, Rows::upright(stride), PixelFormat::Rgba8);
-                    });
-                    assert_eq!(out, expected, "lanes at {width}x{height}, stride {stride}");
                 }
             }
         }
@@ -269,15 +258,9 @@ fn decodes_at_every_level_fit_a_main_threads_stack() {
                 // one: whole blocks and both cut edges.
                 let (width, height) = (19, 31);
                 let mut out = vec![0; 4 * width * height];
-                image(
-                    level,
-                    &blocks,
-                    width,
-                    height,
-                    &mut out,
-                    Rows::upright(4 * width),
-                    PixelFormat::Bgra8,
-                );
+                let bgra = PixelFormat::Bgra8;
+                let to = &mut whole(&blocks, (width, height), bgra, &mut out, 4 * width);
+                crate::bc7::image(Some(level), to);
             }
         })
         .expect("a thread starts")
