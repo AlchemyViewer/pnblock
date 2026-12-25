@@ -273,23 +273,40 @@ fn fit<S: Simd, const N: usize, const KIND: usize, const EDGE: bool>(
     while alone != 0 {
         let lane = (alone.trailing_zeros() & 15) as usize;
         alone &= alone - 1;
-        let job = &jobs[lane];
-        let block = usize::from(job.block);
-        stats.set(&work.x[block], work.mask[block], &work.moments[block]);
-        let weigh = &weigh.at(work.held[block]);
-        let fitted = plane_of::<N>(stats, job, shape, weigh).fit_along(tuning, None);
-        let bits = share_of::<N>(job, &fitted, shape);
-        work.low[at + lane] = bits as u64;
-        work.high[at + lane] = (bits >> 64) as u64;
-        // Sixteen pixels' squared error by weights that sum to at most
-        // `LANE_WEIGHT`: under 2^28.
-        work.errors[at + lane] = fitted.error as u32;
+        fit_alone::<N>((work, stats), &jobs[lane], at + lane, shape, weigh, tuning);
     }
     #[cfg(debug_assertions)]
     for (lane, job) in jobs.iter().enumerate().take(count) {
         let weigh = &weigh.at(work.held[usize::from(job.block)]);
         check::<N>(work, job, at + lane, shape, weigh, tuning);
     }
+}
+
+/// Fits the plane `job`, of `N` channels stored as `shape`, by itself, its
+/// block's statistics made in `stats`, and keeps its share of its block and
+/// its error in `work` at `at` in the planes' order.
+///
+/// Few planes are fitted so: a function of its own, so that it takes no
+/// registers or room from the lanes'.
+#[inline(never)]
+fn fit_alone<const N: usize>(
+    (work, stats): (&mut Work, &mut Stats),
+    job: &Job,
+    at: usize,
+    shape: Shape,
+    weigh: &Weigh,
+    tuning: &Tuning,
+) {
+    let block = usize::from(job.block);
+    stats.set(&work.x[block], work.mask[block], &work.moments[block]);
+    let weigh = &weigh.at(work.held[block]);
+    let fitted = plane_of::<N>(stats, job, shape, weigh).fit_along(tuning, None);
+    let bits = share_of::<N>(job, &fitted, shape);
+    work.low[at] = bits as u64;
+    work.high[at] = (bits >> 64) as u64;
+    // Sixteen pixels' squared error by weights that sum to at most
+    // `LANE_WEIGHT`: under 2^28.
+    work.errors[at] = fitted.error as u32;
 }
 
 /// The quick fit's plane for `job`, of `N` channels of the block whose
