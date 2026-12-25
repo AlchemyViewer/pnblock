@@ -52,14 +52,15 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `Format::encodes_from` tells you whether a format is encoded from a pixel
   format.
 - `pnblock-capi`, a C API: decodes of every format by every profile,
-  encodes to every format but BC6H with every setting but
+  encodes to every format with every setting but
   `Effort::Reference`, the sizes of buffers, and the codes containers
   name formats by. Rows can be flipped in a decode and in an encode.
   `pnblock_encode` encodes to any of them with one call, and
   `pnblock_encodes_from` says which pixels a format is encoded from.
   `pnblock_s3tc_encode` has the settings of BC1 to BC3, `pnblock_rgtc_encode`
-  those of BC4 and BC5, and `pnblock_bc7_encode` those of BC7. An encode
-  to any other format fails with `PNBLOCK_NO_ENCODER`. The header
+  those of BC4 and BC5, `pnblock_bc6h_encode` those of BC6H, and
+  `pnblock_bc7_encode` those of BC7. The first three fail with
+  `PNBLOCK_NO_ENCODER` where their settings name another format. The header
   is `include/pnblock.h`, and the guide, with an example of each task,
   is `docs/c-api.md`. Its `encode` feature, on by default, can be turned
   off for a library of the decoders alone. RDO needs its `unstable-rdo`

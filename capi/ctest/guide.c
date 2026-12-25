@@ -195,6 +195,35 @@ static pnblock_status encode_cutout(const pnblock_pixels *pixels,
     return status;
 }
 
+/* Encodes a sky of half floats, RGBA with its rows packed together, to
+ * BC6H. Sets `*psnr` to how close the blocks are, in decibels. */
+static pnblock_status encode_sky(const uint16_t *rgba, uint32_t width,
+                                 uint32_t height, uint8_t *blocks,
+                                 size_t blocks_size, double *psnr) {
+    pnblock_pixels pixels;
+    memset(&pixels, 0, sizeof pixels);
+    pixels.struct_size = sizeof pixels;
+    pixels.data = (const uint8_t *)rgba;
+    pixels.size = (size_t)width * height * 8;
+    pixels.width = width;
+    pixels.height = height;
+    pixels.format = PNBLOCK_PIXELS_RGBA16F;
+
+    pnblock_bc6h_settings settings;
+    memset(&settings, 0, sizeof settings);
+    settings.struct_size = sizeof settings;
+    settings.format = PNBLOCK_FORMAT_BC6H_UFLOAT;
+
+    pnblock_bc6h_report report;
+    memset(&report, 0, sizeof report);
+    report.struct_size = sizeof report;
+
+    pnblock_status status =
+        pnblock_bc6h_encode(&settings, &pixels, blocks, blocks_size, NULL, &report);
+    *psnr = report.psnr;
+    return status;
+}
+
 /* Encodes a colour texture. Returns NULL if it can't. The caller frees the
  * blocks. */
 static uint8_t *encode_bc7(const uint8_t *rgba, uint32_t width,
@@ -463,7 +492,7 @@ static void test_cutout(void) {
     free(shown);
 }
 
-/* Every format the library encodes to, by the simple call, and BC4 of a
+/* Every format that is encoded from RGBA8, by the simple call, and BC4 of a
  * channel by its settings. */
 static void test_simple_encodes(void) {
     static const int rgba[4] = {0, 1, 2, 3}, green[1] = {1};
@@ -508,6 +537,50 @@ static void test_simple_encodes(void) {
     CHECK(encode_roughness(&pixels, blocks, sizeof blocks, &psnr) == PNBLOCK_OK);
     CHECK(psnr > 45);
     check_close(PNBLOCK_FORMAT_BC4_UNORM, blocks, sizeof blocks, PNBLOCK_PIXELS_R8, green, 1);
+}
+
+/* A sky's blocks are close to its half floats, and are those of the simple
+ * call. */
+static void test_sky(void) {
+    static uint16_t sky[PIXELS], decoded[PIXELS];
+    static uint8_t blocks[BLOCKS], simple[BLOCKS];
+    pnblock_pixels pixels;
+    pnblock_pixels_mut out;
+    double psnr = 0;
+    size_t i;
+
+    /* From 0.5 to about 4, but for an alpha of 1. */
+    for (i = 0; i < PIXELS; i++) {
+        sky[i] = (uint16_t)(i % 4 == 3 ? 0x3c00 : 0x3800 + 12 * image[i]);
+    }
+    CHECK(encode_sky(sky, WIDTH, HEIGHT, blocks, sizeof blocks, &psnr) == PNBLOCK_OK);
+    CHECK(psnr > 60);
+
+    memset(&out, 0, sizeof out);
+    out.struct_size = sizeof out;
+    out.data = (uint8_t *)decoded;
+    out.size = sizeof decoded;
+    out.width = WIDTH;
+    out.height = HEIGHT;
+    out.format = PNBLOCK_PIXELS_RGBA16F;
+    CHECK(pnblock_decode(PNBLOCK_FORMAT_BC6H_UFLOAT, blocks, sizeof blocks, &out, NULL) ==
+          PNBLOCK_OK);
+    for (i = 0; i < PIXELS; i++) {
+        /* In steps of a half float, of which 1 has 1,024 to 2. */
+        int apart = (int)decoded[i] - (int)sky[i];
+        CHECK(apart >= -64 && apart <= 64);
+    }
+
+    memset(&pixels, 0, sizeof pixels);
+    pixels.struct_size = sizeof pixels;
+    pixels.data = (const uint8_t *)sky;
+    pixels.size = sizeof sky;
+    pixels.width = WIDTH;
+    pixels.height = HEIGHT;
+    pixels.format = PNBLOCK_PIXELS_RGBA16F;
+    CHECK(pnblock_encode(PNBLOCK_FORMAT_BC6H_UFLOAT, PNBLOCK_EFFORT_DEFAULT, &pixels, simple,
+                         sizeof simple, NULL) == PNBLOCK_OK);
+    CHECK(memcmp(simple, blocks, sizeof blocks) == 0);
 }
 
 static void test_encodes(void) {
@@ -589,6 +662,7 @@ int main(void) {
     test_formats();
     test_simple_encodes();
     test_cutout();
+    test_sky();
     test_encodes();
     if (failures) {
         fprintf(stderr, "%d checks of the guide's examples failed\n", failures);

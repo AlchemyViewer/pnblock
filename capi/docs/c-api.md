@@ -9,7 +9,7 @@ own.
 The library can:
 
 - **decode** BC1 to BC7 into 8-bit, 16-bit or floating-point pixels;
-- **encode** every format but BC6H, on one thread or several;
+- **encode** pixels to any of them, on one thread or several;
 - **size buffers**, and translate the codes that KTX2 and DDS files name
   formats by.
 
@@ -23,6 +23,7 @@ The library can:
 - [Encoding](#encoding)
 - [Encoding to BC1, BC2 and BC3](#encoding-to-bc1-bc2-and-bc3)
 - [Encoding to BC4 and BC5](#encoding-to-bc4-and-bc5)
+- [Encoding to BC6H](#encoding-to-bc6h)
 - [Encoding to BC7](#encoding-to-bc7)
 - [Threads and stacks](#threads-and-stacks)
 - [Statuses](#statuses)
@@ -72,8 +73,8 @@ cc app.c $(pkg-config --cflags --libs --static pnblock)
 The encoders are most of the library. If you only decode, build without
 the `encode` feature. The library then has no `pnblock_encode`, no
 `pnblock_encodes_from`, and no functions named `pnblock_s3tc_`,
-`pnblock_rgtc_`, `pnblock_bc7_` or `pnblock_pool_`. Everything else is the
-same:
+`pnblock_rgtc_`, `pnblock_bc6h_`, `pnblock_bc7_` or `pnblock_pool_`.
+Everything else is the same:
 
 ```sh
 cargo build --package pnblock-capi --release --no-default-features
@@ -252,7 +253,7 @@ with `PNBLOCK_PIXELS_`. `PNBLOCK_PIXELS_RGB8` is for encoding only.
   That black is opaque in `BC1_RGB` and transparent in `BC1_RGBA`.
 - BC4 and BC5 hold more than 8 bits per channel, so `R16` and `RG16` keep
   more than `R8` and `RG8`.
-- Signed formats are written in two's complement, and values wider than a
+- Signed integers are written in two's complement, and values wider than a
   byte are little-endian.
 
 `pnblock_decodes_to` answers the same question as the table, and
@@ -420,6 +421,8 @@ A `pnblock_pixels` has the fields of a `pnblock_pixels_mut`, and its
 | `BC5_SNORM` | The same, signed | `RG8`, `RG16` |
 | `BC4_UNORM` | One channel: roughness, occlusion, a mask or a height map | `R8`, `R16`, or the red of `RGBA8`, `BGRA8`, `RGB8` |
 | `BC4_SNORM` | The same, signed | `R8`, `R16` |
+| `BC6H_UFLOAT` | HDR colours: skies, reflections, lightmaps, emissive colour | `RGBA16F`, `RGBA32F` |
+| `BC6H_SFLOAT` | HDR values that go below 0 | `RGBA16F`, `RGBA32F` |
 
 - `pnblock_encodes_from` answers the same question as the table's last
   column.
@@ -428,10 +431,11 @@ A `pnblock_pixels` has the fields of a `pnblock_pixels_mut`, and its
   texture.
 - BC2 has only 16 steps of alpha, so a smooth fade shows bands. BC3 suits
   nearly every texture better.
-- The library doesn't encode BC6H. An encode to it returns
-  `PNBLOCK_NO_ENCODER`.
-- Signed formats read their pixels in two's complement, and values of 16
-  bits are little-endian.
+- BC6H holds no alpha, so an encode doesn't read it. Some floats don't fit
+  the format, such as NaN: [Encoding to BC6H](#encoding-to-bc6h) says what
+  becomes of them.
+- Signed integers are read in two's complement, and values wider than a
+  byte are little-endian.
 - BC4 and BC5 hold more than 8 bits per channel, so `R16` and `RG16` pixels
   keep more of their precision than `R8` and `RG8`.
 
@@ -440,12 +444,12 @@ A `pnblock_pixels` has the fields of a `pnblock_pixels_mut`, and its
 An effort trades time for quality. Every encode takes one, and 0 is the
 default. The times are for a 1024×1024 texture:
 
-| Effort | BC7 | BC1 | BC5 | BC4 | Good for |
-|---|---|---|---|---|---|
-| `PNBLOCK_EFFORT_FASTEST` | About 5 ms | 0.4 ms | 0.9 ms | 0.5 ms | Textures as they stream in |
-| `PNBLOCK_EFFORT_FASTER` | About 8 ms | 1.1 ms | 1.4 ms | 0.9 ms | Re-encoding when there's time to spare |
-| `PNBLOCK_EFFORT_FAST` | About 11 ms | 3.0 ms | 1.9 ms | 1.2 ms | Blocks written once and loaded many times |
-| `PNBLOCK_EFFORT_DEFAULT`, or 0 | About 30 ms | 4.9 ms | 3.4 ms | 2.4 ms | Build steps, where an asset is encoded once for everyone |
+| Effort | BC7 | BC6H | BC1 | BC5 | BC4 | Good for |
+|---|---|---|---|---|---|---|
+| `PNBLOCK_EFFORT_FASTEST` | About 5 ms | 4 ms | 0.4 ms | 0.9 ms | 0.5 ms | Textures as they stream in |
+| `PNBLOCK_EFFORT_FASTER` | About 8 ms | 15 ms | 1.1 ms | 1.4 ms | 0.9 ms | Re-encoding when there's time to spare |
+| `PNBLOCK_EFFORT_FAST` | About 11 ms | 28 ms | 3.0 ms | 1.9 ms | 1.2 ms | Blocks written once and loaded many times |
+| `PNBLOCK_EFFORT_DEFAULT`, or 0 | About 30 ms | 110 ms | 4.9 ms | 3.4 ms | 2.4 ms | Build steps, where an asset is encoded once for everyone |
 
 BC2 takes up to half a millisecond more than BC1. BC3 takes up to 0.7 ms more
 than BC1 and BC4 together.
@@ -475,7 +479,8 @@ neither:
 `pnblock_encode` has no settings but the effort. The format's own function
 has the rest, and gives a report of how closely the blocks match. That is
 `pnblock_s3tc_encode` for [BC1, BC2 and BC3](#encoding-to-bc1-bc2-and-bc3),
-`pnblock_rgtc_encode` for [BC4 and BC5](#encoding-to-bc4-and-bc5), and
+`pnblock_rgtc_encode` for [BC4 and BC5](#encoding-to-bc4-and-bc5),
+`pnblock_bc6h_encode` for [BC6H](#encoding-to-bc6h), and
 `pnblock_bc7_encode` for [BC7](#encoding-to-bc7).
 
 ## Encoding to BC1, BC2 and BC3
@@ -693,6 +698,106 @@ take the greatest `worst`. The whole image's PSNR is then
 `10 * log10(range * range * values / error)`. `values` is `pixels`, or twice
 that for BC5, and `range` is 255 for 8-bit pixels, 65535 for 16-bit ones,
 and 254 and 65534 for signed ones.
+
+## Encoding to BC6H
+
+`pnblock_bc6h_encode` encodes HDR images: skies, reflection probes,
+lightmaps and emissive colour. A block holds red, green and blue as half
+floats, and takes 16 bytes, as many as in BC7. There are two formats:
+
+| Format | Holds | Use it for |
+|---|---|---|
+| `BC6H_UFLOAT` | 0 to 65,504 | Light, which is never below 0 |
+| `BC6H_SFLOAT` | -65,504 to 65,504 | Values that go below 0 |
+
+The settings say which of them to encode to, so they can't be NULL:
+
+```c
+/* Encodes a sky of half floats, RGBA with its rows packed together, to
+ * BC6H. Sets `*psnr` to how close the blocks are, in decibels. */
+static pnblock_status encode_sky(const uint16_t *rgba, uint32_t width,
+                                 uint32_t height, uint8_t *blocks,
+                                 size_t blocks_size, double *psnr) {
+    pnblock_pixels pixels;
+    memset(&pixels, 0, sizeof pixels);
+    pixels.struct_size = sizeof pixels;
+    pixels.data = (const uint8_t *)rgba;
+    pixels.size = (size_t)width * height * 8;
+    pixels.width = width;
+    pixels.height = height;
+    pixels.format = PNBLOCK_PIXELS_RGBA16F;
+
+    pnblock_bc6h_settings settings;
+    memset(&settings, 0, sizeof settings);
+    settings.struct_size = sizeof settings;
+    settings.format = PNBLOCK_FORMAT_BC6H_UFLOAT;
+
+    pnblock_bc6h_report report;
+    memset(&report, 0, sizeof report);
+    report.struct_size = sizeof report;
+
+    pnblock_status status =
+        pnblock_bc6h_encode(&settings, &pixels, blocks, blocks_size, NULL, &report);
+    *psnr = report.psnr;
+    return status;
+}
+```
+
+The pixels can be `RGBA16F` or `RGBA32F`. Alpha isn't read, as BC6H has none.
+A decode gives 1 for it.
+
+**Numbers the format can't hold are changed first:**
+
+- NaN becomes 0.
+- Infinity, and anything over 65,504, becomes 65,504. Below -65,504 it becomes
+  -65,504.
+- In `BC6H_UFLOAT`, anything below 0 becomes 0.
+- Floats of 32 bits are rounded to the nearest half float.
+
+A block of 4×4 pixels all alike decodes to exactly their half floats, at every
+effort.
+
+**Use `BC6H_UFLOAT` where you can.** It's a little more precise. A signed
+block whose values lie on both sides of 0 comes out poorly, because most of
+the format's steps are close to 0. If you know the lowest value your data has,
+subtract it, encode the result as `BC6H_UFLOAT`, and add it again in your
+shader.
+
+A `pnblock_bc6h_settings` holds:
+
+- **`format`**, which has no default: `PNBLOCK_FORMAT_BC6H_UFLOAT` or
+  `_BC6H_SFLOAT`.
+- **`effort`**, as [above](#choosing-an-effort).
+
+The argument after the blocks, NULL here, is the same
+[`pnblock_encode_params`](#flipped-rows-and-threads) that `pnblock_encode`
+takes. There is no working memory to keep: the encoder needs none.
+
+### The report for BC6H
+
+Pass a `pnblock_bc6h_report` to learn how closely the blocks match. It counts
+errors in steps of a half float: a value that decodes to the next half float is
+one step off. A step is about a thousandth of the value, so an error of one
+percent counts as much in a dark pixel as in a bright one. Only below 0.00006
+does it count for less.
+
+- **`psnr`** is the peak signal-to-noise ratio in decibels, and higher is
+  closer. It is infinite where every value decodes exactly. Its peak is 65535
+  steps, which no image reaches. So compare it only with other encodes of half
+  floats, never with the PSNR of an 8-bit image.
+- **`error`** is the squared error of every red, green and blue, summed, and
+  **`worst`** that of the worst block. A number the format can't hold is
+  compared as what it was changed to.
+- **`pixels`** and **`blocks`** are how many were encoded.
+
+Blocks don't depend on each other. So you can encode an image in bands, in
+any order or on threads of your own, where every band but the last is a
+multiple of 4 rows high.
+
+No function merges the bands' reports, as one does for BC7. Add up the errors
+and the counts yourself, and take the greatest `worst`. The errors are rounded,
+so their sum can differ from the whole image's in its last digits. The whole
+image's PSNR is then `10 * log10(65535.0 * 65535.0 * 3 * pixels / error)`.
 
 ## Encoding to BC7
 
@@ -928,9 +1033,10 @@ static pnblock_status encode_on_pool(uint32_t format,
 }
 ```
 
-- **Every encode takes a pool:** `pnblock_encode`, `pnblock_s3tc_encode` and
-  `pnblock_rgtc_encode` in a `pnblock_encode_params`, and
-  `pnblock_bc7_encode` in a `pnblock_bc7_encode_params`.
+- **Every encode takes a pool:** `pnblock_encode`, `pnblock_s3tc_encode`,
+  `pnblock_rgtc_encode` and `pnblock_bc6h_encode` in a
+  `pnblock_encode_params`, and `pnblock_bc7_encode` in a
+  `pnblock_bc7_encode_params`.
 - **How many threads?** `pnblock_pool_new(0)` makes as many as the machine
   runs at once, and never more. `pnblock_pool_threads` tells you how many
   it made. Without the `parallel` feature, that is always 1.
@@ -961,6 +1067,7 @@ small threads. These are for an optimised x86-64 build:
 | Encode | Stack it uses | Thread size to allow on Windows |
 |---|---|---|
 | BC1 to BC5 | Up to 50 KB | 128 KB |
+| BC6H | Up to 160 KB | 256 KB |
 | BC7 with a scratch | Up to 50 KB | 128 KB |
 | BC7 without, at `FASTEST` or `FASTER` | 120 KB | 192 KB |
 | BC7 without, at `FAST` or `DEFAULT` | 220 KB | 256 KB |
@@ -983,7 +1090,7 @@ one does. A pool's threads have room to spare, 2 MB each.
 | `PNBLOCK_TOO_LARGE` | The image is larger than memory can hold. |
 | `PNBLOCK_INTERNAL` | A bug in the library. |
 | `PNBLOCK_UNSUPPORTED` | The library was built without what the call asks for: RDO needs its [`unstable-rdo` feature](#rdo). |
-| `PNBLOCK_NO_ENCODER` | The function doesn't encode to that format. `pnblock_encode` takes every format but BC6H, `pnblock_s3tc_encode` BC1, BC2 and BC3, and `pnblock_rgtc_encode` BC4 and BC5. |
+| `PNBLOCK_NO_ENCODER` | The function doesn't encode to that format. `pnblock_s3tc_encode` takes BC1, BC2 and BC3, `pnblock_rgtc_encode` BC4 and BC5, and `pnblock_bc6h_encode` BC6H. `pnblock_encode` takes every format, and never returns this. |
 
 Blocks themselves are never wrong: any bytes decode to something.
 

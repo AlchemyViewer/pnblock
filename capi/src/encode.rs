@@ -1,12 +1,14 @@
 //! Pixels to blocks: the encode to any format, and what every format's own
 //! encode shares: its efforts and metrics, and the caller's image.
 
+mod bc6h;
 mod bc7;
 mod rgtc;
 mod s3tc;
 
 use pnblock::{Effort, Format, Metric, Pixels};
 
+pub use bc6h::*;
 #[cfg(test)]
 pub(crate) use bc7::renew;
 pub use bc7::*;
@@ -18,9 +20,7 @@ use crate::ffi::{
 };
 use crate::format::{read_format, read_pixel_format, rows};
 use crate::pool::pnblock_pool;
-use crate::types::{
-    PNBLOCK_FLIP_ROWS, PNBLOCK_INVALID_ARGUMENT, PNBLOCK_NO_ENCODER, pnblock_pixels, pnblock_status,
-};
+use crate::types::{PNBLOCK_FLIP_ROWS, PNBLOCK_INVALID_ARGUMENT, pnblock_pixels, pnblock_status};
 
 /// How much work an encode does for its quality, the least first.
 ///
@@ -81,8 +81,9 @@ fn read_metric(value: u32, weights: [u16; 4]) -> Result<Metric> {
     }
 }
 
-/// What `pnblock_encode`, `pnblock_s3tc_encode` and `pnblock_rgtc_encode`
-/// take beside the image and its settings. Zeros are the defaults.
+/// What `pnblock_encode`, `pnblock_s3tc_encode`, `pnblock_rgtc_encode` and
+/// `pnblock_bc6h_encode` take beside the image and its settings. Zeros are the
+/// defaults.
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub struct pnblock_encode_params {
@@ -178,11 +179,12 @@ use run;
 /// Encodes `pixels` into `blocks` of `format`, a `pnblock_format`, at
 /// `effort`, a `pnblock_effort` or 0 for the default.
 ///
-/// It is the counterpart of `pnblock_decode`. The library encodes to every
-/// format but BC6H, for which the call returns `PNBLOCK_NO_ENCODER`.
-/// `pnblock_encodes_from` says which pixel formats a format is encoded from.
-/// BC4 takes red from pixels with colours, and BC5 red and green. In BC1
-/// with alpha, a pixel whose alpha is under 128 becomes transparent.
+/// It is the counterpart of `pnblock_decode`, and encodes to every format.
+/// `pnblock_encodes_from` says which pixel formats a format is encoded from:
+/// floats for BC6H, and integers for the others. BC4 takes red from pixels
+/// with colours, and BC5 red and green. In BC1 with alpha, a pixel whose alpha
+/// is under 128 becomes transparent. `pnblock_bc6h_encode` says what becomes
+/// of NaN, and of the other numbers that BC6H cannot hold.
 ///
 /// The image can be of any width and height. `blocks_size` is exactly what
 /// `pnblock_blocks_size` gives for it. The same pixels and effort make the
@@ -194,9 +196,9 @@ use run;
 /// the same as on the calling thread alone.
 ///
 /// The blocks are those that the format's own function, `pnblock_s3tc_encode`,
-/// `pnblock_rgtc_encode` or `pnblock_bc7_encode`, writes at the effort with
-/// every other setting its default. Use that function for its settings, or
-/// for a report.
+/// `pnblock_rgtc_encode`, `pnblock_bc6h_encode` or `pnblock_bc7_encode`,
+/// writes at the effort with every other setting its default. Use that
+/// function for its settings, or for a report.
 ///
 /// # Safety
 ///
@@ -226,11 +228,12 @@ pub unsafe extern "C" fn pnblock_encode(
             rgtc::encode(settings, image, blocks, pool).map(drop)
         } else if let Some(settings) = pnblock::s3tc::Settings::for_format(format, effort) {
             s3tc::encode(settings, image, blocks, pool).map(drop)
-        } else if format == Format::Bc7 {
+        } else if let Some(settings) = pnblock::bc6h::Settings::for_format(format, effort) {
+            bc6h::encode(settings, image, blocks, pool).map(drop)
+        } else {
+            debug_assert_eq!(format, Format::Bc7);
             let settings = pnblock::bc7::Settings::new(effort);
             bc7::encode(settings, image, blocks, &[], None, pool).map(drop)
-        } else {
-            Err(PNBLOCK_NO_ENCODER)
         }
     })
 }

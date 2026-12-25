@@ -35,8 +35,9 @@ pub const PNBLOCK_INTERNAL: pnblock_status = 8;
 pub const PNBLOCK_UNSUPPORTED: pnblock_status = 9;
 /// The function called does not encode to the blocks' format.
 ///
-/// `pnblock_encode` encodes to every format but BC6H, `pnblock_s3tc_encode`
-/// to BC1, BC2 and BC3, and `pnblock_rgtc_encode` to BC4 and BC5.
+/// `pnblock_s3tc_encode` encodes to BC1, BC2 and BC3, `pnblock_rgtc_encode`
+/// to BC4 and BC5, and `pnblock_bc6h_encode` to BC6H. `pnblock_encode` encodes
+/// to every format, and never gives this.
 pub const PNBLOCK_NO_ENCODER: pnblock_status = 10;
 
 /// A block format.
