@@ -35,7 +35,7 @@ fn take(bits: u128, first: u32, width: u32) -> u16 {
 }
 
 /// `x`, of `bits` bits, sign-extended.
-const fn sign_extend(x: i32, bits: u8) -> i32 {
+pub(crate) const fn sign_extend(x: i32, bits: u8) -> i32 {
     let unused = 32 - bits as u32;
     (x << unused) >> unused
 }

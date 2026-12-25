@@ -13,6 +13,7 @@
 pub(crate) mod encode;
 pub(crate) mod fast;
 pub(crate) mod fields;
+pub(crate) mod palette;
 pub(crate) mod reference;
 pub(crate) mod tables;
 

@@ -25,6 +25,7 @@
 //! Alpha is 1.0. A block of a reserved mode decodes to (0, 0, 0, 1).
 
 use super::fields::Fields;
+use super::palette::{between, bits, unquantize, value};
 use super::tables::MODES;
 use crate::bptc;
 use crate::decode::Image;
@@ -33,53 +34,6 @@ use crate::walk;
 
 /// 1.0 as a half float: every pixel's alpha.
 pub(crate) const ONE: u16 = 0x3C00;
-
-/// The section's unquantization of `x`, an endpoint of `epb` bits once
-/// transformed, to 16 bits.
-const fn unquantize(x: i32, epb: u8, signed: bool) -> i32 {
-    let epb = epb as i32;
-    if !signed {
-        if epb >= 15 {
-            x
-        } else if x == 0 {
-            0
-        } else if x == (1 << epb) - 1 {
-            0xFFFF
-        } else {
-            ((x << 15) + 0x4000) >> (epb - 1)
-        }
-    } else if epb >= 16 {
-        x
-    } else {
-        let (negative, x) = if x < 0 { (true, -x) } else { (false, x) };
-        let unq = if x == 0 {
-            0
-        } else if x >= (1 << (epb - 1)) - 1 {
-            0x7FFF
-        } else {
-            ((x << 15) + 0x4000) >> (epb - 1)
-        };
-        if negative { -unq } else { unq }
-    }
-}
-
-/// The section's final unquantization of an interpolated value `i`: the
-/// bits of a half float.
-///
-/// A signed value that scales to a magnitude of zero, -1, gives +0 and not
-/// -0: the sign is put back only on a magnitude that is not zero.
-const fn finish(i: i32, signed: bool) -> u16 {
-    if signed {
-        let magnitude = ((i.abs() * 31) >> 5) as u16;
-        if i < 0 && magnitude != 0 {
-            magnitude | 0x8000
-        } else {
-            magnitude
-        }
-    } else {
-        ((i * 31) >> 6) as u16
-    }
-}
 
 /// The sixteen pixels of the block `bytes`, of the signed format where
 /// `signed` is set, as half floats, red, green, blue and alpha, in rows
@@ -99,10 +53,7 @@ pub(crate) fn texels(bytes: &[u8; 16], signed: bool) -> [[u16; 4]; 16] {
         let (low, high) = (ends[2 * subset], ends[2 * subset + 1]);
         let w = i32::from(weights[usize::from(fields.indices[pixel])]);
         let [red, green, blue] = core::array::from_fn(|channel| {
-            finish(
-                ((64 - w) * low[channel] + w * high[channel] + 32) >> 6,
-                signed,
-            )
+            bits(value(between([low[channel], high[channel]], w), signed))
         });
         [red, green, blue, ONE]
     })
