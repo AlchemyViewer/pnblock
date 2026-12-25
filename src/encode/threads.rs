@@ -125,6 +125,45 @@ pub(crate) fn bands<const BYTES: usize, Report: Merge, Scratch>(
     merged.into_inner().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// The report of `encode` over an image of `pixels` and its `blocks`, `across`
+/// a row: over bands of them on `threads` as `spread` says, or without one, on
+/// all of them. A band is of the `fewest` blocks or more but where `spread`
+/// says otherwise. An image of no more than a band is encoded whole, on the
+/// caller's thread.
+///
+/// The threads are counted only for an image large enough to share: to ask
+/// rayon for its global pool starts it.
+pub(crate) fn shared<const BYTES: usize, Report: Merge>(
+    threads: Threads<'_>,
+    spread: Option<Spread>,
+    (fewest, across): (usize, usize),
+    pixels: &Pixels<'_>,
+    blocks: &mut [[u8; BYTES]],
+    encode: &(dyn Fn(&Pixels<'_>, &mut [[u8; BYTES]]) -> Report + Sync),
+) -> Report {
+    let own = Spread {
+        workers: 1,
+        band: None,
+    };
+    let rows = spread.unwrap_or(own).rows(fewest, across);
+    let workers = match spread {
+        _ if blocks.len() <= rows * across => 1,
+        Some(spread) => spread.workers,
+        None => threads.count(),
+    };
+    if workers <= 1 {
+        return encode(pixels, blocks);
+    }
+    bands(
+        threads,
+        (across, rows, workers),
+        pixels,
+        blocks,
+        None::<&mut ()>,
+        &|pixels, blocks, _, _| encode(pixels, blocks),
+    )
+}
+
 /// `mutex`'s value, whether or not a worker panicked while it held it: the
 /// panic ends the encode all the same, once every worker has stopped.
 pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {

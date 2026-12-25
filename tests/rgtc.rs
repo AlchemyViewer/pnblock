@@ -177,7 +177,13 @@ fn every_machine_makes_the_same_blocks() {
         })
     }
     let mut digests = Vec::new();
-    for effort in &EFFORTS[..4] {
+    for effort in EFFORTS {
+        // The search is slow, so it has the first rows alone, which have some
+        // of every kind.
+        let (width, height) = match effort {
+            Effort::Reference => (77, 6),
+            _ => (77, 38),
+        };
         let mut all = Vec::new();
         for (format, pixels, bits) in [
             (Format::Bc4Unorm, PixelFormat::R8, 8),
@@ -187,10 +193,9 @@ fn every_machine_makes_the_same_blocks() {
             (Format::Bc5Unorm, PixelFormat::Rgb8, 8),
             (Format::Bc5Snorm, PixelFormat::Rg16, 16),
         ] {
-            let (width, height) = (77, 38);
             let values = pixels.channels() as usize;
-            let bytes = image(77 * 38 * values, 77 * values, bits, 7);
-            let settings = Settings::for_format(format, *effort).expect("BC4 or BC5");
+            let bytes = image(77 * height as usize * values, 77 * values, bits, 7);
+            let settings = Settings::for_format(format, effort).expect("BC4 or BC5");
             for exact in [false, true] {
                 let settings = settings.with_exact_extremes(exact);
                 let pixels = Pixels::packed(&bytes, width, height, pixels);
@@ -215,6 +220,7 @@ fn every_machine_makes_the_same_blocks() {
             0xd62e_6128_4e97_2833,
             0xcaf1_eaed_9aa0_88f9,
             0x02f5_b8ff_4bc8_9ff5,
+            0x5bc0_a706_0999_1a65,
         ]
     );
 }

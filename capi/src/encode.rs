@@ -133,6 +133,48 @@ unsafe fn read_params<'a>(
     Ok((params.flags & PNBLOCK_FLIP_ROWS != 0, pool))
 }
 
+/// The image, the blocks and the pool that a call was given to encode with,
+/// each checked as far as it can be before the encode.
+///
+/// # Safety
+///
+/// As [`pnblock_encode`], while what is returned lives.
+unsafe fn read_encode<'a>(
+    pixels: *const pnblock_pixels,
+    blocks: *mut u8,
+    blocks_size: usize,
+    params: *const pnblock_encode_params,
+) -> Result<(Pixels<'a>, &'a mut [u8], Option<&'a pnblock_pool>)> {
+    // SAFETY: as this function's contract.
+    let pixels = unsafe { read_in(pixels) }?;
+    // SAFETY: as this function's contract.
+    let (flip, pool) = unsafe { read_params(params) }?;
+    apart((pixels.data, pixels.size), (blocks, blocks_size))?;
+    // SAFETY: as this function's contract.
+    let image = unsafe { read_image(&pixels, flip) }?;
+    // SAFETY: as this function's contract; apart from the pixels, as checked.
+    let blocks = unsafe { bytes_mut(blocks, blocks_size) }?;
+    Ok((image, blocks, pool))
+}
+
+/// Runs `job`, one of any encoder's, on the threads that `pool` keeps, an
+/// `Option<&pnblock_pool>`, where it keeps any.
+macro_rules! run {
+    ($job:expr, $pool:expr) => {{
+        let (job, pool) = ($job, $pool);
+        #[cfg(feature = "parallel")]
+        let job = match pnblock_pool::kept(pool) {
+            Some(threads) => job.parallel_in(threads),
+            None => job,
+        };
+        // No pool keeps any in a build without the feature.
+        #[cfg(not(feature = "parallel"))]
+        let _ = pool;
+        job.encode().map_err(status)
+    }};
+}
+use run;
+
 /// Encodes `pixels` into `blocks` of `format`, a `pnblock_format`, at
 /// `effort`, a `pnblock_effort` or 0 for the default.
 ///
@@ -176,15 +218,7 @@ pub unsafe extern "C" fn pnblock_encode(
     guard(|| {
         let (format, effort) = (read_format(format)?, read_effort(effort)?);
         // SAFETY: as this function's contract.
-        let pixels = unsafe { read_in(pixels) }?;
-        // SAFETY: as this function's contract.
-        let (flip, pool) = unsafe { read_params(params) }?;
-        apart((pixels.data, pixels.size), (blocks, blocks_size))?;
-        // SAFETY: as this function's contract.
-        let image = unsafe { read_image(&pixels, flip) }?;
-        // SAFETY: as this function's contract; apart from the pixels, as
-        // checked.
-        let blocks = unsafe { bytes_mut(blocks, blocks_size) }?;
+        let (image, blocks, pool) = unsafe { read_encode(pixels, blocks, blocks_size, params) }?;
         if pnblock_pool::threads(pool) < 2 {
             // Which measures no error, as nobody sees a report.
             pnblock::encode(format, effort, image, blocks).map_err(status)

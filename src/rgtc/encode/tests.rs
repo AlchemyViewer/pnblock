@@ -7,7 +7,8 @@ use std::vec::Vec;
 
 use super::fit::Plan;
 use super::fit::tests::fit;
-use super::{Channel, Encoder, RUN, Report, Settings, exhaustive, read};
+use super::gather::RUN;
+use super::{Channel, Encoder, Report, Settings, exhaustive, read};
 use crate::bc7::block::tests::Random;
 use crate::encode::Effort;
 use crate::error::Error;
@@ -342,10 +343,10 @@ fn threads_change_nothing() {
             let report = encoder.encode(pixels, &mut expected);
             for pool in &pools {
                 for (workers, band) in [(1, Some(1)), (2, Some(1)), (16, Some(1)), (3, Some(40))] {
-                    let spread = Spread { workers, band };
+                    let spread = Some(Spread { workers, band });
                     let mut found = vec![0; len];
                     let threads = Threads::Pool(pool);
-                    let got = encoder.run_spread(threads, spread, &pixels, &mut found);
+                    let got = encoder.run_on(threads, spread, &pixels, &mut found);
                     assert!(found == expected, "{spread:?}, {settings:?}, {pixels:?}");
                     assert_eq!(got, report, "{spread:?}, {settings:?}, {pixels:?}");
                 }
