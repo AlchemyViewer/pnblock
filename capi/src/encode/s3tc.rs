@@ -4,9 +4,9 @@ use pnblock::s3tc::{Encoder, Mode, Report, Settings};
 use pnblock::{Pixels, rgtc};
 
 use super::{
-    PNBLOCK_COUNTED_OVER, pnblock_encode_params, read_effort, read_image, read_metric, read_params,
+    PNBLOCK_COUNTED_OVER, pnblock_encode_params, read_effort, read_encode, read_metric, run,
 };
-use crate::ffi::{Out, Plain, Result, apart, bytes_mut, guard, read_in, status, versioned};
+use crate::ffi::{Out, Plain, Result, guard, read_in, status, versioned};
 use crate::format::read_format;
 use crate::pool::pnblock_pool;
 use crate::types::{PNBLOCK_INVALID_ARGUMENT, PNBLOCK_NO_ENCODER, pnblock_pixels, pnblock_status};
@@ -291,15 +291,7 @@ pub unsafe extern "C" fn pnblock_s3tc_encode(
         // SAFETY: as this function's contract.
         let settings = read_settings(&unsafe { read_in(settings) }?)?;
         // SAFETY: as this function's contract.
-        let pixels = unsafe { read_in(pixels) }?;
-        // SAFETY: as this function's contract.
-        let (flip, pool) = unsafe { read_params(params) }?;
-        apart((pixels.data, pixels.size), (blocks, blocks_size))?;
-        // SAFETY: as this function's contract.
-        let image = unsafe { read_image(&pixels, flip) }?;
-        // SAFETY: as this function's contract; apart from the pixels, as
-        // checked.
-        let blocks = unsafe { bytes_mut(blocks, blocks_size) }?;
+        let (image, blocks, pool) = unsafe { read_encode(pixels, blocks, blocks_size, params) }?;
         let done = encode(settings, image, blocks, pool)?;
         if let Some(out) = out {
             out.write(&report_value(&done));
@@ -309,10 +301,6 @@ pub unsafe extern "C" fn pnblock_s3tc_encode(
 }
 
 /// Encodes the image `pixels`, on the threads of `pool` where it is given.
-#[cfg_attr(
-    not(feature = "parallel"),
-    expect(unused_variables, reason = "a pool keeps no threads")
-)]
 pub(super) fn encode(
     settings: Settings,
     pixels: Pixels<'_>,
@@ -320,10 +308,5 @@ pub(super) fn encode(
     pool: Option<&pnblock_pool>,
 ) -> Result<Report> {
     let encoder = Encoder::new(settings);
-    #[cfg(feature = "parallel")]
-    if let Some(threads) = pnblock_pool::kept(pool) {
-        let job = encoder.job(pixels, blocks).parallel_in(threads);
-        return job.encode().map_err(status);
-    }
-    encoder.encode(pixels, blocks).map_err(status)
+    run!(encoder.job(pixels, blocks), pool)
 }

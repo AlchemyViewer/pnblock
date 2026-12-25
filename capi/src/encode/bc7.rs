@@ -8,7 +8,7 @@ use pnblock::Pixels;
 use pnblock::bc7::Rdo;
 use pnblock::bc7::{Encoder, Mode, Report, Scratch, Settings};
 
-use super::{read_effort, read_image, read_metric};
+use super::{read_effort, read_image, read_metric, run};
 use crate::ffi::{
     Out, Plain, Result, apart, bytes, bytes_mut, guard, read_in, read_optional, status, versioned,
 };
@@ -440,10 +440,6 @@ pub(crate) unsafe fn renew(scratch: *mut pnblock_bc7_scratch) {
 
 /// Encodes one image, or one band of it, on the threads of `pool` where it
 /// is given.
-#[cfg_attr(
-    not(feature = "parallel"),
-    expect(unused_variables, reason = "a pool keeps no threads")
-)]
 pub(super) fn encode(
     settings: Settings,
     pixels: Pixels<'_>,
@@ -457,11 +453,7 @@ pub(super) fn encode(
     if let Some(scratch) = scratch {
         job = job.scratch(scratch);
     }
-    #[cfg(feature = "parallel")]
-    if let Some(threads) = pnblock_pool::kept(pool) {
-        job = job.parallel_in(threads);
-    }
-    job.encode().map_err(status)
+    run!(job, pool)
 }
 
 /// Adds `band`, the report of another band of the same image, to `into`.
