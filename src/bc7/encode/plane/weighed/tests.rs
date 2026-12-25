@@ -9,6 +9,7 @@ use proptest::prelude::*;
 
 use super::*;
 use crate::bc7::block::PBits;
+use crate::bc7::block::tests::Random;
 use crate::bc7::encode::plane::Keep;
 
 /// The shapes of plane the modes have: channels, stored bits, P-bits,
@@ -249,25 +250,20 @@ fn least_of_all(weighed: &Weighed) -> u64 {
 
 #[test]
 fn a_plane_of_one_channel_with_scales_and_lent_terms_is_fitted_nearly_as_well_as_any() {
-    // SplitMix64.
-    let mut state = 11u64;
-    let mut random = move || {
-        state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
-        let mut z = state;
-        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-        z ^ (z >> 31)
-    };
+    let mut random = Random(11);
     // Mode 4's lone channel with three-bit indices and with two.
     for shape in [4, 5] {
         let (mut fitted, mut least, mut same) = (0, 0, 0);
         let planes = 40;
         for n in 0..planes {
-            let count = 1 + (random() % 16) as usize;
-            let (base, span) = ((random() % 200) as i32, 1 + (random() % 56) as i32);
+            let count = 1 + (random.next() % 16) as usize;
+            let (base, span) = (
+                (random.next() % 200) as i32,
+                1 + (random.next() % 56) as i32,
+            );
             let x: Vec<[u8; 4]> = (0..count)
                 .map(|at| {
-                    let r = random();
+                    let r = random.next();
                     let value = match n % 3 {
                         0 => base + (r % span as u64) as i32,
                         1 => base + span * at as i32 / count as i32 + (r % 3) as i32,
@@ -277,13 +273,13 @@ fn a_plane_of_one_channel_with_scales_and_lent_terms_is_fitted_nearly_as_well_as
                 })
                 .collect();
             let mut form = [[0i64; 4]; 4];
-            form[0][0] = 1 + (random() % 40) as i64;
+            form[0][0] = 1 + (random.next() % 40) as i64;
             let mut weighed = Weighed::new(plane(shape, &x), form, [true, false, false, false]);
             for pixel in 0..count {
-                weighed.scale[pixel] = (random() % 256) as u32;
+                weighed.scale[pixel] = (random.next() % 256) as u32;
                 // What a coupled channel's error lends: a pull of a few
                 // code values, and the error that pays for it.
-                let pull = (random() % 9) as i64 - 4;
+                let pull = (random.next() % 9) as i64 - 4;
                 let lent = i64::from(weighed.scale[pixel]) * form[0][0] * pull;
                 weighed.linear[pixel][0] = lent;
                 weighed.constant[pixel] =

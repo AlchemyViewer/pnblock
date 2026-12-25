@@ -14,71 +14,20 @@ use fearless_simd::Level;
 use rayon::Scope;
 
 use super::Pieces;
+use crate::bc7::encode::Encoder;
 use crate::bc7::encode::rdo::{self, Tables, Tally};
-use crate::bc7::encode::{Encoder, Report, Scratch};
-use crate::encode::color::check::Checks;
 use crate::encode::color::weigh::Weigh;
-use crate::encode::threads::{Threads, bands, lock};
+use crate::encode::threads::{Threads, lock};
 use crate::pixels::Pixels;
 
 impl Encoder {
-    /// The pass for size `pass` over `blocks`, the bands' encode of
-    /// `pixels` below the row of blocks `above`, as a wavefront of rows
-    /// over `threads`; then `report`, the bands' report, made that of the
-    /// blocks written, with `checks` made of them in bands of `shape`.
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "the pass's blocks and settings, the bands' report and checks, the pool and how it is spread"
-    )]
-    pub(in crate::bc7::encode) fn rewrite_on(
+    /// The pass for size `pass`, in the weights' units, over `blocks`, an
+    /// encode of `pixels` below the row of blocks `above`, as a wavefront of
+    /// rows over `threads`.
+    pub(super) fn wavefront(
         &self,
         threads: Threads<'_>,
         pieces: Pieces,
-        shape: (usize, usize, usize),
-        level: Level,
-        pixels: &Pixels<'_>,
-        blocks: &mut [[u8; 16]],
-        above: &[[u8; 16]],
-        pass: &rdo::Rdo,
-        checks: Checks,
-        mut report: Report,
-    ) -> Report {
-        let tally = self.wavefront(threads, pieces, level, pixels, blocks, above, pass);
-        let (across, _, _) = shape;
-        let checking = checks.limit.is_some() || checks.alpha;
-        // The modes of the blocks written, and the checks of them.
-        let tail =
-            |pixels: &Pixels<'_>, blocks: &mut [[u8; 16]], _: usize, _: Option<&mut Scratch>| {
-                let mut report = Report::default().counting(&self.settings);
-                for block in blocks.iter() {
-                    report.modes[block[0].trailing_zeros() as usize] += 1;
-                }
-                if checking {
-                    self.check(level, pixels, blocks, across, checks, &mut report);
-                }
-                report
-            };
-        let tail = bands(threads, shape, pixels, blocks, None, &tail);
-        report.error = tally.error_after;
-        report.worst = tally.worst_after;
-        report.rewritten = Some(tally.rewritten);
-        report.modes = tail.modes;
-        report.over = tail.over;
-        report.alpha = tail.alpha;
-        report
-    }
-
-    /// The pass for size `pass` over `blocks`, an encode of `pixels` below
-    /// the row of blocks `above`, as a wavefront of rows over `threads`.
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "the pass's blocks and settings, the pool and how it is spread"
-    )]
-    fn wavefront(
-        &self,
-        threads: Threads<'_>,
-        pieces: Pieces,
-        level: Level,
         pixels: &Pixels<'_>,
         blocks: &mut [[u8; 16]],
         above: &[[u8; 16]],
@@ -95,9 +44,6 @@ impl Encoder {
                     || pass.guard.is_none_or(|guard| guard.mean <= 0.0)),
             "a wavefront runs only a pass that starts each row afresh"
         );
-        let Some(units) = rdo::in_units(&self.weigh, pass) else {
-            return rdo::in_metric_units(rdo::kept(pixels, blocks, &self.weigh), &self.weigh);
-        };
         let across = (pixels.width as usize).div_ceil(4);
         let segment = pieces.segment.max(1);
         let segments = across.div_ceil(segment);
@@ -122,10 +68,10 @@ impl Encoder {
             })
             .collect();
         let front = Front {
-            level,
+            level: self.vectors(),
             pixels,
             weigh: &self.weigh,
-            rdo: &units,
+            rdo: pass,
             segment,
             workers: pieces.spread.workers,
             lanes,

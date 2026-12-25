@@ -48,6 +48,7 @@ use crate::bc7::block::Block;
 use crate::bc7::block::Mode;
 use crate::bc7::choice::Choice;
 use crate::bc7::encode::Report;
+use crate::bc7::encode::fit::planes::Shape;
 use crate::bc7::encode::solid;
 use crate::bc7::encode::told;
 use crate::encode::color::texels::Texels;
@@ -57,9 +58,10 @@ use crate::pixels::Pixels;
 use super::super::bins::{self, Bin, Bins, Estimates};
 use super::super::cut;
 use super::super::kernel;
-use super::super::kernel::assign::{Outline, nearest, outline, part, scatter, sums, weighed};
-use super::super::kernel::layout::{KIND_LIST, KINDS, LAYOUTS, PLACES, Shape};
+use super::super::kernel::assign::{nearest, part, scatter, sums, weighed};
+use super::super::kernel::layout::{KIND_LIST, KINDS, LAYOUTS, PLACES};
 use super::super::kernel::load::{gather_in, lanes_in, turn, vector};
+use super::super::kernel::outline::{Outline, outline_ahead};
 use super::super::kernel::place::fields;
 use super::super::kernel::settle::lean::Extremes;
 use super::super::kernel::{BATCH, F, LANES, M, Room, U, bit, channels, pick};
@@ -107,7 +109,7 @@ struct Job {
     /// The plane among its choice's.
     at: u8,
     /// The choice's bits, and whether its alpha is held, as
-    /// [`PLANS`](super::super::kernel::layout::PLANS) is laid out: twice the
+    /// [`PLACES`] is laid out: twice the
     /// bits, and one more where held.
     plan: u16,
     /// The block's channel each of the plane's channels is, two bits
@@ -280,7 +282,7 @@ fn encode_in<S: Simd>(
 
 /// [`encode_in`] for blocks told their choices, `told` a block: each
 /// block coded as its choice says, as an encode told its choices codes it a
-/// block at a time (`fit_chosen`). Where the choice is a rule's,
+/// block at a time (`one::fit_chosen`). Where the choice is a rule's,
 /// the rule's block: one colour as the solid block's choice, one channel as
 /// mode 6, and two greys as mode 3's first partition. Otherwise the
 /// choice's lean fit, its planes fitted in the lanes with the rest.
@@ -438,7 +440,7 @@ fn check_told(
     let texels = texels_at(work, at);
     let stats = Stats::of(&texels);
     let weigh = &weigh.at(texels.opaque());
-    let fitted = super::fit_chosen(&stats, choice_of(bits), weigh, lean, level);
+    let fitted = super::one::fit_chosen(&stats, choice_of(bits), weigh, lean, level);
     assert_eq!(
         (packed, error),
         (fitted.block.bytes(), fitted.error),
@@ -941,7 +943,7 @@ fn held_estimate<S: Simd>(
     let count = Count::of(n);
     let colors = [0, 1, 2];
     let mean = (wf[0] + wf[1] + wf[2]) / 3.0;
-    let six = outline::<S, 3>(s, &weighed(simd, wf, colors), lean.turns);
+    let six = outline_ahead::<S, 3>(s, &weighed(simd, wf, colors), lean.turns);
     let read = reading(&six, &count, mean);
     // With alpha held, or free where it has no weight.
     let six_cost = if wf[3].to_bits() == 0 {
@@ -969,8 +971,8 @@ fn held_estimate<S: Simd>(
     for rotation in 1..4u8 {
         let alone = usize::from(rotation - 1);
         let pair = [[1, 2], [0, 2], [0, 1]][alone];
-        let two = outline::<S, 2>(&part(s, pair), &weighed(simd, wf, pair), lean.turns);
-        let one = outline::<S, 1>(&part(s, [alone]), &weighed(simd, wf, [alone]), lean.turns);
+        let two = outline_ahead::<S, 2>(&part(s, pair), &weighed(simd, wf, pair), lean.turns);
+        let one = outline_ahead::<S, 1>(&part(s, [alone]), &weighed(simd, wf, [alone]), lean.turns);
         let mean_two = f32::midpoint(wf[pair[0]], wf[pair[1]]);
         let paired = costs(
             &CURVES.paired,
@@ -1019,7 +1021,7 @@ fn free_estimate<S: Simd>(
     let count = Count::of(n);
     let every = [0, 1, 2, 3];
     let mean = (wf[0] + wf[1] + wf[2] + wf[3]) / 4.0;
-    let six = outline::<S, 4>(s, &weighed(simd, wf, every), lean.turns);
+    let six = outline_ahead::<S, 4>(s, &weighed(simd, wf, every), lean.turns);
     let read = reading(&six, &count, mean);
     let six_cost = costs(
         &CURVES.six,
@@ -1040,8 +1042,8 @@ fn free_estimate<S: Simd>(
         let mut source = [0usize, 1, 2, 3];
         source.swap(3, alone);
         let colors = [source[0], source[1], source[2]];
-        let three = outline::<S, 3>(&part(s, colors), &weighed(simd, wf, colors), lean.turns);
-        let one = outline::<S, 1>(&part(s, [alone]), &weighed(simd, wf, [alone]), lean.turns);
+        let three = outline_ahead::<S, 3>(&part(s, colors), &weighed(simd, wf, colors), lean.turns);
+        let one = outline_ahead::<S, 1>(&part(s, [alone]), &weighed(simd, wf, [alone]), lean.turns);
         let mean_three = (wf[colors[0]] + wf[colors[1]] + wf[colors[2]]) / 3.0;
         let color = costs(
             &CURVES.color,
@@ -1233,7 +1235,7 @@ fn partition_of<S: Simd, const C: usize>(
         (second_n, &second_sum, &second_products),
     ] {
         let s = scatter::<S, C>(count, sum, products);
-        let outline = outline::<S, C>(&s, &w, lean.turns);
+        let outline = outline_ahead::<S, C>(&s, &w, lean.turns);
         let counted = Count::of(count);
         let parts = costs(
             curves,
@@ -1472,7 +1474,7 @@ fn selects_cost<S: Simd>(simd: S) -> bool {
 /// `rounded`, its last `indices` and their `errors` by channel, each
 /// channel's weighed by `w` (one total where every weight is 1, `unit`; in
 /// 32-bit lanes where the weights allow, `narrow`). The fields go where
-/// `one::put` puts them: where the anchor's index has its top bit set,
+/// `Spec::put` puts them: where the anchor's index has its top bit set,
 /// the ends change places and every index turns about, which decodes the
 /// same. A plane of no pixel has no ends, its P-bits held as its shape
 /// holds them, its indices nothing, and no error.

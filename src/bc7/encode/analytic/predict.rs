@@ -99,17 +99,20 @@ use subsets::{partitions_of, threes};
 use whole::whole_block;
 
 /// Encodes the image `pixels` into `blocks`, `across` a row, as
-/// [`Effort::Fast`](crate::Effort::Fast) encodes a block at a time, with
-/// the predictor's blocks and the fit's planes in the lanes of `level`'s
-/// vectors: see [`lanes`]. Its blocks are held to what `holds` says: with
-/// exact extremes, under the tuning of [`FAST_EXACT`](super::FAST_EXACT).
+/// [`Effort::Fast`](crate::Effort::Fast) encodes a block at a time or, where
+/// `LISTED`, as [`Effort::Default`](crate::Effort::Default) does, with the
+/// predictor's blocks and the fit's planes in the lanes of `level`'s
+/// vectors: see [`lanes`] and [`lanes::listed`]. Its blocks are held to what
+/// `holds` says: with exact extremes, under the tuning of
+/// [`FAST_EXACT`](super::FAST_EXACT) or
+/// [`DEFAULT_EXACT`](super::DEFAULT_EXACT).
 ///
 /// Never inlined, nor is any function here or in [`lean`](super::lean) that
 /// sets up working memory on the stack: inlined where the encoder chooses
 /// its path, one path's working memory, about 150 KB, took a place in that
 /// frame on every path, under the working memory of the path taken.
 #[inline(never)]
-pub(crate) fn encode_image(
+pub(crate) fn encode_image<const LISTED: bool>(
     level: fearless_simd::Level,
     pixels: &Pixels<'_>,
     blocks: &mut [[u8; 16]],
@@ -119,13 +122,22 @@ pub(crate) fn encode_image(
 ) -> Report {
     let mut work = Work::new();
     work.hold(holds);
-    fearless_simd::dispatch!(level, simd => lanes::stacked(simd, &mut work, pixels, blocks, across, weigh))
+    fearless_simd::dispatch!(level, simd => lanes::stacked::<_, LISTED>(
+        simd,
+        &mut work,
+        pixels,
+        blocks,
+        across,
+        weigh,
+        #[cfg(any(feature = "unstable-measure", test))]
+        None,
+    ))
 }
 
 /// [`encode_image`] in `work` and `rooms`, a scratch's, which an earlier
 /// encode may have left as it will: each batch of blocks writes what it
 /// reads of them.
-pub(crate) fn encode_image_in(
+pub(crate) fn encode_image_in<const LISTED: bool>(
     level: fearless_simd::Level,
     (work, rooms): (&mut Work, &mut KeptRooms),
     pixels: &Pixels<'_>,
@@ -136,8 +148,26 @@ pub(crate) fn encode_image_in(
 ) -> Report {
     work.hold(holds);
     fearless_simd::dispatch!(level, simd => match rooms.at(simd) {
-        Some(rooms) => lanes::encode_at(simd, (work, rooms), pixels, blocks, across, weigh),
-        None => lanes::stacked(simd, work, pixels, blocks, across, weigh),
+        Some(rooms) => lanes::encode_at::<_, LISTED>(
+            simd,
+            (work, rooms),
+            pixels,
+            blocks,
+            across,
+            weigh,
+            #[cfg(any(feature = "unstable-measure", test))]
+            None,
+        ),
+        None => lanes::stacked::<_, LISTED>(
+            simd,
+            work,
+            pixels,
+            blocks,
+            across,
+            weigh,
+            #[cfg(any(feature = "unstable-measure", test))]
+            None,
+        ),
     })
 }
 
@@ -179,74 +209,8 @@ fn told_at<S: fearless_simd::Simd>(
     )
 }
 
-/// Encodes the image `pixels` into `blocks`, `across` a row, as
-/// [`Effort::Default`](crate::Effort::Default) encodes a block at a time,
-/// with the predictor's blocks and the planes of the choices it checks in
-/// the lanes of `level`'s vectors: see [`lanes::listed`]. Its blocks are
-/// held to what `holds` says: with exact extremes, under the tuning of
-/// [`DEFAULT_EXACT`](super::DEFAULT_EXACT).
-/// Never inlined, for the reason [`encode_image`] gives.
-#[inline(never)]
-pub(crate) fn encode_listed(
-    level: fearless_simd::Level,
-    pixels: &Pixels<'_>,
-    blocks: &mut [[u8; 16]],
-    across: usize,
-    weigh: &Weigh,
-    holds: Holds,
-) -> Report {
-    let mut work = Work::new();
-    work.hold(holds);
-    fearless_simd::dispatch!(level, simd => lanes::listed::stacked(
-        simd,
-        &mut work,
-        pixels,
-        blocks,
-        across,
-        weigh,
-        #[cfg(any(feature = "unstable-measure", test))]
-        None,
-    ))
-}
-
-/// [`encode_listed`] in a scratch's `work` and `rooms`, as
-/// [`encode_image_in`].
-pub(crate) fn encode_listed_in(
-    level: fearless_simd::Level,
-    (work, rooms): (&mut Work, &mut KeptRooms),
-    pixels: &Pixels<'_>,
-    blocks: &mut [[u8; 16]],
-    across: usize,
-    weigh: &Weigh,
-    holds: Holds,
-) -> Report {
-    work.hold(holds);
-    fearless_simd::dispatch!(level, simd => match rooms.at(simd) {
-        Some(rooms) => lanes::listed::encode_at(
-            simd,
-            (work, rooms),
-            pixels,
-            blocks,
-            across,
-            weigh,
-            #[cfg(any(feature = "unstable-measure", test))]
-            None,
-        ),
-        None => lanes::listed::stacked(
-            simd,
-            work,
-            pixels,
-            blocks,
-            across,
-            weigh,
-            #[cfg(any(feature = "unstable-measure", test))]
-            None,
-        ),
-    })
-}
-
-/// [`encode_listed`] with colour counted by how much of it can show, as
-/// `visible` scales it, and with `exact`, every pixel at 0 or 255 kept
+/// [`encode_image`] as Default does, with colour counted by how much of it
+/// can show, as `visible` scales it, and with `exact`, every pixel at 0 or 255 kept
 /// where alpha counts: for the measuring hooks. Never inlined, for the
 /// reason [`encode_image`] gives.
 #[cfg(any(feature = "unstable-measure", test))]
@@ -267,7 +231,7 @@ pub(crate) fn encode_listed_visible(
     // holds.
     let mut shown = SHOWN;
     let shown = Some(&mut shown);
-    fearless_simd::dispatch!(level, simd => lanes::listed::stacked(simd, &mut work, pixels, blocks, across, weigh, shown))
+    fearless_simd::dispatch!(level, simd => lanes::stacked::<_, true>(simd, &mut work, pixels, blocks, across, weigh, shown))
 }
 
 /// The most choices a block is given a prediction for: mode 6, mode 5's
@@ -456,79 +420,6 @@ impl Sink for List<'_> {
         } else {
             self.out[size - 1].predicted
         }
-    }
-}
-
-/// The axes the quick fit would find again for planes the predictor's lanes
-/// outlined by multiplications, as they found them: for each, the vector
-/// multiplied taken one turn more, which is the fit's axis, to the bit,
-/// where the fit takes one turn more than the model and the plane's trace is
-/// above nothing.
-///
-/// Kept for the whole block in mode 6's channels, a rotation's colours, and
-/// the two subsets of a partition into two. Each is kept with the channels
-/// it is of, which the fit's plane must have for it to be read.
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct Axes {
-    /// The whole block's, then each rotation's colours', then each subset's.
-    planes: [[f32; 4]; 7],
-    /// The channels of each, one more than each channel's number in a
-    /// nibble, the first lowest: 0 where nothing is kept.
-    keys: [u16; 7],
-    /// The partition the subsets are of.
-    partition: u8,
-}
-
-impl Axes {
-    /// Nothing kept.
-    pub(crate) const NONE: Self = Self {
-        planes: [[0.0; 4]; 7],
-        keys: [0; 7],
-        partition: 0,
-    };
-
-    /// Where the whole block's is kept.
-    const WHOLE: usize = 0;
-    /// Where rotation 0's colours' is, the others' after it.
-    const ROTATION: usize = 1;
-    /// Where the first subset's is, the second's after it.
-    const SUBSET: usize = 5;
-
-    /// The key of `channels`.
-    #[inline(always)]
-    const fn key(channels: &[usize]) -> u16 {
-        let mut key = 0;
-        let mut at = 0;
-        while at < channels.len() {
-            key |= (channels[at] as u16 + 1) << (4 * at);
-            at += 1;
-        }
-        key
-    }
-
-    /// The axis kept for the plane of `channels` that the fit of `choice`
-    /// makes of its subset `subset`, the colours where `colors` (or every
-    /// channel the mode fits as one), under `tuning`; nothing where none
-    /// is kept for it, or the fit's turns are not the model's and one.
-    pub(crate) fn of(
-        &self,
-        tuning: &Tuning,
-        choice: Choice,
-        subset: usize,
-        colors: bool,
-        channels: &[usize],
-    ) -> Option<[f32; 4]> {
-        if u16::from(tuning.fit_turns) != u16::from(tuning.model_turns) + 1 {
-            return None;
-        }
-        let at = match choice.mode().number() {
-            6 => Self::WHOLE,
-            4 | 5 if colors => Self::ROTATION + usize::from(choice.rotation() & 3),
-            1 | 3 | 7 if choice.partition() == self.partition => Self::SUBSET + (subset & 1),
-            _ => return None,
-        };
-        let key = self.keys[at];
-        (key != 0 && key == Self::key(channels)).then_some(self.planes[at])
     }
 }
 

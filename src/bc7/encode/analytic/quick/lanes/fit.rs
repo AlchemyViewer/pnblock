@@ -1,7 +1,7 @@
 //! The analytical efforts' fit with planes in vector lanes: the quick fit
 //! of the planes of a batch's choices, sixteen planes at a time.
 //!
-//! The quick fit takes a plane at a time ([`Plane::fit_along`]): under
+//! The quick fit takes a plane at a time ([`Plane::fit`]): under
 //! [`Tuning::FAST`] and [`Tuning::DEFAULT`], one first assignment, solved
 //! once, rounded by the form, and its indices corrected.
 //! Its steps are short sums over a plane's sixteen pixels and long chains
@@ -26,7 +26,7 @@
 //!
 //! A plane whose pixels are all one value in its channels has no axis: it
 //! takes one index, each setting of the P-bits and each index of the lower
-//! half tried, as [`Plane::fit_along`] fits it, in lanes too. Where alpha's
+//! half tried, as [`Plane::fit`] fits it, in lanes too. Where alpha's
 //! ends are pinned, but for exact extremes, a plane is fitted free as well,
 //! and the free fit kept where the pinned one's error and the price of the
 //! pixels at 0 or 255 it loses ([`Tuning::extreme_price`]) are over the free
@@ -48,8 +48,9 @@ use fearless_simd::prelude::*;
 use fearless_simd::{i32x16, u8x16};
 
 use crate::bc7::block::PBits;
+use crate::bc7::encode::fit::planes::Shape;
 
-use super::super::super::kernel::layout::{LANE_WEIGHT, PLACES, PLANS, Shape, Spec};
+use super::super::super::kernel::layout::{LANE_WEIGHT, PLACES};
 use super::super::super::kernel::place::fields;
 use super::super::super::kernel::{self, Fits, Planes, Room, channels};
 use super::super::super::quick::{Fitted, Keep, Plane};
@@ -69,7 +70,7 @@ pub(in crate::bc7::encode::analytic) struct Job {
     /// The plane among its choice's.
     pub(super) at: u8,
     /// The choice's bits, and whether the block's alpha is held, as
-    /// [`PLANS`] is laid out: twice the bits, and one more where held.
+    /// [`PLACES`] is laid out: twice the bits, and one more where held.
     pub(super) plan: u16,
     /// The block's channel each of the plane's channels is, two bits each,
     /// the first lowest.
@@ -100,11 +101,11 @@ impl Job {
         (self.channels >> (2 * (k & 3)) & 3) as usize
     }
 
-    /// The plane's place in its choice's plan.
+    /// Where the plane's fields go in its block's bits, as [`PLACES`] has
+    /// them.
     #[cfg_attr(not(debug_assertions), inline(always))]
-    pub(super) fn spec(&self) -> &'static Spec {
-        let plan = &PLANS[usize::from(self.plan >> 1) & 511][usize::from(self.plan & 1)];
-        &plan.specs[usize::from(self.at) % 3]
+    pub(super) fn places(&self) -> &'static [u8; 16] {
+        &PLACES[usize::from(self.plan) & 1023][usize::from(self.at) % 3]
     }
 }
 
@@ -119,7 +120,7 @@ pub(super) const fn settings_of(shape: &Shape) -> usize {
     }
 }
 
-/// Whether the lanes fit `tuning` as [`Plane::fit_along`] does: both
+/// Whether the lanes fit `tuning` as [`Plane::fit`] does: both
 /// efforts' way, with no [`Trial`](super::super::super::Trial); alpha's ends
 /// pinned, and fitted free too, at a price that with an error of sixteen
 /// pixels stays within 32 bits: the price in the weights' units, which
@@ -197,7 +198,7 @@ pub(super) fn group<S: Simd, const N: usize, const KIND: usize, const EDGE: bool
 
 /// Fits the `count` planes of `work` at `at` in the planes' order, all of
 /// `N` channels stored as `shape` and of the settings of the P-bits of row
-/// `KIND`, under `tuning`: [`Plane::fit_along`] in every lane. Each plane's
+/// `KIND`, under `tuning`: [`Plane::fit`] in every lane. Each plane's
 /// share of its block and its error are kept in `work` in the same order;
 /// a plane fitted alone has its block's statistics made in `stats`.
 /// `EDGE` where a plane's block is at the image's edge, which only then
@@ -272,40 +273,56 @@ fn fit<S: Simd, const N: usize, const KIND: usize, const EDGE: bool>(
     while alone != 0 {
         let lane = (alone.trailing_zeros() & 15) as usize;
         alone &= alone - 1;
-        let job = &jobs[lane];
-        let block = usize::from(job.block);
-        stats.set(&work.x[block], work.mask[block], &work.moments[block]);
-        let weigh = &weigh.at(work.held[block]);
-        let fitted = plane_of(stats, job, shape, weigh).fit_along(tuning, None);
-        let bits = share_of(job.spec(), &fitted, shape);
-        work.low[at + lane] = bits as u64;
-        work.high[at + lane] = (bits >> 64) as u64;
-        // Sixteen pixels' squared error by weights that sum to at most
-        // `LANE_WEIGHT`: under 2^28.
-        work.errors[at + lane] = fitted.error as u32;
+        fit_alone::<N>((work, stats), &jobs[lane], at + lane, shape, weigh, tuning);
     }
     #[cfg(debug_assertions)]
     for (lane, job) in jobs.iter().enumerate().take(count) {
         let weigh = &weigh.at(work.held[usize::from(job.block)]);
-        check(work, job, at + lane, shape, weigh, tuning);
+        check::<N>(work, job, at + lane, shape, weigh, tuning);
     }
 }
 
-/// The quick fit's plane for `job`, of the block whose statistics are
-/// `stats`, stored as `shape`.
-pub(super) fn plane_of<'a>(stats: &'a Stats, job: &Job, shape: Shape, weigh: &Weigh) -> Plane<'a> {
-    let weights = &weigh.weights;
-    let count = usize::from(job.spec().count);
-    let mut channels = [0; 4];
-    for (k, channel) in channels.iter_mut().enumerate().take(count) {
-        *channel = job.channel(k);
-    }
+/// Fits the plane `job`, of `N` channels stored as `shape`, by itself, its
+/// block's statistics made in `stats`, and keeps its share of its block and
+/// its error in `work` at `at` in the planes' order.
+///
+/// Few planes are fitted so: a function of its own, so that it takes no
+/// registers or room from the lanes'.
+#[inline(never)]
+fn fit_alone<const N: usize>(
+    (work, stats): (&mut Work, &mut Stats),
+    job: &Job,
+    at: usize,
+    shape: Shape,
+    weigh: &Weigh,
+    tuning: &Tuning,
+) {
+    let block = usize::from(job.block);
+    stats.set(&work.x[block], work.mask[block], &work.moments[block]);
+    let weigh = &weigh.at(work.held[block]);
+    let fitted = plane_of::<N>(stats, job, shape, weigh).fit(tuning);
+    let bits = share_of::<N>(job, &fitted, shape);
+    work.low[at] = bits as u64;
+    work.high[at] = (bits >> 64) as u64;
+    // Sixteen pixels' squared error by weights that sum to at most
+    // `LANE_WEIGHT`: under 2^28.
+    work.errors[at] = fitted.error as u32;
+}
+
+/// The quick fit's plane for `job`, of `N` channels of the block whose
+/// statistics are `stats`, stored as `shape`.
+pub(super) fn plane_of<'a, const N: usize>(
+    stats: &'a Stats,
+    job: &Job,
+    shape: Shape,
+    weigh: &Weigh,
+) -> Plane<'a> {
     Plane {
         stats,
         mask: job.mask,
-        channels,
-        count,
-        weight: *weights,
+        channels: core::array::from_fn(|k| job.channel(k)),
+        count: N,
+        weight: weigh.weights,
         shift: weigh.shift,
         bits: shape.bits,
         p: shape.p,
@@ -315,31 +332,35 @@ pub(super) fn plane_of<'a>(stats: &'a Stats, job: &Job, shape: Shape, weigh: &We
     }
 }
 
-/// The share of its block's bits of the plane `fitted` at `spec`, stored as
-/// `shape`: its endpoints, P-bits and subset's indices in their places, the
-/// two ends changed about where the anchor's index has its top bit set,
-/// and every index of the subset turned about with them, which decodes the
-/// same.
-pub(super) fn share_of(spec: &Spec, fitted: &Fitted, shape: Shape) -> u128 {
+/// The share of its block's bits of the plane `fitted` for `job`, of `N`
+/// channels stored as `shape`: its endpoints, P-bits and subset's indices
+/// in their places, the two ends changed about where the anchor's index has
+/// its top bit set, and every index of the subset turned about with them,
+/// which decodes the same.
+pub(super) fn share_of<const N: usize>(job: &Job, fitted: &Fitted, shape: Shape) -> u128 {
+    let places = job.places();
     let top = 1u8 << (shape.index_bits - 1);
-    let turn = fitted.indices[usize::from(spec.anchor & 15)] & top != 0;
+    let turn = fitted.indices[usize::from(places[6] & 15)] & top != 0;
     let flip = if turn { 2 * top - 1 } else { 0 };
     let (first, second) = if turn { (1, 0) } else { (0, 1) };
     let mut bits = 0u128;
-    for (k, ends) in spec.ends.iter().enumerate().take(usize::from(spec.count)) {
-        bits |= u128::from(fitted.stored[first][k]) << ends[0];
-        bits |= u128::from(fitted.stored[second][k]) << ends[1];
+    for (k, &at) in places[..N].iter().enumerate() {
+        bits |= u128::from(fitted.stored[first][k]) << at;
+        bits |= u128::from(fitted.stored[second][k]) << (at + shape.bits);
     }
     if shape.p != PBits::None {
-        bits |= u128::from(fitted.p[first]) << spec.p_at[0];
-        bits |= u128::from(fitted.p[second]) << spec.p_at[1];
+        // The second end's after the first's where each has its own.
+        let next = u8::from(shape.p == PBits::Endpoint);
+        bits |= u128::from(fitted.p[first]) << places[4];
+        bits |= u128::from(fitted.p[second]) << (places[4] + next);
     }
-    let mut offset = u32::from(spec.index_at);
+    let anchors = u16::from_le_bytes([places[10], places[11]]);
+    let mut offset = places[5];
     for (pixel, &index) in fitted.indices.iter().enumerate() {
-        if spec.mask >> pixel & 1 != 0 {
+        if job.mask >> pixel & 1 != 0 {
             bits |= u128::from(index ^ flip) << offset;
         }
-        offset += u32::from(shape.index_bits) - u32::from(spec.anchors >> pixel & 1);
+        offset += shape.index_bits - (anchors >> pixel & 1) as u8;
     }
     bits
 }
@@ -347,10 +368,17 @@ pub(super) fn share_of(spec: &Spec, fitted: &Fitted, shape: Shape) -> u128 {
 /// Holds the share and error kept for the plane `job` at `at` to the quick
 /// fit's of it, a plane at a time.
 #[cfg(debug_assertions)]
-fn check(work: &Work, job: &Job, at: usize, shape: Shape, weigh: &Weigh, tuning: &Tuning) {
+fn check<const N: usize>(
+    work: &Work,
+    job: &Job,
+    at: usize,
+    shape: Shape,
+    weigh: &Weigh,
+    tuning: &Tuning,
+) {
     let stats = Stats::of(&super::texels_of(work, usize::from(job.block)));
-    let fitted = plane_of(&stats, job, shape, weigh).fit_along(tuning, None);
-    let bits = share_of(job.spec(), &fitted, shape);
+    let fitted = plane_of::<N>(&stats, job, shape, weigh).fit(tuning);
+    let bits = share_of::<N>(job, &fitted, shape);
     assert_eq!(
         (work.low[at], work.high[at], u64::from(work.errors[at])),
         (bits as u64, (bits >> 64) as u64, fitted.error),
@@ -455,8 +483,7 @@ fn pack<S: Simd, const N: usize>(
     let (indices, errors) = (&*fitted.indices, fitted.errors);
     let mut rows = [u8x16::splat(simd, 0); 16];
     for (row, job) in rows.iter_mut().zip(jobs) {
-        let places = &PLACES[usize::from(job.plan) & 1023][usize::from(job.at) % 3];
-        *row = u8x16::from_slice(simd, places);
+        *row = u8x16::from_slice(simd, job.places());
     }
     let places = turn(simd, rows);
     // Every plane has pixels.

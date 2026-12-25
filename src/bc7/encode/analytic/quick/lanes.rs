@@ -10,17 +10,18 @@
 use fearless_simd::prelude::*;
 use fearless_simd::u8x16;
 
+use crate::bc7::encode::fit::planes::Shape;
 use crate::encode::color::texels::Texels;
 
 use super::super::cut;
-use super::super::kernel::layout::{KIND_LIST, KINDS, LAYOUTS, Shape};
+use super::super::kernel::layout::{KIND_LIST, KINDS, LAYOUTS};
 use super::super::kernel::load::{lanes_in, turn};
 use super::super::kernel::{BATCH, F, LANES, M, Room, U, bit, settle};
 use super::super::model::Principal;
 #[cfg(doc)]
 use super::super::shows_better;
 use super::super::stats::{Moments, Stats};
-use super::super::{FAST, FAST_EXACT, Holds, Tuning};
+use super::super::{Holds, Tuning};
 #[cfg(any(feature = "unstable-measure", test))]
 use crate::bc7::encode::visible::{Scales, Visible};
 use crate::encode::color::check::Limit;
@@ -68,14 +69,10 @@ pub(crate) struct Work {
     pub(in crate::bc7::encode::analytic) three: [bool; BATCH],
     /// The moments of each block's pixels.
     pub(in crate::bc7::encode::analytic) moments: [Moments; BATCH],
-    /// The partition into two predicted for each block mode 6 does not
-    /// settle, and the moments of its second subset.
-    pub(in crate::bc7::encode::analytic) partition: [u8; BATCH],
-    pub(in crate::bc7::encode::analytic) second: [Moments; BATCH],
     /// Whether each block is opaque.
     pub(in crate::bc7::encode::analytic) held: [bool; BATCH],
     /// Whether every pixel at 0 or 255 decodes to it, where alpha counts:
-    /// the encode's own, which the effort's tuning follows ([`Work::fast`]).
+    /// the encode's own, which the effort's tuning follows.
     pub(crate) exact: bool,
     /// What a block is looked for within where the one kept is over it
     /// ([`within::held_to`]): the encode's own.
@@ -88,22 +85,11 @@ pub(crate) struct Work {
     /// ([`Shown`]).
     #[cfg(any(feature = "unstable-measure", test))]
     pub(in crate::bc7::encode::analytic) scaled: [bool; BATCH],
-    /// The axes the fit would find again for each block, as the predictor
-    /// keeps them ([`Axes`]): mode 6's, the colours' of the rotation of
-    /// modes 5 and 4 offered on a block with alpha, and the subsets' of the
-    /// partition into two; a bit each, in that order, where the plane has
-    /// some trace and the axis is kept.
-    pub(in crate::bc7::encode::analytic) axes: [[[f32; 4]; 4]; BATCH],
-    pub(in crate::bc7::encode::analytic) kept: [u8; BATCH],
-    /// The rotation of modes 5 and 4 offered for each block with alpha.
-    pub(in crate::bc7::encode::analytic) rotation: [u8; BATCH],
     /// Each block's choices predicted best, the least first, as their
     /// bits, their predictions, and how many are fitted.
     pub(in crate::bc7::encode::analytic) listed: [[u16; Tuning::MOST_CHECKED]; BATCH],
     pub(in crate::bc7::encode::analytic) listed_cost: [[f32; Tuning::MOST_CHECKED]; BATCH],
     pub(in crate::bc7::encode::analytic) listed_count: [u8; BATCH],
-    /// Whether each block is fitted a block at a time.
-    pub(in crate::bc7::encode::analytic) alone: [bool; BATCH],
     /// The planes of every block's choice, in the order of the blocks.
     pub(in crate::bc7::encode::analytic) jobs: [Job; PLANES],
     /// The bin of each plane: its kind, and whether alpha's ends are
@@ -122,13 +108,6 @@ pub(crate) struct Work {
 }
 
 impl Work {
-    /// [`Effort::Fast`](crate::Effort::Fast)'s tuning for the encode: with
-    /// exact extremes where it asks for them.
-    #[cfg_attr(not(debug_assertions), inline(always))]
-    pub(in crate::bc7::encode::analytic) fn fast(&self) -> &'static Tuning {
-        if self.exact { &FAST_EXACT } else { &FAST }
-    }
-
     /// Makes the work that of an encode that holds its blocks to `holds`.
     pub(in crate::bc7::encode::analytic) fn hold(&mut self, holds: Holds) {
         self.exact = holds.exact;
@@ -151,8 +130,6 @@ impl Work {
             }; BATCH],
             three: [false; BATCH],
             moments: [NOTHING; BATCH],
-            partition: [0; BATCH],
-            second: [NOTHING; BATCH],
             held: [false; BATCH],
             exact: false,
             limit: None,
@@ -160,13 +137,9 @@ impl Work {
             visible: None,
             #[cfg(any(feature = "unstable-measure", test))]
             scaled: [false; BATCH],
-            axes: [[[0.0; 4]; 4]; BATCH],
-            kept: [0; BATCH],
-            rotation: [0; BATCH],
             listed: [[0; Tuning::MOST_CHECKED]; BATCH],
             listed_cost: [[0.0; Tuning::MOST_CHECKED]; BATCH],
             listed_count: [0; BATCH],
-            alone: [false; BATCH],
             jobs: [Job::NONE; PLANES],
             kinds: [0; PLANES],
             order: [0; PLANES + LANES],

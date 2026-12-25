@@ -3,51 +3,27 @@
 //! encodes to, which fit sixteen blocks at a time
 //! ([`lanes`](super::lanes)). A release build has none of it.
 
-use core::hint::select_unpredictable;
-
 use fearless_simd::prelude::*;
 #[cfg(debug_assertions)]
 use fearless_simd::{Level, dispatch};
 use fearless_simd::{f32x16, mask32x16};
 
-use crate::bc7::block::{Block, PBits};
+use crate::bc7::block::PBits;
 use crate::bc7::choice::Choice;
 use crate::bc7::encode::fit::Fitted;
+use crate::bc7::encode::fit::planes::{Plan, Shape, Spec};
 use crate::bc7::encode::scalar::interpolate;
 use crate::bptc;
 use crate::encode::color::weigh::Weigh;
 
-use super::super::kernel::layout::{ROUND, Shape};
+use super::super::kernel::layout::ROUND;
 #[cfg(debug_assertions)]
 use super::super::kernel::load::floats;
-use super::super::quick::{BESIDE, row};
-use super::super::stats::{Moments, SECOND, Stats, THIRD};
-use super::super::{UNLIMITED, bytes_of, opaque, price_in};
-use super::{Lean, outline};
-
-/// What the estimates found on the way that the fit would find again: the
-/// axis of the whole block in mode 6's channels, and the partition into two
-/// estimated, with its second subset's sums and both subsets' axes.
-#[derive(Clone, Copy, Debug)]
-pub(super) struct Known {
-    pub(super) whole: Option<[f32; 4]>,
-    pub(super) partition: Option<u8>,
-    pub(super) second: Moments,
-    pub(super) axes: [[f32; 4]; 2],
-}
-
-impl Known {
-    pub(super) const NONE: Self = Self {
-        whole: None,
-        partition: None,
-        second: Moments {
-            n: 0,
-            sum: [0; 4],
-            products: [0; 10],
-        },
-        axes: [[0.0; 4]; 2],
-    };
-}
+use super::super::model::{Scatter, pick, scatter};
+use super::super::quick::ends::{BESIDE, row};
+use super::super::stats::{Moments, PAIR, Stats};
+use super::super::{UNLIMITED, opaque, price_in, sqrt};
+use super::{Lean, Outline, least};
 
 /// Whether every pixel the image has in the block has an alpha of 0: then
 /// alpha is held at 0 where it counts, as an opaque block's is at 255, in
@@ -64,7 +40,7 @@ pub(super) const fn clear(stats: &Stats) -> bool {
 /// assertions check each block told its choice against this fit of one
 /// block. A release build of the tests has no use for it, and leaves it out.
 #[cfg(debug_assertions)]
-pub(crate) fn fit_chosen(
+pub(super) fn fit_chosen(
     stats: &Stats,
     choice: Choice,
     weigh: &Weigh,
@@ -77,8 +53,59 @@ pub(crate) fn fit_chosen(
             #[inline(always)]
             |channel| floats(simd, &stats.x[channel]),
         );
-        fit_in(simd, stats, &xf, choice, weigh, lean, &Known::NONE)
+        fit_in(stats, &xf, choice, weigh, lean)
     })
+}
+
+/// The outline of the scatter matrix of `moments` in `channels`, each
+/// channel's unit of error counted as its weight in `wf`: [`outline_in`]
+/// of its entries.
+#[cfg_attr(not(debug_assertions), inline(always))]
+pub(super) fn outline<const N: usize>(
+    moments: &Moments,
+    channels: [usize; N],
+    wf: &[f32; 4],
+    turns: u8,
+) -> Outline {
+    outline_in::<N>(&scatter(moments), channels, wf, turns)
+}
+
+/// [`super::outline_in`] of any number of channels: one is its own axis, and
+/// two have their larger eigenvalue in closed form.
+#[cfg_attr(not(debug_assertions), inline(always))]
+pub(super) fn outline_in<const N: usize>(
+    entries: &Scatter,
+    channels: [usize; N],
+    wf: &[f32; 4],
+    turns: u8,
+) -> Outline {
+    if N > 2 {
+        return super::outline_in::<N>(entries, channels, wf, turns);
+    }
+    // The second of one channel is the first again, and not read.
+    let [c, d] = [channels[0] & 3, channels[N - 1] & 3];
+    let (a, e) = (wf[c] * entries[PAIR[c][c]], wf[d] * entries[PAIR[d][d]]);
+    if N == 1 {
+        let some = a > 0.0;
+        return Outline {
+            trace: pick(some, a, 0.0),
+            l1: pick(some, a, 0.0),
+            axis: [1.0, 0.0, 0.0, 0.0],
+        };
+    }
+    let apart = entries[PAIR[c][d]];
+    let trace = a + e;
+    let some = trace > 0.0;
+    let half = 0.5 * (a - e);
+    let root = sqrt(half * half + wf[c] * wf[d] * apart * apart);
+    let l1 = least(0.5 * trace + root, trace);
+    let (x, y) = (apart * wf[d], l1 - a);
+    let alone = x == 0.0 && y <= 0.0;
+    Outline {
+        trace: pick(some, trace, 0.0),
+        l1: pick(some, l1, 0.0),
+        axis: [pick(alone, 1.0, x), pick(alone, 0.0, y), 0.0, 0.0],
+    }
 }
 
 /// A plane as fitted.
@@ -95,35 +122,27 @@ struct Planed {
 }
 
 /// The block for the pixels of `stats` coded as `choice`, each plane by the
-/// lean fit, with the axes and sums the estimates found in `known`. `xf`
-/// are the block's pixels as floats.
+/// lean fit. `xf` are the block's pixels as floats.
 #[cfg_attr(not(debug_assertions), inline(always))]
 pub(super) fn fit_in<S: Simd>(
-    simd: S,
     stats: &Stats,
     xf: &[f32x16<S>; 4],
     choice: Choice,
     weigh: &Weigh,
     lean: &Lean,
-    known: &Known,
 ) -> Fitted {
     let weights = &weigh.weights;
-    let mode = choice.mode();
-    let m = mode.info();
-    let mut block = Block::new(mode);
-    block.partition = choice.partition();
-    block.rotation = choice.rotation();
-    block.index_selector = choice.index_selector();
-    let held = m.alpha_bits != 0 && opaque(stats) && weights[3] != 0;
     // Alpha held at 0, as at 255 on an opaque block, where every pixel's is
-    // 0 and the mode stores it.
-    let clear = m.alpha_bits != 0 && !held && clear(stats) && weights[3] != 0;
+    // 0.
+    let clear = !opaque(stats) && clear(stats);
+    let held = weights[3] != 0 && (opaque(stats) || clear);
+    let plan = Plan::of(choice, held);
+    let mut block = plan.block(choice, clear);
     let mut error = 0;
-    if m.alpha_bits == 0 {
+    if choice.mode().alpha_bits() == 0 {
         // A mode that stores no alpha decodes it to 255.
         error = u64::from(weights[3]) * stats.whole.below_opaque();
     }
-    let _ = simd;
     let wf = weigh.floats();
     let pass = Pass {
         stats,
@@ -134,11 +153,15 @@ pub(super) fn fit_in<S: Simd>(
         lean,
         held_p: u8::from(!clear),
     };
-    let held = held || clear;
-    if m.index_bits2 != 0 {
-        error += dual(&pass, &mut block, choice, held, known);
-    } else {
-        error += subsets(&pass, &mut block, choice, held, known);
+    for spec in plan.specs() {
+        let planed = match spec.count {
+            1 => plane::<S, 1>(&pass, spec),
+            2 => plane::<S, 2>(&pass, spec),
+            3 => plane::<S, 3>(&pass, spec),
+            _ => plane::<S, 4>(&pass, spec),
+        };
+        spec.put(&mut block, (&planed.stored, planed.p), &planed.indices);
+        error += planed.error;
     }
     debug_assert!(
         {
@@ -167,235 +190,6 @@ struct Pass<'a, S: Simd> {
     /// stored values say: 1 and the greatest on an opaque block, 0 and 0
     /// where every pixel's alpha is 0.
     held_p: u8,
-}
-
-/// The planes of a mode of one set of indices, a subset each, fitted into
-/// `block`; their error.
-#[cfg_attr(not(debug_assertions), inline(always))]
-fn subsets<S: Simd>(
-    pass: &Pass<'_, S>,
-    block: &mut Block,
-    choice: Choice,
-    held: bool,
-    known: &Known,
-) -> u64 {
-    let stats = pass.stats;
-    let mode = choice.mode();
-    let m = mode.info();
-    let partition = choice.partition();
-    let shape = Shape {
-        bits: m.color_bits,
-        p: mode.p_bits(),
-        held,
-        index_bits: m.index_bits,
-    };
-    // Each subset's pixels and sums.
-    let mut masks = [u16::MAX, 0, 0];
-    let mut moments = [Moments::default(); 3];
-    let mut axes = [None; 3];
-    match m.subsets {
-        1 => {
-            moments[0] = stats.whole;
-            axes[0] = known.whole;
-        }
-        2 => {
-            let second = SECOND[usize::from(partition & 63)];
-            masks = [!second, second, 0];
-            let given = known.partition == Some(partition);
-            moments[1] = if given {
-                known.second
-            } else {
-                stats.subset(second)
-            };
-            debug_assert_eq!(moments[1], stats.subset(second));
-            moments[0] = stats.whole.less(&moments[1]);
-            if given {
-                axes = [Some(known.axes[0]), Some(known.axes[1]), None];
-            }
-        }
-        _ => {
-            let [one, two] = THIRD[usize::from(partition & 63)];
-            masks = [!(one | two), one, two];
-            moments[1] = stats.subset(one);
-            moments[2] = stats.subset(two);
-            moments[0] = stats.whole.less(&moments[1]).less(&moments[2]);
-        }
-    }
-    let anchors = bptc::anchors(m.subsets, partition);
-    let colors = m.alpha_bits == 0 || held;
-    let mut error = 0;
-    for subset in 0..usize::from(m.subsets) {
-        let (mask, moments) = (masks[subset], &moments[subset]);
-        let axis = axes[subset];
-        let planed = if colors {
-            plane::<S, 3>(pass, moments, mask, [0, 1, 2], shape, axis)
-        } else {
-            plane::<S, 4>(pass, moments, mask, [0, 1, 2, 3], shape, axis)
-        };
-        if held {
-            // The greatest value stored widens to 255, and 0 to 0.
-            let most = held_end(m.alpha_bits, pass.held_p);
-            block.endpoints[subset][0][3] = most;
-            block.endpoints[subset][1][3] = most;
-        }
-        let slots: &[usize] = if colors { &[0, 1, 2] } else { &[0, 1, 2, 3] };
-        let anchor = usize::from(anchors[subset % 3] & 15);
-        put(
-            block,
-            subset % 3,
-            slots,
-            &planed,
-            &shape,
-            anchor,
-            mask,
-            false,
-        );
-        error += planed.error;
-    }
-    error
-}
-
-/// The two planes of modes 4 and 5, the colours and the lone channel,
-/// fitted into `block`; their error.
-#[cfg_attr(not(debug_assertions), inline(always))]
-fn dual<S: Simd>(
-    pass: &Pass<'_, S>,
-    block: &mut Block,
-    choice: Choice,
-    held: bool,
-    known: &Known,
-) -> u64 {
-    let mode = choice.mode();
-    let m = mode.info();
-    let rotation = usize::from(choice.rotation());
-    // The channel each slot holds: under a rotation, alpha and a colour
-    // change places.
-    let mut source = [0usize, 1, 2, 3];
-    if rotation != 0 {
-        source.swap(3, rotation - 1);
-    }
-    let alpha = if rotation == 0 { 3 } else { rotation - 1 };
-    let (narrow, wide) = (m.index_bits, m.index_bits2);
-    let swapped = choice.index_selector();
-    let color_shape = Shape {
-        bits: m.color_bits,
-        p: PBits::None,
-        held: false,
-        index_bits: if swapped { wide } else { narrow },
-    };
-    let lone_shape = Shape {
-        bits: m.alpha_bits,
-        p: PBits::None,
-        held: false,
-        index_bits: if swapped { narrow } else { wide },
-    };
-    let whole = &pass.stats.whole;
-    let mut error = 0;
-    // The colours: three slots, less alpha where it is held there.
-    if held && alpha != 3 {
-        let most = held_end(m.color_bits, pass.held_p);
-        block.endpoints[0][0][alpha] = most;
-        block.endpoints[0][1][alpha] = most;
-        let slots: [usize; 2] = match alpha {
-            0 => [1, 2],
-            1 => [0, 2],
-            _ => [0, 1],
-        };
-        let channels = [source[slots[0]], source[slots[1]]];
-        let planed = plane::<S, 2>(pass, whole, u16::MAX, channels, color_shape, None);
-        put(
-            block,
-            0,
-            &slots,
-            &planed,
-            &color_shape,
-            0,
-            u16::MAX,
-            swapped,
-        );
-        error += planed.error;
-    } else {
-        let channels = [source[0], source[1], source[2]];
-        let axis = if held { known.whole } else { None };
-        let planed = plane::<S, 3>(pass, whole, u16::MAX, channels, color_shape, axis);
-        put(
-            block,
-            0,
-            &[0, 1, 2],
-            &planed,
-            &color_shape,
-            0,
-            u16::MAX,
-            swapped,
-        );
-        error += planed.error;
-    }
-    // The lone channel, unless it is alpha held.
-    if held && alpha == 3 {
-        let most = held_end(m.alpha_bits, pass.held_p);
-        block.endpoints[0][0][3] = most;
-        block.endpoints[0][1][3] = most;
-    } else {
-        let planed = plane::<S, 1>(pass, whole, u16::MAX, [source[3]], lone_shape, None);
-        put(block, 0, &[3], &planed, &lone_shape, 0, u16::MAX, !swapped);
-        error += planed.error;
-    }
-    error
-}
-
-/// The value stored of `bits` bits that alpha is held at: the greatest,
-/// which widens to 255, where `held_p` is 1, and 0 where it is 0.
-const fn held_end(bits: u8, held_p: u8) -> u8 {
-    if held_p == 0 {
-        0
-    } else {
-        ((1u16 << bits) - 1) as u8
-    }
-}
-
-/// Puts the plane `planed` of `subset` into `block`: its endpoints in
-/// `slots`, its P-bits, and its indices of the pixels of `mask`, into the
-/// secondary indices where `secondary`. Where the anchor's index has its
-/// top bit set, the ends change places and every index turns about, which
-/// decodes the same.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "a plane and where each of its parts goes"
-)]
-#[cfg_attr(not(debug_assertions), inline(always))]
-fn put(
-    block: &mut Block,
-    subset: usize,
-    slots: &[usize],
-    planed: &Planed,
-    shape: &Shape,
-    anchor: usize,
-    mask: u16,
-    secondary: bool,
-) {
-    let top = 1u8 << (shape.index_bits - 1);
-    let turn = planed.indices[anchor & 15] & top != 0;
-    let flip = select_unpredictable(turn, 2 * top - 1, 0);
-    let [low, high] = planed.stored.map(u32::from_le_bytes);
-    let first = select_unpredictable(turn, high, low).to_le_bytes();
-    let second = select_unpredictable(turn, low, high).to_le_bytes();
-    let ends = &mut block.endpoints[subset];
-    for (channel, &slot) in slots.iter().enumerate() {
-        ends[0][slot & 3] = first[channel];
-        ends[1][slot & 3] = second[channel];
-    }
-    if shape.p != PBits::None {
-        let [p0, p1] = planed.p;
-        block.p_bits[subset] = select_unpredictable(turn, [p1, p0], [p0, p1]);
-    }
-    let indices = if secondary {
-        &mut block.indices2
-    } else {
-        &mut block.indices
-    };
-    let own = u128::from(bytes_of(mask as u8)) | u128::from(bytes_of((mask >> 8) as u8)) << 64;
-    let turned = u128::from_le_bytes(planed.indices) ^ u128::from_le_bytes([flip; 16]);
-    *indices = ((u128::from_le_bytes(*indices) & !own) | (turned & own)).to_le_bytes();
 }
 
 /// The alpha a plane's ends must decode to where its subset holds pixels
@@ -438,12 +232,11 @@ impl Pins {
     }
 }
 
-/// The lean fit of one plane: the pixels of `mask` that the image has, in
-/// `channels`, whose sums are `moments`, stored as `shape` says.
+/// The lean fit of the plane `spec`, of `N` channels.
 ///
-/// The pixels are spread over the levels along `axis` (or the plane's own,
-/// [`outline`], where none is given): each pixel's place between the least
-/// and the greatest place, by one multiplication and a rounding. The
+/// The pixels are spread over the levels along the plane's axis
+/// ([`outline`]): each pixel's place between the least and the greatest
+/// place, by one multiplication and a rounding. The
 /// endpoints are the least-squares ones of that spread, each channel's
 /// rounded to the nearest value stored, under the P-bit of each end that
 /// leaves its channels nearest in sum. The last indices are each pixel's
@@ -456,17 +249,13 @@ impl Pins {
 /// and a sum of whole numbers is exact in any order. So every instruction
 /// set makes the same numbers.
 #[cfg_attr(not(debug_assertions), inline(always))]
-fn plane<S: Simd, const N: usize>(
-    pass: &Pass<'_, S>,
-    moments: &Moments,
-    mask: u16,
-    channels: [usize; N],
-    shape: Shape,
-    axis: Option<[f32; 4]>,
-) -> Planed {
+fn plane<S: Simd, const N: usize>(pass: &Pass<'_, S>, spec: &Spec) -> Planed {
     let (stats, wf, weights) = (pass.stats, pass.wf, pass.weights);
     let simd = pass.xf[0].simd;
-    let present = mask & stats.mask;
+    let shape = spec.shape;
+    let channels: [usize; N] = core::array::from_fn(|k| usize::from(spec.channels[k]));
+    let present = spec.mask & stats.mask;
+    let moments = &stats.subset(spec.mask);
     let n = moments.n;
     let mut planed = Planed {
         p: if shape.held { [pass.held_p; 2] } else { [0, 0] },
@@ -476,19 +265,7 @@ fn plane<S: Simd, const N: usize>(
         return planed;
     }
     let top = f32::from((1u16 << shape.index_bits) - 1);
-    let turns = pass.lean.turns;
-    let axis = match axis {
-        Some(axis) => axis,
-        None => outline::<N>(moments, channels, wf, turns).axis,
-    };
-    debug_assert!(
-        N < 3
-            || axis.map(f32::to_bits)
-                == outline::<N>(moments, channels, wf, turns)
-                    .axis
-                    .map(f32::to_bits),
-        "the axis given is the plane's own"
-    );
+    let axis = outline::<N>(moments, channels, wf, pass.lean.turns).axis;
     let keep = mask32x16::<S>::from_bitmask(simd, u64::from(present));
     let zero = f32x16::splat(simd, 0.0);
     let round = f32x16::splat(simd, ROUND);

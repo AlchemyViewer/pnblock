@@ -115,7 +115,7 @@ pub(crate) mod polish;
 #[cfg(test)]
 mod tests;
 
-use super::{Ends, Fit, Keep, Plane, Sums, spread};
+use super::{Ends, Fit, Keep, Plane, Sums, refined, spread};
 use crate::bc7::block::PBits;
 use crate::bc7::encode::scalar::interpolate;
 use crate::bptc;
@@ -625,7 +625,7 @@ impl Plane {
     /// quantised under each setting of the P-bits, or under the `settings`
     /// whose endpoints leave the least error with those indices where that
     /// is not 0, and each pixel at the index that then decodes nearest it.
-    /// [`Plane::first`] where `settings` is 0, with each pixel's index set
+    /// [`Plane::solve`] where `settings` is 0, with each pixel's index set
     /// by `assign`, which is [`Plane::assign_two`] or does as it does.
     fn fit_cut(
         &self,
@@ -734,7 +734,7 @@ impl Plane {
         }
         let mut fit = fit.unwrap_or_default();
         if how.refine {
-            fit = sorted.refine(fit);
+            fit = refined(fit, |indices| sorted.solve(indices));
         }
         fit = polish(&sorted, fit, how.polish);
         // Back to the order the pixels came in.

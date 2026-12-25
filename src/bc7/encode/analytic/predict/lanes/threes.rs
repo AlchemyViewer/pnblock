@@ -10,9 +10,49 @@ use crate::bc7::encode::analytic::model::lanes::CURVES;
 use crate::bc7::encode::analytic::stats::THIRD;
 
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-use super::entries;
+use super::super::super::kernel::load::entries;
 
-use super::{F, LANES, Offered, Outline, Reading, U, mean_of, scatter, sums, turned, weighed};
+use super::super::super::kernel::assign::{scatter, sums, weighed};
+use super::super::super::kernel::load::gather_in;
+use super::super::super::kernel::outline::{Outline, outline};
+use super::super::super::kernel::{BATCH, F, LANES, U, channels};
+use super::super::super::model::lanes::Reading;
+use super::ranked::{Offered, Ranked};
+use super::whole::mean_of;
+use super::{Rooms, Work};
+
+/// Every partition into three of the whole blocks that ask for them
+/// ([`Work::three`]), of the first `count` of a batch, predicted sixteen
+/// blocks at a time ([`every`]) and offered to their lists of
+/// `KEPT` choices: the opaque blocks' weights `wf`, and `turns` the power
+/// method's turns before the one each eigenvalue is read from.
+#[cfg_attr(not(debug_assertions), inline(always))]
+pub(super) fn offer_threes<S: Simd, const KEPT: usize>(
+    simd: S,
+    (work, rooms): (&mut Work, &mut Rooms<S>),
+    count: usize,
+    wf: &[f32; 4],
+    turns: u8,
+) {
+    let mut asking = [0u8; BATCH];
+    let mut asked = 0;
+    for at in 0..count {
+        if !work.ruled[at] && work.three[at] && work.mask[at] == u16::MAX {
+            asking[asked] = at as u8;
+            asked += 1;
+        }
+    }
+    // Each group's predictions of the partitions' subsets, in room set up
+    // once an encode.
+    let mut costs = Costs::in_room(&mut rooms.threes, &mut rooms.leasts);
+    for group in asking[..asked].chunks(LANES) {
+        let x = channels::<_, 3>(&mut rooms.lanes.x);
+        gather_in::<S, 3>(simd, (&work.x, &work.mask), group, x);
+        let mut ranked = Ranked::<S, KEPT>::load(simd, work, group);
+        every(simd, (wf, &*x), turns, &mut ranked, &mut costs);
+        ranked.store(work, group);
+    }
+}
 
 /// Each pixel's products of two colours of sixteen blocks whose pixels are
 /// `x`, in the order [`Whole::pairs`] holds them: red by red, by green and
@@ -315,12 +355,12 @@ fn subset_costs<S: Simd, const BOTH: bool>(simd: S, whole: &Whole<'_, S>, at: us
     }
     let count = F::splat(simd, f32::from(SUBSETS_OF.size[at]));
     let s = scatter::<S, 3>(count, &sum, &products);
-    let (outline, _) = turned::<S, 3>(&s, whole.w, whole.turns);
+    let outline = outline::<S, 3>(&s, whole.w, whole.turns);
     let reading = read_counted(&outline, SUBSETS_OF.size[at], whole.mean);
     three_costs::<S, BOTH>(count, &reading, whole.mean)
 }
 
-/// [`read`](super::read) of a plane of `size` pixels, the same numbers:
+/// [`read`](super::whole::read) of a plane of `size` pixels, the same numbers:
 /// where `size` is a power of two, the quotients by it and by its square are products by
 /// their reciprocals, which are powers of two and give every quotient to
 /// the bit, at a fraction of a division's time.

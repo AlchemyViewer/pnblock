@@ -94,9 +94,10 @@ fn settings() -> Vec<Settings> {
     ]
 }
 
-/// The shapes held to: one block, a few, one row and one column of
-/// blocks, and shapes cut at the right and bottom edges.
-const SHAPES: [(u32, u32); 7] = [
+/// The shapes held to: no pixels, one block, a few, one row and one column
+/// of blocks, and shapes cut at the right and bottom edges.
+const SHAPES: [(u32, u32); 8] = [
+    (0, 8),
     (1, 1),
     (5, 3),
     (40, 36),
@@ -230,44 +231,74 @@ fn a_band_below_the_row_above_writes_the_serial_bands_blocks() {
     }
 }
 
-/// An encode given its choices, spread: the same blocks as on one thread.
+/// Every mix of a threshold, an escalation, alpha counts and, where the
+/// build has it, RDO: an encode, and one told the choices of its blocks,
+/// spread, write the blocks and the report they do on one thread, which
+/// counts what the settings ask and nothing else.
 #[test]
-fn an_encode_told_its_choices_writes_the_serial_encodes_blocks() {
+fn every_mix_of_settings_writes_the_serial_encodes_blocks_and_report() {
     let pools = pools();
-    for effort in [Effort::Faster, Effort::Default] {
-        let encoder = Encoder::new(standard_rdo(Settings::new(effort)));
-        let (width, height) = (44, 30);
-        let rgba = image(width, height, true);
-        let pixels = Pixels::rgba8(&rgba, width, height, 4 * width as usize);
-        let (blocks, _) = serial(&encoder, pixels, None);
-        let choices: Vec<Choice> = blocks
+    let (width, height) = (44, 30);
+    let rgba = image(width, height, true);
+    let pixels = Pixels::rgba8(&rgba, width, height, 4 * width as usize);
+    for (effort, mix) in [Effort::Faster, Effort::Default]
+        .into_iter()
+        .flat_map(|effort| (0..16).map(move |mix| (effort, mix)))
+    {
+        let [alpha, threshold, escalation, rdo] = [1, 2, 4, 8].map(|bit| mix & bit != 0);
+        let mut settings = Settings::new(effort).with_alpha_counts(alpha);
+        if threshold {
+            settings = settings.with_threshold(12);
+        }
+        if escalation {
+            settings = settings.with_escalation(Effort::Default);
+        }
+        if rdo {
+            settings = standard_rdo(settings);
+        }
+        let encoder = Encoder::new(settings);
+        let (own, own_report) = serial(&encoder, pixels, None);
+        let choices: Vec<Choice> = own
             .as_chunks::<16>()
             .0
             .iter()
             .map(|bytes| Choice::of(&Block::parse(bytes).unwrap()).unwrap())
             .collect();
-        let (want, report) = serial(&encoder, pixels, Some(&choices));
-        for (k, &spread) in SPREADS.iter().enumerate() {
-            let pool = &pools[k % 3];
-            let mut got = vec![0u8; want.len()];
-            let told = Some(choices.as_slice());
-            let threads = Threads::Pool(pool);
-            let got_report =
-                encoder.run_spread(threads, spread, &pixels, told, &mut got, None, &[]);
-            assert_eq!(got_report.unwrap(), report, "{effort:?}, {spread:?}");
-            assert!(got == want, "{effort:?}, {spread:?}");
+        let choices = Some(choices.as_slice());
+        let (told, told_report) = serial(&encoder, pixels, choices);
+        for (choices, want, report) in [(None, own, own_report), (choices, told, told_report)] {
+            let case = format!("{settings:?}, told {}", choices.is_some());
+            assert_eq!(report.over().is_some(), threshold, "{case}");
+            assert_eq!(report.alpha().is_some(), alpha, "{case}");
+            #[cfg(feature = "unstable-rdo")]
+            assert_eq!(report.rewritten().is_some(), rdo, "{case}");
+            for (k, &spread) in SPREADS.iter().enumerate() {
+                let threads = Threads::Pool(&pools[k % 3]);
+                let mut got = vec![0u8; want.len()];
+                let got_report =
+                    encoder.run_spread(threads, spread, &pixels, choices, &mut got, None, &[]);
+                assert_eq!(got_report.unwrap(), report, "{case}, {spread:?}");
+                assert!(got == want, "{case}, {spread:?}");
+            }
         }
     }
 }
 
-/// The reference effort spread a row of blocks a band.
+/// The reference effort spread a row of blocks a band, every setting asked
+/// for beside it: it has no RDO, but counts the blocks changed, at 0.
 #[test]
 fn the_reference_effort_writes_the_serial_encodes_blocks() {
     let pools = pools();
-    let encoder = Encoder::new(Settings::new(Effort::Reference).with_threshold(8));
+    let settings = Settings::new(Effort::Reference)
+        .with_threshold(8)
+        .with_escalation(Effort::Default)
+        .with_alpha_counts(true);
+    let encoder = Encoder::new(standard_rdo(settings));
     let rgba = image(8, 12, true);
     let pixels = Pixels::rgba8(&rgba, 8, 12, 32);
     let (want, report) = serial(&encoder, pixels, None);
+    #[cfg(feature = "unstable-rdo")]
+    assert_eq!(report.rewritten(), Some(0));
     for pool in &pools {
         let mut got = vec![0u8; want.len()];
         let threads = Threads::Pool(pool);
@@ -475,13 +506,19 @@ fn job_parallel_returns_the_serial_encodes_errors() {
 #[test]
 fn bands_are_sized_by_the_slower_effort() {
     let quick = Settings::new(Effort::Fastest);
-    let blocks = |settings| Encoder::new(settings).band_blocks();
+    let blocks = |settings| {
+        let encoder = Encoder::new(settings);
+        encoder.band_blocks(&encoder.passes(false))
+    };
     let own = blocks(quick);
     let again = quick.with_escalation(Effort::Reference);
     // Without a threshold no block is encoded again.
     assert_eq!(blocks(again), own);
     assert_eq!(blocks(quick.with_threshold(4)), own);
     assert_eq!(blocks(again.with_threshold(4)), 1);
+    // Nor of an encode told its choices.
+    let told = Encoder::new(again.with_threshold(4));
+    assert_eq!(told.band_blocks(&told.passes(true)), own);
     // Nor do bands grow for an escalation to a quicker effort.
     let slow = Settings::new(Effort::Default).with_threshold(4);
     let back = slow.with_escalation(Effort::Fastest);

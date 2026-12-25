@@ -3,7 +3,7 @@
 //! [escalation](crate::encode::color::escalate) every colour format shares.
 
 use super::check::Bc7;
-use super::{Encoder, Report, Scratch, Settings};
+use super::{Effort, Encoder, Report, Scratch, Settings};
 use crate::bc7::block::Mode;
 use crate::encode::color::check::Limit;
 use crate::encode::color::escalate::{self, Again};
@@ -21,11 +21,9 @@ impl Again<16> for Up<'_> {
     const WITHIN: bool = true;
 
     fn encode(&mut self, strip: &Pixels<'_>, blocks: &mut [[u8; 16]]) {
-        let (blocks, scratch) = (blocks.as_flattened_mut(), self.scratch.as_deref_mut());
-        let encoded = self.encoder.encode_blocks(strip, None, blocks, scratch);
-        if encoded.is_err() {
-            unreachable!("a strip of whole blocks, its sizes as the encoder takes them");
-        }
+        let (across, scratch) = (blocks.len(), self.scratch.as_deref_mut());
+        self.encoder
+            .encode_weighed(strip, None, blocks, across, scratch);
     }
 
     fn replaced(&mut self, before: &[u8; 16], after: &[u8; 16]) {
@@ -35,31 +33,29 @@ impl Again<16> for Up<'_> {
 }
 
 impl Encoder {
-    /// Encodes again with the settings' escalation the blocks of `blocks`,
-    /// the image `pixels` as this encoder encoded them, that are over
-    /// `limit`, in `scratch` where it is given, keeps each new block that is
-    /// within the limit or whose error is less, and makes `report` say of
-    /// the blocks kept what it said of those encoded: their error, the worst,
-    /// their modes, and those over the threshold.
+    /// Encodes again at `effort` the blocks of `blocks`, the image `pixels`
+    /// as this encoder encoded them, that are over `limit`, in `scratch`
+    /// where it is given, keeps each new block that is within the limit or
+    /// whose error is less, and makes `report` say of the blocks kept what
+    /// it said of those encoded: their error, the worst, their modes, and
+    /// those over the threshold.
     pub(super) fn escalate(
         &self,
         pixels: &Pixels<'_>,
         blocks: &mut [[u8; 16]],
-        limit: Limit,
+        (effort, limit): (Effort, Limit),
         scratch: Option<&mut Scratch>,
         report: &mut Report,
     ) {
-        let Some(effort) = self.settings.escalation else {
-            return;
-        };
-        let level = self.level.unwrap_or_else(crate::level::best);
+        let level = self.vectors();
         let encoder = Encoder {
             level: Some(level),
             limit: Some(limit),
-            ..Encoder::new(Settings {
-                exact_extremes: self.settings.exact_extremes,
-                ..Settings::new(effort).with_metric(self.settings.metric)
-            })
+            ..Encoder::new(
+                Settings::new(effort)
+                    .with_metric(self.settings.metric())
+                    .with_exact_extremes(self.settings.exact_extremes()),
+            )
         };
         let up = Up {
             encoder,

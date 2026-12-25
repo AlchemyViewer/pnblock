@@ -6,8 +6,9 @@ use fearless_simd::prelude::*;
 use super::{F, I, M, U};
 
 use crate::bc7::block::PBits;
+use crate::bc7::encode::fit::planes::Shape;
 
-use super::layout::{SETTING_COUNTS, SETTINGS, Shape};
+use super::layout::{SETTING_COUNTS, SETTINGS};
 use super::settle::Pins;
 use super::{Ends, First, bit, pick, widen};
 
@@ -19,11 +20,7 @@ use super::{Ends, First, bit, pick, widen};
 /// real end lies above the second, as a mask and a bit a lane. The pair
 /// kept is the lanes that take each end's upper value, a bit a lane.
 #[cfg_attr(not(debug_assertions), inline(always))]
-pub(in crate::bc7::encode::analytic) fn least_pair<S: Simd>(
-    forms: &[[F<S>; 2]; 2],
-    turn: M<S>,
-    turned: u16,
-) -> (F<S>, u16, u16) {
+fn least_pair<S: Simd>(forms: &[[F<S>; 2]; 2], turn: M<S>, turned: u16) -> (F<S>, u16, u16) {
     let apart = turn.select(forms[1][0], forms[0][1]);
     let near = turn.select(forms[0][1], forms[1][0]);
     let mut least = apart;
@@ -111,7 +108,7 @@ fn codes_around<S: Simd>(code: U<S>, precision: u32, paired: bool, p: U<S>) -> [
 /// `n * wide - sum`: an end's value in a channel, `wide` as it widens, in
 /// the form's measure, `n` times it less the channel's sum.
 #[cfg_attr(not(debug_assertions), inline(always))]
-pub(in crate::bc7::encode::analytic) fn about<S: Simd>(n: F<S>, wide: U<S>, sum: F<S>) -> F<S> {
+fn about<S: Simd>(n: F<S>, wide: U<S>, sum: F<S>) -> F<S> {
     n * wide.cast_signed().to_float::<F<S>>() - sum
 }
 
@@ -122,14 +119,53 @@ pub(in crate::bc7::encode::analytic) fn about<S: Simd>(n: F<S>, wide: U<S>, sum:
 /// end are made again for the setting taken ([`ends_of`]), the same as
 /// rounded: kept, they were set and copied for every group.
 pub(in crate::bc7::encode::analytic) struct Candidates<S: Simd, const N: usize> {
-    pub(in crate::bc7::encode::analytic) values: [[U<S>; N]; 2],
-    pub(in crate::bc7::encode::analytic) uppers: [[[u16; 2]; N]; 4],
-    pub(in crate::bc7::encode::analytic) totals: [F<S>; 4],
+    values: [[U<S>; N]; 2],
+    uppers: [[[u16; 2]; N]; 4],
+    totals: [F<S>; 4],
+}
+
+/// The form of a channel of sixteen planes under their first assignment, a
+/// lane a plane: the count of the pixels and their sum, which an end's value
+/// is measured by ([`about`]), and the factors `a`, `2 * b`, `g` and
+/// `128 * Q`.
+#[derive(Clone, Copy)]
+pub(super) struct Form<S: Simd> {
+    n: F<S>,
+    sum: F<S>,
+    a: F<S>,
+    twice_b: F<S>,
+    g: F<S>,
+    q: F<S>,
+}
+
+impl<S: Simd> Form<S> {
+    /// The form of an assignment of `n` pixels whose weights sum to `w1` and
+    /// their squares to `w2`, of no channel yet.
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    pub(super) fn of(n: F<S>, w1: F<S>, w2: F<S>) -> Self {
+        let simd = n.simd;
+        let zero = F::splat(simd, 0.0);
+        Self {
+            n,
+            sum: zero,
+            a: w2,
+            twice_b: F::splat(simd, 2.0) * (F::splat(simd, 64.0) * w1 - w2),
+            g: F::splat(simd, 4096.0) * n - F::splat(simd, 128.0) * w1 + w2,
+            q: zero,
+        }
+    }
+
+    /// The form in a channel whose pixels sum to `sum` and whose `Q` is `q`.
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    pub(super) fn channel(self, sum: F<S>, q: F<S>) -> Self {
+        let q = F::splat(q.simd, 128.0) * q;
+        Self { sum, q, ..self }
+    }
 }
 
 /// The endpoints of the planes whose first assignment is `first`, their
 /// channels weighed by `w`, stored as `shape`, with alpha's ends as `pins`
-/// say: [`Plane::fit_along`](super::super::quick::Plane::fit_along)'s rounding of the real endpoints by the form
+/// say: [`Plane::fit`](super::super::quick::Plane::fit)'s rounding of the real endpoints by the form
 /// under each setting of the P-bits of row `KIND` ([`each_setting`]), the
 /// setting of least form kept, the first of those as good
 /// ([`least_form`]), and its ends ([`ends_of`]).
@@ -148,53 +184,82 @@ pub(in crate::bc7::encode::analytic) fn round<S: Simd, const N: usize, const KIN
 
 /// The planes whose first assignment is `first`, their channels weighed by
 /// `w`, stored as `shape`, with alpha's ends as `pins` say, rounded under
-/// each setting of the P-bits of row `KIND`: each channel's pair of the
-/// codes beside its real ends of least form, the pair farthest apart kept
-/// where another is as good, and each setting's forms summed by the
-/// channels' weights.
+/// each setting of the P-bits of row `KIND`.
 #[cfg_attr(debug_assertions, inline(never))]
 #[cfg_attr(not(debug_assertions), inline(always))]
-pub(in crate::bc7::encode::analytic) fn each_setting<S: Simd, const N: usize, const KIND: usize>(
+fn each_setting<S: Simd, const N: usize, const KIND: usize>(
     simd: S,
     first: &First<S, N>,
     w: &[F<S>; N],
     pins: Option<&Pins<S, N>>,
     shape: Shape,
 ) -> Candidates<S, N> {
-    let settings = &SETTINGS[KIND][..SETTING_COUNTS[KIND]];
-    let paired = shape.p != PBits::None;
-    let precision = shape.bits + u8::from(paired);
-    // The P-bit of each row of codes beside a value the settings read: the
-    // one setting's, or each.
-    let alone = settings.len() == 1;
-    let rows = if alone { 1 } else { 2 };
-    let row_bits = if alone {
-        [u32::from(settings[0][0]); 2]
-    } else {
-        [0, 1]
-    };
-    let ones = [M::from_bitmask(simd, 0), M::from_bitmask(simd, 0xFFFF)];
-    let mut values = [[U::splat(simd, 0); N]; 2];
-    for (values, targets) in values.iter_mut().zip(&first.targets) {
-        for (value, &target) in values.iter_mut().zip(targets) {
-            *value = target.to_int::<I<S>>().cast_unsigned();
+    let mut candidates = Candidates::new(simd, &first.targets);
+    // Whole numbers under 2^24, exact.
+    let form = Form::of(first.n, first.w1, first.w2);
+    for k in 0..N {
+        let form = form.channel(first.sum[k], first.q[k]);
+        candidates.round::<KIND>(simd, k, (&form, w[k]), &first.targets, pins, shape);
+    }
+    candidates
+}
+
+impl<S: Simd, const N: usize> Candidates<S, N> {
+    /// The real endpoints `targets`, no channel rounded yet.
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    pub(super) fn new(simd: S, targets: &[[F<S>; N]; 2]) -> Self {
+        let mut values = [[U::splat(simd, 0); N]; 2];
+        for (values, targets) in values.iter_mut().zip(targets) {
+            for (value, &target) in values.iter_mut().zip(targets) {
+                *value = target.to_int::<I<S>>().cast_unsigned();
+            }
+        }
+        Self {
+            values,
+            uppers: [[[0; 2]; N]; 4],
+            totals: [F::splat(simd, 0.0); 4],
         }
     }
-    // The form's factors: `a`, `2 * b` and `g`, whole numbers under 2^24,
-    // exact.
-    let (n, w1, w2) = (first.n, first.w1, first.w2);
-    let a = w2;
-    let twice_b = F::splat(simd, 2.0) * (F::splat(simd, 64.0) * w1 - w2);
-    let g = F::splat(simd, 4096.0) * n - F::splat(simd, 128.0) * w1 + w2;
-    let zero = F::splat(simd, 0.0);
-    // For each setting and channel, the lanes that take each end's upper
-    // value, and each setting's forms summed by the channels' weights.
-    let mut uppers = [[[0u16; 2]; N]; 4];
-    let mut totals = [zero; 4];
-    for k in 0..N {
-        let q = F::splat(simd, 128.0) * first.q[k];
-        let sum = first.sum[k];
-        let turn_lanes = first.targets[0][k].simd_gt(first.targets[1][k]);
+
+    /// Rounds the channel `k` of the real endpoints `targets` under each
+    /// setting of the P-bits of row `KIND`, stored as `shape`, with alpha's
+    /// ends as `pins` say: for each, the pair of the codes beside its real
+    /// ends of least `form`, the pair farthest apart kept where another is
+    /// as good, and its form added to the setting's by the channel's weight.
+    #[cfg_attr(debug_assertions, inline(never))]
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    pub(super) fn round<const KIND: usize>(
+        &mut self,
+        simd: S,
+        k: usize,
+        (form, weight): (&Form<S>, F<S>),
+        targets: &[[F<S>; N]; 2],
+        pins: Option<&Pins<S, N>>,
+        shape: Shape,
+    ) {
+        let settings = &SETTINGS[KIND][..SETTING_COUNTS[KIND]];
+        let paired = shape.p != PBits::None;
+        let precision = shape.bits + u8::from(paired);
+        // The P-bit of each row of codes beside a value the settings read:
+        // the one setting's, or each.
+        let alone = settings.len() == 1;
+        let rows = if alone { 1 } else { 2 };
+        let row_bits = if alone {
+            [u32::from(settings[0][0]); 2]
+        } else {
+            [0, 1]
+        };
+        let ones = [M::from_bitmask(simd, 0), M::from_bitmask(simd, 0xFFFF)];
+        let zero = F::splat(simd, 0.0);
+        let &Form {
+            n,
+            sum,
+            a,
+            twice_b,
+            g,
+            q,
+        } = form;
+        let turn_lanes = targets[0][k].simd_gt(targets[1][k]);
         let turned = turn_lanes.to_bitmask() as u16;
         // Under each row's P-bit, each end's two values in the form's
         // measure, and each end's own terms, `g * e0^2 + q * e0` and
@@ -205,8 +270,8 @@ pub(in crate::bc7::encode::analytic) fn each_setting<S: Simd, const N: usize, co
         let mut e1 = [[zero; 2]; 2];
         for row in 0..rows {
             let p = U::splat(simd, row_bits[row]);
-            let mut low = beside(values[0][k], precision, paired, p);
-            let mut high = beside(values[1][k], precision, paired, p);
+            let mut low = beside(self.values[0][k], precision, paired, p);
+            let mut high = beside(self.values[1][k], precision, paired, p);
             if let Some(pins) = pins {
                 let row_ones = ones[(row_bits[row] & 1) as usize];
                 pins.apply(&mut low, 0, k, pins.reach(0, row_ones, paired));
@@ -220,7 +285,6 @@ pub(in crate::bc7::encode::analytic) fn each_setting<S: Simd, const N: usize, co
                 t1[row][l] = e1[row][l] * (a * e1[row][l] - q);
             }
         }
-        let weight = w[k];
         for (s, setting) in settings.iter().enumerate() {
             let (r0, r1) = if alone {
                 (0, 0)
@@ -234,16 +298,11 @@ pub(in crate::bc7::encode::analytic) fn each_setting<S: Simd, const N: usize, co
                 }
             }
             let (least, l, h) = least_pair(&forms, turn_lanes, turned);
-            uppers[s][k] = [l, h];
+            self.uppers[s][k] = [l, h];
             if !alone {
-                totals[s] += weight * least;
+                self.totals[s] += weight * least;
             }
         }
-    }
-    Candidates {
-        values,
-        uppers,
-        totals,
     }
 }
 

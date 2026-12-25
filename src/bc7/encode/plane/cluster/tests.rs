@@ -10,6 +10,7 @@ use proptest::prelude::*;
 
 use super::super::cuts;
 use super::*;
+use crate::bc7::block::tests::Random;
 
 /// The shapes of plane with two-bit indices the modes have: channels,
 /// stored bits, P-bits, whether those are held at 1.
@@ -68,23 +69,6 @@ fn plane(shape: usize, x: &[[u8; 4]], weight: [u32; 4]) -> Plane {
         to[..channels].copy_from_slice(&from[..channels]);
     }
     plane
-}
-
-/// SplitMix64: the same numbers on any machine.
-struct Random(u64);
-
-impl Random {
-    fn next(&mut self) -> u64 {
-        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
-        let mut z = self.0;
-        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-        z ^ (z >> 31)
-    }
-
-    fn below(&mut self, most: u64) -> u64 {
-        self.next() % most
-    }
 }
 
 /// `count` pixels of one of three kinds, by `kind`: noise over a span, a
@@ -570,7 +554,10 @@ fn every_level_alike() {
             assert_eq!(at.x, sorted.x, "{level:?}");
         }
         for level in crate::level::every_level() {
-            for ends in [sorted.first(&[0; 15]).ends, sorted.fit().ends] {
+            for ends in [
+                sorted.solve(&sorted.indices_of(&[0; 15])).ends,
+                sorted.fit().ends,
+            ] {
                 let expected = sorted.assign_two(&ends);
                 let found = lanes::assign_at(level, &sorted, &ends);
                 assert_eq!(
@@ -676,7 +663,7 @@ proptest! {
         cut.sort_unstable();
         let mut first = [0; 15];
         first[..3].copy_from_slice(&cut);
-        let expected = plane.first(&first);
+        let expected = plane.solve(&plane.indices_of(&first));
         let found = plane.fit_cut(&plane.prefix(), cut, 0, Plane::assign_two);
         prop_assert_eq!(
             (found.ends, found.indices, found.error),

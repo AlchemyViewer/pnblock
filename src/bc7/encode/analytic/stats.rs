@@ -124,25 +124,12 @@ pub(crate) struct Stats {
     pub(crate) whole: Moments,
     /// A bit a pixel, set where the image has it.
     pub(crate) mask: u16,
-    /// Some of the pixels the image has whose moments were made elsewhere
-    /// ([`Stats::know`]), a bit each; none where none are.
-    known: u16,
     /// Each pixel's terms of the moments, packed (see [`Terms`]): made
     /// only where every partition's subsets are summed at once
     /// ([`Stats::seconds`]), and from then on what a subset's sums are
     /// made of, six additions a pixel.
     terms: OnceCell<[Terms; 16]>,
-    /// The moments of the pixels of `known`: what [`Stats::moments`] gives
-    /// for those pixels, and, taken from the block's, for the rest.
-    known_moments: Moments,
 }
-
-/// The moments of no pixel.
-const NOTHING: Moments = Moments {
-    n: 0,
-    sum: [0; 4],
-    products: [0; 10],
-};
 
 /// The two channels of each sum of products, in the order of [`PAIR`].
 const PAIRS: [(usize, usize); 10] = [
@@ -317,9 +304,7 @@ impl Stats {
             products: [0; 10],
         },
         mask: 0,
-        known: 0,
         terms: OnceCell::new(),
-        known_moments: NOTHING,
     };
 
     /// Makes these the statistics of `texels`, every field written: what
@@ -342,7 +327,6 @@ impl Stats {
         }
         moments_into(&self.x, count(mask), &mut self.whole);
         self.terms = OnceCell::new();
-        self.known = 0;
     }
 
     /// Makes these the statistics of the block whose planes are `x`, the
@@ -354,17 +338,6 @@ impl Stats {
         self.mask = mask;
         self.whole = *whole;
         self.terms = OnceCell::new();
-        self.known = 0;
-    }
-
-    /// Takes `moments` as those of the pixels of `mask` that the image
-    /// has, made elsewhere, for [`Stats::moments`] to give for them and for
-    /// the rest of the block's pixels.
-    pub(crate) fn know(&mut self, mask: u16, moments: &Moments) {
-        let mask = mask & self.mask;
-        debug_assert_eq!(*moments, self.subset(mask), "the moments of the mask");
-        self.known = mask;
-        self.known_moments = *moments;
     }
 
     /// Each pixel's terms, made the first time they are asked for.
@@ -453,19 +426,10 @@ impl Stats {
 
     /// [`Stats::subset`], from the block's own moments where `mask` holds
     /// every pixel the image has: the same sums, made once.
-    ///
-    /// Those of pixels whose moments are known ([`Stats::know`]) are those
-    /// known, and those of the rest of the block's pixels the block's less
-    /// those: sums of whole numbers, the same in any order.
     pub(crate) fn moments(&self, mask: u16) -> Moments {
         let mask = mask & self.mask;
-        let known = self.known;
         if mask == self.mask {
             self.whole
-        } else if known != 0 && mask == known {
-            self.known_moments
-        } else if known != 0 && mask == self.mask & !known {
-            self.whole.less(&self.known_moments)
         } else {
             self.subset(mask)
         }
@@ -536,7 +500,7 @@ pub(crate) fn count(x: u16) -> u32 {
 
 /// For each partition into three, the pixels of its second subset and of
 /// its third: a bit a pixel, the lowest the first.
-pub(in crate::bc7::encode::analytic) static THIRD: [[u16; 2]; 64] = {
+pub(crate) static THIRD: [[u16; 2]; 64] = {
     let mut masks = [[0; 2]; 64];
     let mut partition = 0;
     while partition < 64 {

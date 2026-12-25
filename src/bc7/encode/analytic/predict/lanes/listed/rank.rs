@@ -25,27 +25,30 @@
 //! passed over would not have been taken: the list is the predictor's.
 //!
 //! The partitions into three are predicted last, as Fast's are
-//! (`lanes::offer_threes`), for the opaque blocks left open whose four
+//! ([`offer_threes`]), for the opaque blocks left open whose four
 //! choices are not all predicted low ([`Tuning::settle_last`]). Those
 //! blocks are put together sixteen at a time again, so that the blocks
 //! passed over take no time.
 //!
 //! The whole blocks' estimates and the list in lanes are Fast's too
-//! (`lanes::whole` and `lanes::Ranked`), under Default's constants and a
+//! ([`whole`](super::super::whole::whole) and [`Ranked`]), under Default's constants and a
 //! list of four.
-//!
+
 use fearless_simd::prelude::*;
 
 use crate::bc7::encode::analytic::model::lanes::{CURVES, costs};
 use crate::bc7::encode::analytic::model::{Curve, FITTED, KINDS, KNOTS, M1, M3, M7};
 use crate::bc7::encode::analytic::stats::{PAIR, SECOND};
 
-use super::super::super::super::kernel::channels;
+use super::super::super::super::kernel::assign::{scatter, sums, weighed};
+use super::super::super::super::kernel::load::gather_in;
+use super::super::super::super::kernel::outline::outline;
+use super::super::super::super::kernel::{F, LANES, M, U, bit, channels, pick};
 use super::super::super::{MARGIN, Shortlist, Tuning};
-use super::super::{
-    F, LANES, M, Ranked, Rooms, U, Work, bit, entries_at, gather_in, mean_of, offer_threes, pick,
-    read, scatter, sums, turned, weighed,
-};
+use super::super::ranked::{Ranked, entries_at};
+use super::super::threes::offer_threes;
+use super::super::whole::{mean_of, read};
+use super::super::{Rooms, Work};
 
 type I<S> = fearless_simd::i32x16<S>;
 
@@ -708,7 +711,7 @@ fn partition_lanes<S: Simd, const C: usize, const SEVEN: bool>(
         (second_n, &second_sum, &second_products),
     ]) {
         let s = scatter::<S, C>(count, sum, products);
-        let (outline, _) = turned::<S, C>(&s, &block.w, Tuning::DEFAULT.model_turns);
+        let outline = outline::<S, C>(&s, &block.w, Tuning::DEFAULT.model_turns);
         let reading = read(&outline, count, block.mean);
         *cost = costs(&CURVES.two, count, &reading, block.mean, kinds);
     }

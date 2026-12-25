@@ -9,6 +9,9 @@ use crate::bptc;
 use super::layout::ROUND;
 use super::{Ends, Planes, decode, level_weight, pick};
 
+/// Sixteen planes' pixels, a lane a plane, and their channels' weights.
+type Weighed<'a, S, const N: usize> = (&'a [[F<S>; 16]; N], &'a [I<S>; N]);
+
 /// How many of the `T` whole numbers `sorted`, each at or above the one
 /// before it in every lane, lie under `x`, a lane each: by halves, each
 /// step keeping the upper or the lower half of those left as `x` is over
@@ -54,21 +57,16 @@ pub(in crate::bc7::encode::analytic) fn corrected<S: Simd, const N: usize>(
     (index_bits, unit): (u8, bool),
     indices: &mut [U<S>; 16],
 ) -> U<S> {
-    let line = line_of(simd, planes, ends, (index_bits, unit));
-    let mut total = I::splat(simd, 0);
+    let weighed = (planes.x, &planes.wi);
+    let line = line_of(simd, &planes.wi, ends, (index_bits, unit));
+    let zero = I::splat(simd, 0);
+    let mut total = zero;
     for (pixel, index) in indices.iter_mut().enumerate() {
-        let turned = turned_at(simd, planes, &line, (pixel, unit));
+        let turned = turned_at(simd, weighed, &line, (pixel, unit));
         let levels = levels_at(simd, turned, &line.points, index_bits);
-        let (nearer, error) = nearer_at(
-            simd,
-            planes,
-            &line,
-            levels,
-            (pixel, index_bits, unit),
-            inside[pixel],
-        );
-        *index = nearer;
-        total += error;
+        let (nearer, error) = nearer_at(simd, weighed, &line, levels, (pixel, index_bits, unit));
+        *index = inside[pixel].select(nearer, zero).cast_unsigned();
+        total += planes.keep[pixel].select(error, zero);
     }
     total.cast_unsigned()
 }
@@ -77,22 +75,21 @@ pub(in crate::bc7::encode::analytic) fn corrected<S: Simd, const N: usize>(
 /// [`corrected`]: each channel's first end and the step to the second, the
 /// middle of the line and one past its end, both times 128, and the
 /// points of the lower half's levels.
-struct Line<S: Simd, const N: usize> {
+pub(super) struct Line<S: Simd, const N: usize> {
     from: [I<S>; N],
     span: [I<S>; N],
     middle: I<S>,
     wide: I<S>,
-    points: [I<S>; 15],
+    pub(super) points: [I<S>; 15],
 }
 
-/// The line between the ends `ends` of the planes `planes`, of
-/// `index_bits`-bit indices, its length by the channels' weights (none
-/// where `unit`).
+/// The line between the ends `ends` of sixteen planes, of `index_bits`-bit
+/// indices, its length by the channels' weights `wi` (none where `unit`).
 #[cfg_attr(debug_assertions, inline(never))]
 #[cfg_attr(not(debug_assertions), inline(always))]
-fn line_of<S: Simd, const N: usize>(
+pub(super) fn line_of<S: Simd, const N: usize>(
     simd: S,
-    planes: &Planes<'_, S, N>,
+    wi: &[I<S>; N],
     ends: &Ends<S, N>,
     (index_bits, unit): (u8, bool),
 ) -> Line<S, N> {
@@ -107,7 +104,7 @@ fn line_of<S: Simd, const N: usize>(
         from[k] = ends.wide[0][k].to_int::<I<S>>();
         span[k] = ends.wide[1][k].to_int::<I<S>>() - from[k];
         let square = span[k] * span[k];
-        length += if unit { square } else { planes.wi[k] * square };
+        length += if unit { square } else { wi[k] * square };
     }
     // The lower half's points of the levels, `2 * w * L` each, and the
     // midpoints between them, `(w + w') * L`: a pair for each level but
@@ -132,22 +129,23 @@ fn line_of<S: Simd, const N: usize>(
     }
 }
 
-/// The projection of the pixel `pixel` from the line's first end, times
-/// 128, each channel's term added to nothing in the channels' order, by
-/// its weight (none where `unit`), and turned about the middle where it is
-/// past it: the turned projection, and where it was turned.
+/// The projection of the pixel `pixel` of the planes' pixels `x` from the
+/// line's first end, times 128, each channel's term added to nothing in the
+/// channels' order, by its weight in `wi` (none where `unit`), and turned
+/// about the middle where it is past it: the turned projection, and where it
+/// was turned.
 #[cfg_attr(debug_assertions, inline(never))]
 #[cfg_attr(not(debug_assertions), inline(always))]
-fn turned_at<S: Simd, const N: usize>(
+pub(super) fn turned_at<S: Simd, const N: usize>(
     simd: S,
-    planes: &Planes<'_, S, N>,
+    (x, wi): Weighed<'_, S, N>,
     line: &Line<S, N>,
     (pixel, unit): (usize, bool),
 ) -> (I<S>, M<S>) {
     let mut place = I::splat(simd, 0);
     for k in 0..N {
-        let term = line.span[k] * (planes.x[k][pixel].to_int::<I<S>>() - line.from[k]);
-        place += if unit { term } else { planes.wi[k] * term };
+        let term = line.span[k] * (x[k][pixel].to_int::<I<S>>() - line.from[k]);
+        place += if unit { term } else { wi[k] * term };
     }
     let scaled = place << 7;
     let past = scaled.simd_gt(line.middle);
@@ -183,20 +181,19 @@ pub(super) fn levels_at<S: Simd>(
     (level, other)
 }
 
-/// Of the levels `level` and `other` of the pixel `pixel`, the one that
-/// decodes nearer, each channel's error by its weight (none where `unit`),
-/// the lower of two as near: its index where the pixel is `inside`, and its
-/// error where the pixel counts.
+/// Of the levels `level` and `other` of the pixel `pixel` of the planes'
+/// pixels `x`, the one that decodes nearer, each channel's error by its
+/// weight in `wi` (none where `unit`), the lower of two as near; and its
+/// error.
 #[cfg_attr(debug_assertions, inline(never))]
 #[cfg_attr(not(debug_assertions), inline(always))]
-fn nearer_at<S: Simd, const N: usize>(
+pub(super) fn nearer_at<S: Simd, const N: usize>(
     simd: S,
-    planes: &Planes<'_, S, N>,
+    (x, wi): Weighed<'_, S, N>,
     line: &Line<S, N>,
     (level, other): (I<S>, I<S>),
     (pixel, index_bits, unit): (usize, u8, bool),
-    inside: M<S>,
-) -> (U<S>, I<S>) {
+) -> (I<S>, I<S>) {
     let zero = I::splat(simd, 0);
     // Each one's weight by the format's rounding, and its error as it
     // decodes.
@@ -204,25 +201,19 @@ fn nearer_at<S: Simd, const N: usize>(
     let far = level_weight(other, index_bits);
     let (mut least, mut error) = (zero, zero);
     for k in 0..N {
-        let x = planes.x[k][pixel].to_int::<I<S>>();
+        let x = x[k][pixel].to_int::<I<S>>();
         let a = decode(line.from[k], line.span[k], near) - x;
         let b = decode(line.from[k], line.span[k], far) - x;
         if unit {
             least += a * a;
             error += b * b;
         } else {
-            least += planes.wi[k] * (a * a);
-            error += planes.wi[k] * (b * b);
+            least += wi[k] * (a * a);
+            error += wi[k] * (b * b);
         }
     }
     let take = error.simd_lt(least) | (error.simd_eq(least) & other.simd_lt(level));
-    let index = inside
-        .select(take.select(other, level), zero)
-        .cast_unsigned();
-    (
-        index,
-        planes.keep[pixel].select(take.select(error, least), zero),
-    )
+    (take.select(other, level), take.select(error, least))
 }
 
 /// The lower half of the format's weights of 2-, 3- and 4-bit indices,

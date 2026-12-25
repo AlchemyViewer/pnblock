@@ -28,18 +28,20 @@ impl Decode<16> for Bc7 {
 }
 
 impl Encoder {
-    /// Counts into `report` what `checks` asks of `blocks`, the image
-    /// `pixels` as this encoder encoded it, `across` a row, on `level`'s
-    /// instruction set.
+    /// Counts into `report` what `checks` asks, if anything, of `blocks`, the
+    /// image `pixels` as this encoder encoded it, `across` a row.
     pub(super) fn check(
         &self,
-        level: Level,
         pixels: &Pixels<'_>,
         blocks: &[[u8; 16]],
         across: usize,
         checks: Checks,
         report: &mut Report,
     ) {
+        if checks.limit.is_none() && !checks.alpha {
+            return;
+        }
+        let level = self.vectors();
         let counted = check::check(level, Bc7, pixels, blocks, across, &self.counted, checks);
         report.over = report.over.map(|over| over + counted.over);
         report.alpha = report.alpha.map(|alpha| alpha.with(counted.alpha));

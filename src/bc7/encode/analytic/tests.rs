@@ -13,6 +13,7 @@ use super::{Extremes, Trial, Tuning, encode, fit};
 use crate::bc7::block::{Block, Mode};
 use crate::bc7::choice::Choice;
 use crate::bc7::encode::fit::pack;
+use crate::bc7::encode::fit::planes::bytes_of;
 use crate::bc7::encode::grey::{self, Grey};
 use crate::bptc;
 use crate::encode::color::texels::Texels;
@@ -57,7 +58,7 @@ fn the_square_root_without_std_is_the_processors() {
 #[test]
 fn each_bit_widens_to_its_own_byte() {
     for bits in 0..=u8::MAX {
-        let wide = super::bytes_of(bits).to_le_bytes();
+        let wide = bytes_of(bits).to_le_bytes();
         for (bit, &byte) in wide.iter().enumerate() {
             let set = bits >> bit & 1 != 0;
             assert_eq!(byte, if set { 0xFF } else { 0 }, "{bits:08b}");
@@ -1716,7 +1717,6 @@ fn a_choices_planes_in_any_order_are_kept_or_given_up_alike() {
                             &Weigh::weights(weights),
                             &Tuning::DEFAULT,
                             bound,
-                            &predict::Axes::NONE,
                             order,
                         );
                         if whole.error < bound {

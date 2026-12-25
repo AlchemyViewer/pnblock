@@ -6,8 +6,8 @@ use fearless_simd::{u8x16, u64x8};
 
 use crate::bc7::block::PBits;
 
-use super::layout::Shape;
 use super::{M, U, bit};
+use crate::bc7::encode::fit::planes::Shape;
 
 /// Each lane's plane's fields in its block's bits, the places of each
 /// field `places` turned from [`PLACES`](super::layout::PLACES),
@@ -64,7 +64,7 @@ pub(in crate::bc7::encode::analytic) fn fields<S: Simd, const N: usize>(
 
 /// The sixteen bytes of `bytes` as whole numbers.
 #[cfg_attr(not(debug_assertions), inline(always))]
-fn words_of<S: Simd>(bytes: u8x16<S>) -> U<S> {
+pub(super) fn words_of<S: Simd>(bytes: u8x16<S>) -> U<S> {
     let (low, high) = bytes.widen();
     let (a, b) = low.widen();
     let (c, d) = high.widen();
