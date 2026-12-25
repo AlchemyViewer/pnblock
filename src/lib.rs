@@ -41,8 +41,8 @@
 //! - **Encoding.** [`encode`](fn@encode) and `encode_to_vec` turn
 //!   [`Pixels`] into blocks of any format but BC6H, at an [`Effort`]. For
 //!   more control, use a format's own encoder: [`s3tc::Encoder`] for BC1,
-//!   BC2 and BC3, [`rgtc::Encoder`] for BC4 and BC5, and [`bc7::Encoder`] for
-//!   BC7. See
+//!   BC2 and BC3, [`rgtc::Encoder`] for BC4 and BC5, [`bc6h::Encoder`] for
+//!   BC6H, and [`bc7::Encoder`] for BC7. See
 //!   [Encoding](#encoding), and the
 //!   [guide for viewers and games](#for-viewers-and-games) for help
 //!   choosing BC7's settings.

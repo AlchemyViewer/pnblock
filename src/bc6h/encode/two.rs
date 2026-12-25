@@ -8,9 +8,9 @@
 //! only as far as a channel's four endpoints have to lie near each other.
 //!
 //! First each part is fitted by itself, in endpoints of a mode's fineness but
-//! however far apart ([`Free`]). No block of any mode with endpoints so fine
-//! is better than those two lines together, and modes of one fineness share
-//! them. Where the mode can store the two as they are, that is its block.
+//! however far apart ([`Free`]). As far as the search can tell, no block of any
+//! mode with endpoints so fine is better than those two lines together. Modes of
+//! one fineness share them. Where the mode can store the two as they are, that is its block.
 //!
 //! Where it can't, the lines are fitted again, together ([`turns`]). With the
 //! indices held, a channel's four endpoints are the least of a quadratic with

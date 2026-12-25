@@ -306,9 +306,10 @@ pub(crate) fn off_the_line(part: &Part) -> f64 {
     // The eigenvalue, as the quotient that is right to the square of what the
     // axis is off by. The axis is off where the second eigenvalue is about as
     // great, and then what is left is as great too: by the 256th power the
-    // quotient takes less than a thousandth of that too little away.
+    // quotient takes less than a hundredth of that too little away. The most
+    // found is a seventh of one.
     let image = matrix.map(|row| row[0] * axis[0] + row[1] * axis[1] + row[2] * axis[2]);
     let along = |v: &[f64; 3]| (0..3).map(|c| by_channel[c] * axis[c] * v[c]).sum::<f64>();
     let whole = matrix[0][0] + matrix[1][1] + matrix[2][2];
-    (0.999 * (whole - along(&image) / along(&axis))).max(0.0)
+    (0.99 * (whole - along(&image) / along(&axis))).max(0.0)
 }

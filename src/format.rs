@@ -162,8 +162,8 @@ impl Format {
     ///
     /// These are the pairs [`encode`](fn@crate::encode) accepts.
     ///
-    /// For BC6H, which pnblock has no encoder for, it is false for every pixel
-    /// format.
+    /// For BC6H it is false for every pixel format: `encode` doesn't take it yet.
+    /// Use its own encoder, `pnblock::bc6h::Encoder`.
     ///
     /// ```
     /// use pnblock::{Format, PixelFormat};

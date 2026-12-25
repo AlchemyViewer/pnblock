@@ -8,8 +8,9 @@
 ///
 /// It is counted in steps of a half float, the unit of
 /// [`Report::error`]: from one half float to the next is one step, near 0 and
-/// at 65,504 alike. A step is about a thousandth of a value, whatever its
-/// size, so an error counts by how large it is beside the value it is in.
+/// at 65,504 alike. A step is about a thousandth of a value, so an error counts
+/// by how large it is beside the value it is in. Only under 0.00006 are the
+/// steps all of one size, and larger beside the value the nearer it is to 0.
 ///
 /// # Merging
 ///

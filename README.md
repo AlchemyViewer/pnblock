@@ -664,7 +664,8 @@ Run one with, for example,
 
 pnblock 0.1.0 is the first release. Coming next:
 
-- an encoder for BC6H;
+- BC6H from `pnblock::encode`, C and JavaScript (its encoder is in
+  `pnblock::bc6h`);
 - two slower BC7 efforts, for higher quality.
 
 See the [changelog](CHANGELOG.md) for what each release brings.

@@ -113,8 +113,9 @@ pub enum Error {
         /// The pixel format asked for.
         pixels: PixelFormat,
     },
-    /// pnblock doesn't encode this format, from any pixels.
-    #[error("pnblock has no encoder for {format:?} blocks")]
+    /// [`encode`](fn@crate::encode) doesn't take this format, from any pixels.
+    /// It is BC6H, which has an encoder of its own: `pnblock::bc6h::Encoder`.
+    #[error("{format:?} blocks are only encoded by their own encoder, bc6h::Encoder")]
     #[non_exhaustive]
     NoEncoder {
         /// The format asked for.

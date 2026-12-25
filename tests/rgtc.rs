@@ -405,7 +405,7 @@ fn a_mistake_says_what_it_is() {
     );
     assert_eq!(
         say(Format::Bc6hUfloat, &rgba, PixelFormat::Rgba8, 96),
-        "pnblock has no encoder for Bc6hUfloat blocks"
+        "Bc6hUfloat blocks are only encoded by their own encoder, bc6h::Encoder"
     );
     // Packed pixels are held to their length by each format's encoder too.
     let long = Pixels::packed(&rgba, 6, 6, PixelFormat::Rgba8);

@@ -6,6 +6,7 @@
 /// far longer than the rest. The [guide](crate#which-effort) compares their
 /// speed and quality on BC7. How each one works is in the docs of
 /// [`bc7`](crate::bc7#how-each-effort-works),
+/// [`bc6h`](crate::bc6h#how-each-effort-works) for BC6H,
 /// [`rgtc`](crate::rgtc#how-each-effort-works) for BC4 and BC5, and
 /// [`s3tc`](crate::s3tc#how-each-effort-works) for BC1, BC2 and BC3.
 ///
