@@ -13,7 +13,7 @@
 //! takes its decoder of a block as a function.
 
 use fearless_simd::prelude::*;
-use fearless_simd::{Level, dispatch, u8x16, u64x2};
+use fearless_simd::{Level, dispatch};
 
 use crate::decode::Image;
 use crate::pixels::Rows;
@@ -172,11 +172,4 @@ pub(crate) fn run<K: Kernel<BLOCK, ROW>, const BLOCK: usize, const ROW: usize>(
     to: &mut Image<'_>,
 ) {
     dispatch!(level, simd => image(simd, kernel, to));
-}
-
-/// A block of eight bytes in the low half of a vector of sixteen, and
-/// again in the high half.
-#[inline(always)]
-pub(crate) fn block8<S: Simd>(simd: S, bytes: &[u8; 8]) -> u8x16<S> {
-    u64x2::splat(simd, u64::from_le_bytes(*bytes)).bitcast()
 }

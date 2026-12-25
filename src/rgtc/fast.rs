@@ -63,10 +63,11 @@ use super::palette::{
     AMD_LOW, NVIDIA_WIDEN, Place, nvidia_step, nvidia_steps, place, signed_end, weight,
 };
 use crate::decode::Image;
+use crate::decode::lanes::{block8, split_rows};
 use crate::format::Format;
 use crate::pixels::PixelFormat;
 use crate::profile::Profile;
-use crate::walk::{Kernel, block8, run};
+use crate::walk::{Kernel, run};
 
 /// A channel's endpoints as a palette reads them, and its shape, as the
 /// scalar part of a block's decode reads them.
@@ -1442,9 +1443,7 @@ fn rgba<S: Simd>(simd: S, values: u8x64<S>, fill: &Fill) -> [u8x16<S>; 4] {
     let rows = (values.swizzle_dyn_within_blocks(u8x64::load_array_ref(simd, &fill.at))
         & u8x64::load_array_ref(simd, &fill.keep))
         | u8x64::load_array_ref(simd, &ALPHA.0);
-    let (top, bottom) = rows.split();
-    let ((row0, row1), (row2, row3)) = (top.split(), bottom.split());
-    [row0, row1, row2, row3]
+    split_rows(rows)
 }
 
 /// A block's sixteen bytes as four rows of four.
@@ -1542,9 +1541,7 @@ impl<P: Palette, const SIGNED: bool> Kernel<8, 16> for Red32<P, SIGNED> {
         };
         let codes = channel.codes(simd, &TOP);
         if across(simd) {
-            let (top, bottom) = look32_across(simd, palette, codes).split();
-            let ((row0, row1), (row2, row3)) = (top.split(), bottom.split());
-            return [row0, row1, row2, row3];
+            return split_rows(look32_across(simd, palette, codes));
         }
         // Rows 0 and 2, then 1 and 3.
         let (even, odd) = look32(simd, palette, codes);

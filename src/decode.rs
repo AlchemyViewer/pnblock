@@ -2,6 +2,7 @@
 //! to the pixel format asked for, and the sizes a caller gives, and hands
 //! the blocks to their format's fast decoder or to its reference.
 
+pub(crate) mod lanes;
 pub(crate) mod size;
 #[cfg(test)]
 pub(crate) mod tests;

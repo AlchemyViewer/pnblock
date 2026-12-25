@@ -84,6 +84,7 @@ use super::tables::{FIELDS, MODES, PB};
 use crate::bptc;
 use crate::bptc::HIGH;
 use crate::decode::Image;
+use crate::decode::lanes::high_product;
 use crate::pixels::PixelFormat;
 use crate::walk::{Kernel, run};
 
@@ -635,9 +636,10 @@ fn finish<S: Simd, const SIGNED: bool>(simd: S, sums: i32x16<S>) -> u16x16<S> {
         let sign = value
             .simd_lt(fearless_simd::i16x16::splat(simd, -1))
             .select(u16x16::splat(simd, 0x8000), u16x16::splat(simd, 0));
-        high_product(magnitude, 31 << 11) | sign
+        high_product(magnitude, u16x16::splat(simd, 31 << 11)) | sign
     } else {
-        high_product(value.bitcast::<u16x16<S>>() ^ 0x8000, 31 << 10)
+        let value = value.bitcast::<u16x16<S>>() ^ 0x8000;
+        high_product(value, u16x16::splat(simd, 31 << 10))
     }
 }
 
@@ -679,17 +681,6 @@ fn shifts_by_lane<S: Simd>(simd: S) -> bool {
     }
     let _ = simd;
     false
-}
-
-/// The high half of each lane of `x` times `by`.
-#[inline(always)]
-fn high_product<S: Simd>(x: u16x16<S>, by: u16) -> u16x16<S> {
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-    if x.simd.level().as_sse4_2().is_some() {
-        return x86::high_product(x, by);
-    }
-    let (low, high) = x.widening_mul(u16x16::splat(x.simd, by));
-    (low >> 16).narrow(high >> 16)
 }
 
 /// The rows of the block `bytes`, whose scalar part is `parsed`, in the
@@ -785,13 +776,11 @@ fn singles<S: Simd>(halves: u16x16<S>) -> u8x64<S> {
 mod x86 {
     #[cfg(target_arch = "x86")]
     use core::arch::x86::{
-        __m128i, __m256, __m256i, _mm_mulhi_epu16, _mm_set1_epi16, _mm256_cvtph_ps,
-        _mm256_mulhi_epu16, _mm256_packs_epi32, _mm256_packus_epi32, _mm256_set1_epi16,
+        __m128i, __m256, __m256i, _mm256_cvtph_ps, _mm256_packs_epi32, _mm256_packus_epi32,
     };
     #[cfg(target_arch = "x86_64")]
     use core::arch::x86_64::{
-        __m128i, __m256, __m256i, _mm_mulhi_epu16, _mm_set1_epi16, _mm256_cvtph_ps,
-        _mm256_mulhi_epu16, _mm256_packs_epi32, _mm256_packus_epi32, _mm256_set1_epi16,
+        __m128i, __m256, __m256i, _mm256_cvtph_ps, _mm256_packs_epi32, _mm256_packus_epi32,
     };
 
     use fearless_simd::prelude::*;
@@ -831,40 +820,6 @@ mod x86 {
             unreachable!("the caller found AVX2");
         };
         packus(token, a.into(), b.into()).simd_into(simd)
-    }
-
-    fearless_simd::kernel!(
-        #[inline(always)]
-        fn high_256(token: Avx2, x: __m256i, by: i16) -> __m256i {
-            let _ = token;
-            _mm256_mulhi_epu16(x, _mm256_set1_epi16(by))
-        }
-    );
-
-    fearless_simd::kernel!(
-        #[inline(always)]
-        fn high_128(token: Sse4_2, x: __m128i, by: i16) -> __m128i {
-            let _ = token;
-            _mm_mulhi_epu16(x, _mm_set1_epi16(by))
-        }
-    );
-
-    /// The high half of each lane of `x` times `by`, for a token that has
-    /// SSE4.2: the caller has asked it.
-    #[inline(always)]
-    pub(super) fn high_product<S: Simd>(x: u16x16<S>, by: u16) -> u16x16<S> {
-        let simd = x.simd;
-        let by = by.cast_signed();
-        if let Some(token) = simd.level().as_avx2() {
-            return high_256(token, x.into(), by).simd_into(simd);
-        }
-        let Some(token) = simd.level().as_sse4_2() else {
-            unreachable!("the caller found SSE4.2");
-        };
-        let (low, high) = x.split();
-        let low: u16x8<S> = high_128(token, low.into(), by).simd_into(simd);
-        let high: u16x8<S> = high_128(token, high.into(), by).simd_into(simd);
-        low.combine(high)
     }
 
     fearless_simd::kernel!(
