@@ -28,6 +28,8 @@
 //! # Ok::<(), Error>(())
 //! ```
 //!
+//! [`encode`](fn@crate::encode) does the same in one call, without a report.
+//!
 //! To decode images of BC6H, use [`decode`](crate::decode). It is exact by its
 //! specification, in integer steps, so every [`Profile`](crate::Profile)
 //! decodes it the same way.

@@ -27,7 +27,6 @@ pub(crate) fn status(error: Error) -> pnblock_status {
         Error::Pixels { .. } => PNBLOCK_BAD_PIXELS_SIZE,
         Error::Format { .. } | Error::Source { .. } => PNBLOCK_BAD_PIXEL_FORMAT,
         Error::Above { .. } => PNBLOCK_BAD_ABOVE_SIZE,
-        Error::NoEncoder { .. } => PNBLOCK_NO_ENCODER,
         Error::TooLarge { .. } => PNBLOCK_TOO_LARGE,
         Error::Weights { .. } => PNBLOCK_INVALID_ARGUMENT,
         // An error this version of the API does not name, or one of a

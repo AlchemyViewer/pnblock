@@ -7,11 +7,10 @@
 
 **Fast, exact BC texture decoding and encoding, in safe Rust.**
 
-pnblock decodes and encodes every BC texture format, BC1 through BC7.
-(BC6H is encoded from Rust only for now, by `pnblock::bc6h`.) It's made for software that loads, streams or caches
-GPU textures, such as viewers, game engines, asset pipelines and texture
-tools. It runs SIMD code on every modern CPU, and gives the same bytes on
-every machine.
+pnblock decodes and encodes every BC texture format, BC1 through BC7. It's
+made for software that loads, streams or caches GPU textures, such as
+viewers, game engines, asset pipelines and texture tools. It runs SIMD
+code on every modern CPU, and gives the same bytes on every machine.
 
 > **New to BC formats?** BC1 to BC7 (also known as DXT, S3TC, RGTC and
 > BPTC) are the compressed texture formats that desktop GPUs read
@@ -663,8 +662,6 @@ Run one with, for example,
 
 pnblock 0.1.0 is the first release. Coming next:
 
-- BC6H from `pnblock::encode`, C and JavaScript (its encoder is in
-  `pnblock::bc6h`);
 - two slower BC7 efforts, for higher quality.
 
 See the [changelog](CHANGELOG.md) for what each release brings.

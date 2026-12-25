@@ -39,7 +39,7 @@
 //!   time, and [`Decoder::with_profile`] sets the rounding for BC1 to BC5.
 //!   See [Decoding](#decoding).
 //! - **Encoding.** [`encode`](fn@encode) and `encode_to_vec` turn
-//!   [`Pixels`] into blocks of any format but BC6H, at an [`Effort`]. For
+//!   [`Pixels`] into blocks of any format, at an [`Effort`]. For
 //!   more control, use a format's own encoder: [`s3tc::Encoder`] for BC1,
 //!   BC2 and BC3, [`rgtc::Encoder`] for BC4 and BC5, [`bc6h::Encoder`] for
 //!   BC6H, and [`bc7::Encoder`] for BC7. See
@@ -186,7 +186,7 @@
 //!
 //! # Encoding
 //!
-//! One call encodes an image to any format in this table:
+//! One call encodes an image to any format:
 //!
 //! | [`Format`] | Good for | Encodes from |
 //! |---|---|---|
@@ -198,6 +198,8 @@
 //! | [`Bc4Snorm`](Format::Bc4Snorm) | Heights and offsets from -1 to 1 | `R8`, `R16`, signed |
 //! | [`Bc5Unorm`](Format::Bc5Unorm) | Normal maps | [`Rg8`](PixelFormat::Rg8), [`Rg16`](PixelFormat::Rg16); the red and green of `Rgba8`, `Bgra8` or `Rgb8` |
 //! | [`Bc5Snorm`](Format::Bc5Snorm) | Normal maps stored from -1 to 1 | `Rg8`, `Rg16`, signed |
+//! | [`Bc6hUfloat`](Format::Bc6hUfloat) | HDR colour: skies, reflections, lightmaps, emissive colour | [`Rgba16f`](PixelFormat::Rgba16f), [`Rgba32f`](PixelFormat::Rgba32f) |
+//! | [`Bc6hSfloat`](Format::Bc6hSfloat) | HDR values that go below 0 | `Rgba16f`, `Rgba32f` |
 //! | [`Bc7`](Format::Bc7) | Colour, with or without alpha | `Rgba8`, `Bgra8`, `Rgb8` |
 //!
 #![cfg_attr(feature = "encode", doc = "```")]
@@ -223,8 +225,8 @@
 //! [`Effort::Reference`] is the yardstick the others are measured against.
 //! How each one works, and how near it comes to the best blocks there are,
 //! is in the docs of [`s3tc`](s3tc#how-each-effort-works),
-//! [`rgtc`](rgtc#how-each-effort-works) and
-//! [`bc7`](bc7#how-each-effort-works).
+//! [`rgtc`](rgtc#how-each-effort-works), [`bc6h`](bc6h#how-each-effort-works)
+//! and [`bc7`](bc7#how-each-effort-works).
 //!
 //! ## BC1, BC2 and BC3
 //!
@@ -240,6 +242,14 @@
 //! from the format, and choose the channel BC4 reads from a colour image,
 //! and whether the least and greatest values are kept exact. Each encode
 //! returns a [`Report`](rgtc::Report), with the PSNR.
+//!
+//! ## BC6H
+//!
+//! [`bc6h::Encoder`] encodes HDR images, unsigned or signed, from half floats
+//! or single floats. Its [`Settings`](bc6h::Settings) are the format and the
+//! effort. A number the format can't hold is changed first, as the encoder's
+//! docs say: NaN becomes 0, and infinity the largest half float. Alpha isn't
+//! read. Each encode returns a [`Report`](bc6h::Report), with the PSNR.
 //!
 //! ## BC7
 //!
@@ -324,7 +334,8 @@
 //!   sets the build's target enables: build for the instruction set you
 //!   want. The encoders write the same bytes either way.
 //! - **`encode`** (on by default) adds the encoders: [`encode`](fn@encode),
-//!   [`s3tc`], [`rgtc`] and the encoder in [`bc7`], with the types they take.
+//!   [`s3tc`], [`rgtc`], [`bc6h`] and the encoder in [`bc7`], with the types
+//!   they take.
 //!   They are most of the crate and most of its build time, so if you only
 //!   decode, leave them out, with `default-features = false` and the `std`
 //!   feature. [`bc7::Block`] and the types of its fields stay.

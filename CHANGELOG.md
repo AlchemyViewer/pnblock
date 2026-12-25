@@ -35,9 +35,10 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   and what is past the largest half float as that. The report gives the exact
   error, in steps of a half float, and the PSNR. With the `parallel` feature,
   an encode spreads over a thread pool.
-- `pnblock::encode` encodes an image to any format but BC6H with one call, and `pnblock::encode_to_vec`
-  does so into a new buffer. `bc7::Encoder`, `rgtc::Encoder` and
-  `s3tc::Encoder` have an `encode_to_vec` too, which also returns the report.
+- `pnblock::encode` encodes an image to any format with one call, and
+  `pnblock::encode_to_vec` does so into a new buffer. `bc7::Encoder`,
+  `bc6h::Encoder`, `rgtc::Encoder` and `s3tc::Encoder` have an
+  `encode_to_vec` too, which also returns the report.
 - `bc7::Report::psnr` gives a BC7 encode's peak signal-to-noise ratio, as the
   other encoders' reports do. It is of all four channels, each counted by its
   weight in the metric.
@@ -49,7 +50,7 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   writes each row in its place and never reads the buffer, and an encode
   copies nothing.
 - `Format::encodes_from` tells you whether a format is encoded from a pixel
-  format. `Error::NoEncoder` is returned for a format with no encoder.
+  format.
 - `pnblock-capi`, a C API: decodes of every format by every profile,
   encodes to every format but BC6H with every setting but
   `Effort::Reference`, the sizes of buffers, and the codes containers

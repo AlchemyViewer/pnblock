@@ -36,11 +36,11 @@ use fearless_simd::prelude::*;
 
 use super::fields::Fields;
 use crate::encode::job::job;
-use crate::encode::size::Size;
+use crate::encode::size::{Size, readable};
 use crate::encode::{Effort, REFERENCE, no_reference};
 use crate::error::Error;
 use crate::level::Level;
-use crate::pixels::{PixelFormat, Pixels};
+use crate::pixels::Pixels;
 use quick::{Batch, Fits, LANES, Plan};
 pub use report::Report;
 pub use settings::Settings;
@@ -169,11 +169,7 @@ impl Encoder {
     /// - [`Error::TooLarge`] if the image is larger than this platform can
     ///   address.
     pub fn encode(&self, pixels: Pixels<'_>, blocks: &mut [u8]) -> Result<Report, Error> {
-        let Some(across) = self.sized(&pixels, blocks)? else {
-            return Ok(Report::default());
-        };
-        let (blocks, _) = blocks.as_chunks_mut::<16>();
-        Ok(self.blocks(&pixels, blocks, across, true))
+        self.run(&pixels, blocks, true)
     }
 
     /// Starts an encode of the image `pixels` into `blocks`, with options.
@@ -191,21 +187,27 @@ impl Encoder {
         self.level.unwrap_or_else(crate::level::best)
     }
 
+    /// [`Encoder::encode`], its report's error only where `measured`.
+    pub(crate) fn run(
+        &self,
+        pixels: &Pixels<'_>,
+        blocks: &mut [u8],
+        measured: bool,
+    ) -> Result<Report, Error> {
+        let Some(across) = self.sized(pixels, blocks)? else {
+            return Ok(Report::default());
+        };
+        let (blocks, _) = blocks.as_chunks_mut::<16>();
+        Ok(self.blocks(pixels, blocks, across, measured))
+    }
+
     /// The blocks across the image `pixels`; none where it has no blocks. An
     /// [`Error`] where the format is not encoded from such pixels, or a size
     /// is wrong.
     fn sized(&self, pixels: &Pixels<'_>, blocks: &[u8]) -> Result<Option<usize>, Error> {
-        self.readable(pixels)?;
-        Size::of(self.settings.format(), pixels, blocks)?.across(pixels)
-    }
-
-    /// Refuses pixels that BC6H is not encoded from.
-    const fn readable(&self, pixels: &Pixels<'_>) -> Result<(), Error> {
-        let (format, pixels) = (self.settings.format(), pixels.format);
-        match pixels {
-            PixelFormat::Rgba16f | PixelFormat::Rgba32f => Ok(()),
-            _ => Err(Error::Source { format, pixels }),
-        }
+        let format = self.settings.format();
+        readable(format, pixels)?;
+        Size::of(format, pixels, blocks)?.across(pixels)
     }
 
     /// Encodes `pixels`, an image of `across` blocks a row whose sizes are
@@ -289,8 +291,7 @@ impl Encoder {
     /// Those of [`Encoder::encode`], but for [`Error::Blocks`].
     #[cfg_attr(docsrs, doc(cfg(feature = "std")))]
     pub fn encode_to_vec(&self, pixels: Pixels<'_>) -> Result<(std::vec::Vec<u8>, Report), Error> {
-        self.readable(&pixels)?;
-        let mut blocks = crate::encode::size::room(self.settings.format(), &pixels)?;
+        let mut blocks = crate::encode::size::buffer(self.settings.format(), &pixels)?;
         let report = self.encode(pixels, &mut blocks)?;
         Ok((blocks, report))
     }
