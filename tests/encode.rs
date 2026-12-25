@@ -96,6 +96,19 @@ fn cases(debug: u32, release: u32) -> ProptestConfig {
     })
 }
 
+/// An encoder with `settings` at each instruction set level the machine has;
+/// or, where it has none of [`Level`]'s, as an x86-64 build without `std`
+/// finds none, one that runs what the build's target has.
+fn at_every_level(settings: Settings) -> Vec<Encoder> {
+    let mut all: Vec<Encoder> = Level::available()
+        .map(|level| Encoder::at(settings, level).expect("a level the machine has"))
+        .collect();
+    if all.is_empty() {
+        all.push(Encoder::new(settings));
+    }
+    all
+}
+
 /// An image as RGBA, four bytes a pixel, with no gap between its rows.
 #[derive(Clone, Debug)]
 struct Image {
@@ -759,8 +772,7 @@ fn exact_extremes_are_kept(image: &Image, effort: Effort) {
             .with_metric(metric)
             .with_exact_extremes(true);
         let mut first: Option<(Vec<u8>, Report)> = None;
-        for level in Level::available() {
-            let encoder = Encoder::at(settings, level).expect("a level it has");
+        for encoder in at_every_level(settings) {
             let mut blocks = vec![0u8; 16 * image.blocks()];
             let report = encoder
                 .encode(image.pixels(), &mut blocks)
@@ -769,7 +781,8 @@ fn exact_extremes_are_kept(image: &Image, effort: Effort) {
                 assert_eq!(
                     (&blocks, &report),
                     (made, made_report),
-                    "{metric:?} {level:?}"
+                    "{metric:?} {:?}",
+                    encoder.level()
                 );
             } else {
                 if counts {
@@ -1806,8 +1819,8 @@ fn a_scratch_changes_no_block() {
         for effort in QUICK {
             for metric in [Metric::Uniform, Metric::Weights([3, 5, 1, 2])] {
                 let settings = Settings::new(effort).with_metric(metric);
-                for level in Level::available() {
-                    let encoder = Encoder::at(settings, level).expect("a level the machine has");
+                for encoder in at_every_level(settings) {
+                    let level = encoder.level();
                     for top in (0..h).step_by(4) {
                         let rows = 4.min(h - top);
                         let band = Pixels::rgba8(
@@ -1895,15 +1908,15 @@ fn rgb_pixels_encode_as_opaque_rgba_ones() {
                 let report = Encoder::new(settings)
                     .encode(rgba, &mut expected)
                     .expect("sizes that agree");
-                for level in Level::available() {
-                    let encoder = Encoder::at(settings, level).expect("a level the machine has");
+                for encoder in at_every_level(settings) {
                     let mut blocks = vec![0u8; expected.len()];
                     let at = encoder
                         .encode(pixels, &mut blocks)
                         .expect("sizes that agree");
                     assert!(
                         blocks == expected && at == report,
-                        "{effort:?} at {level:?}, {over} bytes between rows"
+                        "{effort:?} at {:?}, {over} bytes between rows",
+                        encoder.level()
                     );
                 }
             }
@@ -2728,9 +2741,7 @@ fn quick_efforts_fit_half_a_main_threads_stack() {
                         #[cfg(feature = "unstable-rdo")]
                         plain.with_rdo(Rdo::Standard),
                     ] {
-                        for level in Level::available() {
-                            let encoder =
-                                Encoder::at(settings, level).expect("a level the machine has");
+                        for encoder in at_every_level(settings) {
                             let mut blocks = vec![0u8; 16 * image.blocks()];
                             encoder
                                 .encode(image.pixels(), &mut blocks)
@@ -3667,15 +3678,15 @@ fn a_batch_of_many_planes_writes_the_blocks_of_its_rows() {
             Settings::new(effort),
             Settings::new(effort).with_exact_extremes(true),
         ] {
-            for level in Level::available() {
-                let encoder = Encoder::at(settings, level).expect("a level the machine has");
+            for encoder in at_every_level(settings) {
                 let mut blocks = vec![0u8; 16 * image.blocks()];
                 let report = encoder
                     .encode(image.pixels(), &mut blocks)
                     .expect("sizes that agree");
                 assert!(
                     (blocks, report) == banded(&image, &encoder, 1),
-                    "{settings:?} at {level:?}"
+                    "{settings:?} at {:?}",
+                    encoder.level()
                 );
             }
         }
