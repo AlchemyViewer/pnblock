@@ -43,7 +43,7 @@ fn the_float_maths_without_std_is_the_processors() {
     for quarter in -1200..=1200 {
         same(f64::from(quarter) / 4.0);
     }
-    for bits in (0..=u64::MAX - (1 << 40)).step_by(1 << 40) {
+    for bits in (0..u64::MAX >> 40).map(|high| high << 40) {
         let x = f64::from_bits(bits);
         if x.is_finite() {
             same(x);

@@ -203,6 +203,15 @@ cargo clippy --lib --no-default-features --features encode --target i686-unknown
 cargo check --lib --target s390x-unknown-linux-gnu
 ```
 
+Far smaller images are too large to address on a 32-bit target, so the tests
+of such sizes run on one too. Miri runs them, as it needs no 32-bit system
+libraries. It takes a nightly toolchain with the `miri` and `rust-src`
+components:
+
+```
+cargo +nightly miri nextest run --target i686-unknown-linux-gnu -E 'test(/addressed|wrong_size/)'
+```
+
 ### The C API's unsafe code
 
 The C API is the one part of pnblock that ships `unsafe` code, so it has
@@ -378,7 +387,7 @@ Three workflows live in `.github/workflows`:
 
 | Workflow | When it runs | What it does |
 |---|---|---|
-| `ci.yml` | Every push to `main`, every pull request, and by hand | The checks above, with tests on Linux, Windows, macOS and AArch64 Linux; cargo deny; the MSRV; the long sweeps; the docs as docs.rs builds them; the C API under Miri and AddressSanitizer; a short fuzz run on x86-64 and AArch64; and a lint of the workflows themselves |
+| `ci.yml` | Every push to `main`, every pull request, and by hand | The checks above, with tests on Linux, Windows, macOS and AArch64 Linux; cargo deny; the MSRV; the long sweeps; the docs as docs.rs builds them; the C API under Miri and AddressSanitizer, and the tests of sizes under Miri on a 32-bit target; a short fuzz run on x86-64 and AArch64; and a lint of the workflows themselves |
 | `weekly.yml` | Mondays at 04:17 UTC, and by hand | Security advisories, the newest stable and beta compilers, the C programs linked to a release build of the C API on Windows, macOS and x86-64 Linux, and a longer fuzz run that also trims the fuzz corpus |
 | `codeql.yml` | Every push to `main`, every pull request, and weekly | GitHub's CodeQL scanning of the Rust code and of the workflows |
 

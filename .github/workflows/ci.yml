@@ -428,6 +428,11 @@ jobs:
       - run: cargo miri nextest run --package pnblock-capi --locked --no-fail-fast --features unstable-rdo fresh_memory
         env:
           RUSTFLAGS: -C target-cpu=x86-64-v3
+      # The crate's own tests of images too large to address, on a 32-bit
+      # target, where far smaller ones are. The crate has no unsafe code for
+      # Miri to check: it is here to run a 32-bit program without needing a
+      # 32-bit system's libraries.
+      - run: cargo miri nextest run --locked --no-fail-fast --target i686-unknown-linux-gnu -E 'test(/addressed|wrong_size/)'
 
   # The same tests, and the C program, stopped at a read or write past any
   # allocation, or a leak.
