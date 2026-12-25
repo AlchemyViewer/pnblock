@@ -56,8 +56,8 @@ impl Encoder {
     /// The fewest blocks a band holds, by the slower of the efforts the
     /// settings name: an escalation can encode every block again.
     fn band_blocks(&self) -> usize {
-        let own = band_blocks(self.settings.effort);
-        match self.settings.threshold.and(self.settings.escalation) {
+        let own = band_blocks(self.settings.effort());
+        match self.settings.threshold().and(self.settings.escalation()) {
             Some(again) => own.min(band_blocks(again)),
             None => own,
         }
@@ -148,16 +148,16 @@ impl Encoder {
             return self.run(pixels, choices, blocks, scratch, above);
         }
         let level = self.level.unwrap_or_else(crate::level::best);
-        let again = choices.is_none() && self.settings.escalation.is_some();
-        let limit = self.settings.threshold.map(|threshold| Limit {
+        let again = choices.is_none() && self.settings.escalation().is_some();
+        let limit = self.settings.threshold().map(|threshold| Limit {
             threshold,
-            clear_color_ignored: self.settings.clear_color_ignored,
+            clear_color_ignored: self.settings.clear_color_ignored(),
             error_of_shown: false,
             cutoff: 0,
         });
         let checks = Checks {
             limit: limit.filter(|_| !again || rewrite),
-            alpha: self.settings.alpha_counts,
+            alpha: self.settings.alpha_counts(),
         };
         let checking = checks.limit.is_some() || checks.alpha;
         let (blocks, _) = blocks.as_chunks_mut::<16>();

@@ -6,7 +6,8 @@ use fearless_simd::Level;
 
 use super::Bc7;
 use crate::bc7::encode::perceptual;
-use crate::bc7::encode::{AlphaCounts, Effort, Encoder, Metric, Settings};
+use crate::bc7::encode::{Effort, Encoder, Metric, Settings};
+use crate::encode::color::AlphaCounts;
 use crate::encode::color::check::{Limit, RUN, over};
 use crate::encode::color::source::Order;
 use crate::pixels::{PixelFormat, Pixels, PixelsMut};
@@ -329,7 +330,7 @@ fn rgba_bgra_and_rgb_pixels_check_alike() {
                         encode(Pixels::rgb8(&orders.rgb, w, h, three)) == opaque,
                         "RGB, {what}"
                     );
-                    if settings.alpha_counts {
+                    if settings.alpha_counts() {
                         let all = (width * height) as u64;
                         let none = AlphaCounts::NONE;
                         assert_eq!(want.1.alpha(), Some(none.with(alpha)), "{what}");

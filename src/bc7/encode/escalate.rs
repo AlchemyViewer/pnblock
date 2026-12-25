@@ -49,17 +49,18 @@ impl Encoder {
         scratch: Option<&mut Scratch>,
         report: &mut Report,
     ) {
-        let Some(effort) = self.settings.escalation else {
+        let Some(effort) = self.settings.escalation() else {
             return;
         };
         let level = self.level.unwrap_or_else(crate::level::best);
         let encoder = Encoder {
             level: Some(level),
             limit: Some(limit),
-            ..Encoder::new(Settings {
-                exact_extremes: self.settings.exact_extremes,
-                ..Settings::new(effort).with_metric(self.settings.metric)
-            })
+            ..Encoder::new(
+                Settings::new(effort)
+                    .with_metric(self.settings.metric())
+                    .with_exact_extremes(self.settings.exact_extremes()),
+            )
         };
         let up = Up {
             encoder,
