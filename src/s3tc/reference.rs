@@ -8,8 +8,9 @@
 //! sixteen alphas of four bits, BC3's an RGTC channel.
 
 use super::palette;
+use crate::decode::Image;
 use crate::format::Format;
-use crate::pixels::{PixelFormat, Rows};
+use crate::pixels::PixelFormat;
 use crate::profile::Profile;
 use crate::rgtc;
 use crate::walk;
@@ -67,31 +68,17 @@ pub(crate) fn texels(profile: Profile, format: Format, bytes: &[u8]) -> [[u8; 4]
     }
 }
 
-/// Decodes `blocks` of `format`, BC1 to BC3, rows of them from the top,
-/// into the `width` by `height` pixels of `out`, whose rows lie as
-/// `rows` says, as `pixels`, RGBA8 or BGRA8, by `profile`'s palettes. The
-/// caller has checked the sizes, and that `format` decodes to `pixels`.
-#[expect(clippy::too_many_arguments, reason = "an image, and how to read it")]
-pub(crate) fn image(
-    profile: Profile,
-    format: Format,
-    pixels: PixelFormat,
-    blocks: &[u8],
-    width: usize,
-    height: usize,
-    out: &mut [u8],
-    rows: Rows,
-) {
-    let bgra = pixels == PixelFormat::Bgra8;
+/// Decodes `image`, of BC1 to BC3.
+pub(crate) fn image(image: &mut Image<'_>) {
+    let (profile, format) = (image.profile, image.format);
+    let bgra = image.pixels == PixelFormat::Bgra8;
     let order = |[r, g, b, a]: [u8; 4]| if bgra { [b, g, r, a] } else { [r, g, b, a] };
     if format.block_bytes() == 8 {
-        let (blocks, _) = blocks.as_chunks::<8>();
-        walk::reference(blocks, width, height, out, rows, |bytes| {
+        walk::reference(image, |bytes: &[u8; 8]| {
             texels(profile, format, bytes).map(order)
         });
     } else {
-        let (blocks, _) = blocks.as_chunks::<16>();
-        walk::reference(blocks, width, height, out, rows, |bytes| {
+        walk::reference(image, |bytes: &[u8; 16]| {
             texels(profile, format, bytes).map(order)
         });
     }

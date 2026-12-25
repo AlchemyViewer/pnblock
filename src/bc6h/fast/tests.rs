@@ -1,48 +1,29 @@
 //! The fast decoder against the reference, at every instruction set the
 //! host has.
 
-use crate::testing::{fallback, fresh};
+use crate::testing::{HALF_MAIN_STACK, fresh, host_levels};
 use std::vec;
 use std::vec::Vec;
 
 use fearless_simd::prelude::*;
 use fearless_simd::{Level, dispatch, u16x16};
 
-use super::{decode, image, singles};
+use super::{image, singles};
 use crate::bc6h::fields::Fields;
 use crate::bc6h::reference::{self, single};
 use crate::bc6h::tables::MODES;
 use crate::bc7::block::tests::Random;
-use crate::level::vectors;
-use crate::pixels::{PixelFormat, Rows};
-
-/// Half the stack of a Windows program's main thread, the least a main
-/// thread has among the platforms the workspace is tested on.
-const HALF_MAIN_STACK: usize = 512 * 1024;
+use crate::decode::Image;
+use crate::decode::tests::upright;
+use crate::format::Format;
+use crate::pixels::PixelFormat;
 
 const PIXELS: [PixelFormat; 2] = [PixelFormat::Rgba16f, PixelFormat::Rgba32f];
 
-/// Every instruction set level this host can run, best first, down to the
-/// scalar fallback, which a target without SIMD runs, where the build has it.
-fn host_levels() -> Vec<Level> {
-    let best = Level::try_detect().unwrap_or(Level::baseline());
-    let mut all = vec![best];
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-    {
-        all.extend(best.as_avx512().map(Level::Avx512));
-        all.extend(best.as_avx2().map(Level::Avx2));
-        all.extend(best.as_sse4_2().map(Level::Sse4_2));
-        all.extend(best.as_sse2().map(Level::Sse2));
-    };
-    all.push(Level::baseline());
-    all.extend(fallback());
-    all
-}
-
-/// Decodes `blocks` as an image `across` blocks wide with the fast decoder
-/// at `level`. At a level where [`image`] runs the reference, with the
-/// vector code as well: a target with vectors this host cannot run
-/// compiles that same code.
+/// Decodes `blocks` as an image `across` blocks wide with the vector code at
+/// `level`, even at the scalar fallback, where the decoder runs the reference
+/// instead: a target with vectors this host cannot run compiles the same
+/// code.
 fn fast(
     level: Level,
     blocks: &[[u8; 16]],
@@ -55,19 +36,8 @@ fn fast(
     let mut out = vec![0x5A; row * height];
     image(
         level,
-        blocks,
-        width,
-        height,
-        &mut out,
-        Rows::upright(row),
-        signed,
-        pixels,
+        &mut whole(blocks, signed, (width, height), pixels, &mut out, row),
     );
-    if !vectors(level) {
-        let mut lanes = vec![0x5A; out.len()];
-        dispatch!(level, simd => decode(simd, blocks, width, height, &mut lanes, Rows::upright(row), signed, pixels));
-        assert_eq!(lanes, out, "the vector code at {level:?}");
-    }
     out
 }
 
@@ -75,16 +45,32 @@ fn slow(blocks: &[[u8; 16]], across: usize, signed: bool, pixels: PixelFormat) -
     let (width, height) = (4 * across, 4 * blocks.len() / across);
     let row = pixels.bytes_per_pixel() * width;
     let mut out = vec![0xA5; row * height];
-    reference::image(
+    reference::image(&mut whole(
         blocks,
-        width,
-        height,
-        &mut out,
-        Rows::upright(row),
         signed,
+        (width, height),
         pixels,
-    );
+        &mut out,
+        row,
+    ));
     out
+}
+
+/// An image of `blocks` to decode: [`upright`], of BC6H, signed or not.
+fn whole<'a>(
+    blocks: &'a [[u8; 16]],
+    signed: bool,
+    size: (usize, usize),
+    pixels: PixelFormat,
+    out: &'a mut [u8],
+    stride: usize,
+) -> Image<'a> {
+    let format = if signed {
+        Format::Bc6hSfloat
+    } else {
+        Format::Bc6hUfloat
+    };
+    upright(format, blocks.as_flattened(), size, pixels, out, stride)
 }
 
 /// Holds every level's decode of `blocks` to the reference's, in both
@@ -253,7 +239,7 @@ fn blocks_at_the_edges_are_cut_to_the_image() {
                 let blocks = random_blocks(&mut random, across * down);
                 // A whole image of the blocks, to cut the expected pixels
                 // from.
-                let whole = slow(&blocks, across, true, pixels);
+                let all = slow(&blocks, across, true, pixels);
                 for (pad, tail) in [(0, 0), (3, 0), (16, 5)] {
                     let stride = size * width + pad;
                     let len = stride * (height - 1) + size * width + tail;
@@ -261,39 +247,17 @@ fn blocks_at_the_edges_are_cut_to_the_image() {
                     for y in 0..height {
                         let from = 4 * size * across * y;
                         expected[y * stride..y * stride + size * width]
-                            .copy_from_slice(&whole[from..from + size * width]);
+                            .copy_from_slice(&all[from..from + size * width]);
                     }
+                    let size = (width, height);
                     let mut out = vec![0xC3u8; len];
-                    reference::image(
-                        &blocks,
-                        width,
-                        height,
-                        &mut out,
-                        Rows::upright(stride),
-                        true,
-                        pixels,
-                    );
+                    reference::image(&mut whole(&blocks, true, size, pixels, &mut out, stride));
                     assert_eq!(out, expected, "the reference at {width}x{height}");
                     for level in host_levels() {
                         let mut out = vec![0xC3u8; len];
-                        image(
-                            level,
-                            &blocks,
-                            width,
-                            height,
-                            &mut out,
-                            Rows::upright(stride),
-                            true,
-                            pixels,
-                        );
+                        let to = &mut whole(&blocks, true, size, pixels, &mut out, stride);
+                        image(level, to);
                         assert_eq!(out, expected, "{level:?} at {width}x{height}");
-                    }
-                    for level in fallback() {
-                        let mut out = vec![0xC3u8; len];
-                        dispatch!(level, simd => {
-                            decode(simd, &blocks, width, height, &mut out, Rows::upright(stride), true, pixels);
-                        });
-                        assert_eq!(out, expected, "lanes at {width}x{height}");
                     }
                 }
             }
@@ -365,16 +329,9 @@ fn decodes_at_every_level_fit_a_main_threads_stack() {
                         let (width, height) = (19, 31);
                         let row = pixels.bytes_per_pixel() * width;
                         let mut out = vec![0; row * height];
-                        image(
-                            level,
-                            &blocks,
-                            width,
-                            height,
-                            &mut out,
-                            Rows::upright(row),
-                            signed,
-                            pixels,
-                        );
+                        let to =
+                            &mut whole(&blocks, signed, (width, height), pixels, &mut out, row);
+                        crate::bc6h::image(Some(level), to);
                     }
                 }
             }

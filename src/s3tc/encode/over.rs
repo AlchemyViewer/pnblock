@@ -6,6 +6,7 @@ use fearless_simd::Level;
 
 use super::settings::LeftOut;
 use super::{Encoder, Report, alpha};
+use crate::decode::Image;
 use crate::encode::color::check::{self, Checks, Decode, Limit, RUN};
 use crate::encode::color::escalate::{self, Again};
 use crate::format::Format;
@@ -32,18 +33,17 @@ impl<const BYTES: usize> Decode<BYTES> for Stored {
     #[inline(always)]
     fn decode(self, level: Level, run: &[[u8; BYTES]], decoded: &mut [u8; RUN * 64]) {
         let wide = 4 * run.len();
-        let decoded = &mut decoded[..64 * run.len()];
-        crate::s3tc::DECODERS.image(
-            Some(level),
-            Profile::Exact,
-            self.0,
-            PixelFormat::Rgba8,
-            run.as_flattened(),
-            wide,
-            4,
-            decoded,
-            Rows::upright(4 * wide),
-        );
+        let image = &mut Image {
+            format: self.0,
+            profile: Profile::Exact,
+            blocks: run.as_flattened(),
+            width: wide,
+            height: 4,
+            pixels: PixelFormat::Rgba8,
+            out: decoded,
+            rows: Rows::upright(4 * wide),
+        };
+        crate::s3tc::image(Some(level), image);
     }
 }
 

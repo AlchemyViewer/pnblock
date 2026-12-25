@@ -1,7 +1,7 @@
 //! The fast decoder against the reference, at every instruction set the
 //! host has, for every format, pixel format and profile.
 
-use crate::testing::{fallback, fresh};
+use crate::testing::{HALF_MAIN_STACK, fresh, host_levels};
 use std::vec;
 use std::vec::Vec;
 
@@ -10,15 +10,13 @@ use fearless_simd::{Level, dispatch};
 
 use super::{Amd, Colors, Ends, Exact, Intel, Nvidia, image, palette_bytes};
 use crate::bc7::block::tests::Random;
+use crate::decode::Image;
+use crate::decode::tests::upright;
 use crate::format::Format;
-use crate::pixels::{PixelFormat, Rows};
+use crate::pixels::PixelFormat;
 use crate::profile::Profile;
 use crate::s3tc::palette::tests::{every_pair, pack};
 use crate::s3tc::{palette, reference};
-
-/// Half the stack of a Windows program's main thread, the least a main
-/// thread has among the platforms the workspace is tested on.
-const HALF_MAIN_STACK: usize = 512 * 1024;
 
 const FORMATS: [Format; 4] = [Format::Bc1Rgb, Format::Bc1Rgba, Format::Bc2, Format::Bc3];
 
@@ -32,23 +30,6 @@ const PROFILES: [Profile; 5] = [
     Profile::Apple,
 ];
 
-/// Every instruction set level this host can run, best first, down to the
-/// scalar fallback, which a target without SIMD runs, where the build has it.
-fn host_levels() -> Vec<Level> {
-    let best = Level::try_detect().unwrap_or(Level::baseline());
-    let mut all = vec![best];
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-    {
-        all.extend(best.as_avx512().map(Level::Avx512));
-        all.extend(best.as_avx2().map(Level::Avx2));
-        all.extend(best.as_sse4_2().map(Level::Sse4_2));
-        all.extend(best.as_sse2().map(Level::Sse2));
-    };
-    all.push(Level::baseline());
-    all.extend(fallback());
-    all
-}
-
 /// Decodes `blocks` of `format` as an image `across` blocks wide, by the
 /// vector code at `level` or (`level` none) the reference.
 fn decode(
@@ -61,33 +42,14 @@ fn decode(
 ) -> Vec<u8> {
     let count = blocks.len() / format.block_bytes();
     let (width, height) = (4 * across, 4 * count / across);
-    let mut out = vec![0x5A; 4 * width * height];
-    if let Some(level) = level {
+    let mut out = vec![if level.is_some() { 0x5A } else { 0xA5 }; 4 * width * height];
+    let upright = upright(format, blocks, (width, height), pixels, &mut out, 4 * width);
+    let to = &mut Image { profile, ..upright };
+    match level {
         // The vector code even where the decoder runs the reference: a
         // target with vectors this host cannot run compiles the same code.
-        image(
-            level,
-            profile,
-            format,
-            pixels,
-            blocks,
-            width,
-            height,
-            &mut out,
-            Rows::upright(4 * width),
-        );
-    } else {
-        out.fill(0xA5);
-        reference::image(
-            profile,
-            format,
-            pixels,
-            blocks,
-            width,
-            height,
-            &mut out,
-            Rows::upright(4 * width),
-        );
+        Some(level) => image(level, to),
+        None => reference::image(to),
     }
     out
 }
@@ -309,34 +271,17 @@ fn blocks_at_the_edges_are_cut_to_the_image() {
                                 .copy_from_slice(&whole[from..from + 4 * width]);
                         }
                         let mut out = vec![0xC3u8; len];
-                        let blocks = &blocks;
-                        reference::image(
-                            Profile::Exact,
-                            format,
-                            pixels,
-                            blocks,
-                            width,
-                            height,
-                            &mut out,
-                            Rows::upright(stride),
-                        );
+                        let size = (width, height);
+                        let to = &mut upright(format, &blocks, size, pixels, &mut out, stride);
+                        reference::image(to);
                         assert_eq!(
                             out, expected,
                             "the reference at {width}x{height}, stride {stride}"
                         );
                         for level in host_levels() {
                             let mut out = vec![0xC3u8; len];
-                            image(
-                                level,
-                                Profile::Exact,
-                                format,
-                                pixels,
-                                blocks,
-                                width,
-                                height,
-                                &mut out,
-                                Rows::upright(stride),
-                            );
+                            let to = &mut upright(format, &blocks, size, pixels, &mut out, stride);
+                            image(level, to);
                             assert_eq!(
                                 out, expected,
                                 "{format:?} to {pixels:?} at {level:?}, {width}x{height}, stride {stride}"
@@ -373,17 +318,10 @@ fn decodes_at_every_level_fit_a_main_threads_stack() {
                             // edges.
                             let (width, height) = (19, 31);
                             let mut out = vec![0; 4 * width * height];
-                            crate::s3tc::DECODERS.image(
-                                Some(level),
-                                profile,
-                                *format,
-                                pixels,
-                                blocks,
-                                width,
-                                height,
-                                &mut out,
-                                Rows::upright(4 * width),
-                            );
+                            let size = (width, height);
+                            let upright =
+                                upright(*format, blocks, size, pixels, &mut out, 4 * width);
+                            crate::s3tc::image(Some(level), &mut Image { profile, ..upright });
                         }
                     }
                 }

@@ -1,7 +1,7 @@
 //! The fast decoder against the reference, at every instruction set the
 //! host has, for every format, pixel format and profile.
 
-use crate::testing::{fallback, fresh};
+use crate::testing::{HALF_MAIN_STACK, fresh, host_levels};
 use std::vec;
 use std::vec::Vec;
 
@@ -10,15 +10,13 @@ use fearless_simd::{Level, dispatch, i32x8};
 
 use super::{Amd, Apple, Channel, Exact, Intel, Nvidia, Palette, image};
 use crate::bc7::block::tests::Random;
+use crate::decode::Image;
+use crate::decode::tests::upright;
 use crate::format::Format;
-use crate::pixels::{PixelFormat, Rows};
+use crate::pixels::PixelFormat;
 use crate::profile::Profile;
 use crate::rgtc::palette::{self, AMD_LOW};
 use crate::rgtc::reference;
-
-/// Half the stack of a Windows program's main thread, the least a main
-/// thread has among the platforms the workspace is tested on.
-const HALF_MAIN_STACK: usize = 512 * 1024;
 
 const FORMATS: [Format; 4] = [
     Format::Bc4Unorm,
@@ -34,23 +32,6 @@ const PROFILES: [Profile; 5] = [
     Profile::Nvidia,
     Profile::Apple,
 ];
-
-/// Every instruction set level this host can run, best first, down to the
-/// scalar fallback, which a target without SIMD runs, where the build has it.
-fn host_levels() -> Vec<Level> {
-    let best = Level::try_detect().unwrap_or(Level::baseline());
-    let mut all = vec![best];
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-    {
-        all.extend(best.as_avx512().map(Level::Avx512));
-        all.extend(best.as_avx2().map(Level::Avx2));
-        all.extend(best.as_sse4_2().map(Level::Sse4_2));
-        all.extend(best.as_sse2().map(Level::Sse2));
-    };
-    all.push(Level::baseline());
-    all.extend(fallback());
-    all
-}
 
 /// An image `across` blocks wide of `blocks`: its width, height and
 /// stride as `pixels` lays it out.
@@ -78,17 +59,8 @@ fn fast(
 ) -> Vec<u8> {
     let (width, height, stride) = shape(format, pixels, blocks, across);
     let mut out = vec![0x5A; stride * height];
-    image(
-        level,
-        profile,
-        format,
-        pixels,
-        blocks,
-        width,
-        height,
-        &mut out,
-        Rows::upright(stride),
-    );
+    let upright = upright(format, blocks, (width, height), pixels, &mut out, stride);
+    image(level, &mut Image { profile, ..upright });
     out
 }
 
@@ -101,16 +73,8 @@ fn slow(
 ) -> Vec<u8> {
     let (width, height, stride) = shape(format, pixels, blocks, across);
     let mut out = vec![0xA5; stride * height];
-    reference::image(
-        profile,
-        format,
-        pixels,
-        blocks,
-        width,
-        height,
-        &mut out,
-        Rows::upright(stride),
-    );
+    let upright = upright(format, blocks, (width, height), pixels, &mut out, stride);
+    reference::image(&mut Image { profile, ..upright });
     out
 }
 
@@ -373,33 +337,17 @@ fn blocks_at_the_edges_are_cut_to_the_image() {
                                 .copy_from_slice(&whole[from..from + row]);
                         }
                         let mut out = vec![0xC3u8; len];
-                        reference::image(
-                            Profile::Exact,
-                            format,
-                            pixels,
-                            &blocks,
-                            width,
-                            height,
-                            &mut out,
-                            Rows::upright(stride),
-                        );
+                        let size = (width, height);
+                        let to = &mut upright(format, &blocks, size, pixels, &mut out, stride);
+                        reference::image(to);
                         assert_eq!(
                             out, expected,
                             "the reference at {width}x{height}, stride {stride}"
                         );
                         for level in host_levels() {
                             let mut out = vec![0xC3u8; len];
-                            image(
-                                level,
-                                Profile::Exact,
-                                format,
-                                pixels,
-                                &blocks,
-                                width,
-                                height,
-                                &mut out,
-                                Rows::upright(stride),
-                            );
+                            let to = &mut upright(format, &blocks, size, pixels, &mut out, stride);
+                            image(level, to);
                             assert_eq!(
                                 out, expected,
                                 "{format:?} to {pixels:?} at {level:?}, {width}x{height}, stride {stride}"
@@ -437,17 +385,9 @@ fn decodes_at_every_level_fit_a_main_threads_stack() {
                             let (width, height) = (19, 31);
                             let stride = width * pixels.bytes_per_pixel();
                             let mut out = vec![0; stride * height];
-                            crate::rgtc::DECODERS.image(
-                                Some(level),
-                                profile,
-                                *format,
-                                pixels,
-                                blocks,
-                                width,
-                                height,
-                                &mut out,
-                                Rows::upright(stride),
-                            );
+                            let size = (width, height);
+                            let upright = upright(*format, blocks, size, pixels, &mut out, stride);
+                            crate::rgtc::image(Some(level), &mut Image { profile, ..upright });
                         }
                     }
                 }

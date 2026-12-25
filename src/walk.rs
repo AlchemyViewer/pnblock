@@ -5,7 +5,7 @@
 //! right or the bottom edge cuts a pixel row at a time, the part inside
 //! the image only.
 //!
-//! The vector walk, [`image`], takes its kernel as a [`Kernel`], a trait
+//! The vector walk, [`run`], takes its kernel as a [`Kernel`], a trait
 //! whose methods are inlined into it, and never as closures. A closure
 //! that holds vector code is built for the build's target, not for the
 //! level the walk was dispatched to, so its every vector operation would
@@ -13,13 +13,14 @@
 //! takes its decoder of a block as a function.
 
 use fearless_simd::prelude::*;
-use fearless_simd::{Level, dispatch, u8x16, u64x2};
+use fearless_simd::{Level, dispatch};
 
+use crate::decode::Image;
 use crate::pixels::Rows;
 
-/// A format's decoder of one block in vector code, as [`image`] drives
-/// it, for blocks of `BLOCK` bytes and rows of four pixels of `ROW` bytes:
-/// four times the bytes a pixel takes in the output.
+/// A format's decoder of one block in vector code, as [`run`] drives it, for
+/// blocks of `BLOCK` bytes and rows of four pixels of `ROW` bytes: four times
+/// the bytes a pixel takes in the output.
 ///
 /// A block's decode is in two parts. The scalar part reads what the
 /// vector part needs from the block's bytes, often through a chain of
@@ -31,8 +32,9 @@ pub(crate) trait Kernel<const BLOCK: usize, const ROW: usize>: Copy {
     /// What the scalar part of a block's decode gives the vector part.
     type Parsed: Copy;
 
-    /// A row of a block's four pixels, as the vector part gives it.
-    type Row<S: Simd>: Copy;
+    /// A row of a block's four pixels, as the vector part gives it: a vector
+    /// or an array of the bytes the output takes.
+    type Row<S: Simd>: Copy + Into<[u8; ROW]>;
 
     /// The scalar part of decoding the block `bytes`.
     fn parse(self, bytes: &[u8; BLOCK]) -> Self::Parsed;
@@ -41,28 +43,18 @@ pub(crate) trait Kernel<const BLOCK: usize, const ROW: usize>: Copy {
     /// whose scalar part is `parsed`.
     fn rows<S: Simd>(self, simd: S, bytes: &[u8; BLOCK], parsed: Self::Parsed)
     -> [Self::Row<S>; 4];
-
-    /// Writes `row`'s four pixels to `out`.
-    fn store<S: Simd>(row: Self::Row<S>, out: &mut [u8; ROW]);
-
-    /// `row`'s four pixels, for a block the image's edge cuts.
-    fn bytes<S: Simd>(row: &Self::Row<S>) -> &[u8; ROW];
 }
 
-/// Decodes `blocks`, rows of them from the top, into the `width` by
-/// `height` pixels of `out`, whose rows lie as `rows` says, with
-/// `kernel` and `simd`'s instruction set. The caller has checked the
-/// sizes.
+/// Decodes `image` with `kernel` and `simd`'s instruction set.
 #[inline(always)]
-pub(crate) fn image<S: Simd, K: Kernel<BLOCK, ROW>, const BLOCK: usize, const ROW: usize>(
+fn image<S: Simd, K: Kernel<BLOCK, ROW>, const BLOCK: usize, const ROW: usize>(
     simd: S,
     kernel: K,
-    blocks: &[[u8; BLOCK]],
-    width: usize,
-    height: usize,
-    out: &mut [u8],
-    rows: Rows,
+    image: &mut Image<'_>,
 ) {
+    let (width, height, rows) = (image.width, image.height, image.rows);
+    let (blocks, _) = image.blocks.as_chunks::<BLOCK>();
+    let out = &mut *image.out;
     // The blocks across the image, and those of them wholly inside it.
     let (across, whole) = (width.div_ceil(4), width / 4);
     for (band, blocks) in blocks.chunks_exact(across).enumerate() {
@@ -105,10 +97,10 @@ pub(crate) fn image<S: Simd, K: Kernel<BLOCK, ROW>, const BLOCK: usize, const RO
             let parsed = next;
             next = kernel.parse(blocks.get(n + 1).unwrap_or(bytes));
             let [row0, row1, row2, row3] = kernel.rows(simd, bytes, parsed);
-            K::store(row0, out0);
-            K::store(row1, out1);
-            K::store(row2, out2);
-            K::store(row3, out3);
+            *out0 = row0.into();
+            *out1 = row1.into();
+            *out2 = row2.into();
+            *out3 = row3.into();
         }
         if whole < across {
             // The right edge.
@@ -141,60 +133,43 @@ fn cut<S: Simd, K: Kernel<BLOCK, ROW>, const BLOCK: usize, const ROW: usize>(
 ) {
     let four = kernel.rows(simd, bytes, kernel.parse(bytes));
     let inside = ROW / 4 * pixels;
-    for (line, row) in four.iter().enumerate().take(lines) {
+    for (line, &row) in four.iter().enumerate().take(lines) {
         let from = rows.start(top + line) + at;
-        out[from..from + inside].copy_from_slice(&K::bytes(row)[..inside]);
+        let row: [u8; ROW] = row.into();
+        out[from..from + inside].copy_from_slice(&row[..inside]);
     }
 }
 
-/// Decodes `blocks`, rows of them from the top, into the `width` by
-/// `height` pixels of `out`, whose rows lie as `rows` says, a block
-/// and a pixel at a time: `texels` gives a block's sixteen pixels, in rows
-/// from the top left, `PIXEL` bytes each as the output has them. The
-/// caller has checked the sizes.
+/// Decodes `image` a block and a pixel at a time: `texels` gives a block's
+/// sixteen pixels, in rows from the top left, `PIXEL` bytes each as the
+/// output has them.
 pub(crate) fn reference<const BLOCK: usize, const PIXEL: usize>(
-    blocks: &[[u8; BLOCK]],
-    width: usize,
-    height: usize,
-    out: &mut [u8],
-    rows: Rows,
+    image: &mut Image<'_>,
     texels: impl Fn(&[u8; BLOCK]) -> [[u8; PIXEL]; 16],
 ) {
+    let (width, height) = (image.width, image.height);
     let across = width.div_ceil(4);
-    for (n, bytes) in blocks.iter().enumerate() {
+    for (n, bytes) in image.blocks.as_chunks::<BLOCK>().0.iter().enumerate() {
         let (left, top) = (4 * (n % across), 4 * (n / across));
         let texels = texels(bytes);
         // The pixels of an edge block that lie outside the image are not
         // written.
         for y in top..height.min(top + 4) {
             for x in left..width.min(left + 4) {
-                let at = rows.start(y) + PIXEL * x;
-                out[at..at + PIXEL].copy_from_slice(&texels[4 * (y - top) + (x - left)]);
+                let at = image.rows.start(y) + PIXEL * x;
+                image.out[at..at + PIXEL].copy_from_slice(&texels[4 * (y - top) + (x - left)]);
             }
         }
     }
 }
 
-/// Decodes `blocks`, rows of them from the top, into the `width` by
-/// `height` pixels of `out`, whose rows lie as `rows` says, with
-/// `kernel` at `level`'s instruction set: each kernel is dispatched on its
-/// own, so that an unoptimised build's frame holds one kernel's values.
+/// Decodes `to` with `kernel` at `level`'s instruction set: each kernel is
+/// dispatched on its own, so that an unoptimised build's frame holds one
+/// kernel's values.
 pub(crate) fn run<K: Kernel<BLOCK, ROW>, const BLOCK: usize, const ROW: usize>(
     level: Level,
     kernel: K,
-    blocks: &[u8],
-    width: usize,
-    height: usize,
-    out: &mut [u8],
-    rows: Rows,
+    to: &mut Image<'_>,
 ) {
-    let (blocks, _) = blocks.as_chunks::<BLOCK>();
-    dispatch!(level, simd => image(simd, kernel, blocks, width, height, out, rows));
-}
-
-/// A block of eight bytes in the low half of a vector of sixteen, and
-/// again in the high half.
-#[inline(always)]
-pub(crate) fn block8<S: Simd>(simd: S, bytes: &[u8; 8]) -> u8x16<S> {
-    u64x2::splat(simd, u64::from_le_bytes(*bytes)).bitcast()
+    dispatch!(level, simd => image(simd, kernel, to));
 }

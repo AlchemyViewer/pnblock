@@ -2,6 +2,8 @@
 
 use std::hash::{BuildHasher, RandomState};
 use std::sync::OnceLock;
+use std::vec;
+use std::vec::Vec;
 
 #[cfg(feature = "unstable-rdo")]
 use crate::bc7::Rdo;
@@ -27,6 +29,28 @@ pub(crate) fn fallback() -> impl Iterator<Item = fearless_simd::Level> {
     return std::iter::once(fearless_simd::Level::fallback());
     #[cfg(pnblock_without_fallback)]
     std::iter::empty()
+}
+
+/// Half the stack of a Windows program's main thread, the least a main
+/// thread has among the platforms the workspace is tested on.
+pub(crate) const HALF_MAIN_STACK: usize = 512 * 1024;
+
+/// Every instruction set level this host can run, best first, down to the
+/// scalar fallback, which a target without SIMD runs, where the build has it.
+pub(crate) fn host_levels() -> Vec<fearless_simd::Level> {
+    use fearless_simd::Level;
+    let best = Level::try_detect().unwrap_or(Level::baseline());
+    let mut all = vec![best];
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    {
+        all.extend(best.as_avx512().map(Level::Avx512));
+        all.extend(best.as_avx2().map(Level::Avx2));
+        all.extend(best.as_sse4_2().map(Level::Sse4_2));
+        all.extend(best.as_sse2().map(Level::Sse2));
+    };
+    all.push(Level::baseline());
+    all.extend(fallback());
+    all
 }
 
 /// A seed for a test's random numbers, another every run, so that the runs

@@ -62,10 +62,12 @@ use fearless_simd::{Level, f32x8, i16x16, i32x8, u8x16, u8x32, u8x64, u16x16, u1
 use super::palette::{
     AMD_LOW, NVIDIA_WIDEN, Place, nvidia_step, nvidia_steps, place, signed_end, weight,
 };
+use crate::decode::Image;
+use crate::decode::lanes::{block8, split_rows};
 use crate::format::Format;
-use crate::pixels::{PixelFormat, Rows};
+use crate::pixels::PixelFormat;
 use crate::profile::Profile;
-use crate::walk::{Kernel, block8, run};
+use crate::walk::{Kernel, run};
 
 /// A channel's endpoints as a palette reads them, and its shape, as the
 /// scalar part of a block's decode reads them.
@@ -190,6 +192,49 @@ static PICKS: Picks = {
     Picks(picks)
 };
 
+/// A palette's eight lanes as `a * first + b * second + c` of a block's
+/// endpoints, for one profile and one shape of block, and per lane two
+/// more numbers a profile may need.
+#[repr(C, align(32))]
+struct Mix {
+    a: [i32; 8],
+    b: [i32; 8],
+    c: [i32; 8],
+    x: [i32; 8],
+    y: [i32; 8],
+}
+
+const NO_MIX: Mix = Mix {
+    a: [0; 8],
+    b: [0; 8],
+    c: [0; 8],
+    x: [0; 8],
+    y: [0; 8],
+};
+
+/// A palette's row for one shape of block: for each code between the
+/// endpoints, their weights of `one` in all, rounded, and the constant
+/// `half`, which rounds a shift that follows; and the least and the greatest
+/// value as they are given.
+const fn weighted(seven: bool, one: i32, half: i32, [least, most]: [i32; 2]) -> Mix {
+    let mut row = NO_MIX;
+    let mut code = 0;
+    while code < 8 {
+        match place(code, seven) {
+            Place::Mix { k, m } => {
+                let w = weight(k, m, one);
+                row.a[code] = one - w;
+                row.b[code] = w;
+                row.c[code] = half;
+            }
+            Place::Least => row.c[code] = least,
+            Place::Most => row.c[code] = most,
+        }
+        code += 1;
+    }
+    row
+}
+
 /// A palette's eight lanes as products of a channel's endpoints in pairs
 /// (see [`Channel::pairs`]), with a constant: for each code, the weights
 /// of the first endpoint and the second, then the constant.
@@ -203,6 +248,20 @@ const NO_DOT: Dot = Dot {
     weights: [0; 16],
     c: [0; 8],
 };
+
+/// `row` for endpoints in pairs: its weights, each of 16 bits, and its
+/// constants.
+const fn paired(row: &Mix) -> Dot {
+    let mut dot = NO_DOT;
+    let mut code = 0;
+    while code < 8 {
+        dot.weights[2 * code] = row.a[code] as i16;
+        dot.weights[2 * code + 1] = row.b[code] as i16;
+        dot.c[code] = row.c[code];
+        code += 1;
+    }
+    dot
+}
 
 /// The products of `pairs` by `row`'s weights, two to a lane, with its
 /// constant.
@@ -275,29 +334,13 @@ struct Parts {
 
 const fn parts(seven: bool) -> Parts {
     let m = if seven { 7 } else { 5 };
-    let mut p = Parts {
-        unsigned: NO_DOT,
-        signed: NO_DOT,
-        den: [[(255 * m) as f32; 8], [(256 * 127 * m) as f32; 8]],
-    };
-    let mut code = 0;
-    while code < 8 {
-        match place(code, seven) {
-            Place::Mix { k, m } => {
-                p.unsigned.weights[2 * code] = (m - k) as i16;
-                p.unsigned.weights[2 * code + 1] = k as i16;
-                p.signed.weights[2 * code] = (m - k) as i16;
-                p.signed.weights[2 * code + 1] = k as i16;
-            }
-            Place::Least => p.signed.c[code] = -256 * 127 * m,
-            Place::Most => {
-                p.unsigned.c[code] = 255 * m;
-                p.signed.c[code] = 256 * 127 * m;
-            }
-        }
-        code += 1;
+    // The greatest value, unsigned and signed.
+    let (unsigned, signed) = (255 * m, 256 * 127 * m);
+    Parts {
+        unsigned: paired(&weighted(seven, m, 0, [0, unsigned])),
+        signed: paired(&weighted(seven, m, 0, [-signed, signed])),
+        den: [[unsigned as f32; 8], [signed as f32; 8]],
     }
-    p
 }
 
 /// [`Parts`] for six values between the endpoints, then four.
@@ -501,26 +544,6 @@ impl Palette for Exact {
     }
 }
 
-/// A palette's eight lanes as `a * first + b * second + c` of a block's
-/// endpoints, for one profile and one shape of block, and per lane two
-/// more numbers a profile may need.
-#[repr(C, align(32))]
-struct Mix {
-    a: [i32; 8],
-    b: [i32; 8],
-    c: [i32; 8],
-    x: [i32; 8],
-    y: [i32; 8],
-}
-
-const NO_MIX: Mix = Mix {
-    a: [0; 8],
-    b: [0; 8],
-    c: [0; 8],
-    x: [0; 8],
-    y: [0; 8],
-};
-
 /// `a * first + b * second + c` by `rows`' row for the block's shape.
 #[inline(always)]
 fn mix<S: Simd>(simd: S, ends: Ends, rows: &[Mix; 2]) -> i32x8<S> {
@@ -538,82 +561,49 @@ fn signed_as<S: Simd>(sign: i32x8<S>, magnitude: i32x8<S>) -> i32x8<S> {
         .select(-magnitude, magnitude)
 }
 
-/// [`Profile::Intel`]'s rows for the scalar part's endpoints: weights of
-/// `k` in `m` of `one`, rounded, with half of 256 to round the shift by 8
-/// that follows, and the least and the greatest as the sums that shift to
-/// them.
-const fn intel_mix(seven: bool, one: i32, least: i32, most: i32) -> Mix {
-    let mut row = NO_MIX;
-    let mut code = 0;
-    while code < 8 {
-        match place(code, seven) {
-            Place::Mix { k, m } => {
-                let w = weight(k, m, one);
-                row.a[code] = one - w;
-                row.b[code] = w;
-                row.c[code] = 128;
-            }
-            Place::Least => row.c[code] = least,
-            Place::Most => row.c[code] = most,
-        }
-        code += 1;
-    }
-    row
-}
-
-/// BC3's alpha, of 256ths.
+/// [`Profile::Intel`]'s rows for BC3's alpha, of 256ths: half of 256 rounds
+/// the shift by 8 that follows, and the least and the greatest are the sums
+/// that shift to them.
 static INTEL_ALPHA: [Mix; 2] = [
-    intel_mix(true, 256, 0, 255 << 8),
-    intel_mix(false, 256, 0, 255 << 8),
+    weighted(true, 256, 128, [0, 255 << 8]),
+    weighted(false, 256, 128, [0, 255 << 8]),
 ];
 
-/// Signed, of 65,536ths, for the values of sixteen bits.
+/// [`INTEL_ALPHA`]'s like for signed values of sixteen bits, of 65,536ths.
 static INTEL_SIGNED_MIX: [Mix; 2] = [
-    intel_mix(true, 65_536, -32_512 << 8, 32_512 << 8),
-    intel_mix(false, 65_536, -32_512 << 8, 32_512 << 8),
+    weighted(true, 65_536, 128, [-32_512 << 8, 32_512 << 8]),
+    weighted(false, 65_536, 128, [-32_512 << 8, 32_512 << 8]),
 ];
 
-/// [`Profile::Intel`]'s rows of its channels: the weights of `k` in `m` of
-/// 65,536, rounded, which 16 bits do not hold, as their whole 256ths
-/// (`high`) and the rest (`low`). `low`'s constants are half of 256, to
-/// round the shift by 8 that follows, and the least and the greatest as
-/// the sums that shift to them.
+/// [`Profile::Intel`]'s rows of its channels for endpoints in pairs: weights
+/// of 65,536ths, which 16 bits do not hold, as their whole 256ths (`high`)
+/// and the rest (`low`), whose constants are the rows'.
 #[repr(C, align(32))]
 struct Split {
     high: Dot,
     low: Dot,
 }
 
-const fn intel(seven: bool, least: i32, most: i32) -> Split {
-    let mut row = Split {
-        high: NO_DOT,
-        low: NO_DOT,
-    };
+const fn split(row: &Mix) -> Split {
+    let (mut high, mut low) = (NO_MIX, NO_MIX);
+    low.c = row.c;
     let mut code = 0;
     while code < 8 {
-        match place(code, seven) {
-            Place::Mix { k, m } => {
-                let w = weight(k, m, 65_536);
-                let first = 65_536 - w;
-                row.high.weights[2 * code] = (first >> 8) as i16;
-                row.high.weights[2 * code + 1] = (w >> 8) as i16;
-                row.low.weights[2 * code] = (first & 255) as i16;
-                row.low.weights[2 * code + 1] = (w & 255) as i16;
-                row.low.c[code] = 128;
-            }
-            Place::Least => row.low.c[code] = least,
-            Place::Most => row.low.c[code] = most,
-        }
+        (high.a[code], low.a[code]) = (row.a[code] >> 8, row.a[code] & 255);
+        (high.b[code], low.b[code]) = (row.b[code] >> 8, row.b[code] & 255);
         code += 1;
     }
-    row
+    Split {
+        high: paired(&high),
+        low: paired(&low),
+    }
 }
 
-static INTEL_UNSIGNED: [Split; 2] = [intel(true, 0, 65_280 << 8), intel(false, 0, 65_280 << 8)];
-static INTEL_SIGNED: [Split; 2] = [
-    intel(true, -32_512 << 8, 32_512 << 8),
-    intel(false, -32_512 << 8, 32_512 << 8),
+static INTEL_UNSIGNED: [Split; 2] = [
+    split(&weighted(true, 65_536, 128, [0, 65_280 << 8])),
+    split(&weighted(false, 65_536, 128, [0, 65_280 << 8])),
 ];
+static INTEL_SIGNED: [Split; 2] = [split(&INTEL_SIGNED_MIX[0]), split(&INTEL_SIGNED_MIX[1])];
 
 /// The palette of [`Profile::Intel`].
 #[derive(Clone, Copy, Debug)]
@@ -711,56 +701,21 @@ impl Palette for Intel {
     }
 }
 
-/// [`Profile::Amd`]'s rows of BC3's alpha: weights of `k` in `m` of 64,
-/// rounded, and the greatest as a sum of 64 parts.
-const fn amd_alpha(seven: bool) -> Mix {
-    let mut row = NO_MIX;
-    let mut code = 0;
-    while code < 8 {
-        match place(code, seven) {
-            Place::Mix { k, m } => {
-                let w = weight(k, m, 64);
-                row.a[code] = 64 - w;
-                row.b[code] = w;
-            }
-            Place::Least => {}
-            Place::Most => row.c[code] = 16_320,
-        }
-        code += 1;
-    }
-    row
-}
+/// [`Profile::Amd`]'s rows of BC3's alpha, of 64ths, the greatest as a sum of
+/// 64 parts.
+static AMD_ALPHA: [Mix; 2] = [
+    weighted(true, 64, 0, [0, 16_320]),
+    weighted(false, 64, 0, [0, 16_320]),
+];
 
-static AMD_ALPHA: [Mix; 2] = [amd_alpha(true), amd_alpha(false)];
-
-/// [`Profile::Amd`]'s rows of its channels: weights of `k` in `m` of 64,
-/// rounded, and the least and the greatest as sums of 64 parts, of 255, or
-/// of 127 lifted by 256 as signed endpoints come (see [`Channel::pairs`]).
-const fn amd(seven: bool, signed: bool) -> Dot {
-    let mut row = NO_DOT;
-    let (least, most) = if signed {
-        (-8_128 * 256, 8_128 * 256)
-    } else {
-        (0, 16_320)
-    };
-    let mut code = 0;
-    while code < 8 {
-        match place(code, seven) {
-            Place::Mix { k, m } => {
-                let w = weight(k, m, 64);
-                row.weights[2 * code] = (64 - w) as i16;
-                row.weights[2 * code + 1] = w as i16;
-            }
-            Place::Least => row.c[code] = least,
-            Place::Most => row.c[code] = most,
-        }
-        code += 1;
-    }
-    row
-}
-
-static AMD_UNSIGNED: [Dot; 2] = [amd(true, false), amd(false, false)];
-static AMD_SIGNED: [Dot; 2] = [amd(true, true), amd(false, true)];
+/// [`Profile::Amd`]'s rows of its unsigned channels, [`AMD_ALPHA`]'s for
+/// endpoints in pairs, and of its signed ones, whose endpoints come lifted by
+/// 256 (see [`Channel::pairs`]).
+static AMD_UNSIGNED: [Dot; 2] = [paired(&AMD_ALPHA[0]), paired(&AMD_ALPHA[1])];
+static AMD_SIGNED: [Dot; 2] = [
+    paired(&weighted(true, 64, 0, [-8_128 * 256, 8_128 * 256])),
+    paired(&weighted(false, 64, 0, [-8_128 * 256, 8_128 * 256])),
+];
 
 /// What [`AMD_LOW`]'s sums are lifted by: each then lies in a bucket of
 /// 256 of its own, the sixteen buckets below 4096.
@@ -1030,20 +985,6 @@ const fn nvidia(seven: bool, kind: usize) -> Mix {
     row
 }
 
-/// [`Profile::Nvidia`]'s unsigned rows as weights of endpoints in pairs.
-const fn nvidia_unsigned(seven: bool) -> Dot {
-    let mix = nvidia(seven, 0);
-    let mut row = NO_DOT;
-    let mut code = 0;
-    while code < 8 {
-        row.weights[2 * code] = mix.a[code] as i16;
-        row.weights[2 * code + 1] = mix.b[code] as i16;
-        row.c[code] = mix.c[code];
-        code += 1;
-    }
-    row
-}
-
 /// [`Profile::Nvidia`]'s signed rows. A value `D` times the difference of
 /// the endpoints from the endpoint `e` it steps from, `e` widened to
 /// `(|e| * 16513) >> 6` with its sign, is `(16513 e + 64 D (b - a)) >> 6`
@@ -1066,7 +1007,7 @@ const fn nvidia_signed(seven: bool) -> [Dot; 2] {
     [value, from]
 }
 
-static NVIDIA_UNSIGNED: [Dot; 2] = [nvidia_unsigned(true), nvidia_unsigned(false)];
+static NVIDIA_UNSIGNED: [Dot; 2] = [paired(&nvidia(true, 0)), paired(&nvidia(false, 0))];
 static NVIDIA_SIGNED: [[Dot; 2]; 2] = [nvidia_signed(true), nvidia_signed(false)];
 static NVIDIA_ALPHA: [Mix; 2] = [nvidia(true, 2), nvidia(false, 2)];
 
@@ -1502,9 +1443,7 @@ fn rgba<S: Simd>(simd: S, values: u8x64<S>, fill: &Fill) -> [u8x16<S>; 4] {
     let rows = (values.swizzle_dyn_within_blocks(u8x64::load_array_ref(simd, &fill.at))
         & u8x64::load_array_ref(simd, &fill.keep))
         | u8x64::load_array_ref(simd, &ALPHA.0);
-    let (top, bottom) = rows.split();
-    let ((row0, row1), (row2, row3)) = (top.split(), bottom.split());
-    [row0, row1, row2, row3]
+    split_rows(rows)
 }
 
 /// A block's sixteen bytes as four rows of four.
@@ -1550,16 +1489,6 @@ impl<P: Palette, const SIGNED: bool> Kernel<8, 4> for Red8<P, SIGNED> {
         let values = look8(low_bytes(palette, palette), codes);
         fours(values.as_array())
     }
-
-    #[inline(always)]
-    fn store<S: Simd>(row: [u8; 4], out: &mut [u8; 4]) {
-        *out = row;
-    }
-
-    #[inline(always)]
-    fn bytes<S: Simd>(row: &[u8; 4]) -> &[u8; 4] {
-        row
-    }
 }
 
 /// BC4 to R16: two bytes a pixel, signed or not.
@@ -1587,16 +1516,6 @@ impl<P: Palette, const SIGNED: bool> Kernel<8, 8> for Red16<P, SIGNED> {
         let values = u8x32::block_splat(palette).swizzle_dyn_within_blocks(at16(simd, codes));
         eights(values.as_array())
     }
-
-    #[inline(always)]
-    fn store<S: Simd>(row: [u8; 8], out: &mut [u8; 8]) {
-        *out = row;
-    }
-
-    #[inline(always)]
-    fn bytes<S: Simd>(row: &[u8; 8]) -> &[u8; 8] {
-        row
-    }
 }
 
 /// BC4 to R32f: a float a pixel, signed or not.
@@ -1622,9 +1541,7 @@ impl<P: Palette, const SIGNED: bool> Kernel<8, 16> for Red32<P, SIGNED> {
         };
         let codes = channel.codes(simd, &TOP);
         if across(simd) {
-            let (top, bottom) = look32_across(simd, palette, codes).split();
-            let ((row0, row1), (row2, row3)) = (top.split(), bottom.split());
-            return [row0, row1, row2, row3];
+            return split_rows(look32_across(simd, palette, codes));
         }
         // Rows 0 and 2, then 1 and 3.
         let (even, odd) = look32(simd, palette, codes);
@@ -1635,16 +1552,6 @@ impl<P: Palette, const SIGNED: bool> Kernel<8, 16> for Red32<P, SIGNED> {
             row2.bitcast(),
             row3.bitcast(),
         ]
-    }
-
-    #[inline(always)]
-    fn store<S: Simd>(row: u8x16<S>, out: &mut [u8; 16]) {
-        row.store_array(out);
-    }
-
-    #[inline(always)]
-    fn bytes<S: Simd>(row: &u8x16<S>) -> &[u8; 16] {
-        row.as_array()
     }
 }
 
@@ -1671,16 +1578,6 @@ impl<P: Palette> Kernel<8, 16> for RedRgba<P> {
         let codes = channel.codes(simd, &TOP);
         let values = look8(low_bytes(palette, palette), codes);
         rgba(simd, u8x64::block_splat(values), self.fill)
-    }
-
-    #[inline(always)]
-    fn store<S: Simd>(row: u8x16<S>, out: &mut [u8; 16]) {
-        row.store_array(out);
-    }
-
-    #[inline(always)]
-    fn bytes<S: Simd>(row: &u8x16<S>) -> &[u8; 16] {
-        row.as_array()
     }
 }
 
@@ -1773,16 +1670,6 @@ impl<P: Palette, const SIGNED: bool> Kernel<16, 8> for Pair8<P, SIGNED> {
         let (top, bottom) = pairs8::<P, S, SIGNED>(simd, bytes, parsed);
         eights(top.combine(bottom).as_array())
     }
-
-    #[inline(always)]
-    fn store<S: Simd>(row: [u8; 8], out: &mut [u8; 8]) {
-        *out = row;
-    }
-
-    #[inline(always)]
-    fn bytes<S: Simd>(row: &[u8; 8]) -> &[u8; 8] {
-        row
-    }
 }
 
 /// BC5 to RG16: four bytes a pixel, signed or not.
@@ -1817,16 +1704,6 @@ impl<P: Palette, const SIGNED: bool> Kernel<16, 16> for Pair16<P, SIGNED> {
             red1.zip_low(green1).bitcast(),
             red1.zip_high(green1).bitcast(),
         ]
-    }
-
-    #[inline(always)]
-    fn store<S: Simd>(row: u8x16<S>, out: &mut [u8; 16]) {
-        row.store_array(out);
-    }
-
-    #[inline(always)]
-    fn bytes<S: Simd>(row: &u8x16<S>) -> &[u8; 16] {
-        row.as_array()
     }
 }
 
@@ -1868,16 +1745,6 @@ impl<P: Palette, const SIGNED: bool> Kernel<16, 32> for Pair32<P, SIGNED> {
         let (row2, row3) = unpack32(red_bottom, green_bottom);
         [row0, row1, row2, row3]
     }
-
-    #[inline(always)]
-    fn store<S: Simd>(row: u8x32<S>, out: &mut [u8; 32]) {
-        row.store_array(out);
-    }
-
-    #[inline(always)]
-    fn bytes<S: Simd>(row: &u8x32<S>) -> &[u8; 32] {
-        row.as_array()
-    }
 }
 
 /// BC5, unsigned, to RGBA8 or BGRA8: red, green, then 0 and 255.
@@ -1905,125 +1772,50 @@ impl<P: Palette> Kernel<16, 16> for PairRgba<P> {
             self.fill,
         )
     }
-
-    #[inline(always)]
-    fn store<S: Simd>(row: u8x16<S>, out: &mut [u8; 16]) {
-        row.store_array(out);
-    }
-
-    #[inline(always)]
-    fn bytes<S: Simd>(row: &u8x16<S>) -> &[u8; 16] {
-        row.as_array()
-    }
 }
 
-/// Decodes `blocks` of `format`, BC4 or BC5, rows of them from the top,
-/// into the `width` by `height` pixels of `out`, whose rows lie as
-/// `rows` says, as `pixels`, by `profile`'s palettes at `level`'s
-/// instruction set. The caller has checked the sizes and the pair, and
-/// that `level` has the shuffle of bytes the code is built on.
-#[expect(clippy::too_many_arguments, reason = "an image, and how to read it")]
-pub(crate) fn image(
-    level: Level,
-    profile: Profile,
-    format: Format,
-    pixels: PixelFormat,
-    blocks: &[u8],
-    width: usize,
-    height: usize,
-    out: &mut [u8],
-    rows: Rows,
-) {
-    let at = (level, format, pixels, blocks, width, height, out, rows);
-    let unsigned = matches!(format, Format::Bc4Unorm | Format::Bc5Unorm);
-    if unsigned && !matches!(pixels, PixelFormat::R32f | PixelFormat::Rg32f) {
-        match profile {
-            Profile::Exact => narrow_by::<Exact>(at),
-            Profile::Intel => narrow_by::<Intel>(at),
-            // Apple's differ from AMD's only in floats and where signed.
-            Profile::Amd | Profile::Apple => narrow_by::<Amd>(at),
-            Profile::Nvidia => narrow_by::<Nvidia>(at),
+/// Decodes `image`, of BC4 or BC5, at `level`'s instruction set.
+pub(crate) fn image(level: Level, image: &mut Image<'_>) {
+    let floats = matches!(image.pixels, PixelFormat::R32f | PixelFormat::Rg32f);
+    if image.format.is_signed() || floats {
+        match image.profile {
+            Profile::Exact => image_by::<Exact>(level, image),
+            Profile::Intel => image_by::<Intel>(level, image),
+            Profile::Amd => image_by::<Amd>(level, image),
+            Profile::Nvidia => image_by::<Nvidia>(level, image),
+            Profile::Apple => image_by::<Apple>(level, image),
         }
     } else {
-        match profile {
-            Profile::Exact => image_by::<Exact>(at),
-            Profile::Intel => image_by::<Intel>(at),
-            Profile::Amd => image_by::<Amd>(at),
-            Profile::Nvidia => image_by::<Nvidia>(at),
-            Profile::Apple => image_by::<Apple>(at),
+        match image.profile {
+            Profile::Exact => narrow_by::<Exact>(level, image),
+            Profile::Intel => narrow_by::<Intel>(level, image),
+            // Apple's differ from AMD's only in floats and where signed.
+            Profile::Amd | Profile::Apple => narrow_by::<Amd>(level, image),
+            Profile::Nvidia => narrow_by::<Nvidia>(level, image),
         }
     }
 }
-
-/// An image to decode, and how: [`image`]'s arguments but the profile.
-type Image<'a> = (
-    Level,
-    Format,
-    PixelFormat,
-    &'a [u8],
-    usize,
-    usize,
-    &'a mut [u8],
-    Rows,
-);
 
 /// [`image`] by the palettes `P`, unsigned to eight or sixteen bits: apart
 /// from the rest, so that two profiles whose palettes are alike there take
 /// the same kernels, compiled once.
-fn narrow_by<P: Palette>((level, format, pixels, blocks, width, height, out, rows): Image<'_>) {
+fn narrow_by<P: Palette>(level: Level, image: &mut Image<'_>) {
     use Format::{Bc4Unorm, Bc5Unorm};
     use PixelFormat::{Bgra8, R8, R16, Rg8, Rg16, Rgba8};
-    let fill = usize::from(pixels == Bgra8);
+    let (format, pixels, palette) = (image.format, image.pixels, PhantomData::<P>);
+    let bgra = usize::from(pixels == Bgra8);
     match (format, pixels) {
-        (Bc4Unorm, R8) => run(
-            level,
-            Red8::<P, false>(PhantomData),
-            blocks,
-            width,
-            height,
-            out,
-            rows,
-        ),
-        (Bc4Unorm, R16) => run(
-            level,
-            Red16::<P, false>(PhantomData),
-            blocks,
-            width,
-            height,
-            out,
-            rows,
-        ),
+        (Bc4Unorm, R8) => run(level, Red8::<P, false>(palette), image),
+        (Bc4Unorm, R16) => run(level, Red16::<P, false>(palette), image),
         (Bc4Unorm, Rgba8 | Bgra8) => {
-            let kernel = RedRgba::<P> {
-                fill: &FILLS[0][fill],
-                palette: PhantomData,
-            };
-            run(level, kernel, blocks, width, height, out, rows);
+            let fill = &FILLS[0][bgra];
+            run(level, RedRgba { fill, palette }, image);
         }
-        (Bc5Unorm, Rg8) => run(
-            level,
-            Pair8::<P, false>(PhantomData),
-            blocks,
-            width,
-            height,
-            out,
-            rows,
-        ),
-        (Bc5Unorm, Rg16) => run(
-            level,
-            Pair16::<P, false>(PhantomData),
-            blocks,
-            width,
-            height,
-            out,
-            rows,
-        ),
+        (Bc5Unorm, Rg8) => run(level, Pair8::<P, false>(palette), image),
+        (Bc5Unorm, Rg16) => run(level, Pair16::<P, false>(palette), image),
         (Bc5Unorm, Rgba8 | Bgra8) => {
-            let kernel = PairRgba::<P> {
-                fill: &FILLS[1][fill],
-                palette: PhantomData,
-            };
-            run(level, kernel, blocks, width, height, out, rows);
+            let fill = &FILLS[1][bgra];
+            run(level, PairRgba { fill, palette }, image);
         }
         _ => unreachable!("{format:?} does not decode to {pixels:?}, and was refused"),
     }
@@ -2031,82 +1823,19 @@ fn narrow_by<P: Palette>((level, format, pixels, blocks, width, height, out, row
 
 /// [`image`] by the palettes `P`, to what [`narrow_by`] does not take:
 /// signed, or to floats.
-fn image_by<P: Palette>((level, format, pixels, blocks, width, height, out, rows): Image<'_>) {
+fn image_by<P: Palette>(level: Level, image: &mut Image<'_>) {
     use Format::{Bc4Snorm, Bc4Unorm, Bc5Snorm, Bc5Unorm};
     use PixelFormat::{R8, R16, R32f, Rg8, Rg16, Rg32f};
+    let (format, pixels, palette) = (image.format, image.pixels, PhantomData::<P>);
     match (format, pixels) {
-        (Bc4Snorm, R8) => run(
-            level,
-            Red8::<P, true>(PhantomData),
-            blocks,
-            width,
-            height,
-            out,
-            rows,
-        ),
-        (Bc4Snorm, R16) => run(
-            level,
-            Red16::<P, true>(PhantomData),
-            blocks,
-            width,
-            height,
-            out,
-            rows,
-        ),
-        (Bc4Unorm, R32f) => run(
-            level,
-            Red32::<P, false>(PhantomData),
-            blocks,
-            width,
-            height,
-            out,
-            rows,
-        ),
-        (Bc4Snorm, R32f) => run(
-            level,
-            Red32::<P, true>(PhantomData),
-            blocks,
-            width,
-            height,
-            out,
-            rows,
-        ),
-        (Bc5Snorm, Rg8) => run(
-            level,
-            Pair8::<P, true>(PhantomData),
-            blocks,
-            width,
-            height,
-            out,
-            rows,
-        ),
-        (Bc5Snorm, Rg16) => run(
-            level,
-            Pair16::<P, true>(PhantomData),
-            blocks,
-            width,
-            height,
-            out,
-            rows,
-        ),
-        (Bc5Unorm, Rg32f) => run(
-            level,
-            Pair32::<P, false>(PhantomData),
-            blocks,
-            width,
-            height,
-            out,
-            rows,
-        ),
-        (Bc5Snorm, Rg32f) => run(
-            level,
-            Pair32::<P, true>(PhantomData),
-            blocks,
-            width,
-            height,
-            out,
-            rows,
-        ),
+        (Bc4Snorm, R8) => run(level, Red8::<P, true>(palette), image),
+        (Bc4Snorm, R16) => run(level, Red16::<P, true>(palette), image),
+        (Bc4Unorm, R32f) => run(level, Red32::<P, false>(palette), image),
+        (Bc4Snorm, R32f) => run(level, Red32::<P, true>(palette), image),
+        (Bc5Snorm, Rg8) => run(level, Pair8::<P, true>(palette), image),
+        (Bc5Snorm, Rg16) => run(level, Pair16::<P, true>(palette), image),
+        (Bc5Unorm, Rg32f) => run(level, Pair32::<P, false>(palette), image),
+        (Bc5Snorm, Rg32f) => run(level, Pair32::<P, true>(palette), image),
         _ => unreachable!("{format:?} does not decode to {pixels:?}, and was refused"),
     }
 }

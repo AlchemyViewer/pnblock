@@ -2,8 +2,10 @@
 //! to the pixel format asked for, and the sizes a caller gives, and hands
 //! the blocks to their format's fast decoder or to its reference.
 
+pub(crate) mod lanes;
+pub(crate) mod size;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 use core::fmt;
 
@@ -11,11 +13,12 @@ use crate::bc6h;
 use crate::bc7;
 use crate::error::Error;
 use crate::format::Format;
-use crate::level::{Level, best, named};
+use crate::level::{Level, best, named, shuffles, vectors};
 use crate::pixels::{PixelFormat, PixelsMut, Rows};
 use crate::profile::Profile;
 use crate::rgtc;
 use crate::s3tc;
+use size::Sizes;
 
 /// Decodes images of blocks, with the implementation and rounding you
 /// choose.
@@ -163,100 +166,118 @@ impl Decoder {
         if !format.decodes_to(pixels) {
             return Err(Error::Format { format, pixels });
         }
-        let image = Image {
-            format,
+        let sizes = Sizes {
             pixels,
             width,
             height,
             stride,
         };
-        let Some((w, h)) = image.sizes(blocks.len(), data.len())? else {
+        let Some((width, height)) = checked(format, sizes, blocks.len(), data.len())? else {
             return Ok(());
         };
-        let rows = Rows {
-            stride,
-            height: h,
-            flipped,
+        let image = &mut Image {
+            format,
+            profile: self.profile,
+            blocks,
+            width,
+            height,
+            pixels,
+            out: data,
+            rows: Rows {
+                stride,
+                height,
+                flipped,
+            },
         };
         let level = match self.path {
             Path::Reference => None,
             Path::Fast(level) => Some(level),
         };
         match format {
-            Format::Bc7 => {
-                let blocks = blocks.as_chunks().0;
-                bc7::image(level, self.profile, blocks, w, h, data, rows, pixels);
-            }
             Format::Bc1Rgb | Format::Bc1Rgba | Format::Bc2 | Format::Bc3 => {
-                let profile = self.profile;
-                s3tc::DECODERS.image(level, profile, format, pixels, blocks, w, h, data, rows);
+                s3tc::image(level, image);
             }
             Format::Bc4Unorm | Format::Bc4Snorm | Format::Bc5Unorm | Format::Bc5Snorm => {
-                let profile = self.profile;
-                rgtc::DECODERS.image(level, profile, format, pixels, blocks, w, h, data, rows);
+                rgtc::image(level, image);
             }
-            Format::Bc6hUfloat | Format::Bc6hSfloat => {
-                let signed = format == Format::Bc6hSfloat;
-                let blocks = blocks.as_chunks().0;
-                bc6h::image(level, blocks, w, h, data, rows, signed, pixels);
-            }
+            Format::Bc6hUfloat | Format::Bc6hSfloat => bc6h::image(level, image),
+            Format::Bc7 => bc7::image(level, image),
         }
         Ok(())
     }
 }
 
-/// What a caller asks to decode, but for the buffers.
-struct Image {
+/// The width and height of the image whose sizes are `sizes`, where `blocks`
+/// bytes are its blocks in `format` and `data` bytes hold its pixels; none
+/// where the image has no pixels, and so takes no blocks and has none to
+/// write.
+fn checked(
     format: Format,
-    pixels: PixelFormat,
-    width: u32,
-    height: u32,
-    stride: usize,
+    sizes: Sizes,
+    blocks: usize,
+    data: usize,
+) -> Result<Option<(usize, usize)>, Error> {
+    sizes.blocks(format, blocks)?;
+    if sizes.width == 0 || sizes.height == 0 {
+        return Ok(None);
+    }
+    sizes.data(data, false)?;
+    // Neither is more than the bytes the pixels take, which a `usize` holds.
+    Ok(Some((sizes.width as usize, sizes.height as usize)))
 }
 
-impl Image {
-    /// The image's width and height, where `blocks` bytes are its blocks
-    /// and `data` bytes at its stride hold its pixels; none where the image
-    /// has no pixels, and so takes no blocks and has none to write. The
-    /// sums are [`Format::blocks_len`], [`PixelFormat::row_bytes`] and
-    /// [`PixelFormat::len`], which a caller sizes its buffers by.
-    fn sizes(&self, blocks: usize, data: usize) -> Result<Option<(usize, usize)>, Error> {
-        let Self {
-            format,
-            pixels,
-            width,
-            height,
-            stride,
-        } = *self;
-        let too_large = Error::TooLarge { width, height };
-        let expected = format.blocks_len(width, height).ok_or(too_large)?;
-        if blocks != expected {
-            return Err(Error::Blocks {
-                width,
-                height,
-                expected,
-                found: blocks,
-            });
+/// An image to decode. Its sizes are checked, neither its width nor its
+/// height is 0, and its format decodes to how its pixels are laid out.
+pub(crate) struct Image<'a> {
+    /// The format of its blocks.
+    pub(crate) format: Format,
+    /// Whose arithmetic the decode follows.
+    pub(crate) profile: Profile,
+    /// Its blocks, in rows from its top.
+    pub(crate) blocks: &'a [u8],
+    /// The pixels across.
+    pub(crate) width: usize,
+    /// The rows of them.
+    pub(crate) height: usize,
+    /// How its pixels are laid out.
+    pub(crate) pixels: PixelFormat,
+    /// Where its pixels go.
+    pub(crate) out: &'a mut [u8],
+    /// Where each row of them starts in `out`.
+    pub(crate) rows: Rows,
+}
+
+impl Image<'_> {
+    /// Decodes the image with one of its format's two decoders: `fast` where
+    /// there is a `level` and it [`runs`] at it, and otherwise `reference`.
+    pub(crate) fn decode_by(
+        &mut self,
+        level: Option<fearless_simd::Level>,
+        fast: fn(fearless_simd::Level, &mut Image<'_>),
+        reference: fn(&mut Image<'_>),
+    ) {
+        match level {
+            Some(level) if runs(self.format, level) => fast(level, self),
+            _ => reference(self),
         }
-        if width == 0 || height == 0 {
-            return Ok(None);
+    }
+}
+
+/// Whether the fast decoder of `format` runs at `level`, or leaves its blocks
+/// to the reference: BC1 to BC3's and BC7's run where the level has their
+/// shuffles of bytes as an instruction ([`shuffles`]), and BC4 to BC6H's
+/// wherever it has vectors ([`vectors`]).
+fn runs(format: Format, level: fearless_simd::Level) -> bool {
+    match format {
+        Format::Bc1Rgb | Format::Bc1Rgba | Format::Bc2 | Format::Bc3 | Format::Bc7 => {
+            shuffles(level)
         }
-        let row = pixels.row_bytes(width).ok_or(too_large)?;
-        if stride < row {
-            return Err(Error::Stride { width, stride, row });
-        }
-        let expected = pixels.len(width, height, stride).ok_or(too_large)?;
-        if data < expected {
-            return Err(Error::Pixels {
-                expected,
-                found: data,
-            });
-        }
-        let (w, h) = (
-            usize::try_from(width).or(Err(too_large))?,
-            usize::try_from(height).or(Err(too_large))?,
-        );
-        Ok(Some((w, h)))
+        Format::Bc4Unorm
+        | Format::Bc4Snorm
+        | Format::Bc5Unorm
+        | Format::Bc5Snorm
+        | Format::Bc6hUfloat
+        | Format::Bc6hSfloat => vectors(level),
     }
 }
 

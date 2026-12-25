@@ -49,11 +49,13 @@ use core::marker::PhantomData;
 use fearless_simd::prelude::*;
 use fearless_simd::{Level, i16x16, u8x16, u8x64, u16x16, u16x32, u32x16};
 
+use crate::decode::Image;
+use crate::decode::lanes::{block8, high_product, split_rows};
 use crate::format::Format;
-use crate::pixels::{PixelFormat, Rows};
+use crate::pixels::PixelFormat;
 use crate::profile::Profile;
 use crate::rgtc::fast::{self as channel, TOP, codes_at_top, look8, low_bytes};
-use crate::walk::{Kernel, block8, run};
+use crate::walk::{Kernel, run};
 
 /// A colour block's endpoints and shape, as the scalar part of a block's
 /// decode reads them.
@@ -145,62 +147,6 @@ fn widen<S: Simd>(simd: S, color: u16) -> (u16x16<S>, u16x16<S>) {
     let wide = high_product(field, u16x16::load_array_ref(simd, &WIDEN.by))
         | u16x16::load_array_ref(simd, &WIDEN.alpha);
     (field, wide)
-}
-
-/// The high half of each lane of `x` times the same lane of `by`.
-#[inline(always)]
-fn high_product<S: Simd>(x: u16x16<S>, by: u16x16<S>) -> u16x16<S> {
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-    if x.simd.level().as_sse4_2().is_some() {
-        return x86::high_product(x, by);
-    }
-    let (low, high) = x.widening_mul(by);
-    (low >> 16).narrow(high >> 16)
-}
-
-/// The product's high halves by x86's own instruction. Each function is
-/// for a token whose level has it: the caller has asked the token.
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-mod x86 {
-    #[cfg(target_arch = "x86")]
-    use core::arch::x86::{__m128i, __m256i, _mm_mulhi_epu16, _mm256_mulhi_epu16};
-    #[cfg(target_arch = "x86_64")]
-    use core::arch::x86_64::{__m128i, __m256i, _mm_mulhi_epu16, _mm256_mulhi_epu16};
-
-    use fearless_simd::prelude::*;
-    use fearless_simd::{u16x8, u16x16};
-
-    fearless_simd::kernel!(
-        #[inline(always)]
-        fn high_256(token: Avx2, x: __m256i, by: __m256i) -> __m256i {
-            let _ = token;
-            _mm256_mulhi_epu16(x, by)
-        }
-    );
-
-    fearless_simd::kernel!(
-        #[inline(always)]
-        fn high_128(token: Sse4_2, x: __m128i, by: __m128i) -> __m128i {
-            let _ = token;
-            _mm_mulhi_epu16(x, by)
-        }
-    );
-
-    /// [`high_product`](super::high_product), for a token that has SSE4.2.
-    #[inline(always)]
-    pub(super) fn high_product<S: Simd>(x: u16x16<S>, by: u16x16<S>) -> u16x16<S> {
-        let simd = x.simd;
-        if let Some(token) = simd.level().as_avx2() {
-            return high_256(token, x.into(), by.into()).simd_into(simd);
-        }
-        let Some(token) = simd.level().as_sse4_2() else {
-            unreachable!("the caller found SSE4.2");
-        };
-        let ((x0, x1), (by0, by1)) = (x.split(), by.split());
-        let low: u16x8<S> = high_128(token, x0.into(), by0.into()).simd_into(simd);
-        let high: u16x8<S> = high_128(token, x1.into(), by1.into()).simd_into(simd);
-        low.combine(high)
-    }
 }
 
 /// A palette's sixteen lanes as the high half of
@@ -510,14 +456,6 @@ fn color_rows<S: Simd>(simd: S, block: u8x16<S>, pick: &Pick, palette: u8x16<S>)
     u8x64::block_splat(palette).swizzle_dyn_within_blocks(at.bitcast::<u8x64<S>>())
 }
 
-/// A row of bytes as sixteen-byte rows.
-#[inline(always)]
-fn split_rows<S: Simd>(rows: u8x64<S>) -> [u8x16<S>; 4] {
-    let (top, bottom) = rows.split();
-    let ((row0, row1), (row2, row3)) = (top.split(), bottom.split());
-    [row0, row1, row2, row3]
-}
-
 /// What spreads BC2's sixteen alphas of four bits to the alpha bytes of
 /// four rows of pixels: for each 16-bit lane, two bytes of one pixel, the
 /// byte of the block that holds the pixel's alpha, twice, the power of
@@ -627,16 +565,6 @@ impl<C: Colors> Kernel<8, 16> for Bc1<C> {
         let palette = palette_bytes(C::colors(simd, parsed));
         split_rows(color_rows(simd, block8(simd, bytes), self.pick, palette))
     }
-
-    #[inline(always)]
-    fn store<S: Simd>(row: u8x16<S>, out: &mut [u8; 16]) {
-        row.store_array(out);
-    }
-
-    #[inline(always)]
-    fn bytes<S: Simd>(row: &u8x16<S>) -> &[u8; 16] {
-        row.as_array()
-    }
 }
 
 /// BC2, to RGBA8 or BGRA8.
@@ -661,16 +589,6 @@ impl<C: Colors> Kernel<16, 16> for Bc2<C> {
         let palette = palette_bytes(C::colors(simd, parsed));
         let colors = color_rows(simd, block, self.pick, palette);
         split_rows(with_alpha(simd, colors, explicit(simd, block)))
-    }
-
-    #[inline(always)]
-    fn store<S: Simd>(row: u8x16<S>, out: &mut [u8; 16]) {
-        row.store_array(out);
-    }
-
-    #[inline(always)]
-    fn bytes<S: Simd>(row: &u8x16<S>) -> &[u8; 16] {
-        row.as_array()
     }
 }
 
@@ -707,83 +625,43 @@ impl<C: Colors, A: channel::Palette> Kernel<16, 16> for Bc3<C, A> {
         let alpha = look8(low_bytes(alpha, alpha), codes_at_top(simd, block, &TOP[0]));
         split_rows(with_alpha(simd, colors, spread_alpha(simd, alpha)))
     }
-
-    #[inline(always)]
-    fn store<S: Simd>(row: u8x16<S>, out: &mut [u8; 16]) {
-        row.store_array(out);
-    }
-
-    #[inline(always)]
-    fn bytes<S: Simd>(row: &u8x16<S>) -> &[u8; 16] {
-        row.as_array()
-    }
 }
 
-/// Decodes `blocks` of `format`, BC1 to BC3, rows of them from the top,
-/// into the `width` by `height` pixels of `out`, whose rows lie as
-/// `rows` says, as `pixels`, RGBA8 or BGRA8, by `profile`'s palettes at
-/// `level`'s instruction set. The caller has checked the sizes and the
-/// pair, and that `level` has the shuffle of bytes the code is built on.
-#[expect(clippy::too_many_arguments, reason = "an image, and how to read it")]
-pub(crate) fn image(
-    level: Level,
-    profile: Profile,
-    format: Format,
-    pixels: PixelFormat,
-    blocks: &[u8],
-    width: usize,
-    height: usize,
-    out: &mut [u8],
-    rows: Rows,
-) {
-    let at = (level, format, pixels, blocks, width, height, out, rows);
-    match profile {
-        Profile::Exact => image_by::<Exact, channel::Exact>(at),
-        Profile::Intel => image_by::<Intel, channel::Intel>(at),
-        Profile::Amd | Profile::Apple => image_by::<Amd, channel::Amd>(at),
-        Profile::Nvidia => image_by::<Nvidia, channel::Nvidia>(at),
+/// Decodes `image`, of BC1 to BC3, at `level`'s instruction set.
+pub(crate) fn image(level: Level, image: &mut Image<'_>) {
+    match image.profile {
+        Profile::Exact => image_by::<Exact, channel::Exact>(level, image),
+        Profile::Intel => image_by::<Intel, channel::Intel>(level, image),
+        Profile::Amd | Profile::Apple => image_by::<Amd, channel::Amd>(level, image),
+        Profile::Nvidia => image_by::<Nvidia, channel::Nvidia>(level, image),
     }
 }
-
-/// An image to decode, and how: [`image`]'s arguments but the profile.
-type Image<'a> = (
-    Level,
-    Format,
-    PixelFormat,
-    &'a [u8],
-    usize,
-    usize,
-    &'a mut [u8],
-    Rows,
-);
 
 /// [`image`] by the colours `C` and BC3's alpha by `A`.
-fn image_by<C: Colors, A: channel::Palette>(
-    (level, format, pixels, blocks, width, height, out, rows): Image<'_>,
-) {
-    let bgra = usize::from(pixels == PixelFormat::Bgra8);
-    match format {
+fn image_by<C: Colors, A: channel::Palette>(level: Level, image: &mut Image<'_>) {
+    let bgra = usize::from(image.pixels == PixelFormat::Bgra8);
+    match image.format {
         Format::Bc1Rgb | Format::Bc1Rgba => {
             let kernel = Bc1::<C> {
                 pick: &PICKS[0][bgra],
-                transparent: format == Format::Bc1Rgba,
+                transparent: image.format == Format::Bc1Rgba,
                 colors: PhantomData,
             };
-            run(level, kernel, blocks, width, height, out, rows);
+            run(level, kernel, image);
         }
         Format::Bc2 => {
             let kernel = Bc2::<C> {
                 pick: &PICKS[1][bgra],
                 colors: PhantomData,
             };
-            run(level, kernel, blocks, width, height, out, rows);
+            run(level, kernel, image);
         }
         _ => {
             let kernel = Bc3::<C, A> {
                 pick: &PICKS[1][bgra],
                 palettes: PhantomData,
             };
-            run(level, kernel, blocks, width, height, out, rows);
+            run(level, kernel, image);
         }
     }
 }
