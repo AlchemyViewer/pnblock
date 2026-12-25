@@ -504,7 +504,9 @@ its arrays can be kept, or moved to another thread.
 
 A `Bc7Encoder` holds about 260 KB inside the module. `free()` releases it,
 as does leaving a `using` declaration's scope. Otherwise the garbage
-collector does, some time after the encoder becomes unreachable.
+collector does, some time after the encoder becomes unreachable. Call
+`free()` once, and don't use the encoder after it: it throws then, and so
+does a second `free()`.
 
 The module's own memory grows to hold the largest image it is given, with
 its blocks, and WebAssembly never gives memory back while the module

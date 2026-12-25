@@ -1807,7 +1807,7 @@ impl Search<'_> {
 /// The least squares' terms are whole sums over the pixels, a pixel a
 /// lane, of each pixel's weight of 64, its square, its value and the two's
 /// product; the fit is exact as binary fractions, as a pixel at a time
-/// gives it ([`refit_ends`] in the tests).
+/// gives it (`refit_ends`, for the tests).
 #[cfg_attr(not(debug_assertions), inline(always))]
 fn refit<S: Simd>(simd: S, block: &Block, target: &Target<S>) -> Block {
     let m = block.mode.info();

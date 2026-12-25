@@ -8,6 +8,7 @@
 //! regret oracle IN.blocks OUT.oracle [--threads T] [--first N]
 //! regret report IN.blocks IN.oracle [--threads T] [TUNING]
 //! regret calibrate IN.blocks [--threads T] [--out CURVES] [TUNING]
+//! regret lists IN.blocks LISTS [--threads T] [--keep N] [SEARCH] [--out FILE] [TUNING]
 //! regret images [--threads T] [TUNING | --effort E] FILE.png...
 //! regret exact [--threads T] [TUNING | --effort E] FILE.png...
 //! regret show IN.blocks [--per STEP] [--first N] [TUNING]
@@ -74,6 +75,24 @@
 //! `calibrate` takes `--kinds K,...` to search only those kinds' curves,
 //! and always prints the regret of the plan's curves beside the curves
 //! given.
+//!
+//! `lists` judges what an encode is offered: the few choices it fits of each
+//! block, against those that `Default` fits. It takes every choice's quick
+//! fit from the file `LISTS`, and prints what the tuning's lists cost to fit
+//! and what they lose, summed by texture and for the worst one. Where there is
+//! no such file it makes it first, with every choice or, by `--keep N`, the
+//! first N of each block's by the given curves. A file that is there is read
+//! as it is, so another `N` takes another file.
+//!
+//! `SEARCH` is `--search`, which looks for the curves of the least score: what
+//! the lists cost to fit, and `--penalty P` (1,000 unless told) for each
+//! decibel that a texture loses past `--tolerance DB` (0.01), and `--quality
+//! Q` (0) for each lost at all. So a texture may lose more than the tolerance
+//! where that saves enough. With it go `--search-margin` (the margin searched
+//! too), `--kinds K,...` (those curves alone) and `--half 0|1` (half the
+//! textures searched, the others held out). `--out` writes the curves found,
+//! for `--curves` to read; without `--search`, it writes a line of errors a
+//! texture instead.
 //!
 //! `planes` measures the ordered cluster fit of planes with two-bit
 //! indices against the reference fit and the quick fit (`Default`'s, with
@@ -1788,13 +1807,13 @@ fn search_lists(
 }
 
 /// `regret lists IN.blocks LISTS [--search] [--search-margin] [--penalty
-/// P] [--tolerance DB] [--quality Q] [--kinds K,...] [--out CURVES]
+/// P] [--tolerance DB] [--quality Q] [--kinds K,...] [--out FILE]
 /// [TUNING]`: what the lists an encode fits leave under the tuning's
 /// curves and rules against `Default`'s, texture by texture, from every
 /// choice's quick fit kept in `LISTS` (made there first if it is not);
 /// with `--search` the curves, and the margin with `--search-margin`,
-/// searched for the least cost of fitting where no texture loses more
-/// than the tolerance.
+/// searched for the least cost of fitting, with what each texture loses
+/// past the tolerance counted by the penalty.
 fn lists(args: &Args) {
     let [input, file] = &*args.rest else {
         panic!("a sample and a file of lists");

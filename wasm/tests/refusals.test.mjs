@@ -608,6 +608,15 @@ test("pixels transferred away are refused, and leave the encoder working", () =>
   encoder.free();
 });
 
+test("an encoder that has been freed throws, and harms no other", () => {
+  const [freed, other] = [new Bc7Encoder(), new Bc7Encoder()];
+  freed.free();
+  assert.throws(() => freed.encode(pixels, 4, 4));
+  assert.throws(() => freed.free());
+  assert.equal(other.encode(pixels, 4, 4).blocks.length, 16);
+  other.free();
+});
+
 test("a proxy's own errors are passed on, and leave the encoder working", () => {
   const encoder = new Bc7Encoder();
   const trapped = new Proxy({}, {

@@ -50,15 +50,16 @@ pub(crate) struct Work {
     /// written and counted: a block of one colour, and a grey one its
     /// three colours coded exactly as one.
     pub(in crate::bc7::encode::analytic) ruled: [bool; BATCH],
-    /// Each grey block's error coded as one channel where that is not
-    /// exact, those bytes written, and infinity where it is not grey: kept
-    /// unless its own block is better and of another mode ([`grey_kept`]).
+    /// Each grey block's error coded as one channel where that is not exact,
+    /// those bytes written, and infinity where it is not grey: kept unless its
+    /// own block is better and of another mode
+    /// ([`grey_kept`](super::super::grey_kept)).
     pub(in crate::bc7::encode::analytic) grey: [u64; BATCH],
     /// Whether each block has alpha and pixels of at most two colours
     /// ([`Tuning::two_colors`]).
     pub(in crate::bc7::encode::analytic) two: [bool; BATCH],
     /// Each block's pixels whose alpha is 0 where the planes don't say so
-    /// ([`Cut::clear`](super::cut::Cut::clear)).
+    /// ([`Cut::clear`](super::super::cut::Cut::clear)).
     pub(in crate::bc7::encode::analytic) clear: [u16; BATCH],
     /// Each block's colours equal to another on every pixel
     /// ([`Moments::tied`]).

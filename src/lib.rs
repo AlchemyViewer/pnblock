@@ -32,12 +32,12 @@
 //!
 //! # Where to start
 //!
-//! - **Decoding.** [`decode`] turns blocks of a [`Format`] into pixels of a
-//!   [`PixelFormat`], written through a [`PixelsMut`]. For more control,
-//!   make a [`Decoder`]: [`Decoder::new`] is the fast SIMD decoder,
-//!   [`Decoder::reference`] follows the specification one field at a
-//!   time, and [`Decoder::with_profile`] sets the rounding for BC1 to BC5.
-//!   See [Decoding](#decoding).
+//! - **Decoding.** [`decode`](fn@decode) turns blocks of a [`Format`] into
+//!   pixels of a [`PixelFormat`], written through a [`PixelsMut`]. For more
+//!   control, make a [`Decoder`]: [`Decoder::new`] is the fast SIMD decoder,
+//!   [`Decoder::reference`] follows the specification one field at a time, and
+//!   [`Decoder::with_profile`] sets the rounding for BC1 to BC5. See
+//!   [Decoding](#decoding).
 //! - **Encoding.** [`encode`](fn@encode) and `encode_to_vec` turn
 //!   [`Pixels`] into blocks of any format but BC6H, at an [`Effort`]. For
 //!   more control, use a format's own encoder: [`s3tc::Encoder`] for BC1,
@@ -70,8 +70,8 @@
 //!
 //! A few details worth knowing:
 //!
-//! - [`Format::full_pixel_format`] keeps everything a decode with the
-//!   default profile produces.
+//! - [`Format::full_pixel_format`] keeps all the detail the blocks have. For
+//!   BC4 and BC5 it rounds each value to 16 bits.
 //! - The signed formats write `R8`, `Rg8`, `R16` and `Rg16` in two's
 //!   complement, from -127 to 127 or from -32,767 to 32,767. -1.0 is never
 //!   written as -128 or -32,768.
@@ -110,8 +110,8 @@
 //! let blocks = [255u8, 0, 0, 0, 0, 0, 0, 0].repeat(2 * 3 * 2);
 //! assert_eq!(format.blocks_len(width, height), Some(blocks.len()));
 //!
-//! // Decode to the pixel format that keeps everything the default profile
-//! // gives: two bytes per channel, with the rows tightly packed.
+//! // Decode to the pixel format that keeps all the detail the blocks have:
+//! // two bytes per channel, with the rows tightly packed.
 //! let pixels = format.full_pixel_format();
 //! assert_eq!(pixels, PixelFormat::Rg16);
 //! let stride = pixels.row_bytes(width).unwrap();

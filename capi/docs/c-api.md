@@ -257,12 +257,12 @@ with `PNBLOCK_PIXELS_`. `PNBLOCK_PIXELS_RGB8` is for encoding only.
 
 `pnblock_decodes_to` answers the same question as the table, and
 `pnblock_describe_format` fills in a `pnblock_format_info`: the bytes and
-pixels of a block, the channels, and the pixel format that keeps
-everything.
+pixels of a block, the channels, and the pixel format that keeps all the
+detail the blocks have.
 
 ```c
 /* Returns RGBA8 where the format decodes to it, and otherwise the pixel
- * format that keeps everything a decode gives. */
+ * format that keeps all the detail the blocks have. */
 static uint32_t pixels_for(uint32_t format) {
     if (pnblock_decodes_to(format, PNBLOCK_PIXELS_RGBA8)) {
         return PNBLOCK_PIXELS_RGBA8;
@@ -548,7 +548,12 @@ A `pnblock_s3tc_settings` holds:
   transparent. It is read with the flag `PNBLOCK_S3TC_ALPHA_CUTOFF`, and is
   128 without. It works as a material's alpha cutoff does, in 255ths: for a
   glTF material's `alphaCutoff`, give 255 times it, rounded up.
-- **`threshold`** and **`escalation`**, which work [as BC7's do](#settings).
+- **`threshold`**, the most a channel may differ. It is read with the flag
+  `PNBLOCK_S3TC_THRESHOLD`.
+- **`escalation`**, an effort to encode the blocks over the threshold again
+  at. Each new block is kept if its error is lower. BC7 also keeps one that
+  is within the threshold at a higher error, and these formats don't. It needs
+  `PNBLOCK_S3TC_THRESHOLD`.
 - **`flags`**, which can be any of these together. One that doesn't apply to
   the format changes nothing:
 

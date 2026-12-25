@@ -486,8 +486,9 @@ The `encode_threads` example times this on your own images.
 | `Bc6hUfloat`, `Bc6hSfloat` | 16 | `Rgba16f`, `Rgba32f`, with alpha 1.0 | `Rgba16f` |
 | `Bc7` | 16 | `Rgba8`, `Bgra8` | `Rgba8` |
 
-- `Format::full_pixel_format` is the pixel format that keeps everything a
-  decode with the default profile produces.
+- `Format::full_pixel_format` is the pixel format that keeps all the detail
+  the blocks have. For BC4 and BC5 it rounds each value to 16 bits, and for
+  the others it keeps exactly what a decode with the default profile produces.
 - Signed formats are written in two's complement, from -127 to 127 in 8
   bits, or from -32,767 to 32,767 in 16 bits.
 - Values wider than a byte are little-endian, and buffers need no

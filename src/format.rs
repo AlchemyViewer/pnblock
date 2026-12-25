@@ -123,12 +123,16 @@ impl Format {
         across.checked_mul(down)?.checked_mul(self.block_bytes())
     }
 
-    /// Returns the pixel format that keeps every value a decode with the
-    /// default profile gives.
+    /// Returns the pixel format to decode to for all the detail the blocks
+    /// have.
     ///
-    /// That's [`PixelFormat::Rgba8`] for BC1 to BC3 and BC7,
-    /// [`PixelFormat::R16`] for BC4, [`PixelFormat::Rg16`] for BC5, and
-    /// [`PixelFormat::Rgba16f`] for BC6H.
+    /// That's [`PixelFormat::Rgba8`] for BC1 to BC3 and BC7, and
+    /// [`PixelFormat::Rgba16f`] for BC6H, which keep exactly what a decode
+    /// with the default profile gives. It's [`PixelFormat::R16`] for BC4 and
+    /// [`PixelFormat::Rg16`] for BC5, whose values are sevenths and fifths of
+    /// the way between two others: each is rounded to 16 bits, which is finer
+    /// than any two of them are apart. [`PixelFormat::R32f`] and
+    /// [`PixelFormat::Rg32f`] round them less.
     #[must_use]
     pub const fn full_pixel_format(self) -> PixelFormat {
         match self {

@@ -53,7 +53,7 @@ pub(crate) struct Fitted {
 ///
 /// It turns [`Pixels`] into blocks as its [`Settings`] say, and each encode
 /// returns a [`Report`]. For an encode that needs no settings but an effort,
-/// [`pnblock::encode`](crate::encode) is shorter.
+/// [`pnblock::encode`](fn@crate::encode) is shorter.
 ///
 /// | Format | Pixels it encodes |
 /// |---|---|
@@ -163,7 +163,8 @@ impl Encoder {
     /// - [`Error::Blocks`] if `blocks` isn't the image's size;
     /// - [`Error::Stride`] if the image's stride is less than a row of its
     ///   pixels;
-    /// - [`Error::Pixels`] if the image's buffer is too short for its rows;
+    /// - [`Error::Pixels`] if the image's buffer is too short for its rows, or
+    ///   isn't exactly the length of packed ones ([`Pixels::packed`]);
     /// - [`Error::TooLarge`] if the image is larger than this platform can
     ///   address.
     pub fn encode(&self, pixels: Pixels<'_>, blocks: &mut [u8]) -> Result<Report, Error> {

@@ -2,14 +2,15 @@
 //! of their own ([`Visible`](crate::bc7::encode::visible::Visible)): a bin's
 //! planes loaded into the lanes with each pixel's colour scale and alpha
 //! scale, fitted by the quick recipe's stages with the scales
-//! ([`kernel::scaled`]), and packed as the other bins' are.
+//! ([`kernel::scaled`](super::super::super::kernel::scaled)), and packed as
+//! the other bins' are.
 //!
 //! A block is Scaled where some pixel shows less than in full, a block
 //! whose colour never shows included: its colour is fitted as though every
 //! scale were 1 and counts nothing, and its alpha is all its error. The
-//! rest are fitted as under the base metric. A plane the kernel hands back, one value that no setting keeps
-//! pinned, is fitted alone as under the base metric and its error counted
-//! by the scales.
+//! rest are fitted as under the base metric. A plane the kernel hands back,
+//! one value that no setting keeps pinned, is fitted alone as under the
+//! base metric and its error counted by the scales.
 
 use fearless_simd::prelude::*;
 

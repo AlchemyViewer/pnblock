@@ -305,7 +305,7 @@ struct Written<'a, const BYTES: usize> {
     run: &'a mut [[u8; BYTES]],
     /// Each block's error, its channels' added up.
     errors: &'a mut [u64; RUN],
-    /// The channels' blocks in [`Mode::Six`].
+    /// The channels' blocks in [`Mode::Six`](crate::rgtc::block::Mode::Six).
     six: &'a mut u32,
     channel: usize,
     /// Whether the errors were measured, or are left at none.

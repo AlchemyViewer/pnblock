@@ -38,11 +38,10 @@
 //! level checked in every lane at once, and only for the pixels some lane
 //! loses, only the levels that keep it, a run from an end.
 //!
-//! The steps are the fit kernel's stages ([`kernel`]), taken as the quick
-//! recipe ([`Quick`]). This module loads each bin's planes into the lanes,
-//! packs each plane's fields into its block, and fits alone a plane the
-//! lanes cannot keep pinned, and a plane whose subset lies wholly past the
-//! image.
+//! The steps are the fit kernel's stages ([`kernel`]), taken in the quick
+//! fit's order. This module loads each bin's planes into the lanes, packs
+//! each plane's fields into its block, and fits alone a plane the lanes
+//! cannot keep pinned, and a plane whose subset lies wholly past the image.
 
 use fearless_simd::prelude::*;
 use fearless_simd::{i32x16, u8x16};
