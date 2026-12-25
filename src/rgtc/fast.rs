@@ -1551,16 +1551,6 @@ impl<P: Palette, const SIGNED: bool> Kernel<8, 4> for Red8<P, SIGNED> {
         let values = look8(low_bytes(palette, palette), codes);
         fours(values.as_array())
     }
-
-    #[inline(always)]
-    fn store<S: Simd>(row: [u8; 4], out: &mut [u8; 4]) {
-        *out = row;
-    }
-
-    #[inline(always)]
-    fn bytes<S: Simd>(row: &[u8; 4]) -> &[u8; 4] {
-        row
-    }
 }
 
 /// BC4 to R16: two bytes a pixel, signed or not.
@@ -1587,16 +1577,6 @@ impl<P: Palette, const SIGNED: bool> Kernel<8, 8> for Red16<P, SIGNED> {
         let codes = channel.codes(simd, &TOP);
         let values = u8x32::block_splat(palette).swizzle_dyn_within_blocks(at16(simd, codes));
         eights(values.as_array())
-    }
-
-    #[inline(always)]
-    fn store<S: Simd>(row: [u8; 8], out: &mut [u8; 8]) {
-        *out = row;
-    }
-
-    #[inline(always)]
-    fn bytes<S: Simd>(row: &[u8; 8]) -> &[u8; 8] {
-        row
     }
 }
 
@@ -1637,16 +1617,6 @@ impl<P: Palette, const SIGNED: bool> Kernel<8, 16> for Red32<P, SIGNED> {
             row3.bitcast(),
         ]
     }
-
-    #[inline(always)]
-    fn store<S: Simd>(row: u8x16<S>, out: &mut [u8; 16]) {
-        row.store_array(out);
-    }
-
-    #[inline(always)]
-    fn bytes<S: Simd>(row: &u8x16<S>) -> &[u8; 16] {
-        row.as_array()
-    }
 }
 
 /// BC4, unsigned, to RGBA8 or BGRA8: red, then 0, 0 and 255.
@@ -1672,16 +1642,6 @@ impl<P: Palette> Kernel<8, 16> for RedRgba<P> {
         let codes = channel.codes(simd, &TOP);
         let values = look8(low_bytes(palette, palette), codes);
         rgba(simd, u8x64::block_splat(values), self.fill)
-    }
-
-    #[inline(always)]
-    fn store<S: Simd>(row: u8x16<S>, out: &mut [u8; 16]) {
-        row.store_array(out);
-    }
-
-    #[inline(always)]
-    fn bytes<S: Simd>(row: &u8x16<S>) -> &[u8; 16] {
-        row.as_array()
     }
 }
 
@@ -1774,16 +1734,6 @@ impl<P: Palette, const SIGNED: bool> Kernel<16, 8> for Pair8<P, SIGNED> {
         let (top, bottom) = pairs8::<P, S, SIGNED>(simd, bytes, parsed);
         eights(top.combine(bottom).as_array())
     }
-
-    #[inline(always)]
-    fn store<S: Simd>(row: [u8; 8], out: &mut [u8; 8]) {
-        *out = row;
-    }
-
-    #[inline(always)]
-    fn bytes<S: Simd>(row: &[u8; 8]) -> &[u8; 8] {
-        row
-    }
 }
 
 /// BC5 to RG16: four bytes a pixel, signed or not.
@@ -1818,16 +1768,6 @@ impl<P: Palette, const SIGNED: bool> Kernel<16, 16> for Pair16<P, SIGNED> {
             red1.zip_low(green1).bitcast(),
             red1.zip_high(green1).bitcast(),
         ]
-    }
-
-    #[inline(always)]
-    fn store<S: Simd>(row: u8x16<S>, out: &mut [u8; 16]) {
-        row.store_array(out);
-    }
-
-    #[inline(always)]
-    fn bytes<S: Simd>(row: &u8x16<S>) -> &[u8; 16] {
-        row.as_array()
     }
 }
 
@@ -1869,16 +1809,6 @@ impl<P: Palette, const SIGNED: bool> Kernel<16, 32> for Pair32<P, SIGNED> {
         let (row2, row3) = unpack32(red_bottom, green_bottom);
         [row0, row1, row2, row3]
     }
-
-    #[inline(always)]
-    fn store<S: Simd>(row: u8x32<S>, out: &mut [u8; 32]) {
-        row.store_array(out);
-    }
-
-    #[inline(always)]
-    fn bytes<S: Simd>(row: &u8x32<S>) -> &[u8; 32] {
-        row.as_array()
-    }
 }
 
 /// BC5, unsigned, to RGBA8 or BGRA8: red, green, then 0 and 255.
@@ -1905,16 +1835,6 @@ impl<P: Palette> Kernel<16, 16> for PairRgba<P> {
             top.combine(top).combine(bottom.combine(bottom)),
             self.fill,
         )
-    }
-
-    #[inline(always)]
-    fn store<S: Simd>(row: u8x16<S>, out: &mut [u8; 16]) {
-        row.store_array(out);
-    }
-
-    #[inline(always)]
-    fn bytes<S: Simd>(row: &u8x16<S>) -> &[u8; 16] {
-        row.as_array()
     }
 }
 

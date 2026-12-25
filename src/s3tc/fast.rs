@@ -628,16 +628,6 @@ impl<C: Colors> Kernel<8, 16> for Bc1<C> {
         let palette = palette_bytes(C::colors(simd, parsed));
         split_rows(color_rows(simd, block8(simd, bytes), self.pick, palette))
     }
-
-    #[inline(always)]
-    fn store<S: Simd>(row: u8x16<S>, out: &mut [u8; 16]) {
-        row.store_array(out);
-    }
-
-    #[inline(always)]
-    fn bytes<S: Simd>(row: &u8x16<S>) -> &[u8; 16] {
-        row.as_array()
-    }
 }
 
 /// BC2, to RGBA8 or BGRA8.
@@ -662,16 +652,6 @@ impl<C: Colors> Kernel<16, 16> for Bc2<C> {
         let palette = palette_bytes(C::colors(simd, parsed));
         let colors = color_rows(simd, block, self.pick, palette);
         split_rows(with_alpha(simd, colors, explicit(simd, block)))
-    }
-
-    #[inline(always)]
-    fn store<S: Simd>(row: u8x16<S>, out: &mut [u8; 16]) {
-        row.store_array(out);
-    }
-
-    #[inline(always)]
-    fn bytes<S: Simd>(row: &u8x16<S>) -> &[u8; 16] {
-        row.as_array()
     }
 }
 
@@ -707,16 +687,6 @@ impl<C: Colors, A: channel::Palette> Kernel<16, 16> for Bc3<C, A> {
         let alpha = A::alpha(simd, alpha);
         let alpha = look8(low_bytes(alpha, alpha), codes_at_top(simd, block, &TOP[0]));
         split_rows(with_alpha(simd, colors, spread_alpha(simd, alpha)))
-    }
-
-    #[inline(always)]
-    fn store<S: Simd>(row: u8x16<S>, out: &mut [u8; 16]) {
-        row.store_array(out);
-    }
-
-    #[inline(always)]
-    fn bytes<S: Simd>(row: &u8x16<S>) -> &[u8; 16] {
-        row.as_array()
     }
 }
 

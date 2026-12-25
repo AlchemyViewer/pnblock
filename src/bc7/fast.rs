@@ -883,16 +883,6 @@ impl Kernel<16, 16> for Bc7 {
     fn rows<S: Simd>(self, simd: S, bytes: &[u8; 16], parsed: Parsed) -> [u8x16<S>; 4] {
         texels(simd, bytes, parsed, self.order)
     }
-
-    #[inline(always)]
-    fn store<S: Simd>(row: u8x16<S>, out: &mut [u8; 16]) {
-        row.store_array(out);
-    }
-
-    #[inline(always)]
-    fn bytes<S: Simd>(row: &u8x16<S>) -> &[u8; 16] {
-        row.as_array()
-    }
 }
 
 /// Decodes `image`, of BC7, at `level`'s instruction set, with every

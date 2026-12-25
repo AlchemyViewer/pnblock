@@ -908,16 +908,6 @@ impl<const SIGNED: bool> Kernel<16, 32> for Halves<SIGNED> {
             row3.bitcast(),
         ]
     }
-
-    #[inline(always)]
-    fn store<S: Simd>(row: u8x32<S>, out: &mut [u8; 32]) {
-        row.store_array(out);
-    }
-
-    #[inline(always)]
-    fn bytes<S: Simd>(row: &u8x32<S>) -> &[u8; 32] {
-        row.as_array()
-    }
 }
 
 /// BC6H's kernel for [the walk](run), to single floats.
@@ -937,16 +927,6 @@ impl<const SIGNED: bool> Kernel<16, 64> for Singles<SIGNED> {
     fn rows<S: Simd>(self, simd: S, bytes: &[u8; 16], parsed: Parsed) -> [u8x64<S>; 4] {
         let [row0, row1, row2, row3] = texels::<S, SIGNED>(simd, bytes, parsed);
         [singles(row0), singles(row1), singles(row2), singles(row3)]
-    }
-
-    #[inline(always)]
-    fn store<S: Simd>(row: u8x64<S>, out: &mut [u8; 64]) {
-        row.store_array(out);
-    }
-
-    #[inline(always)]
-    fn bytes<S: Simd>(row: &u8x64<S>) -> &[u8; 64] {
-        row.as_array()
     }
 }
 

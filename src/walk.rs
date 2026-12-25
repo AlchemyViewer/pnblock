@@ -32,8 +32,9 @@ pub(crate) trait Kernel<const BLOCK: usize, const ROW: usize>: Copy {
     /// What the scalar part of a block's decode gives the vector part.
     type Parsed: Copy;
 
-    /// A row of a block's four pixels, as the vector part gives it.
-    type Row<S: Simd>: Copy;
+    /// A row of a block's four pixels, as the vector part gives it: a vector
+    /// or an array of the bytes the output takes.
+    type Row<S: Simd>: Copy + Into<[u8; ROW]>;
 
     /// The scalar part of decoding the block `bytes`.
     fn parse(self, bytes: &[u8; BLOCK]) -> Self::Parsed;
@@ -42,12 +43,6 @@ pub(crate) trait Kernel<const BLOCK: usize, const ROW: usize>: Copy {
     /// whose scalar part is `parsed`.
     fn rows<S: Simd>(self, simd: S, bytes: &[u8; BLOCK], parsed: Self::Parsed)
     -> [Self::Row<S>; 4];
-
-    /// Writes `row`'s four pixels to `out`.
-    fn store<S: Simd>(row: Self::Row<S>, out: &mut [u8; ROW]);
-
-    /// `row`'s four pixels, for a block the image's edge cuts.
-    fn bytes<S: Simd>(row: &Self::Row<S>) -> &[u8; ROW];
 }
 
 /// Decodes `image` with `kernel` and `simd`'s instruction set.
@@ -102,10 +97,10 @@ fn image<S: Simd, K: Kernel<BLOCK, ROW>, const BLOCK: usize, const ROW: usize>(
             let parsed = next;
             next = kernel.parse(blocks.get(n + 1).unwrap_or(bytes));
             let [row0, row1, row2, row3] = kernel.rows(simd, bytes, parsed);
-            K::store(row0, out0);
-            K::store(row1, out1);
-            K::store(row2, out2);
-            K::store(row3, out3);
+            *out0 = row0.into();
+            *out1 = row1.into();
+            *out2 = row2.into();
+            *out3 = row3.into();
         }
         if whole < across {
             // The right edge.
@@ -138,9 +133,10 @@ fn cut<S: Simd, K: Kernel<BLOCK, ROW>, const BLOCK: usize, const ROW: usize>(
 ) {
     let four = kernel.rows(simd, bytes, kernel.parse(bytes));
     let inside = ROW / 4 * pixels;
-    for (line, row) in four.iter().enumerate().take(lines) {
+    for (line, &row) in four.iter().enumerate().take(lines) {
         let from = rows.start(top + line) + at;
-        out[from..from + inside].copy_from_slice(&K::bytes(row)[..inside]);
+        let row: [u8; ROW] = row.into();
+        out[from..from + inside].copy_from_slice(&row[..inside]);
     }
 }
 
