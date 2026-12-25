@@ -1,6 +1,7 @@
 //! The sizes of an image to encode and of its blocks, checked before a
 //! pixel is read.
 
+use crate::decode::size::Sizes;
 use crate::encode::Metric;
 use crate::error::Error;
 use crate::format::Format;
@@ -18,36 +19,19 @@ pub(crate) struct Size {
 impl Size {
     /// The blocks that the image `pixels` has.
     fn image(pixels: &Pixels<'_>) -> Result<Self, Error> {
-        let (width, height) = (pixels.width, pixels.height);
-        let too_large = Error::TooLarge { width, height };
-        let across = usize::try_from(width).or(Err(too_large))?.div_ceil(4);
-        let down = usize::try_from(height).or(Err(too_large))?.div_ceil(4);
+        let too_large = sizes(pixels).too_large();
+        let across = usize::try_from(pixels.width).or(Err(too_large))?;
+        let down = usize::try_from(pixels.height).or(Err(too_large))?;
+        let (across, down) = (across.div_ceil(4), down.div_ceil(4));
         let count = across.checked_mul(down).ok_or(too_large)?;
         Ok(Self { across, count })
-    }
-
-    /// The length of these blocks in `format`, of the image `pixels`.
-    fn bytes(self, format: Format, pixels: &Pixels<'_>) -> Result<usize, Error> {
-        let len = self.count.checked_mul(format.block_bytes());
-        len.ok_or(Error::TooLarge {
-            width: pixels.width,
-            height: pixels.height,
-        })
     }
 
     /// The blocks of `format` that the image `pixels` has, where `blocks`
     /// is of their length.
     pub(crate) fn of(format: Format, pixels: &Pixels<'_>, blocks: &[u8]) -> Result<Self, Error> {
         let size = Self::image(pixels)?;
-        let expected = size.bytes(format, pixels)?;
-        if blocks.len() != expected {
-            return Err(Error::Blocks {
-                width: pixels.width,
-                height: pixels.height,
-                expected,
-                found: blocks.len(),
-            });
-        }
+        sizes(pixels).blocks(format, blocks.len())?;
         Ok(size)
     }
 
@@ -56,32 +40,25 @@ impl Size {
     /// exactly their length where they are packed; none where it has no
     /// blocks.
     pub(crate) fn across(self, pixels: &Pixels<'_>) -> Result<Option<usize>, Error> {
+        let found = pixels.data.len();
         if self.count == 0 {
-            let found = pixels.data.len();
             if pixels.packed && found != 0 {
                 return Err(Error::Pixels { expected: 0, found });
             }
             return Ok(None);
         }
-        let (width, height) = (pixels.width, pixels.height);
-        let too_large = Error::TooLarge { width, height };
-        let row = pixels.format.row_bytes(width).ok_or(too_large)?;
-        if pixels.stride < row {
-            return Err(Error::Stride {
-                width,
-                stride: pixels.stride,
-                row,
-            });
-        }
-        let expected = pixels
-            .format
-            .len(width, height, pixels.stride)
-            .ok_or(too_large)?;
-        let found = pixels.data.len();
-        if found < expected || (pixels.packed && found != expected) {
-            return Err(Error::Pixels { expected, found });
-        }
+        sizes(pixels).data(found, pixels.packed)?;
         Ok(Some(self.across))
+    }
+}
+
+/// The sizes of the image `pixels`, as a decode checks them too.
+pub(crate) const fn sizes(pixels: &Pixels<'_>) -> Sizes {
+    Sizes {
+        pixels: pixels.format,
+        width: pixels.width,
+        height: pixels.height,
+        stride: pixels.stride,
     }
 }
 
@@ -112,9 +89,8 @@ pub(crate) const fn counted(format: Format, metric: Metric) -> Result<(), Error>
 #[cfg(feature = "std")]
 pub(crate) fn buffer(format: Format, pixels: &Pixels<'_>) -> Result<std::vec::Vec<u8>, Error> {
     readable(format, pixels)?;
-    let size = Size::image(pixels)?;
-    size.across(pixels)?;
-    Ok(std::vec![0; size.bytes(format, pixels)?])
+    Size::image(pixels)?.across(pixels)?;
+    Ok(std::vec![0; sizes(pixels).blocks_len(format)?])
 }
 
 /// The row of blocks `above` a band of the image `pixels`, `BYTES` to a

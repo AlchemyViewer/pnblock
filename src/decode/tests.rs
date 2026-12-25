@@ -1,7 +1,8 @@
 //! What holds for every format: the sizes a decode checks, by the bytes a
 //! block takes and the bytes a pixel takes.
 
-use super::Image;
+use super::checked;
+use super::size::Sizes;
 use crate::error::Error;
 use crate::format::Format;
 use crate::pixels::PixelFormat;
@@ -86,9 +87,8 @@ fn each_format_decodes_to_the_pixel_formats_of_the_table() {
 }
 
 /// Five pixels by nine, two blocks by three, at `stride`.
-fn five_by_nine(format: Format, pixels: PixelFormat, stride: usize) -> Image {
-    Image {
-        format,
+fn five_by_nine(pixels: PixelFormat, stride: usize) -> Sizes {
+    Sizes {
         pixels,
         width: 5,
         height: 9,
@@ -101,7 +101,7 @@ fn the_blocks_are_a_blocks_bytes_for_every_four_pixels_both_ways() {
     for format in FORMATS {
         for pixels in PIXELS {
             let row = 5 * pixels.bytes_per_pixel();
-            let image = five_by_nine(format, pixels, row);
+            let sizes = five_by_nine(pixels, row);
             let expected = 6 * format.block_bytes();
             let data = 8 * row + row;
             for found in [0, expected - 1, expected + 1, 2 * expected] {
@@ -112,12 +112,12 @@ fn the_blocks_are_a_blocks_bytes_for_every_four_pixels_both_ways() {
                     found,
                 };
                 assert_eq!(
-                    image.sizes(found, data),
+                    checked(format, sizes, found, data),
                     Err(error),
                     "{format:?} {pixels:?}"
                 );
             }
-            assert_eq!(image.sizes(expected, data), Ok(Some((5, 9))));
+            assert_eq!(checked(format, sizes, expected, data), Ok(Some((5, 9))));
         }
     }
 }
@@ -133,22 +133,22 @@ fn a_row_of_the_stride_is_a_pixels_bytes_for_every_pixel_across() {
                 stride,
                 row,
             };
-            let image = five_by_nine(format, pixels, stride);
+            let sizes = five_by_nine(pixels, stride);
             assert_eq!(
-                image.sizes(blocks, 9 * row),
+                checked(format, sizes, blocks, 9 * row),
                 Err(error),
                 "{format:?} {pixels:?}"
             );
             // Eight strides and the last row's pixels.
             for stride in [row, row + 3] {
-                let image = five_by_nine(format, pixels, stride);
+                let sizes = five_by_nine(pixels, stride);
                 let expected = 8 * stride + row;
                 let error = Error::Pixels {
                     expected,
                     found: expected - 1,
                 };
-                assert_eq!(image.sizes(blocks, expected - 1), Err(error));
-                assert_eq!(image.sizes(blocks, expected), Ok(Some((5, 9))));
+                assert_eq!(checked(format, sizes, blocks, expected - 1), Err(error));
+                assert_eq!(checked(format, sizes, blocks, expected), Ok(Some((5, 9))));
             }
         }
     }
@@ -159,21 +159,20 @@ fn an_image_of_no_pixels_takes_no_blocks_and_no_output() {
     for format in FORMATS {
         for pixels in PIXELS {
             for (width, height) in [(0, 0), (0, 7), (7, 0)] {
-                let image = Image {
-                    format,
+                let sizes = Sizes {
                     pixels,
                     width,
                     height,
                     stride: 0,
                 };
-                assert_eq!(image.sizes(0, 0), Ok(None));
+                assert_eq!(checked(format, sizes, 0, 0), Ok(None));
                 let error = Error::Blocks {
                     width,
                     height,
                     expected: 0,
                     found: format.block_bytes(),
                 };
-                assert_eq!(image.sizes(format.block_bytes(), 0), Err(error));
+                assert_eq!(checked(format, sizes, format.block_bytes(), 0), Err(error));
             }
         }
     }
@@ -182,8 +181,7 @@ fn an_image_of_no_pixels_takes_no_blocks_and_no_output() {
 #[test]
 fn an_image_past_what_can_be_addressed_is_refused() {
     for format in FORMATS {
-        let image = Image {
-            format,
+        let sizes = Sizes {
             pixels: PixelFormat::Rgba32f,
             width: u32::MAX,
             height: u32::MAX,
@@ -200,6 +198,10 @@ fn an_image_past_what_can_be_addressed_is_refused() {
             .checked_mul(1 << 30)
             .and_then(|count| count.checked_mul(format.block_bytes()));
         let found = blocks.unwrap_or(0);
-        assert_eq!(image.sizes(found, usize::MAX), Err(too_large), "{format:?}");
+        assert_eq!(
+            checked(format, sizes, found, usize::MAX),
+            Err(too_large),
+            "{format:?}"
+        );
     }
 }

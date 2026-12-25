@@ -2,6 +2,7 @@
 //! to the pixel format asked for, and the sizes a caller gives, and hands
 //! the blocks to their format's fast decoder or to its reference.
 
+pub(crate) mod size;
 #[cfg(test)]
 mod tests;
 
@@ -12,10 +13,11 @@ use crate::bc7;
 use crate::error::Error;
 use crate::format::Format;
 use crate::level::{Level, best, named};
-use crate::pixels::{PixelFormat, PixelsMut, Rows};
+use crate::pixels::{PixelsMut, Rows};
 use crate::profile::Profile;
 use crate::rgtc;
 use crate::s3tc;
+use size::Sizes;
 
 /// Decodes images of blocks, with the implementation and rounding you
 /// choose.
@@ -163,14 +165,13 @@ impl Decoder {
         if !format.decodes_to(pixels) {
             return Err(Error::Format { format, pixels });
         }
-        let image = Image {
-            format,
+        let sizes = Sizes {
             pixels,
             width,
             height,
             stride,
         };
-        let Some((w, h)) = image.sizes(blocks.len(), data.len())? else {
+        let Some((w, h)) = checked(format, sizes, blocks.len(), data.len())? else {
             return Ok(());
         };
         let rows = Rows {
@@ -205,59 +206,23 @@ impl Decoder {
     }
 }
 
-/// What a caller asks to decode, but for the buffers.
-struct Image {
+/// The width and height of the image whose sizes are `sizes`, where `blocks`
+/// bytes are its blocks in `format` and `data` bytes hold its pixels; none
+/// where the image has no pixels, and so takes no blocks and has none to
+/// write.
+fn checked(
     format: Format,
-    pixels: PixelFormat,
-    width: u32,
-    height: u32,
-    stride: usize,
-}
-
-impl Image {
-    /// The image's width and height, where `blocks` bytes are its blocks
-    /// and `data` bytes at its stride hold its pixels; none where the image
-    /// has no pixels, and so takes no blocks and has none to write. The
-    /// sums are [`Format::blocks_len`], [`PixelFormat::row_bytes`] and
-    /// [`PixelFormat::len`], which a caller sizes its buffers by.
-    fn sizes(&self, blocks: usize, data: usize) -> Result<Option<(usize, usize)>, Error> {
-        let Self {
-            format,
-            pixels,
-            width,
-            height,
-            stride,
-        } = *self;
-        let too_large = Error::TooLarge { width, height };
-        let expected = format.blocks_len(width, height).ok_or(too_large)?;
-        if blocks != expected {
-            return Err(Error::Blocks {
-                width,
-                height,
-                expected,
-                found: blocks,
-            });
-        }
-        if width == 0 || height == 0 {
-            return Ok(None);
-        }
-        let row = pixels.row_bytes(width).ok_or(too_large)?;
-        if stride < row {
-            return Err(Error::Stride { width, stride, row });
-        }
-        let expected = pixels.len(width, height, stride).ok_or(too_large)?;
-        if data < expected {
-            return Err(Error::Pixels {
-                expected,
-                found: data,
-            });
-        }
-        let (w, h) = (
-            usize::try_from(width).or(Err(too_large))?,
-            usize::try_from(height).or(Err(too_large))?,
-        );
-        Ok(Some((w, h)))
+    sizes: Sizes,
+    blocks: usize,
+    data: usize,
+) -> Result<Option<(usize, usize)>, Error> {
+    sizes.blocks(format, blocks)?;
+    if sizes.width == 0 || sizes.height == 0 {
+        return Ok(None);
     }
+    sizes.data(data, false)?;
+    // Neither is more than the bytes the pixels take, which a `usize` holds.
+    Ok(Some((sizes.width as usize, sizes.height as usize)))
 }
 
 impl Default for Decoder {

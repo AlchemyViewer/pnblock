@@ -69,7 +69,7 @@ use crate::bc7::encode::visible::Visible;
 use crate::bc7::encode::{Effort, Metric, Report, analytic, exhaustive};
 use crate::encode::color::source::Order;
 use crate::encode::color::texels::Texels;
-use crate::encode::size::readable;
+use crate::encode::size::{readable, sizes};
 use crate::error::Error;
 use crate::format::Format;
 use crate::level::Level;
@@ -257,60 +257,38 @@ pub fn visibility(pixels: &Pixels<'_>, x: u32, y: u32) -> u8 {
 /// gives the blocks across.
 fn check(pixels: &Pixels<'_>, rows: &Range<u32>, blocks: &[u8]) -> Result<usize, Error> {
     readable(Format::Bc7, pixels)?;
+    let sizes = sizes(pixels);
     let (width, height) = (pixels.width, pixels.height);
     assert!(
         rows.start <= rows.end && rows.end <= height,
         "the rows lie within the image"
     );
-    let too_large = Error::TooLarge { width, height };
-    let w = usize::try_from(width).or(Err(too_large))?;
-    let h = usize::try_from(height).or(Err(too_large))?;
-    let across = w.div_ceil(4);
-    let down = (rows.end - rows.start).div_ceil(4) as usize;
-    let expected = across
-        .checked_mul(down)
-        .and_then(|count| count.checked_mul(16))
-        .ok_or(too_large)?;
+    let down = rows.end - rows.start;
+    let blocks_len = Format::Bc7.blocks_len(width, down);
+    let expected = blocks_len.ok_or(sizes.too_large())?;
     if blocks.len() != expected {
         return Err(Error::Blocks {
             width,
-            height: rows.end - rows.start,
+            height: down,
             expected,
             found: blocks.len(),
         });
     }
-    let row = pixels.format.row_bytes(width).ok_or(too_large)?;
-    if pixels.stride < row {
-        return Err(Error::Stride {
-            width,
-            stride: pixels.stride,
-            row,
-        });
-    }
-    if pixels.packed {
-        let expected = pixels.format.len(width, height, pixels.stride);
-        let expected = expected.ok_or(too_large)?;
-        if pixels.data.len() != expected {
-            return Err(Error::Pixels {
-                expected,
-                found: pixels.data.len(),
-            });
-        }
-    }
-    if h != 0 {
-        let expected = pixels
+    let row = sizes.row()?;
+    // The rows are a stride apart in an image without width too.
+    let expected = match height as usize {
+        0 => Some(0),
+        rows => pixels
             .stride
-            .checked_mul(h - 1)
-            .and_then(|above| above.checked_add(row))
-            .ok_or(too_large)?;
-        if pixels.data.len() < expected {
-            return Err(Error::Pixels {
-                expected,
-                found: pixels.data.len(),
-            });
-        }
+            .checked_mul(rows - 1)
+            .and_then(|above| above.checked_add(row)),
+    };
+    let expected = expected.ok_or(sizes.too_large())?;
+    let found = pixels.data.len();
+    if found < expected || (pixels.packed && found != expected) {
+        return Err(Error::Pixels { expected, found });
     }
-    Ok(across)
+    Ok(width.div_ceil(4) as usize)
 }
 
 /// How each pixel of the block whose top left pixel is `left` across and
