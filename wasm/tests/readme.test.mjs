@@ -1,7 +1,7 @@
-// The README's examples: each runs as a module of its own, beside the package
-// installed as `pnblock`, with stand-ins for what the text around it has at
-// hand and for what a browser has and Node has not. An example that names
-// anything else fails, so a new one may need its own here.
+// The README's examples: each runs as a module of its own, in a folder of its
+// own with the package installed as `pnblock`, with stand-ins for what the
+// text around it has at hand and for what a browser has and Node has not. An
+// example that names anything else fails, so a new one may need its own here.
 
 import assert from "node:assert/strict";
 import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -18,16 +18,27 @@ const examples = [...readme.matchAll(/^```js\r?\n(.*?)^```\r?$/gms)].map((match)
   line: readme.slice(0, match.index).split("\n").length,
 }));
 
-const folder = mkdtempSync(join(tmpdir(), "pnblock-readme-"));
-after(() => rmSync(folder, { recursive: true, force: true }));
-cpSync(pkg, join(folder, "node_modules", "pnblock"), { recursive: true });
-writeFileSync(join(folder, "package.json"), '{ "type": "module" }');
-// An example whose first line names its file is written under that name, for
-// the others to find.
+const folders = mkdtempSync(join(tmpdir(), "pnblock-readme-"));
+after(() => rmSync(folders, { recursive: true, force: true }));
+/** The examples whose first line names their file, by that name. */
+const named = new Map();
 for (const example of examples) {
-  const name = example.code.match(/^\/\/ (\S+\.js)\r?\n/)?.[1] ?? `line-${example.line}.js`;
-  example.url = pathToFileURL(join(folder, name)).href;
-  writeFileSync(new URL(example.url), example.code);
+  example.name = example.code.match(/^\/\/ (\S+\.js)\r?\n/)?.[1];
+  if (example.name) named.set(example.name, example.code);
+}
+
+/**
+ * Writes the example in a folder that is its alone, with a copy of the package
+ * and the examples that have a file's name, for it to find. Node loads a
+ * module once for each file, and one that is initialised already takes
+ * anything: in one copy for all, only the first example would load it.
+ */
+function install({ code, line, name = `line-${line}.js` }) {
+  const folder = join(folders, String(line));
+  cpSync(pkg, join(folder, "node_modules", "pnblock"), { recursive: true });
+  writeFileSync(join(folder, "package.json"), '{ "type": "module" }');
+  for (const [file, text] of [...named, [name, code]]) writeFileSync(join(folder, file), text);
+  return pathToFileURL(join(folder, name)).href;
 }
 
 const { blockFormatFromVk, decodeBlocks, encodeBlocks } = await load("pnblock");
@@ -110,13 +121,20 @@ function standIns() {
   return got;
 }
 
-test("the README has its examples", () => {
-  assert.equal(examples.length, readme.match(/^```js\r?$/gm).length);
+// Only a fence of `js` is run. One of another language is refused unless it is
+// known not to be JavaScript, so that no example is passed over for its tag.
+test("every JavaScript example of the README is one that runs", () => {
+  const tags = [...readme.matchAll(/^```(\S.*?)\r?$/gm)].map((match) => match[1]);
+  for (const tag of tags) assert.ok(["js", "rust", "sh"].includes(tag), `a fence of ${tag}`);
+  assert.equal(readme.match(/^```\r?$/gm).length, tags.length, "a fence of no language");
+  assert.equal(examples.length, tags.filter((tag) => tag === "js").length);
   assert.ok(examples.length > 0);
 });
 
-for (const { code, line, url } of examples) {
+for (const example of examples) {
+  const { code, line } = example;
   test(`the example at line ${line} of the README runs`, async (t) => {
+    const url = install(example);
     const got = standIns();
     const lines = [];
     t.mock.method(console, "log", (text) => lines.push(text));
