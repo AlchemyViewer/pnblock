@@ -21,8 +21,9 @@ use crate::encode::threads::{Threads, lock};
 use crate::pixels::Pixels;
 
 impl Encoder {
-    /// The pass for size `pass` over `blocks`, an encode of `pixels` below
-    /// the row of blocks `above`, as a wavefront of rows over `threads`.
+    /// The pass for size `pass`, in the weights' units, over `blocks`, an
+    /// encode of `pixels` below the row of blocks `above`, as a wavefront of
+    /// rows over `threads`.
     pub(super) fn wavefront(
         &self,
         threads: Threads<'_>,
@@ -43,9 +44,6 @@ impl Encoder {
                     || pass.guard.is_none_or(|guard| guard.mean <= 0.0)),
             "a wavefront runs only a pass that starts each row afresh"
         );
-        let Some(units) = rdo::in_units(&self.weigh, pass) else {
-            return rdo::in_metric_units(rdo::kept(pixels, blocks, &self.weigh), &self.weigh);
-        };
         let across = (pixels.width as usize).div_ceil(4);
         let segment = pieces.segment.max(1);
         let segments = across.div_ceil(segment);
@@ -73,7 +71,7 @@ impl Encoder {
             level: self.vectors(),
             pixels,
             weigh: &self.weigh,
-            rdo: &units,
+            rdo: pass,
             segment,
             workers: pieces.spread.workers,
             lanes,

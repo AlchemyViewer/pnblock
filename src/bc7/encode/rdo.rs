@@ -291,11 +291,15 @@ pub(crate) fn rewrite(
     weigh: &Weigh,
     rdo: &Rdo,
 ) -> Tally {
-    rewrite_below(level, pixels, blocks, &[], weigh, rdo)
+    match in_units(weigh, rdo) {
+        Some(rdo) => rewrite_below(level, pixels, blocks, &[], weigh, &rdo),
+        None => in_metric_units(kept(pixels, blocks, weigh), weigh),
+    }
 }
 
-/// [`rewrite`], the first row of `blocks` lying below `above`, a row of
-/// blocks already final, or nothing where it is empty.
+/// [`rewrite`] with `rdo` in the weights' units ([`in_units`]), the first
+/// row of `blocks` lying below `above`, a row of blocks already final, or
+/// nothing where it is empty.
 pub(crate) fn rewrite_below(
     level: Level,
     pixels: &Pixels<'_>,
@@ -305,12 +309,7 @@ pub(crate) fn rewrite_below(
     rdo: &Rdo,
 ) -> Tally {
     debug_assert!(above.is_empty() || above.len() == (pixels.width as usize).div_ceil(4));
-    let tally = match in_units(weigh, rdo) {
-        Some(rdo) => {
-            fearless_simd::dispatch!(level, simd => rewrite_in(simd, pixels, blocks, above, weigh, &rdo))
-        }
-        None => kept(pixels, blocks, weigh),
-    };
+    let tally = fearless_simd::dispatch!(level, simd => rewrite_in(simd, pixels, blocks, above, weigh, rdo));
     in_metric_units(tally, weigh)
 }
 
@@ -335,7 +334,8 @@ pub(crate) fn in_units(weigh: &Weigh, rdo: &Rdo) -> Option<Rdo> {
 
 /// What a pass that leaves `blocks`, an encode of `pixels`, as they are
 /// comes to, each block's error counted by `weigh`'s weights.
-pub(crate) fn kept(pixels: &Pixels<'_>, blocks: &[[u8; 16]], weigh: &Weigh) -> Tally {
+#[cfg(any(feature = "unstable-measure", test))]
+fn kept(pixels: &Pixels<'_>, blocks: &[[u8; 16]], weigh: &Weigh) -> Tally {
     let across = (pixels.width as usize).div_ceil(4);
     let mut tally = Tally::default();
     for (n, block) in blocks.iter().enumerate() {

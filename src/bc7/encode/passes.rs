@@ -12,8 +12,9 @@ pub(super) struct Passes {
     /// The effort that encodes again the blocks over the limit, and the
     /// limit: a band at a time.
     pub(super) again: Option<(Effort, Limit)>,
-    /// The pass that chooses the blocks again for their size: over the whole
-    /// image, once every band is encoded.
+    /// The pass that chooses the blocks again for their size, in the units
+    /// of the encoder's weights: over the whole image, once every band is
+    /// encoded.
     #[cfg(feature = "unstable-rdo")]
     pub(super) size: Option<rdo::Rdo>,
     /// What is counted of the blocks as they are written: by each band, or
@@ -64,8 +65,9 @@ impl Encoder {
         passes
     }
 
-    /// The pass for size the settings' [`Rdo`] asks for, or none where
-    /// they ask for none or the effort has none.
+    /// The pass for size the settings' [`Rdo`] asks for, or none where they
+    /// ask for none, or where it would change no block: the reference effort
+    /// has none, and some weights are more than it holds.
     #[cfg(feature = "unstable-rdo")]
     fn pass(&self) -> Option<rdo::Rdo> {
         let rdo = self.settings.rdo()?;
@@ -80,7 +82,7 @@ impl Encoder {
         };
         // Each row starts afresh and its guard reads its own blocks, so a
         // band below the row above writes what the whole image does.
-        Some(rdo::Rdo {
+        let pass = rdo::Rdo {
             cap: self.settings.threshold(),
             clear_color_ignored: self.settings.clear_color_ignored(),
             guard: Some(rdo::Guard {
@@ -93,6 +95,7 @@ impl Encoder {
             #[cfg(any(feature = "unstable-measure", test))]
             mean_of: rdo::MeanOf::Row,
             ..rdo::Rdo::new(lambda)
-        })
+        };
+        rdo::in_units(&self.weigh, &pass)
     }
 }

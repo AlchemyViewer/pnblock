@@ -1,8 +1,8 @@
 use super::*;
 use crate::bc7::encode::perceptual;
-use crate::bc7::encode::{Effort, Encoder, Settings};
+use crate::bc7::encode::{Effort, Encoder, Report, Settings};
 use crate::encode::Metric;
-use crate::testing::fresh;
+use crate::testing::{fresh, standard_rdo};
 
 /// An image of soft gradients and noise, with an alpha of 0 and 255
 /// in parts.
@@ -308,6 +308,61 @@ fn weights_alike_in_finer_units_choose_as_the_uniform_metric() {
     assert_eq!(uniform, fine);
     assert_eq!(a.kinds, b.kinds);
     assert_eq!(32 * a.error_after, b.error_after);
+}
+
+/// Weights past what the lanes hold leave every block as it is, and the
+/// report too, but that it counts the blocks changed, at 0: at each effort,
+/// with a threshold, an escalation and alpha counts and without. The encode
+/// makes no pass to say so.
+#[test]
+fn weights_past_the_lanes_change_no_block_and_no_report() {
+    let passes = |weights| {
+        let settings = Settings::new(Effort::Fast).with_metric(Metric::Weights(weights));
+        Encoder::new(standard_rdo(settings)).passes(false).size
+    };
+    assert!(passes([85, 100, 69, 1]).is_some(), "255 in all");
+    assert!(passes([85, 100, 70, 1]).is_none(), "256 in all");
+    let (width, height) = (37, 30);
+    let data = image(width, height);
+    let pixels = Pixels::rgba8(&data, width as u32, height as u32, 4 * width);
+    for effort in [
+        Effort::Fastest,
+        Effort::Faster,
+        Effort::Fast,
+        Effort::Default,
+    ] {
+        for weights in [
+            [299, 587, 114, 1000],
+            [65535, 7, 4097, 300],
+            // A common divisor of 10, and 1,000 over it.
+            [2990, 5870, 1140, 0],
+        ] {
+            let plain = Settings::new(effort).with_metric(Metric::Weights(weights));
+            let checked = plain.with_threshold(6).with_alpha_counts(true);
+            for settings in [
+                plain,
+                checked,
+                checked.with_escalation(Effort::Default),
+                checked
+                    .with_escalation(Effort::Fast)
+                    .with_clear_color_ignored(true),
+            ] {
+                let [(want, own), (blocks, report)] =
+                    [settings, standard_rdo(settings)].map(|settings| {
+                        let mut blocks =
+                            std::vec![0u8; 16 * width.div_ceil(4) * height.div_ceil(4)];
+                        let report = Encoder::new(settings).encode(pixels, &mut blocks).unwrap();
+                        (blocks, report)
+                    });
+                let expected = Report {
+                    rewritten: Some(0),
+                    ..own
+                };
+                assert_eq!(report, expected, "{settings:?}");
+                assert!(blocks == want, "{settings:?}");
+            }
+        }
+    }
 }
 
 #[test]
