@@ -181,5 +181,5 @@ fn every_machine_makes_the_same_blocks() {
             }
         }
     }
-    assert_eq!(digest, 0xFD49_62C8_8C3A_6687, "{digest:#018x}");
+    assert_eq!(digest, 0x38EF_EC6F_4818_EB1E, "{digest:#018x}");
 }

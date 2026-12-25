@@ -33,17 +33,15 @@ use crate::bc6h::tables::MODES;
 
 /// How many of each part's lines are kept, for the modes that can't store the
 /// best two together.
-const KEPT: usize = 2;
+const KEPT: usize = 8;
 
 /// Where the fits of a part begin.
 const STARTS: Starts = Starts {
-    insets: &[-0.1, 0.0, 0.1],
-    drawn: 256,
+    insets: &[
+        -0.3, -0.2, -0.15, -0.1, -0.05, 0.0, 0.05, 0.1, 0.15, 0.2, 0.3,
+    ],
+    drawn: 512,
 };
-
-/// How many times the best error so far a shape may have in its first
-/// endpoints for it to be taken any further.
-const BEHIND: f64 = 2.0;
 
 /// How many steps an endpoint is moved at most in the last search.
 const REACH: i32 = 2;
@@ -103,9 +101,8 @@ impl Halves {
             let part = &self.parts[half];
             let targets = fit::targets(part, &grid);
             let mut found = Best::<KEPT>::NONE;
-            for (_, shape) in shapes[half].kept() {
-                let most = BEHIND * found.0[0].error;
-                found.keep(fit::turns(part, &grid, &targets, shape, most));
+            for shape in shapes[half].kept() {
+                found.keep(fit::turns(part, &grid, &targets, shape));
             }
             let mut best = Best::NONE;
             for line in found.0.into_iter().filter(|line| line.error.is_finite()) {
@@ -145,7 +142,7 @@ impl Halves {
             for a in first.0.iter().filter(|line| line.error.is_finite()) {
                 for b in second.0.iter().filter(|line| line.error.is_finite()) {
                     let shapes = [a.shape, b.shape];
-                    let two = self.turns(&grid, &targets, shapes, f64::INFINITY);
+                    let two = self.turns(&grid, &targets, shapes);
                     if two[0].error + two[1].error < near[0].error + near[1].error {
                         near = two;
                     }
@@ -175,10 +172,10 @@ impl Halves {
         let (mut half, mut idle) = (0, 0);
         while idle < 2 {
             let mut best = two;
-            for (_, shape) in shapes[half].kept() {
+            for shape in shapes[half].kept() {
                 let mut both = [two[0].shape, two[1].shape];
-                both[half] = *shape;
-                let other = self.turns(grid, targets, both, BEHIND * error(&best));
+                both[half] = shape;
+                let other = self.turns(grid, targets, both);
                 if error(&other) < error(&best) {
                     best = other;
                 }
@@ -215,14 +212,8 @@ impl Halves {
     }
 
     /// The best endpoints for the indices `shapes` and the nearest indices for
-    /// those in turn, until the error stays, or is more than `most`.
-    fn turns(
-        &self,
-        grid: &Grid,
-        targets: &[[[f64; 16]; 3]; 2],
-        shapes: [Shape; 2],
-        most: f64,
-    ) -> Two {
+    /// those in turn, until the error stays.
+    fn turns(&self, grid: &Grid, targets: &[[[f64; 16]; 3]; 2], shapes: [Shape; 2]) -> Two {
         let mut best = shapes.map(|shape| Line {
             shape,
             ..Line::NONE
@@ -237,9 +228,6 @@ impl Halves {
                 return best;
             }
             best = two;
-            if best[0].error + best[1].error > most {
-                return best;
-            }
         }
     }
 
@@ -278,7 +266,7 @@ impl Halves {
                 return two;
             }
             let shapes = [best[0].shape, best[1].shape];
-            let turned = self.turns(grid, targets, shapes, f64::INFINITY);
+            let turned = self.turns(grid, targets, shapes);
             two = if error(&turned) < error(&best) {
                 turned
             } else {

@@ -21,7 +21,7 @@ use super::part::{Part, Shape, Sums};
 /// The most ways there can be: one from each pair of ends of the line, from
 /// each pair of pixels and from each pair of colours drawn, one for each index,
 /// and one for each two indices of a part of two colours.
-const MOST: usize = 15 * 15 + 16 * 15 / 2 + 512 + 8 + 8 * 15;
+const MOST: usize = 15 * 15 + 16 * 15 / 2 + 1536 + 8 + 8 * 15;
 
 /// How far outside a channel's values an end is drawn at most, as a part of
 /// how far apart they are.
@@ -48,35 +48,30 @@ pub(crate) struct Starts {
 /// each once.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Shapes {
-    kept: [Shape; MOST],
-    /// The error of each between ends of any fineness.
-    errors: [f64; MOST],
+    /// Each with its indices in four bits, the first pixel's in the lowest.
+    kept: [u64; MOST],
     count: usize,
+    /// The least error of any of them between ends of any fineness.
+    pub(crate) error: f64,
 }
 
 impl Shapes {
-    /// The shapes, each with its error between ends of any fineness, the least
-    /// first.
-    pub(crate) fn kept(&self) -> impl Iterator<Item = (f64, &Shape)> {
-        let errors = self.errors[..self.count].iter().copied();
-        errors.zip(&self.kept)
-    }
-
-    /// The least error of any of them.
-    pub(crate) fn error(&self) -> f64 {
-        self.errors[0]
+    /// The shapes, in the order they were found.
+    pub(crate) fn kept(&self) -> impl Iterator<Item = Shape> {
+        let kept = self.kept[..self.count].iter();
+        kept.map(|bits| core::array::from_fn(|n| (bits >> (4 * n)) as u8 & 15))
     }
 
     fn keep(&mut self, (error, shape): (f64, Shape)) {
-        if self.kept[..self.count].contains(&shape) {
-            return;
+        self.error = self.error.min(error);
+        let bits = shape
+            .iter()
+            .rev()
+            .fold(0, |bits, &index| bits << 4 | u64::from(index));
+        if !self.kept[..self.count].contains(&bits) {
+            self.kept[self.count] = bits;
+            self.count += 1;
         }
-        let at = self.errors[..self.count].partition_point(|&other| other <= error);
-        self.count += 1;
-        self.errors[at..self.count].rotate_right(1);
-        self.kept[at..self.count].rotate_right(1);
-        self.errors[at] = error;
-        self.kept[at] = shape;
     }
 }
 
@@ -103,9 +98,9 @@ fn settled(part: &Part, mut ends: [[f64; 2]; 3]) -> (f64, Shape) {
 /// The ways to give the pixels of `part` their indices.
 pub(crate) fn shapes(part: &Part, starts: &Starts) -> Shapes {
     let mut shapes = Shapes {
-        kept: [[0; 16]; MOST],
-        errors: [f64::INFINITY; MOST],
+        kept: [0; MOST],
         count: 0,
+        error: f64::INFINITY,
     };
     if let Some(line) = Line::through(part) {
         for &low in starts.insets {

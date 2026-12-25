@@ -33,18 +33,17 @@ fn shapes_are_each_once_and_none_betters_how_far_off_the_line_the_values_are() {
                 let shapes = shapes(&part, &STARTS);
                 let kept: Vec<_> = shapes.kept().collect();
                 assert_ne!(kept.len(), 0, "{name}");
-                assert!(kept.is_sorted_by(|a, b| a.0 <= b.0), "{name}");
-                for (n, (_, shape)) in kept.iter().enumerate() {
+                for (n, shape) in kept.iter().enumerate() {
                     assert!(part.storable(shape));
                     let (own, past) = shape.split_at(part.count);
                     assert!(own.iter().all(|&i| usize::from(i) < part.levels.len()));
                     assert!(past.iter().all(|&i| i == 0));
-                    assert!(!kept[..n].iter().any(|(_, other)| other == shape));
+                    assert!(!kept[..n].contains(shape));
                 }
-                // The shapes of two colours are put first, with no error of
-                // their own, and only they may be under what no fit betters.
+                // The shapes of two colours are given no error, and only they
+                // may be under what no fit betters.
                 let off = off_the_line(&part);
-                let least = shapes.error();
+                let least = shapes.error;
                 assert!(
                     part.second().is_some() || off <= least * (1.0 + 1e-9) + 1e-6,
                     "{name}: {off} is over {least}"

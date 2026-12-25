@@ -40,7 +40,7 @@ use crate::bc6h::palette::{between, value};
 use crate::bc6h::tables::MODES;
 
 /// How many blocks of a mode of one subset go on to the last search.
-const LAST: usize = 8;
+const LAST: usize = 64;
 
 /// How many steps an endpoint is moved at most in the last search.
 const REACH: i32 = 2;
@@ -258,16 +258,10 @@ fn indices(part: &Part, grid: &Grid, ends: &Ends) -> Line {
 }
 
 /// The best endpoints for the indices `shape` and the nearest indices for
-/// those in turn, until the error stays, or is more than `most`.
-pub(crate) fn turns(
-    part: &Part,
-    grid: &Grid,
-    targets: &[[f64; 16]; 3],
-    shape: &Shape,
-    most: f64,
-) -> Line {
+/// those in turn, until the error stays.
+pub(crate) fn turns(part: &Part, grid: &Grid, targets: &[[f64; 16]; 3], shape: Shape) -> Line {
     let mut best = Line {
-        shape: *shape,
+        shape,
         ..Line::NONE
     };
     loop {
@@ -277,9 +271,6 @@ pub(crate) fn turns(
             return best;
         }
         best = line;
-        if best.error > most {
-            return best;
-        }
     }
 }
 
@@ -306,7 +297,7 @@ pub(crate) fn around(part: &Part, grid: &Grid, targets: &[[f64; 16]; 3], mut lin
         if best.error >= line.error {
             return line;
         }
-        let turned = turns(part, grid, targets, &best.shape, f64::INFINITY);
+        let turned = turns(part, grid, targets, best.shape);
         line = if turned.error < best.error {
             turned
         } else {
@@ -333,8 +324,8 @@ pub(crate) fn mode(
     let grid = Grid::of(&MODES[row], texels.signed);
     let targets = targets(part, &grid);
     let mut last = Best::<LAST>::NONE;
-    for (_, shape) in shapes.kept() {
-        last.keep(turns(part, &grid, &targets, shape, f64::INFINITY));
+    for shape in shapes.kept() {
+        last.keep(turns(part, &grid, &targets, shape));
     }
     let mut best = Line {
         error: limit,

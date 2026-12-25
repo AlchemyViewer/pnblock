@@ -54,7 +54,7 @@ const STARTS: Starts = Starts {
     insets: &[
         -0.3, -0.2, -0.15, -0.12, -0.09, -0.06, -0.03, 0.0, 0.03, 0.06, 0.09, 0.12, 0.15, 0.2, 0.3,
     ],
-    drawn: 512,
+    drawn: 1536,
 };
 
 /// The best block for `texels`.
@@ -97,7 +97,7 @@ fn one(texels: &Texels, best: &mut Option<Fitted>) {
     }
     let shapes = shapes(&part, &STARTS);
     for row in ONE.into_iter().filter_map(row) {
-        if beyond(shapes.error(), slack, limit(*best)) || limit(*best) <= 0.0 {
+        if beyond(shapes.error, slack, limit(*best)) || limit(*best) <= 0.0 {
             return;
         }
         *best = fit::mode(texels, &part, &shapes, row, limit(*best)).or(*best);
@@ -113,7 +113,7 @@ fn two(texels: &Texels, (off, partition): (f64, u8), best: &mut Option<Fitted>) 
         return;
     }
     let shapes = halves.shapes();
-    let ideal = shapes[0].error() + shapes[1].error();
+    let ideal = shapes[0].error + shapes[1].error;
     let mut free = None;
     for row in TWO.into_iter().filter_map(row) {
         if beyond(ideal, slack, limit(*best)) {
