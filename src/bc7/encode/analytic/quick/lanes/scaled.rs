@@ -97,7 +97,7 @@ fn fit<S: Simd, const N: usize, const KIND: usize>(
         let job = &jobs[lane];
         let block = usize::from(job.block);
         stats.set(&work.x[block], work.mask[block], &work.moments[block]);
-        let fitted = plane_of::<N>(stats, job, shape, &uniform).fit_along(tuning, None);
+        let fitted = plane_of::<N>(stats, job, shape, &uniform).fit(tuning);
         let bits = share_of::<N>(job, &fitted, shape);
         work.low[at + lane] = bits as u64;
         work.high[at + lane] = (bits >> 64) as u64;

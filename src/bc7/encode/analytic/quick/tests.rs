@@ -169,11 +169,6 @@ impl Plane<'_> {
         }
         (indices, total)
     }
-
-    /// [`Plane::fit_along`] with no axis given.
-    pub(crate) fn fit(&self, tuning: &Tuning) -> Fitted {
-        self.fit_along(tuning, None)
-    }
 }
 
 /// A plane of `stats` in `mode`'s colours, or its colours and alpha.

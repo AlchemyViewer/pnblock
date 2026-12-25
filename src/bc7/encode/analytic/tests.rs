@@ -1717,7 +1717,6 @@ fn a_choices_planes_in_any_order_are_kept_or_given_up_alike() {
                             &Weigh::weights(weights),
                             &Tuning::DEFAULT,
                             bound,
-                            &predict::Axes::NONE,
                             order,
                         );
                         if whole.error < bound {

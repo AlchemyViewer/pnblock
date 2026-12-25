@@ -315,7 +315,7 @@ fn subset_costs<S: Simd, const BOTH: bool>(simd: S, whole: &Whole<'_, S>, at: us
     }
     let count = F::splat(simd, f32::from(SUBSETS_OF.size[at]));
     let s = scatter::<S, 3>(count, &sum, &products);
-    let (outline, _) = turned::<S, 3>(&s, whole.w, whole.turns);
+    let outline = turned::<S, 3>(&s, whole.w, whole.turns);
     let reading = read_counted(&outline, SUBSETS_OF.size[at], whole.mean);
     three_costs::<S, BOTH>(count, &reading, whole.mean)
 }

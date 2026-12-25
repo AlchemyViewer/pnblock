@@ -708,7 +708,7 @@ fn partition_lanes<S: Simd, const C: usize, const SEVEN: bool>(
         (second_n, &second_sum, &second_products),
     ]) {
         let s = scatter::<S, C>(count, sum, products);
-        let (outline, _) = turned::<S, C>(&s, &block.w, Tuning::DEFAULT.model_turns);
+        let outline = turned::<S, C>(&s, &block.w, Tuning::DEFAULT.model_turns);
         let reading = read(&outline, count, block.mean);
         *cost = costs(&CURVES.two, count, &reading, block.mean, kinds);
     }

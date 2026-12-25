@@ -394,7 +394,7 @@ pub(in crate::bc7::encode::analytic) struct OneValue<'a, S: Simd, const N: usize
 /// The fit of the planes `planes` whose pixels are each of one value in
 /// their channels of some weight (a channel of none taken at its mean), of
 /// the settings of the P-bits of row `KIND`, stored as
-/// `shape`, with alpha's ends as `pins` say: [`Plane::fit_along`](super::super::quick::Plane::fit_along)'s fit of
+/// `shape`, with alpha's ends as `pins` say: [`Plane::fit`](super::super::quick::Plane::fit)'s fit of
 /// a plane without an axis, a lane a plane. Each setting and each index of
 /// the lower half is tried, every pixel at that index, and each channel
 /// takes the pair of the two codes beside its value under each end's P-bit

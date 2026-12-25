@@ -42,7 +42,7 @@ use crate::encode::color::texels::Texels;
 use crate::encode::color::weigh::Weigh;
 
 use model::{Curve, KINDS};
-use predict::{Axes, Candidate, Shortlist};
+use predict::{Candidate, Shortlist};
 use quick::{Keep, Plane};
 use stats::Stats;
 
@@ -604,16 +604,7 @@ fn fit_by(
     weigh: &Weigh,
     tuning: &Tuning,
 ) -> Fitted {
-    fit_under(
-        texels,
-        stats,
-        choice,
-        weigh,
-        tuning,
-        u64::MAX,
-        &Axes::NONE,
-        IN_ORDER,
-    )
+    fit_under(texels, stats, choice, weigh, tuning, u64::MAX, IN_ORDER)
 }
 
 /// The planes of a choice in the order the block holds them: its subsets
@@ -624,18 +615,13 @@ const IN_ORDER: [u8; 3] = [0, 1, 2];
 /// that takes it there, nothing more is fitted, and what is returned is an
 /// unfinished block with an error at or over `bound`. A choice is kept
 /// only where its error is under the best so far, so one fitted under
-/// that bound is kept where, and as, it would be fitted whole. A plane
-/// whose axis the predictor kept in `axes` is fitted along it.
+/// that bound is kept where, and as, it would be fitted whole.
 ///
 /// The planes are fitted in the order `order` gives them, a permutation of
 /// their numbers as [`IN_ORDER`] has them, those the choice lacks passed
 /// over. Each plane is fitted alone, so a choice fitted whole is the
 /// same block in any order, and one given up is given up in any order:
 /// only how soon changes.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "the block, the choice, how it is fitted, and what it must beat and how"
-)]
 fn fit_under(
     texels: &Texels,
     stats: &Stats,
@@ -643,7 +629,6 @@ fn fit_under(
     weigh: &Weigh,
     tuning: &Tuning,
     bound: u64,
-    axes: &Axes,
     order: [u8; 3],
 ) -> Fitted {
     let weights = &weigh.weights;
@@ -688,10 +673,7 @@ fn fit_under(
             index_bits: spec.shape.index_bits,
             keep: Keep::NONE,
         };
-        let colors = choice.mode().subsets() > 1 || at == 0;
-        let channels = &plane.channels[..plane.count];
-        let axis = axes.of(tuning, choice, usize::from(spec.subset), colors, channels);
-        let fitted = plane.fit_along(tuning, axis);
+        let fitted = plane.fit(tuning);
         spec.put(&mut block, (&fitted.stored, fitted.p), &fitted.indices);
         error += fitted.error;
         if error >= bound {
@@ -1059,16 +1041,7 @@ fn encode_filled(texels: &Texels, stats: &Stats, weigh: &Weigh, tuning: &Tuning)
             Some(best) => (best.error, order(candidate.choice, stats, weights)),
             None => (u64::MAX, IN_ORDER),
         };
-        let fitted = fit_under(
-            texels,
-            stats,
-            candidate.choice,
-            weigh,
-            tuning,
-            bound,
-            &Axes::NONE,
-            order,
-        );
+        let fitted = fit_under(texels, stats, candidate.choice, weigh, tuning, bound, order);
         if past {
             if least.is_none_or(|least| fitted.error < least.error) {
                 other = Some(fitted);

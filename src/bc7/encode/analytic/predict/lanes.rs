@@ -85,7 +85,7 @@ use super::super::stats::{Moments, PAIR, SECOND, Stats};
 use super::super::{
     FAST, IN_ORDER, TWO_COLORS, Tuning, encode_within, exact_offers, fit_under, grey_kept,
 };
-use super::{Axes, Candidate, List, Model, threes};
+use super::{Candidate, List, Model, threes};
 use crate::encode::color::weigh::Weigh;
 
 /// The most choices the tuning fits an opaque block: the first, and a
@@ -315,16 +315,6 @@ impl KeptRooms {
 /// puts alone.
 const COLORS: [[usize; 3]; 4] = [[0, 1, 2], [3, 1, 2], [0, 3, 2], [0, 1, 3]];
 const ALONE: [usize; 4] = [3, 0, 1, 2];
-
-/// The keys the axes are kept with ([`Axes`]): of the channels of a block
-/// with alpha and of an opaque one, and of each rotation's colours.
-const WHOLE_KEYS: [u16; 2] = [Axes::key(&[0, 1, 2, 3]), Axes::key(&[0, 1, 2])];
-const COLOR_KEYS: [u16; 4] = [
-    Axes::key(&COLORS[0]),
-    Axes::key(&COLORS[1]),
-    Axes::key(&COLORS[2]),
-    Axes::key(&COLORS[3]),
-];
 
 /// Each kind a family of modes 5 and 4 is read as: mode 5's, and mode 4's
 /// with its index selector clear and set.
@@ -574,9 +564,9 @@ impl Estimates for Quick {
     ) -> u64 {
         let room = (work, &mut rooms.lanes);
         if HELD {
-            whole::<S, HELD, KEPT, true>(simd, room, group, wf, &FAST)
+            whole::<S, HELD, KEPT>(simd, room, group, wf, &FAST)
         } else {
-            whole::<S, HELD, KEPT_ALPHA, true>(simd, room, group, wf, &FAST)
+            whole::<S, HELD, KEPT_ALPHA>(simd, room, group, wf, &FAST)
         }
     }
 
@@ -619,9 +609,6 @@ fn blocks<S: Simd>(
     // image has only some pixels of, a block at a time.
     offer_threes::<S, KEPT>(simd, (work, rooms), count, &held_wf, FAST.model_turns);
     let room = &mut rooms.lanes;
-    // The axes given a fit alone, one place changed block by block: the
-    // fit reads an entry at a time, never the whole.
-    let mut axes = Axes::NONE;
     // As many blocks at a time as their planes' places hold: a batch, but
     // where nearly every block has alpha and as many planes as it can.
     let mut from = 0;
@@ -636,7 +623,7 @@ fn blocks<S: Simd>(
             }
             let partial = work.mask[at] != u16::MAX;
             if (work.three[at] && partial) || cfg!(debug_assertions) {
-                settle(stats, work, at, work.listed[at][0]);
+                stats.set(&work.x[at], work.mask[at], &work.moments[at]);
                 if work.three[at] && partial {
                     threes_of(stats, &model, work, at);
                 }
@@ -684,7 +671,7 @@ fn blocks<S: Simd>(
             }
             let first = job;
             let (bits, packed, error) = if work.alone[at] {
-                fitted_alone(simd, stats, work, at, weigh, &mut axes)
+                fitted_alone(simd, stats, work, at, weigh)
             } else {
                 let (mut bits, mut packed, mut error, planes) = assembled(work, at, weigh, job);
                 if !work.held[at] {
@@ -1019,16 +1006,15 @@ fn fitted_alone<S: Simd>(
     work: &Work,
     at: usize,
     weigh: &Weigh,
-    axes: &mut Axes,
 ) -> (u16, [u8; 16], u64) {
     let past = past_of(work, at, weigh);
     let weigh = &weigh.at(work.held[at]);
+    stats.set(&work.x[at], work.mask[at], &work.moments[at]);
     let mut best = (0, [0; 16], u64::MAX);
     let mut other = best;
     for place in 0..usize::from(work.listed_count[at]) {
         let past = past.0 <= place && place < past.1;
         let bits = work.listed[at][place];
-        let choice = settle(stats, work, at, bits);
         // A fit given up at the bound is not kept: the same block as the
         // whole fit's, in any order of its planes.
         let bound = match place {
@@ -1039,11 +1025,10 @@ fn fitted_alone<S: Simd>(
         let fitted = fit_under(
             &texels_of(work, at),
             stats,
-            choice,
+            choice_of(bits),
             weigh,
             work.fast(),
             bound,
-            axes_of(axes, work, at, choice),
             IN_ORDER,
         );
         if past {
@@ -1085,63 +1070,6 @@ fn check_block(
         made,
         "the fit's account against the decoder's"
     );
-}
-
-/// Makes `stats` the statistics of the `at`th block, with the moments of
-/// the second subset of its partition into two known where the choice
-/// `bits` is of that partition; the choice.
-#[cfg_attr(not(debug_assertions), inline(always))]
-fn settle(stats: &mut Stats, work: &Work, at: usize, bits: u16) -> Choice {
-    stats.set(&work.x[at], work.mask[at], &work.moments[at]);
-    let choice = choice_of(bits);
-    // A choice of the partition into two predicted has its second
-    // subset's moments made already.
-    if choice.mode().info().subsets == 2 && choice.partition() == work.partition[at] {
-        let second = SECOND[usize::from(work.partition[at] & 63)];
-        stats.know(second, &work.second[at]);
-    }
-    choice
-}
-
-/// Makes `axes` the axes the predictor keeps for the `at`th block that the
-/// fit of `choice` would find again: none for any other choice, and none
-/// for a plane of no trace.
-#[cfg_attr(not(debug_assertions), inline(always))]
-fn axes_of<'a>(axes: &'a mut Axes, work: &Work, at: usize, choice: Choice) -> &'a Axes {
-    axes.keys = [0; 7];
-    let held = work.held[at];
-    let whole = WHOLE_KEYS[usize::from(held)];
-    match choice.mode().number() {
-        6 => keep_for_fit(axes, work, at, (Axes::WHOLE, 0), whole),
-        4 | 5 => {
-            let rotation = usize::from(choice.rotation() & 3);
-            if held && rotation == 0 {
-                // Rotation 0's colours are the whole block's channels.
-                keep_for_fit(axes, work, at, (Axes::ROTATION, 0), whole);
-            } else if !held && rotation == usize::from(work.rotation[at]) {
-                let place = (Axes::ROTATION + rotation, 1);
-                keep_for_fit(axes, work, at, place, COLOR_KEYS[rotation]);
-            }
-        }
-        1 | 3 | 7 if choice.partition() == work.partition[at] => {
-            keep_for_fit(axes, work, at, (Axes::SUBSET, 2), whole);
-            keep_for_fit(axes, work, at, (Axes::SUBSET + 1, 3), whole);
-            axes.partition = work.partition[at];
-        }
-        _ => {}
-    }
-    axes
-}
-
-/// Puts in `axes` at `place.0`, with `key`, the `place.1`th axis kept for
-/// the `at`th block, where one is kept.
-#[cfg_attr(not(debug_assertions), inline(always))]
-fn keep_for_fit(axes: &mut Axes, work: &Work, at: usize, place: (usize, usize), key: u16) {
-    let (to, plane) = place;
-    if work.kept[at] >> plane & 1 != 0 {
-        axes.planes[to] = work.axes[at][plane];
-        axes.keys[to] = key;
-    }
 }
 
 /// Holds the statistics `stats` made of the `at`th block, the choices
@@ -1219,19 +1147,14 @@ fn mean_of(wf: &[f32; 4], channels: &[usize]) -> f32 {
 /// The outline [`principal`](super::super::model::principal) finds of the
 /// matrix `s` of `N` channels, three or four, weighed by `w`, by `turns`
 /// multiplications before the one the eigenvalue is read from, a lane a
-/// plane: the outline, whose axis is the vector after those turns, and that
-/// vector one multiplication on.
+/// plane. Its axis is the vector after those turns.
 ///
 /// Each step is a function of its own in a debug build, whose frames hold
 /// every value a function names: one after another, their frames are never
 /// on the stack together.
 #[cfg_attr(debug_assertions, inline(never))]
 #[cfg_attr(not(debug_assertions), inline(always))]
-fn turned<S: Simd, const N: usize>(
-    s: &[[F<S>; N]; N],
-    w: &[F<S>; N],
-    turns: u8,
-) -> (Outline<S>, [F<S>; N]) {
+fn turned<S: Simd, const N: usize>(s: &[[F<S>; N]; N], w: &[F<S>; N], turns: u8) -> Outline<S> {
     let (trace, first) = greatest_row(s, w);
     let some = something(trace);
     let (m, mut column) = column_of(s, trace, &first);
@@ -1239,7 +1162,7 @@ fn turned<S: Simd, const N: usize>(
         column = times(&m, w, &column);
     }
     let next = times(&m, w, &column);
-    (outline_of(w, (trace, some), (&column, &next)), next)
+    outline_of(w, (trace, some), (&column, &next))
 }
 
 /// The outline of planes whose matrices' trace is `trace`, from the vector
@@ -1462,41 +1385,16 @@ impl<S: Simd, const KEPT: usize> Offered<S> for Ranked<S, KEPT> {
     }
 }
 
-/// Of the predictions of modes 5 and 4, `predicted`, four rotations a
-/// family and infinity past the twelfth, the least and its choice, a lane
-/// a block: found by neighbours, of two alike the earlier, as the
-/// predictor finds it.
-#[cfg_attr(debug_assertions, inline(never))]
-#[cfg_attr(not(debug_assertions), inline(always))]
-fn least<S: Simd>(simd: S, predicted: &[F<S>; 16]) -> (U<S>, F<S>) {
-    let mut values = *predicted;
-    let mut choices = [U::splat(simd, u32::from(ROTATED[0])); 16];
-    for (choice, &bits) in choices.iter_mut().zip(&ROTATED) {
-        *choice = U::splat(simd, u32::from(bits));
-    }
-    for width in [8, 4, 2, 1] {
-        for at in 0..width {
-            let (low, high) = (values[2 * at], values[2 * at + 1]);
-            let take = high.simd_lt(low);
-            values[at] = pick(take, high, low);
-            choices[at] = take.select(choices[2 * at + 1], choices[2 * at]);
-        }
-    }
-    (choices[0], values[0])
-}
-
 /// Mode 6's prediction for the blocks of `group`, then that of modes 5 and
 /// 4 offered after it, four rotations a family, to a list of `KEPT` for
 /// each block, kept in `work` with each block's moments and its outline in
 /// mode 6's channels: what `whole_block` offers a list, opaque blocks'
 /// where `HELD` and others' otherwise, by the model's turns and the
-/// prediction that settles a block of `tuning`, Fast's or Default's. Where
-/// `AXES`, as for Fast's fit, the axes the fit would find again are kept
-/// too, and of a block with alpha the rotation predicted least. Whether
+/// prediction that settles a block of `tuning`, Fast's or Default's. Whether
 /// mode 6 settles each block, a bit a lane.
 #[cfg_attr(debug_assertions, inline(never))]
 #[cfg_attr(not(debug_assertions), inline(always))]
-fn whole<S: Simd, const HELD: bool, const KEPT: usize, const AXES: bool>(
+fn whole<S: Simd, const HELD: bool, const KEPT: usize>(
     simd: S,
     (work, room): (&mut Work, &mut Room<S>),
     group: &[u8],
@@ -1514,7 +1412,7 @@ fn whole<S: Simd, const HELD: bool, const KEPT: usize, const AXES: bool>(
         let (sum, products) = sums::<S, 3>(x);
         keep_moments::<S, 3>(&mut work.moments, group, n, &sum, &products);
         let s = scatter::<S, 3>(n, &sum, &products);
-        held_whole::<S, KEPT, AXES, true>(simd, work, group, (wf, tuning), n, &s)
+        held_whole::<S, KEPT, true>(simd, work, group, (wf, tuning), n, &s)
     } else {
         debug_assert!(wf[3].to_bits() != 0, "alpha counts in a block with some");
         let x = channels::<_, 4>(&mut room.x);
@@ -1522,7 +1420,7 @@ fn whole<S: Simd, const HELD: bool, const KEPT: usize, const AXES: bool>(
         let (sum, products) = sums::<S, 4>(x);
         keep_moments::<S, 4>(&mut work.moments, group, n, &sum, &products);
         let s = scatter::<S, 4>(n, &sum, &products);
-        free_whole::<S, KEPT, AXES>(simd, work, group, (wf, tuning), n, &s)
+        free_whole::<S, KEPT>(simd, work, group, (wf, tuning), n, &s)
     }
 }
 
@@ -1543,8 +1441,7 @@ fn colors_whole<S: Simd, const KEPT: usize>(
 }
 
 /// [`whole`] where alpha has no weight: the planes of an opaque block's, but
-/// with alpha not held in mode 6. No axis is kept: the fit finds its own, as
-/// a block at a time.
+/// with alpha not held in mode 6.
 #[cfg_attr(debug_assertions, inline(never))]
 #[cfg_attr(not(debug_assertions), inline(always))]
 fn colors_whole_in<S: Simd, const KEPT: usize>(
@@ -1553,15 +1450,12 @@ fn colors_whole_in<S: Simd, const KEPT: usize>(
     group: &[u8],
     (wf, tuning): (&[f32; 4], &Tuning),
 ) -> u64 {
-    for &at in group {
-        work.kept[usize::from(at)] = 0;
-    }
     let x = channels::<_, 3>(&mut room.x);
     let (_, n) = gather_in::<S, 3>(simd, (&work.x, &work.mask), group, x);
     let (sum, products) = sums::<S, 3>(x);
     keep_moments::<S, 3>(&mut work.moments, group, n, &sum, &products);
     let s = scatter::<S, 3>(n, &sum, &products);
-    held_whole::<S, KEPT, false, false>(simd, work, group, (wf, tuning), n, &s)
+    held_whole::<S, KEPT, false>(simd, work, group, (wf, tuning), n, &s)
 }
 
 /// [`whole`] for opaque blocks, of the scatter matrix `s` of their colours
@@ -1570,7 +1464,7 @@ fn colors_whole_in<S: Simd, const KEPT: usize>(
 /// ([`colors_whole`]).
 #[cfg_attr(debug_assertions, inline(never))]
 #[cfg_attr(not(debug_assertions), inline(always))]
-fn held_whole<S: Simd, const KEPT: usize, const AXES: bool, const HELD_SIX: bool>(
+fn held_whole<S: Simd, const KEPT: usize, const HELD_SIX: bool>(
     simd: S,
     work: &mut Work,
     group: &[u8],
@@ -1580,10 +1474,7 @@ fn held_whole<S: Simd, const KEPT: usize, const AXES: bool, const HELD_SIX: bool
 ) -> u64 {
     let colors = [0, 1, 2];
     let mean = mean_of(wf, &colors);
-    let (six, six_next) = turned::<S, 3>(s, &weighed(simd, wf, colors), tuning.model_turns);
-    if AXES {
-        keep_axis(work, group, 0, &six_next, something(six.trace));
-    }
+    let six = turned::<S, 3>(s, &weighed(simd, wf, colors), tuning.model_turns);
     let reading = read(&six, n, mean);
     let laid = &CURVES;
     // Mode 6's kind, alpha held or not: the first of the family or the
@@ -1634,7 +1525,7 @@ fn held_whole<S: Simd, const KEPT: usize, const AXES: bool, const HELD_SIX: bool
 /// four channels and their counts of pixels `n`.
 #[cfg_attr(debug_assertions, inline(never))]
 #[cfg_attr(not(debug_assertions), inline(always))]
-fn free_whole<S: Simd, const KEPT: usize, const AXES: bool>(
+fn free_whole<S: Simd, const KEPT: usize>(
     simd: S,
     work: &mut Work,
     group: &[u8],
@@ -1645,13 +1536,7 @@ fn free_whole<S: Simd, const KEPT: usize, const AXES: bool>(
     let every = [0, 1, 2, 3];
     let mean = mean_of(wf, &every);
     let turns = tuning.model_turns;
-    let (six, six_next) = turned::<S, 4>(s, &weighed(simd, wf, every), turns);
-    if AXES {
-        keep_axis(work, group, 0, &six_next, something(six.trace));
-    }
-    let zero = F::splat(simd, 0.0);
-    let no = M::from_bitmask(simd, 0);
-    let mut nexts = [([zero; 3], no); 4];
+    let six = turned::<S, 4>(s, &weighed(simd, wf, every), turns);
     let laid = &CURVES;
     let six_cost = costs(
         &laid.six,
@@ -1666,10 +1551,7 @@ fn free_whole<S: Simd, const KEPT: usize, const AXES: bool>(
         let colors = COLORS[rotation];
         let alone_at = ALONE[rotation];
         let w = weighed(simd, wf, colors);
-        let (three, next) = turned::<S, 3>(&part(s, colors), &w, turns);
-        if AXES {
-            nexts[rotation] = (next, something(three.trace));
-        }
+        let three = turned::<S, 3>(&part(s, colors), &w, turns);
         let one = alone(s[alone_at][alone_at], F::splat(simd, wf[alone_at]));
         let mean_three = mean_of(wf, &colors);
         let color = costs(
@@ -1692,26 +1574,6 @@ fn free_whole<S: Simd, const KEPT: usize, const AXES: bool>(
     }
     untie(simd, work, group, &mut predicted);
     offer_whole::<S, KEPT>(simd, work, group, (six_cost, &predicted), &six);
-    if AXES {
-        // The axis of the colours of the rotation predicted least.
-        let mut padded = [F::splat(simd, f32::INFINITY); 16];
-        padded[..12].copy_from_slice(&predicted);
-        let (choice, _) = least(simd, &padded);
-        let rotation = (choice >> 3) & U::splat(simd, 3);
-        let (mut next, mut some) = nexts[0];
-        for (at, &(other, other_some)) in nexts.iter().enumerate().skip(1) {
-            let here = rotation.simd_eq(U::splat(simd, at as u32));
-            for (next, &other) in next.iter_mut().zip(&other) {
-                *next = pick(here, other, *next);
-            }
-            some = (here & other_some) | (!here & some);
-        }
-        keep_axis(work, group, 1, &next, some);
-        let rotations: [u32; LANES] = rotation.into();
-        for (lane, &at) in group.iter().enumerate() {
-            work.rotation[usize::from(at)] = rotations[lane] as u8;
-        }
-    }
     settled.to_bitmask()
 }
 
@@ -1839,33 +1701,6 @@ fn whole_numbers<S: Simd>(x: F<S>) -> [u32; LANES] {
     x.to_int::<U<S>>().into()
 }
 
-/// Keeps the `plane`th axis of each block of `group`, `next`, where `some`,
-/// and none otherwise. The first, mode 6's, is kept before the others, and
-/// clears them.
-#[cfg_attr(debug_assertions, inline(never))]
-#[cfg_attr(not(debug_assertions), inline(always))]
-fn keep_axis<S: Simd, const N: usize>(
-    work: &mut Work,
-    group: &[u8],
-    plane: usize,
-    next: &[F<S>; N],
-    some: M<S>,
-) {
-    let mut axes = [[0f32; LANES]; N];
-    for (axes, next) in axes.iter_mut().zip(next) {
-        *axes = (*next).into();
-    }
-    let some = some.to_bitmask();
-    for (lane, &at) in group.iter().enumerate() {
-        let at = usize::from(at);
-        for (k, axes) in axes.iter().enumerate() {
-            work.axes[at][plane][k] = axes[lane];
-        }
-        let bit = u8::from(some >> lane & 1 != 0) << plane;
-        work.kept[at] = if plane == 0 { bit } else { work.kept[at] | bit };
-    }
-}
-
 /// The partitions into two of the blocks of `group`, which mode 6 did not
 /// settle, predicted and offered: the rest of what the predictor does for
 /// them before partitions into three, opaque blocks' where `HELD`.
@@ -1877,21 +1712,17 @@ fn partition<S: Simd, const HELD: bool>(
     group: &[u8],
     wf: &[f32; 4],
 ) {
-    // Where alpha has no weight, every block is cut as opaque, and its
-    // subsets are made apart.
-    if !HELD {
-        partition_in::<S, 4, KEPT_ALPHA, true>(simd, (work, room), group, wf);
-    } else if wf[3].to_bits() == 0 {
-        colors_partition(simd, (work, room), group, wf);
+    if HELD {
+        partition_in::<S, 3, KEPT>(simd, (work, room), group, wf);
     } else {
-        partition_in::<S, 3, KEPT, true>(simd, (work, room), group, wf);
+        partition_in::<S, 4, KEPT_ALPHA>(simd, (work, room), group, wf);
     }
 }
 
 /// [`partition_of`] of the blocks of `group` in their first `C` channels,
 /// loaded into `room` and their second subsets' pixels kept there.
 #[cfg_attr(not(debug_assertions), inline(always))]
-fn partition_in<S: Simd, const C: usize, const K: usize, const AXES: bool>(
+fn partition_in<S: Simd, const C: usize, const K: usize>(
     simd: S,
     (work, room): (&mut Work, &mut Room<S>),
     group: &[u8],
@@ -1900,33 +1731,16 @@ fn partition_in<S: Simd, const C: usize, const K: usize, const AXES: bool>(
     let x = channels::<_, C>(&mut room.x);
     let (masks, n) = gather_in::<S, C>(simd, (&work.x, &work.mask), group, x);
     let kept = channels::<_, C>(&mut room.fit.kept);
-    partition_of::<S, C, K, AXES>(simd, work, group, wf, x, kept, (masks, n));
-}
-
-/// [`partition`] where alpha has no weight, with no axis kept for the fit,
-/// which finds its own: a function of its own, made for `simd`'s instruction
-/// set, as [`colors_whole`] is.
-#[inline(never)]
-fn colors_partition<S: Simd>(
-    simd: S,
-    (work, room): (&mut Work, &mut Room<S>),
-    group: &[u8],
-    wf: &[f32; 4],
-) {
-    simd.vectorize(
-        #[inline(always)]
-        || partition_in::<S, 3, KEPT, false>(simd, (work, room), group, wf),
-    );
+    partition_of::<S, C, K>(simd, work, group, wf, x, kept, (masks, n));
 }
 
 /// [`partition`] of the blocks of `group` in `C` channels, three where
 /// they are opaque: their pixels `x`, which of them the image has,
 /// `masks`, and how many, `n`; those of a partition's second subset written
-/// in `kept`. Their lists hold `K` choices, and their axes are kept for the
-/// fit where `AXES`.
+/// in `kept`. Their lists hold `K` choices.
 #[cfg_attr(debug_assertions, inline(never))]
 #[cfg_attr(not(debug_assertions), inline(always))]
-fn partition_of<S: Simd, const C: usize, const K: usize, const AXES: bool>(
+fn partition_of<S: Simd, const C: usize, const K: usize>(
     simd: S,
     work: &mut Work,
     group: &[u8],
@@ -1998,16 +1812,6 @@ fn partition_of<S: Simd, const C: usize, const K: usize, const AXES: bool>(
         }
     }
     let first_n = n - second_n;
-    keep_moments::<S, C>(
-        &mut work.second,
-        group,
-        second_n,
-        &second_sum,
-        &second_products,
-    );
-    for (lane, &at) in group.iter().enumerate() {
-        work.partition[usize::from(at)] = parts[lane] as u8;
-    }
     let mean = mean_of(wf, &channels);
     let kinds = if held {
         [true, true, false, false]
@@ -2015,19 +1819,12 @@ fn partition_of<S: Simd, const C: usize, const K: usize, const AXES: bool>(
         [false, false, true, false]
     };
     let mut cost = [[zero; 4]; 2];
-    for (subset, (cost, (count, sum, products))) in cost
-        .iter_mut()
-        .zip([
-            (first_n, &first_sum, &first_products),
-            (second_n, &second_sum, &second_products),
-        ])
-        .enumerate()
-    {
+    for (cost, (count, sum, products)) in cost.iter_mut().zip([
+        (first_n, &first_sum, &first_products),
+        (second_n, &second_sum, &second_products),
+    ]) {
         let s = part(&scatter::<S, C>(count, sum, products), channels);
-        let (outline, next) = turned::<S, C>(&s, &w, Tuning::FAST.model_turns);
-        if AXES {
-            keep_axis(work, group, 2 + subset, &next, something(outline.trace));
-        }
+        let outline = turned::<S, C>(&s, &w, Tuning::FAST.model_turns);
         let parts = costs(
             &CURVES.two,
             count,

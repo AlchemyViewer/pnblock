@@ -242,7 +242,7 @@ impl Estimates for Listed {
         wf: &[f32; 4],
     ) -> u64 {
         let room = (work, &mut rooms.lanes);
-        super::whole::<S, HELD, { rank::KEPT }, false>(simd, room, group, wf, &Tuning::DEFAULT)
+        super::whole::<S, HELD, { rank::KEPT }>(simd, room, group, wf, &Tuning::DEFAULT)
     }
 
     #[cfg_attr(not(debug_assertions), inline(always))]
@@ -527,8 +527,7 @@ pub(super) fn blocks<S: Simd>(
 /// The `at`th block's choices fitted alone, a block at a time, each after
 /// the first only while it may still beat the best so far, its planes of
 /// most error first, and the first of the least error kept, as the encode
-/// a block at a time keeps it: its bits, bytes and error. The fit finds
-/// its own axes, as the predictor's would be found again.
+/// a block at a time keeps it: its bits, bytes and error.
 #[cfg_attr(debug_assertions, inline(never))]
 #[cfg_attr(not(debug_assertions), inline(always))]
 fn fitted_alone(stats: &mut Stats, work: &Work, at: usize, weigh: &Weigh) -> (u16, [u8; 16], u64) {
@@ -536,7 +535,6 @@ fn fitted_alone(stats: &mut Stats, work: &Work, at: usize, weigh: &Weigh) -> (u1
     let tuning = default_of(work);
     let texels = super::texels_of(work, at);
     stats.set(&work.x[at], work.mask[at], &work.moments[at]);
-    let axes = super::super::Axes::NONE;
     let mut best = (0, [0; 16], u64::MAX);
     let count = usize::from(work.listed_count[at]);
     for (place, &bits) in work.listed[at][..count].iter().enumerate() {
@@ -546,7 +544,7 @@ fn fitted_alone(stats: &mut Stats, work: &Work, at: usize, weigh: &Weigh) -> (u1
         } else {
             (best.2, order(choice, stats, &weigh.weights))
         };
-        let fitted = fit_under(&texels, stats, choice, weigh, tuning, bound, &axes, order);
+        let fitted = fit_under(&texels, stats, choice, weigh, tuning, bound, order);
         if place == 0 || fitted.error < best.2 {
             best = (bits, fitted.block.bytes(), fitted.error);
         }

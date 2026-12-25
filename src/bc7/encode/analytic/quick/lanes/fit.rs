@@ -1,7 +1,7 @@
 //! The analytical efforts' fit with planes in vector lanes: the quick fit
 //! of the planes of a batch's choices, sixteen planes at a time.
 //!
-//! The quick fit takes a plane at a time ([`Plane::fit_along`]): under
+//! The quick fit takes a plane at a time ([`Plane::fit`]): under
 //! [`Tuning::FAST`] and [`Tuning::DEFAULT`], one first assignment, solved
 //! once, rounded by the form, and its indices corrected.
 //! Its steps are short sums over a plane's sixteen pixels and long chains
@@ -26,7 +26,7 @@
 //!
 //! A plane whose pixels are all one value in its channels has no axis: it
 //! takes one index, each setting of the P-bits and each index of the lower
-//! half tried, as [`Plane::fit_along`] fits it, in lanes too. Where alpha's
+//! half tried, as [`Plane::fit`] fits it, in lanes too. Where alpha's
 //! ends are pinned, but for exact extremes, a plane is fitted free as well,
 //! and the free fit kept where the pinned one's error and the price of the
 //! pixels at 0 or 255 it loses ([`Tuning::extreme_price`]) are over the free
@@ -120,7 +120,7 @@ pub(super) const fn settings_of(shape: &Shape) -> usize {
     }
 }
 
-/// Whether the lanes fit `tuning` as [`Plane::fit_along`] does: both
+/// Whether the lanes fit `tuning` as [`Plane::fit`] does: both
 /// efforts' way, with no [`Trial`](super::super::super::Trial); alpha's ends
 /// pinned, and fitted free too, at a price that with an error of sixteen
 /// pixels stays within 32 bits: the price in the weights' units, which
@@ -198,7 +198,7 @@ pub(super) fn group<S: Simd, const N: usize, const KIND: usize, const EDGE: bool
 
 /// Fits the `count` planes of `work` at `at` in the planes' order, all of
 /// `N` channels stored as `shape` and of the settings of the P-bits of row
-/// `KIND`, under `tuning`: [`Plane::fit_along`] in every lane. Each plane's
+/// `KIND`, under `tuning`: [`Plane::fit`] in every lane. Each plane's
 /// share of its block and its error are kept in `work` in the same order;
 /// a plane fitted alone has its block's statistics made in `stats`.
 /// `EDGE` where a plane's block is at the image's edge, which only then
@@ -300,7 +300,7 @@ fn fit_alone<const N: usize>(
     let block = usize::from(job.block);
     stats.set(&work.x[block], work.mask[block], &work.moments[block]);
     let weigh = &weigh.at(work.held[block]);
-    let fitted = plane_of::<N>(stats, job, shape, weigh).fit_along(tuning, None);
+    let fitted = plane_of::<N>(stats, job, shape, weigh).fit(tuning);
     let bits = share_of::<N>(job, &fitted, shape);
     work.low[at] = bits as u64;
     work.high[at] = (bits >> 64) as u64;
@@ -377,7 +377,7 @@ fn check<const N: usize>(
     tuning: &Tuning,
 ) {
     let stats = Stats::of(&super::texels_of(work, usize::from(job.block)));
-    let fitted = plane_of::<N>(&stats, job, shape, weigh).fit_along(tuning, None);
+    let fitted = plane_of::<N>(&stats, job, shape, weigh).fit(tuning);
     let bits = share_of::<N>(job, &fitted, shape);
     assert_eq!(
         (work.low[at], work.high[at], u64::from(work.errors[at])),

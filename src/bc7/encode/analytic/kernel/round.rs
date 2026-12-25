@@ -165,7 +165,7 @@ impl<S: Simd> Form<S> {
 
 /// The endpoints of the planes whose first assignment is `first`, their
 /// channels weighed by `w`, stored as `shape`, with alpha's ends as `pins`
-/// say: [`Plane::fit_along`](super::super::quick::Plane::fit_along)'s rounding of the real endpoints by the form
+/// say: [`Plane::fit`](super::super::quick::Plane::fit)'s rounding of the real endpoints by the form
 /// under each setting of the P-bits of row `KIND` ([`each_setting`]), the
 /// setting of least form kept, the first of those as good
 /// ([`least_form`]), and its ends ([`ends_of`]).

@@ -144,8 +144,7 @@ pub(crate) struct Plane<'a> {
     /// block, by the channel's own number.
     pub(crate) weight: [u32; 4],
     /// How many times a squared error in `weight`'s units is halved to be
-    /// in the uniform metric's, which the tuning's prices and the
-    /// predictor's axes are in.
+    /// in the uniform metric's, which the tuning's prices are in.
     pub(crate) shift: u8,
     /// The bits stored of each channel of an endpoint.
     pub(crate) bits: u8,
@@ -384,11 +383,11 @@ impl Plane<'_> {
     ///
     /// A subset with no pixel of the image is fitted to the block's mean
     /// in each of the plane's channels.
-    pub(crate) fn fit_along(&self, tuning: &Tuning, axis: Option<[f32; 4]>) -> Fitted {
+    pub(crate) fn fit(&self, tuning: &Tuning) -> Fitted {
         if tuning.extremes != Extremes::Free && !self.keep.active() {
             let keep = self.keep_of(self.mask & self.stats.mask);
             if keep.active() {
-                let pinned = Plane { keep, ..*self }.fit_along(tuning, axis);
+                let pinned = Plane { keep, ..*self }.fit(tuning);
                 if !tuning.tries_free() {
                     return pinned;
                 }
@@ -398,7 +397,7 @@ impl Plane<'_> {
                     extremes: Extremes::Free,
                     ..*tuning
                 };
-                let unpinned = self.fit_along(&free, axis);
+                let unpinned = self.fit(&free);
                 let price = u64::from(tuning.extreme_price) << self.shift;
                 let pinned_cost = pinned.error + price * self.lost(&pinned, keep.at);
                 let free_cost = unpinned.error + price * self.lost(&unpinned, keep.at);
@@ -417,17 +416,16 @@ impl Plane<'_> {
         // Both efforts' way: one first assignment, solved once, and the
         // last indices corrected, in fixed counts of channels and levels.
         match self.count {
-            1 => self.small::<1>(tuning, None),
-            2 => self.small::<2>(tuning, None),
-            3 => self.small::<3>(tuning, axis),
-            _ => self.small::<4>(tuning, axis),
+            1 => self.small::<1>(tuning),
+            2 => self.small::<2>(tuning),
+            3 => self.small::<3>(tuning),
+            _ => self.small::<4>(tuning),
         }
     }
 
-    /// [`Plane::fit_along`] for a plane of `N` channels, both efforts' way. `given`
-    /// is the axis where it is known already ([`Plane::fit_along`]).
+    /// [`Plane::fit`] for a plane of `N` channels, both efforts' way.
     #[inline(never)]
-    fn small<const N: usize>(&self, tuning: &Tuning, given: Option<[f32; 4]>) -> Fitted {
+    fn small<const N: usize>(&self, tuning: &Tuning) -> Fitted {
         let mask = self.mask & self.stats.mask;
         let moments = self.stats.moments(mask);
         if moments.n == 0 {
@@ -439,18 +437,7 @@ impl Plane<'_> {
         let channels: [usize; N] = core::array::from_fn(|channel| self.channels[channel] & 3);
         let floats = self.floats();
         let weight: [f32; N] = core::array::from_fn(|channel| floats[channels[channel]]);
-        let found = match given {
-            Some(given) => Some(core::array::from_fn(|channel| given[channel])),
-            None => axis::<N>(&moments, &channels, &weight, tuning.fit_turns),
-        };
-        debug_assert!(
-            given.is_none()
-                || found.map(|found| found.map(f32::to_bits))
-                    == axis::<N>(&moments, &channels, &weight, tuning.fit_turns)
-                        .map(|found| found.map(f32::to_bits)),
-            "the axis given is the fit's own"
-        );
-        let Some(axis) = found else {
+        let Some(axis) = axis::<N>(&moments, &channels, &weight, tuning.fit_turns) else {
             let mean = mean(&moments);
             let value = core::array::from_fn(|channel| mean[self.channels[channel]]);
             return self.flat(&value, mask);

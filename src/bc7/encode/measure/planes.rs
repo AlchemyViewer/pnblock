@@ -332,7 +332,7 @@ impl SubsetPlane {
             index_bits: self.plane.index_bits,
             keep: quick::Keep::NONE,
         };
-        plane.fit_along(tuning, None)
+        plane.fit(tuning)
     }
 
     /// The squared error of the cluster fit run as `how` says.

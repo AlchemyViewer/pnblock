@@ -69,10 +69,6 @@ pub(crate) struct Work {
     pub(in crate::bc7::encode::analytic) three: [bool; BATCH],
     /// The moments of each block's pixels.
     pub(in crate::bc7::encode::analytic) moments: [Moments; BATCH],
-    /// The partition into two predicted for each block mode 6 does not
-    /// settle, and the moments of its second subset.
-    pub(in crate::bc7::encode::analytic) partition: [u8; BATCH],
-    pub(in crate::bc7::encode::analytic) second: [Moments; BATCH],
     /// Whether each block is opaque.
     pub(in crate::bc7::encode::analytic) held: [bool; BATCH],
     /// Whether every pixel at 0 or 255 decodes to it, where alpha counts:
@@ -89,15 +85,6 @@ pub(crate) struct Work {
     /// ([`Shown`]).
     #[cfg(any(feature = "unstable-measure", test))]
     pub(in crate::bc7::encode::analytic) scaled: [bool; BATCH],
-    /// The axes the fit would find again for each block, as the predictor
-    /// keeps them ([`Axes`]): mode 6's, the colours' of the rotation of
-    /// modes 5 and 4 offered on a block with alpha, and the subsets' of the
-    /// partition into two; a bit each, in that order, where the plane has
-    /// some trace and the axis is kept.
-    pub(in crate::bc7::encode::analytic) axes: [[[f32; 4]; 4]; BATCH],
-    pub(in crate::bc7::encode::analytic) kept: [u8; BATCH],
-    /// The rotation of modes 5 and 4 offered for each block with alpha.
-    pub(in crate::bc7::encode::analytic) rotation: [u8; BATCH],
     /// Each block's choices predicted best, the least first, as their
     /// bits, their predictions, and how many are fitted.
     pub(in crate::bc7::encode::analytic) listed: [[u16; Tuning::MOST_CHECKED]; BATCH],
@@ -152,8 +139,6 @@ impl Work {
             }; BATCH],
             three: [false; BATCH],
             moments: [NOTHING; BATCH],
-            partition: [0; BATCH],
-            second: [NOTHING; BATCH],
             held: [false; BATCH],
             exact: false,
             limit: None,
@@ -161,9 +146,6 @@ impl Work {
             visible: None,
             #[cfg(any(feature = "unstable-measure", test))]
             scaled: [false; BATCH],
-            axes: [[[0.0; 4]; 4]; BATCH],
-            kept: [0; BATCH],
-            rotation: [0; BATCH],
             listed: [[0; Tuning::MOST_CHECKED]; BATCH],
             listed_cost: [[0.0; Tuning::MOST_CHECKED]; BATCH],
             listed_count: [0; BATCH],

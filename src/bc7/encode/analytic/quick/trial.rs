@@ -352,7 +352,7 @@ impl Plane<'_> {
         ends
     }
 
-    /// [`Plane::fit_along`] under any tuning, a plane of any shape: see the
+    /// [`Plane::fit`] under any tuning, a plane of any shape: see the
     /// module's account of how. Only the tools' tunings fit by it.
     pub(super) fn general(&self, tuning: &Tuning) -> Fitted {
         let trial = &tuning.trial;
