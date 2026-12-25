@@ -1366,7 +1366,7 @@ impl Encoder {
             // Fast's predictor and fit, with blocks and planes in vector
             // lanes.
             (Path::Fast { exact }, None) => match scratch {
-                Some(s) => analytic::predict::encode_image_in(
+                Some(s) => analytic::predict::encode_image_in::<false>(
                     level,
                     (&mut s.predict, &mut s.rooms),
                     pixels,
@@ -1375,7 +1375,7 @@ impl Encoder {
                     weigh,
                     holds(exact),
                 ),
-                None => analytic::predict::encode_image(
+                None => analytic::predict::encode_image::<false>(
                     level,
                     pixels,
                     blocks,
@@ -1387,7 +1387,7 @@ impl Encoder {
             // Default's fit, with the planes of the choices it checks in
             // vector lanes.
             (Path::Default { exact }, None) => match scratch {
-                Some(s) => analytic::predict::encode_listed_in(
+                Some(s) => analytic::predict::encode_image_in::<true>(
                     level,
                     (&mut s.predict, &mut s.rooms),
                     pixels,
@@ -1396,7 +1396,7 @@ impl Encoder {
                     weigh,
                     holds(exact),
                 ),
-                None => analytic::predict::encode_listed(
+                None => analytic::predict::encode_image::<true>(
                     level,
                     pixels,
                     blocks,

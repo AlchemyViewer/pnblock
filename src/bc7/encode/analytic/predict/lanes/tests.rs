@@ -1,4 +1,4 @@
-use super::super::super::{FAST_EXACT, Holds};
+use super::super::super::Holds;
 use super::*;
 use crate::bc7::encode::perceptual;
 use crate::encode::Metric;
@@ -19,7 +19,7 @@ fn next(state: &mut u64) -> u64 {
 /// A made-up image of `width` by `height` pixels: ramps, noise, hard
 /// edges, flat runs, small steps and alpha of every kind, a kind a row
 /// of blocks; where `soft`, alpha's soft edges among them.
-pub(super) fn image(width: usize, height: usize, seed: u64, soft: bool) -> Vec<u8> {
+fn image(width: usize, height: usize, seed: u64, soft: bool) -> Vec<u8> {
     let mut state = seed;
     let mut rgba = vec![0u8; 4 * width * height];
     for y in 0..height {
@@ -72,7 +72,7 @@ pub(super) fn image(width: usize, height: usize, seed: u64, soft: bool) -> Vec<u
 /// The limit of a threshold of `threshold`, the colour of clear pixels left
 /// out where `clear_color_ignored`.
 #[expect(clippy::unnecessary_wraps, reason = "as an encode takes it")]
-pub(super) fn limit(threshold: u8, clear_color_ignored: bool) -> Option<Limit> {
+fn limit(threshold: u8, clear_color_ignored: bool) -> Option<Limit> {
     Some(Limit {
         threshold,
         clear_color_ignored,
@@ -81,8 +81,7 @@ pub(super) fn limit(threshold: u8, clear_color_ignored: bool) -> Option<Limit> {
     })
 }
 
-/// The image `pixels` encoded as [`Effort::Fast`](crate::Effort::Fast)
-/// encodes a block at a time.
+/// The image `pixels` encoded a block at a time under `tuning`.
 fn by_block(
     pixels: &Pixels<'_>,
     blocks: &mut [[u8; 16]],
@@ -139,19 +138,35 @@ fn no_number_offered<S: Simd>(simd: S) {
 /// each block of a batch is fitted alone; with alpha of no weight; with
 /// a colour of none, where the image is encoded a block at a time; and
 /// the perceptual metric's.
-/// On a thread of a large stack, since the fallback's lanes, one at a
-/// time and unoptimised, take far more than a test thread has.
 #[test]
-fn every_level_makes_the_blocks_of_a_block_at_a_time() {
+fn every_level_makes_fasts_blocks_of_a_block_at_a_time() {
+    on_a_large_stack(every_level_alike::<false>);
+}
+
+/// [`every_level_makes_fasts_blocks_of_a_block_at_a_time`], as Default
+/// encodes.
+#[test]
+fn every_level_makes_defaults_blocks_of_a_block_at_a_time() {
+    on_a_large_stack(every_level_alike::<true>);
+}
+
+/// Runs `test` on a thread of a large stack, since the fallback's lanes,
+/// one at a time and unoptimised, take far more than a test thread has.
+fn on_a_large_stack(test: fn()) {
     std::thread::Builder::new()
         .stack_size(256 << 20)
-        .spawn(every_level_alike)
+        .spawn(test)
         .expect("a thread")
         .join()
         .expect("no panic");
 }
 
-fn every_level_alike() {
+fn every_level_alike<const LISTED: bool>() {
+    let (effort, tuning, exact_tuning) = if LISTED {
+        (crate::Effort::Default, &DEFAULT, &DEFAULT_EXACT)
+    } else {
+        (crate::Effort::Fast, &FAST, &FAST_EXACT)
+    };
     let mut brought = 0;
     // One batch with blocks past the image's edges, several, and
     // alpha's soft edges.
@@ -189,14 +204,14 @@ fn every_level_alike() {
         ]
         .map(Weigh::normalised)
         .into_iter()
-        .chain([perceptual::weigh(Metric::Perceptual, crate::Effort::Fast)])
+        .chain([perceptual::weigh(Metric::Perceptual, effort)])
         {
             // As an encode holds its blocks, and as an escalation does.
             for (exact, tuning, limit) in [
-                (false, &FAST, None),
-                (true, &FAST_EXACT, None),
-                (false, &FAST, limit(16, false)),
-                (true, &FAST_EXACT, limit(6, true)),
+                (false, tuning, None),
+                (true, exact_tuning, None),
+                (false, tuning, limit(16, false)),
+                (true, exact_tuning, limit(6, true)),
             ] {
                 let mut first = vec![[0u8; 16]; count];
                 let expected = by_block(&pixels, &mut first, across, (&weigh, tuning, limit));
@@ -207,7 +222,7 @@ fn every_level_alike() {
                 }
                 for level in crate::level::every_level() {
                     let mut blocks = vec![[0u8; 16]; count];
-                    let report = super::super::encode_image(
+                    let report = super::super::encode_image::<LISTED>(
                         level,
                         &pixels,
                         &mut blocks,

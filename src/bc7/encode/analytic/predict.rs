@@ -99,17 +99,20 @@ use subsets::{partitions_of, threes};
 use whole::whole_block;
 
 /// Encodes the image `pixels` into `blocks`, `across` a row, as
-/// [`Effort::Fast`](crate::Effort::Fast) encodes a block at a time, with
-/// the predictor's blocks and the fit's planes in the lanes of `level`'s
-/// vectors: see [`lanes`]. Its blocks are held to what `holds` says: with
-/// exact extremes, under the tuning of [`FAST_EXACT`](super::FAST_EXACT).
+/// [`Effort::Fast`](crate::Effort::Fast) encodes a block at a time or, where
+/// `LISTED`, as [`Effort::Default`](crate::Effort::Default) does, with the
+/// predictor's blocks and the fit's planes in the lanes of `level`'s
+/// vectors: see [`lanes`] and [`lanes::listed`]. Its blocks are held to what
+/// `holds` says: with exact extremes, under the tuning of
+/// [`FAST_EXACT`](super::FAST_EXACT) or
+/// [`DEFAULT_EXACT`](super::DEFAULT_EXACT).
 ///
 /// Never inlined, nor is any function here or in [`lean`](super::lean) that
 /// sets up working memory on the stack: inlined where the encoder chooses
 /// its path, one path's working memory, about 150 KB, took a place in that
 /// frame on every path, under the working memory of the path taken.
 #[inline(never)]
-pub(crate) fn encode_image(
+pub(crate) fn encode_image<const LISTED: bool>(
     level: fearless_simd::Level,
     pixels: &Pixels<'_>,
     blocks: &mut [[u8; 16]],
@@ -119,13 +122,22 @@ pub(crate) fn encode_image(
 ) -> Report {
     let mut work = Work::new();
     work.hold(holds);
-    fearless_simd::dispatch!(level, simd => lanes::stacked(simd, &mut work, pixels, blocks, across, weigh))
+    fearless_simd::dispatch!(level, simd => lanes::stacked::<_, LISTED>(
+        simd,
+        &mut work,
+        pixels,
+        blocks,
+        across,
+        weigh,
+        #[cfg(any(feature = "unstable-measure", test))]
+        None,
+    ))
 }
 
 /// [`encode_image`] in `work` and `rooms`, a scratch's, which an earlier
 /// encode may have left as it will: each batch of blocks writes what it
 /// reads of them.
-pub(crate) fn encode_image_in(
+pub(crate) fn encode_image_in<const LISTED: bool>(
     level: fearless_simd::Level,
     (work, rooms): (&mut Work, &mut KeptRooms),
     pixels: &Pixels<'_>,
@@ -136,8 +148,26 @@ pub(crate) fn encode_image_in(
 ) -> Report {
     work.hold(holds);
     fearless_simd::dispatch!(level, simd => match rooms.at(simd) {
-        Some(rooms) => lanes::encode_at(simd, (work, rooms), pixels, blocks, across, weigh),
-        None => lanes::stacked(simd, work, pixels, blocks, across, weigh),
+        Some(rooms) => lanes::encode_at::<_, LISTED>(
+            simd,
+            (work, rooms),
+            pixels,
+            blocks,
+            across,
+            weigh,
+            #[cfg(any(feature = "unstable-measure", test))]
+            None,
+        ),
+        None => lanes::stacked::<_, LISTED>(
+            simd,
+            work,
+            pixels,
+            blocks,
+            across,
+            weigh,
+            #[cfg(any(feature = "unstable-measure", test))]
+            None,
+        ),
     })
 }
 
@@ -179,74 +209,8 @@ fn told_at<S: fearless_simd::Simd>(
     )
 }
 
-/// Encodes the image `pixels` into `blocks`, `across` a row, as
-/// [`Effort::Default`](crate::Effort::Default) encodes a block at a time,
-/// with the predictor's blocks and the planes of the choices it checks in
-/// the lanes of `level`'s vectors: see [`lanes::listed`]. Its blocks are
-/// held to what `holds` says: with exact extremes, under the tuning of
-/// [`DEFAULT_EXACT`](super::DEFAULT_EXACT).
-/// Never inlined, for the reason [`encode_image`] gives.
-#[inline(never)]
-pub(crate) fn encode_listed(
-    level: fearless_simd::Level,
-    pixels: &Pixels<'_>,
-    blocks: &mut [[u8; 16]],
-    across: usize,
-    weigh: &Weigh,
-    holds: Holds,
-) -> Report {
-    let mut work = Work::new();
-    work.hold(holds);
-    fearless_simd::dispatch!(level, simd => lanes::listed::stacked(
-        simd,
-        &mut work,
-        pixels,
-        blocks,
-        across,
-        weigh,
-        #[cfg(any(feature = "unstable-measure", test))]
-        None,
-    ))
-}
-
-/// [`encode_listed`] in a scratch's `work` and `rooms`, as
-/// [`encode_image_in`].
-pub(crate) fn encode_listed_in(
-    level: fearless_simd::Level,
-    (work, rooms): (&mut Work, &mut KeptRooms),
-    pixels: &Pixels<'_>,
-    blocks: &mut [[u8; 16]],
-    across: usize,
-    weigh: &Weigh,
-    holds: Holds,
-) -> Report {
-    work.hold(holds);
-    fearless_simd::dispatch!(level, simd => match rooms.at(simd) {
-        Some(rooms) => lanes::listed::encode_at(
-            simd,
-            (work, rooms),
-            pixels,
-            blocks,
-            across,
-            weigh,
-            #[cfg(any(feature = "unstable-measure", test))]
-            None,
-        ),
-        None => lanes::listed::stacked(
-            simd,
-            work,
-            pixels,
-            blocks,
-            across,
-            weigh,
-            #[cfg(any(feature = "unstable-measure", test))]
-            None,
-        ),
-    })
-}
-
-/// [`encode_listed`] with colour counted by how much of it can show, as
-/// `visible` scales it, and with `exact`, every pixel at 0 or 255 kept
+/// [`encode_image`] as Default does, with colour counted by how much of it
+/// can show, as `visible` scales it, and with `exact`, every pixel at 0 or 255 kept
 /// where alpha counts: for the measuring hooks. Never inlined, for the
 /// reason [`encode_image`] gives.
 #[cfg(any(feature = "unstable-measure", test))]
@@ -267,7 +231,7 @@ pub(crate) fn encode_listed_visible(
     // holds.
     let mut shown = SHOWN;
     let shown = Some(&mut shown);
-    fearless_simd::dispatch!(level, simd => lanes::listed::stacked(simd, &mut work, pixels, blocks, across, weigh, shown))
+    fearless_simd::dispatch!(level, simd => lanes::stacked::<_, true>(simd, &mut work, pixels, blocks, across, weigh, shown))
 }
 
 /// The most choices a block is given a prediction for: mode 6, mode 5's

@@ -21,7 +21,7 @@ use super::super::model::Principal;
 #[cfg(doc)]
 use super::super::shows_better;
 use super::super::stats::{Moments, Stats};
-use super::super::{FAST, FAST_EXACT, Holds, Tuning};
+use super::super::{Holds, Tuning};
 #[cfg(any(feature = "unstable-measure", test))]
 use crate::bc7::encode::visible::{Scales, Visible};
 use crate::encode::color::check::Limit;
@@ -72,7 +72,7 @@ pub(crate) struct Work {
     /// Whether each block is opaque.
     pub(in crate::bc7::encode::analytic) held: [bool; BATCH],
     /// Whether every pixel at 0 or 255 decodes to it, where alpha counts:
-    /// the encode's own, which the effort's tuning follows ([`Work::fast`]).
+    /// the encode's own, which the effort's tuning follows.
     pub(crate) exact: bool,
     /// What a block is looked for within where the one kept is over it
     /// ([`within::held_to`]): the encode's own.
@@ -90,8 +90,6 @@ pub(crate) struct Work {
     pub(in crate::bc7::encode::analytic) listed: [[u16; Tuning::MOST_CHECKED]; BATCH],
     pub(in crate::bc7::encode::analytic) listed_cost: [[f32; Tuning::MOST_CHECKED]; BATCH],
     pub(in crate::bc7::encode::analytic) listed_count: [u8; BATCH],
-    /// Whether each block is fitted a block at a time.
-    pub(in crate::bc7::encode::analytic) alone: [bool; BATCH],
     /// The planes of every block's choice, in the order of the blocks.
     pub(in crate::bc7::encode::analytic) jobs: [Job; PLANES],
     /// The bin of each plane: its kind, and whether alpha's ends are
@@ -110,13 +108,6 @@ pub(crate) struct Work {
 }
 
 impl Work {
-    /// [`Effort::Fast`](crate::Effort::Fast)'s tuning for the encode: with
-    /// exact extremes where it asks for them.
-    #[cfg_attr(not(debug_assertions), inline(always))]
-    pub(in crate::bc7::encode::analytic) fn fast(&self) -> &'static Tuning {
-        if self.exact { &FAST_EXACT } else { &FAST }
-    }
-
     /// Makes the work that of an encode that holds its blocks to `holds`.
     pub(in crate::bc7::encode::analytic) fn hold(&mut self, holds: Holds) {
         self.exact = holds.exact;
@@ -149,7 +140,6 @@ impl Work {
             listed: [[0; Tuning::MOST_CHECKED]; BATCH],
             listed_cost: [[0.0; Tuning::MOST_CHECKED]; BATCH],
             listed_count: [0; BATCH],
-            alone: [false; BATCH],
             jobs: [Job::NONE; PLANES],
             kinds: [0; PLANES],
             order: [0; PLANES + LANES],
