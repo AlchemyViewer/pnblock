@@ -1,6 +1,8 @@
 //! What an encode comes to: [`Report`].
 
 use super::Settings;
+#[cfg(feature = "unstable-rdo")]
+use super::rdo::Tally;
 #[cfg(doc)]
 use super::{Effort, Encoder, Job, Metric};
 use crate::bc7::block::Mode;
@@ -213,6 +215,21 @@ impl Report {
             #[cfg(feature = "unstable-rdo")]
             rewritten: settings.rdo().map(|_| 0),
             ..self
+        }
+    }
+
+    /// This report, of an image's blocks as its bands were encoded, made that
+    /// of the blocks the pass for size wrote: `tally` is what the pass gave,
+    /// and `written` what was reported of its blocks.
+    #[cfg(feature = "unstable-rdo")]
+    pub(super) const fn rewritten_as(&self, tally: &Tally, written: &Self) -> Self {
+        Self {
+            error: tally.error_after,
+            worst: tally.worst_after,
+            pixels: self.pixels,
+            weight: self.weight,
+            rewritten: Some(tally.rewritten),
+            ..*written
         }
     }
 }

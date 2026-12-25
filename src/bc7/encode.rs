@@ -35,6 +35,7 @@ pub mod measure;
 pub mod metrics;
 #[cfg(feature = "parallel")]
 mod parallel;
+mod passes;
 mod path;
 mod perceptual;
 mod plane;
@@ -52,7 +53,7 @@ mod told;
 mod visible;
 
 use crate::bc7::choice::Choice;
-use crate::encode::color::check::{Checks, Limit};
+use crate::encode::color::check::Limit;
 use crate::encode::color::texels::Texels;
 use crate::encode::color::weigh::Weigh;
 use crate::encode::size::{Size, counted, readable};
@@ -63,6 +64,7 @@ use crate::level::Level;
 use crate::pixels::Pixels;
 use fit::Fitted;
 pub use job::Job;
+use passes::Passes;
 use path::Path;
 pub use report::Report;
 pub use scratch::Scratch;
@@ -200,7 +202,7 @@ impl Encoder {
     /// target runs SSE2 code. The blocks are the same either way.
     #[must_use]
     pub fn level(&self) -> Option<Level> {
-        crate::level::named(self.level.unwrap_or_else(crate::level::best))
+        crate::level::named(self.vectors())
     }
 
     /// Returns the settings the encoder was made with.
@@ -318,142 +320,86 @@ impl Encoder {
         Job::new(self, pixels, blocks)
     }
 
+    /// The instruction set the vector code runs on.
+    fn vectors(&self) -> fearless_simd::Level {
+        self.level.unwrap_or_else(crate::level::best)
+    }
+
     /// Encodes as [`Encoder::encode`] does or, given `choices`, codes each
     /// block as they say, in `scratch` where it is given, below the row of
-    /// blocks `above` where it is not empty, and counts what the settings
-    /// ask beside the error ([`check`]): the encode of a [`Job`].
+    /// blocks `above` where it is not empty: the encode of a [`Job`] on the
+    /// caller's thread, the image as one band.
     fn run(
         &self,
         pixels: &Pixels<'_>,
         choices: Option<&[Choice]>,
         blocks: &mut [u8],
-        mut scratch: Option<&mut Scratch>,
+        scratch: Option<&mut Scratch>,
         #[cfg_attr(
             not(feature = "unstable-rdo"),
             expect(unused_variables, reason = "only RDO reads the row above")
         )]
         above: &[[u8; 16]],
     ) -> Result<Report, Error> {
-        let mut report = self
-            .encode_blocks(pixels, choices, blocks, scratch.as_deref_mut())?
-            .counting(&self.settings);
-        // An image of no pixels has no blocks to encode again, choose
-        // again or count: the passes below read its rows, and it has none.
-        if blocks.is_empty() {
-            return Ok(report);
-        }
-        // Encoding the blocks over again holds each to the pixels, and
-        // counts those still over.
-        let again = choices.is_none() && self.settings.escalation().is_some();
-        let limit = self.settings.threshold().map(|threshold| Limit {
-            threshold,
-            clear_color_ignored: self.settings.clear_color_ignored(),
-            error_of_shown: false,
-            cutoff: 0,
-        });
-        if let (true, Some(limit)) = (again, limit) {
-            let (blocks, _) = blocks.as_chunks_mut::<16>();
-            self.escalate(pixels, blocks, limit, scratch, &mut report);
-        }
-        // The blocks kept, chosen again for their size; those over are
-        // counted again after.
-        #[cfg(feature = "unstable-rdo")]
-        let rewrite = choices.is_none()
-            && self.settings.rdo().is_some()
-            && self.settings.effort() != Effort::Reference;
-        #[cfg(feature = "unstable-rdo")]
-        if rewrite {
-            let (blocks, _) = blocks.as_chunks_mut::<16>();
-            self.rewrite(pixels, blocks, above, &mut report);
-            report.over = report.over.map(|_| 0);
-        }
-        #[cfg(not(feature = "unstable-rdo"))]
-        let rewrite = false;
-        let checks = Checks {
-            limit: limit.filter(|_| !again || rewrite),
-            alpha: self.settings.alpha_counts(),
+        let Some(across) = self.sized(pixels, choices, blocks)? else {
+            return Ok(Report::default().counting(&self.settings));
         };
-        if checks.limit.is_some() || checks.alpha {
-            let level = self.level.unwrap_or_else(crate::level::best);
-            let across = (pixels.width as usize).div_ceil(4);
-            let (blocks, _) = blocks.as_chunks::<16>();
-            self.check(level, pixels, blocks, across, checks, &mut report);
+        let (blocks, _) = blocks.as_chunks_mut::<16>();
+        let passes = self.passes(choices.is_some());
+        let report = self.band(&passes, pixels, choices, blocks, across, scratch);
+        #[cfg(feature = "unstable-rdo")]
+        if let Some(pass) = &passes.size {
+            let level = self.vectors();
+            let tally = rdo::rewrite_below(level, pixels, blocks, above, &self.weigh, pass);
+            let written = self.written(&passes, pixels, blocks, across);
+            return Ok(report.rewritten_as(&tally, &written));
         }
         Ok(report)
     }
 
-    /// Chooses `blocks`, an encode of `pixels` below the row of blocks
-    /// `above`, again for their size after a compressor as the settings'
-    /// [`Rdo`] says, and makes `report` of the blocks written but for those
-    /// over the threshold.
-    #[cfg(feature = "unstable-rdo")]
-    fn rewrite(
+    /// Encodes a band of an image: `pixels`, `across` blocks a row, whose
+    /// sizes are checked, into `blocks`, as `choices` say where they are
+    /// given, in `scratch` where it is given. Then makes the `passes` that
+    /// take a band alone, which is all but the pass for size.
+    // In line: a frame of its own took 0.7 KB more of every encode's stack.
+    #[inline(always)]
+    fn band(
         &self,
-        pixels: &Pixels<'_>,
-        blocks: &mut [[u8; 16]],
-        above: &[[u8; 16]],
-        report: &mut Report,
-    ) {
-        let Some(pass) = self.pass() else {
-            return;
-        };
-        let level = self.level.unwrap_or_else(crate::level::best);
-        let tally = rdo::rewrite_below(level, pixels, blocks, above, &self.weigh, &pass);
-        report.error = tally.error_after;
-        report.worst = tally.worst_after;
-        report.rewritten = Some(tally.rewritten);
-        report.modes = [0; 8];
-        for block in blocks.iter() {
-            report.modes[block[0].trailing_zeros() as usize] += 1;
-        }
-    }
-
-    /// The pass for size the settings' [`Rdo`] asks for, or none where
-    /// they ask for none or the effort has none.
-    #[cfg(feature = "unstable-rdo")]
-    fn pass(&self) -> Option<rdo::Rdo> {
-        let rdo = self.settings.rdo()?;
-        // Each effort's lambda: the higher of 0.15 and 0.25 at which its
-        // scores on a set of textures held; for normal maps the lower at
-        // every effort, which held more of their angles. The reference
-        // effort has none.
-        let lambda = match (rdo, self.settings.effort()) {
-            (_, Effort::Reference) => return None,
-            (Rdo::NormalMap, _) | (Rdo::Standard, Effort::Fastest) => 0.15,
-            (Rdo::Standard, Effort::Faster | Effort::Fast | Effort::Default) => 0.25,
-        };
-        // Each row starts afresh and its guard reads its own blocks, so a
-        // band below the row above writes what the whole image does.
-        Some(rdo::Rdo {
-            cap: self.settings.threshold(),
-            clear_color_ignored: self.settings.clear_color_ignored(),
-            guard: Some(rdo::Guard {
-                growth: 1.0,
-                floor: 4,
-                mean: 1.0,
-            }),
-            #[cfg(any(feature = "unstable-measure", test))]
-            afresh: true,
-            #[cfg(any(feature = "unstable-measure", test))]
-            mean_of: rdo::MeanOf::Row,
-            ..rdo::Rdo::new(lambda)
-        })
-    }
-
-    /// Encodes as [`run`](Self::run) does, but for the checks.
-    fn encode_blocks(
-        &self,
+        passes: &Passes,
         pixels: &Pixels<'_>,
         choices: Option<&[Choice]>,
-        blocks: &mut [u8],
-        scratch: Option<&mut Scratch>,
-    ) -> Result<Report, Error> {
-        let Some(across) = self.sized(pixels, choices, blocks)? else {
-            return Ok(Report::default());
-        };
-        let (blocks, _) = blocks.as_chunks_mut::<16>();
-        let report = self.encode_weighed(pixels, choices, blocks, across, scratch);
-        Ok(self.in_metric_units(report))
+        blocks: &mut [[u8; 16]],
+        across: usize,
+        mut scratch: Option<&mut Scratch>,
+    ) -> Report {
+        let report = self.encode_weighed(pixels, choices, blocks, across, scratch.as_deref_mut());
+        let mut report = self.in_metric_units(report).counting(&self.settings);
+        if let Some(again) = passes.again {
+            self.escalate(pixels, blocks, again, scratch, &mut report);
+        }
+        if !passes.rewrites() {
+            self.check(pixels, blocks, across, passes.checks, &mut report);
+        }
+        report
+    }
+
+    /// What is reported of `blocks`, a band of the image `pixels` `across` a
+    /// row, as the pass for size wrote them: their modes, and the checks of
+    /// `passes`.
+    #[cfg(feature = "unstable-rdo")]
+    fn written(
+        &self,
+        passes: &Passes,
+        pixels: &Pixels<'_>,
+        blocks: &[[u8; 16]],
+        across: usize,
+    ) -> Report {
+        let mut report = Report::default().counting(&self.settings);
+        for block in blocks {
+            report.modes[block[0].trailing_zeros() as usize] += 1;
+        }
+        self.check(pixels, blocks, across, passes.checks, &mut report);
+        report
     }
 
     /// `report`, counted in the weights over their common divisor as the
@@ -493,9 +439,9 @@ impl Encoder {
         size.across(pixels)
     }
 
-    /// [`encode_blocks`](Self::encode_blocks) of an image of `across`
-    /// blocks a row, whose sizes are checked, its error counted as the
-    /// efforts count it: by the encoder's path.
+    /// Encodes `pixels`, an image of `across` blocks a row whose sizes are
+    /// checked, into `blocks` by the encoder's path, as `choices` say where
+    /// they are given, the error counted as the efforts count it.
     fn encode_weighed(
         &self,
         pixels: &Pixels<'_>,
@@ -504,7 +450,7 @@ impl Encoder {
         across: usize,
         scratch: Option<&mut Scratch>,
     ) -> Report {
-        let level = self.level.unwrap_or_else(crate::level::best);
+        let level = self.vectors();
         let weigh = &self.weigh;
         let holds = |exact| analytic::Holds {
             exact,
@@ -631,7 +577,7 @@ impl Encoder {
         let (blocks, _) = blocks.as_chunks_mut::<16>();
         // Each block's statistics are made in the one place.
         let mut stats = analytic::stats::Stats::EMPTY;
-        let (level, weigh) = (self.level.unwrap_or_else(crate::level::best), &self.weigh);
+        let (level, weigh) = (self.vectors(), &self.weigh);
         let report = fit::blockwise(pixels, blocks, (across, weigh, false), |_, texels| {
             analytic::encode_by(level, &mut stats, texels, weigh, tuning)
         });
