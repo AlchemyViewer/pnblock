@@ -52,24 +52,6 @@ impl Texels {
         Some(color)
     }
 
-    /// Which pixels are of another colour than the first, if those that count
-    /// are of two colours. One that doesn't count is with the first.
-    pub(crate) fn second(&self) -> Option<[bool; 16]> {
-        let counts = |pixel: usize| self.weights.iter().any(|weights| weights[pixel] > 0.0);
-        let same = |a: usize, b: usize| {
-            let mut channels = self.values.iter().zip(&self.weights);
-            channels.all(|(values, w)| w[a] <= 0.0 || w[b] <= 0.0 || values[a] == values[b])
-        };
-        let first = (0..16).find(|&pixel| counts(pixel))?;
-        let other = (0..16).find(|&pixel| counts(pixel) && !same(first, pixel))?;
-        let with_first = |pixel: usize| !counts(pixel) || same(first, pixel);
-        let two = (0..16).all(|pixel| with_first(pixel) || same(other, pixel));
-        // The first pixel's index is the one with fewer bits, so the colours
-        // are told apart from it.
-        let turned = !with_first(0);
-        two.then(|| core::array::from_fn(|pixel| with_first(pixel) == turned))
-    }
-
     /// The block `fields`, with its error as it decodes.
     pub(crate) fn measured(&self, fields: Fields) -> Fitted {
         let m = &MODES[fields.row];
