@@ -649,13 +649,13 @@ fn trials() -> Vec<Tuning> {
         exact_indices: true,
         ..insets
     };
-    [Tuning::FAST, Tuning::DEFAULT]
-        .into_iter()
-        .flat_map(|tuning| {
-            [Trial::NONE, refits, insets, exact, measured, all]
-                .map(|trial| Tuning { trial, ..tuning })
-        })
-        .collect()
+    let mut tunings = Vec::new();
+    for tuning in [Tuning::FAST, Tuning::DEFAULT] {
+        for trial in [Trial::NONE, refits, insets, exact, measured, all] {
+            tunings.push(Tuning { trial, ..tuning });
+        }
+    }
+    tunings
 }
 
 #[test]
@@ -859,10 +859,11 @@ fn a_choice_past_an_opaque_blocks_is_taken_where_it_shows_better() {
         let list = &mut list[..shown.checked_for(false)];
         let count = predict::rank(&Stats::of(texels), false, weights, &shown, list);
         let checked = shown.plain_of(|place| list[place].predicted, count);
-        Tuning {
-            checked_alpha: checked as u8,
-            ..least
-        }
+        // A copy changed in place: Rust 1.89 fails to compile `..least` in
+        // a closure.
+        let mut plain = least;
+        plain.checked_alpha = checked as u8;
+        plain
     };
     let mut random = Random(fresh(23));
     let (mut taken, mut passed) = (0, 0);
