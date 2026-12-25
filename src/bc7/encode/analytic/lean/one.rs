@@ -192,10 +192,10 @@ struct Pass<'a, S: Simd> {
     held_p: u8,
 }
 
-/// The alpha a plane's ends must decode to where its subset holds pixels
-/// at 0 or 255 ([`super::Extremes::Ends`]): an end of alpha is pinned to
-/// each extreme the subset holds, the end of higher alpha to 255 and the
-/// other to 0, or both to the one value every pixel has.
+/// The alpha a plane's ends must decode to where its subset holds pixels at 0
+/// or 255 ([`Extremes::Ends`](super::super::Extremes::Ends)): an end of alpha
+/// is pinned to each extreme the subset holds, the end of higher alpha to 255
+/// and the other to 0, or both to the one value every pixel has.
 #[derive(Clone, Copy, Debug)]
 struct Pins {
     /// Alpha's place among the plane's channels; 4 where nothing is pinned.

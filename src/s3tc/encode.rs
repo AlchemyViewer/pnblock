@@ -61,7 +61,7 @@ pub(crate) struct Fitted {
 ///
 /// It turns [`Pixels`] of RGBA8, BGRA8 or RGB8 into blocks as its [`Settings`]
 /// say, and each encode returns a [`Report`]. For an encode that needs no
-/// settings but an effort, [`pnblock::encode`](crate::encode) is shorter.
+/// settings but an effort, [`pnblock::encode`](fn@crate::encode) is shorter.
 ///
 /// The same pixels and settings make the same blocks on every machine and
 /// every instruction set, with the same version of pnblock. A later release

@@ -231,11 +231,11 @@ impl Reach {
 }
 
 /// What passes over the partitions into two that could not be taken, a
-/// partition at a time: the least error the model can predict for a
-/// partition in the modes asked for, whatever its subsets' outlines, which
-/// where it is at or over what a list takes no longer says the partition
-/// would not be taken. (Where many partitions are scored, every one's least
-/// is found at once: see [`partitions_at_once`].)
+/// partition at a time: the least error the model can predict for a partition
+/// in the modes asked for, whatever its subsets' outlines, which where it is at
+/// or over what a list takes no longer says the partition would not be taken.
+/// (Where many partitions are scored, every one's least is found at once: see
+/// [`partitions_at_once`](super::subsets::partitions_at_once).)
 pub(super) struct Bound {
     /// The kinds of the modes asked for, one or two, and each one's
     /// curve's floors; none where no mode of two subsets is asked for.

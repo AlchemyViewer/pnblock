@@ -8,7 +8,7 @@
 //! since a block of BC5 is two blocks of BC4 side by side.
 //!
 //! To encode an image and choose nothing but an effort, use
-//! [`pnblock::encode`](crate::encode) or
+//! [`pnblock::encode`](fn@crate::encode) or
 //! [`pnblock::encode_to_vec`](crate::encode_to_vec). This module is for the
 //! rest:
 //!
@@ -39,7 +39,7 @@
 //! # Ok::<(), Error>(())
 //! ```
 //!
-//! To decode images of BC4 and BC5, use [`decode`](crate::decode).
+//! To decode images of BC4 and BC5, use [`decode`](fn@crate::decode).
 //!
 //! # How each effort works
 //!

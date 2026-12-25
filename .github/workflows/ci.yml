@@ -599,6 +599,17 @@ jobs:
       - run: cargo doc --no-deps --locked --features parallel,unstable-rdo
         env:
           RUSTDOCFLAGS: --cfg docsrs -D warnings
+      # The docs of what is private, which no reader sees built, for the links
+      # between them: one breaks when what it names moves. With every feature,
+      # as some name the measuring hooks' items. A link that says where a name
+      # leads may be needed in the public docs and not in these.
+      - run: cargo doc --no-deps --lib --locked --document-private-items --features parallel,unstable-rdo,unstable-measure
+        env:
+          RUSTFLAGS: --cfg pnblock_unstable
+          RUSTDOCFLAGS: --cfg pnblock_unstable -D warnings -A rustdoc::redundant_explicit_links
+      - run: cargo doc --no-deps --lib --locked --document-private-items --package pnblock-capi --package pnblock-wasm
+        env:
+          RUSTDOCFLAGS: -D warnings
 
   fuzz:
     name: Fuzz (${{ matrix.os }})

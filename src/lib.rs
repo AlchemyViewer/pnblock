@@ -32,12 +32,12 @@
 //!
 //! # Where to start
 //!
-//! - **Decoding.** [`decode`] turns blocks of a [`Format`] into pixels of a
-//!   [`PixelFormat`], written through a [`PixelsMut`]. For more control,
-//!   make a [`Decoder`]: [`Decoder::new`] is the fast SIMD decoder,
-//!   [`Decoder::reference`] follows the specification one field at a
-//!   time, and [`Decoder::with_profile`] sets the rounding for BC1 to BC5.
-//!   See [Decoding](#decoding).
+//! - **Decoding.** [`decode`](fn@decode) turns blocks of a [`Format`] into
+//!   pixels of a [`PixelFormat`], written through a [`PixelsMut`]. For more
+//!   control, make a [`Decoder`]: [`Decoder::new`] is the fast SIMD decoder,
+//!   [`Decoder::reference`] follows the specification one field at a time, and
+//!   [`Decoder::with_profile`] sets the rounding for BC1 to BC5. See
+//!   [Decoding](#decoding).
 //! - **Encoding.** [`encode`](fn@encode) and `encode_to_vec` turn
 //!   [`Pixels`] into blocks of any format but BC6H, at an [`Effort`]. For
 //!   more control, use a format's own encoder: [`s3tc::Encoder`] for BC1,

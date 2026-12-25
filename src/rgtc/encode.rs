@@ -53,7 +53,7 @@ pub(crate) struct Fitted {
 ///
 /// It turns [`Pixels`] into blocks as its [`Settings`] say, and each encode
 /// returns a [`Report`]. For an encode that needs no settings but an effort,
-/// [`pnblock::encode`](crate::encode) is shorter.
+/// [`pnblock::encode`](fn@crate::encode) is shorter.
 ///
 /// | Format | Pixels it encodes |
 /// |---|---|

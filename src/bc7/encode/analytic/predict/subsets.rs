@@ -268,9 +268,9 @@ pub(super) fn partitions_at_once<const N: usize, const UNIT: bool, S: Sink>(
 /// first `N` channels, `UNIT` saying every weight is 1.
 ///
 /// The subsets are outlined together, a lane each, by the steps of
-/// [`principals`] in the same order, and read as [`Model::read`] and
-/// [`Model::cost_of`] read them: the same numbers, to the bit, with each
-/// choice between lanes made by selecting.
+/// [`principals`](super::super::model::principals) in the same order, and read
+/// as [`Model::read`] and [`Model::cost_of`] read them: the same numbers, to
+/// the bit, with each choice between lanes made by selecting.
 fn scored<const N: usize, const UNIT: bool>(
     seconds: &Seconds<N>,
     whole: &Moments,

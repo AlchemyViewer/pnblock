@@ -99,7 +99,7 @@ pub(super) fn folded(place: i64, length: i64, lower: &[i64], top: usize) -> usiz
     if high { top - count } else { count }
 }
 
-/// The axis [`principal_of`](super::super::model::principal_of) finds for the
+/// The axis [`principal`](super::super::model::principal) finds for the
 /// channels `channels` of `moments`, each of weight `weight`, by `turns`
 /// multiplications, and nothing where the trace of their scatter is not
 /// above nothing: the same floats by the same operations in the same
