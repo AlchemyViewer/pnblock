@@ -343,10 +343,10 @@ fn threads_change_nothing() {
             let report = encoder.encode(pixels, &mut expected);
             for pool in &pools {
                 for (workers, band) in [(1, Some(1)), (2, Some(1)), (16, Some(1)), (3, Some(40))] {
-                    let spread = Spread { workers, band };
+                    let spread = Some(Spread { workers, band });
                     let mut found = vec![0; len];
                     let threads = Threads::Pool(pool);
-                    let got = encoder.run_spread(threads, spread, &pixels, &mut found);
+                    let got = encoder.run_on(threads, spread, &pixels, &mut found);
                     assert!(found == expected, "{spread:?}, {settings:?}, {pixels:?}");
                     assert_eq!(got, report, "{spread:?}, {settings:?}, {pixels:?}");
                 }

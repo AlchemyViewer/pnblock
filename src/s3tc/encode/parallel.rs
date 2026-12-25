@@ -7,7 +7,7 @@
 
 use super::{Encoder, Report};
 use crate::encode::Effort;
-use crate::encode::threads::{Spread, Threads, bands};
+use crate::encode::threads::{Spread, Threads, shared};
 use crate::error::Error;
 use crate::pixels::Pixels;
 
@@ -35,36 +35,12 @@ impl Encoder {
         }
     }
 
-    /// [`Encoder::encode`], spread over `threads`.
-    ///
-    /// The threads are counted only for an image large enough to share: to
-    /// ask rayon for its global pool starts it.
+    /// [`Encoder::encode`], spread over `threads` as `spread` says, or without
+    /// one, over all of them.
     pub(super) fn run_on(
         &self,
         threads: Threads<'_>,
-        pixels: &Pixels<'_>,
-        blocks: &mut [u8],
-    ) -> Result<Report, Error> {
-        let mut spread = Spread {
-            workers: 1,
-            band: None,
-        };
-        let Some(across) = self.sized(pixels, blocks)? else {
-            return self.run(pixels, blocks, true);
-        };
-        let count = blocks.len() / self.settings.format().block_bytes();
-        if count > spread.rows(self.band_blocks(), across) * across {
-            spread.workers = threads.count();
-        }
-        self.run_spread(threads, spread, pixels, blocks)
-    }
-
-    /// [`Encoder::encode`], spread over `threads` as `spread` says, but for
-    /// an image too small to share.
-    pub(crate) fn run_spread(
-        &self,
-        threads: Threads<'_>,
-        spread: Spread,
+        spread: Option<Spread>,
         pixels: &Pixels<'_>,
         blocks: &mut [u8],
     ) -> Result<Report, Error> {
@@ -73,35 +49,26 @@ impl Encoder {
         };
         Ok(if self.settings.format().block_bytes() == 8 {
             let (blocks, _) = blocks.as_chunks_mut::<8>();
-            self.spread(threads, spread, pixels, blocks, across)
+            self.shared(threads, spread, pixels, blocks, across)
         } else {
             let (blocks, _) = blocks.as_chunks_mut::<16>();
-            self.spread(threads, spread, pixels, blocks, across)
+            self.shared(threads, spread, pixels, blocks, across)
         })
     }
 
-    /// [`Encoder::run_spread`] into `blocks`, `across` a row, whose sizes are
+    /// [`Encoder::run_on`] into `blocks`, `across` a row, whose sizes are
     /// checked.
-    fn spread<const BYTES: usize>(
+    fn shared<const BYTES: usize>(
         &self,
         threads: Threads<'_>,
-        spread: Spread,
+        spread: Option<Spread>,
         pixels: &Pixels<'_>,
         blocks: &mut [[u8; BYTES]],
         across: usize,
     ) -> Report {
-        let rows = spread.rows(self.band_blocks(), across);
-        if spread.workers <= 1 || blocks.len() <= rows * across {
-            return self.blocks(pixels, blocks, across, true);
-        }
-        let shape = (across, rows, spread.workers);
-        bands(
-            threads,
-            shape,
-            pixels,
-            blocks,
-            None::<&mut ()>,
-            &|pixels, blocks, _, _| self.blocks(pixels, blocks, across, true),
-        )
+        let shape = (self.band_blocks(), across);
+        shared(threads, spread, shape, pixels, blocks, &|pixels, blocks| {
+            self.blocks(pixels, blocks, across, true)
+        })
     }
 }

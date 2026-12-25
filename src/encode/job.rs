@@ -97,7 +97,7 @@ macro_rules! job {
             pub fn encode(self) -> Result<Report, $crate::error::Error> {
                 #[cfg(feature = "parallel")]
                 if let Some(core::panic::AssertUnwindSafe(threads)) = self.threads {
-                    return self.encoder.run_on(threads, &self.pixels, self.blocks);
+                    return self.encoder.run_on(threads, None, &self.pixels, self.blocks);
                 }
                 self.encoder.encode(self.pixels, self.blocks)
             }
