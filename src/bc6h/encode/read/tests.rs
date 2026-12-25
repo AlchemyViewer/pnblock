@@ -137,10 +137,12 @@ fn a_batch_has_the_blocks_one_at_a_time() {
                             }
                         });
                         let whole = size[0] >= 64 && size[1] >= 4;
-                        assert_eq!(found.weighted, !whole);
+                        assert!(!whole || found.alike == u16::MAX);
                         for lane in 0..LANES {
                             let own = if lane < count { lane } else { 0 };
                             let expected = texels(&pixels, 4 * own, 0, signed);
+                            let alike = expected.weights == [[1.0; 16]; 3];
+                            assert_eq!(found.alike >> lane & 1 == 1, alike);
                             for channel in 0..3 {
                                 for pixel in 0..16 {
                                     let value = found.values[channel][pixel][lane];

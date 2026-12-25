@@ -18,6 +18,12 @@ use crate::pixels::{PixelFormat, Pixels};
 use crate::testing::{HALF_MAIN_STACK, fresh};
 
 const FORMATS: [Format; 2] = [Format::Bc6hUfloat, Format::Bc6hSfloat];
+const EFFORTS: [Effort; 4] = [
+    Effort::Fastest,
+    Effort::Faster,
+    Effort::Fast,
+    Effort::Default,
+];
 const PIXELS: [PixelFormat; 2] = [PixelFormat::Rgba16f, PixelFormat::Rgba32f];
 
 /// The encoder of `format` at `effort`, at each level the host has.
@@ -41,7 +47,7 @@ fn encoded(encoder: &Encoder, pixels: Pixels<'_>) -> (Vec<u8>, Report) {
 #[test]
 fn an_image_is_its_blocks_at_every_level() {
     let mut random = Random(fresh(84));
-    for size in [[1, 1], [4, 4], [63, 5], [64, 8], [131, 9], [0, 4], [4, 0]] {
+    for size in [[1, 1], [4, 4], [63, 5], [64, 8], [131, 9], [0, 4], [4, 0]].repeat(2) {
         for (format, source) in FORMATS.into_iter().flat_map(|f| PIXELS.map(|p| (f, p))) {
             let stride = size[0] * source.bytes_per_pixel() + 4;
             let data = image(&mut random, source, size, stride);
@@ -49,7 +55,8 @@ fn an_image_is_its_blocks_at_every_level() {
             let pixels = || Pixels::new(&data, width, height, stride, source);
             let across = size[0].div_ceil(4);
             let mut first: Option<(Vec<u8>, Report)> = None;
-            for encoder in encoders(format, Effort::Fastest) {
+            let effort = EFFORTS[random.below(4) as usize];
+            for encoder in encoders(format, effort) {
                 let (blocks, report) = encoded(&encoder, pixels());
                 assert_eq!(blocks.len(), 16 * across * size[1].div_ceil(4));
                 let first = first.get_or_insert_with(|| (blocks.clone(), report));
@@ -87,7 +94,7 @@ fn the_reference_is_no_worse_and_reports_what_it_writes() {
             let settings = Settings::for_format(format, effort).unwrap();
             encoded(&Encoder::new(settings), pixels())
         };
-        let ((_, quick), (blocks, best)) = (by(Effort::Fastest), by(Effort::Reference));
+        let ((_, quick), (blocks, best)) = (by(Effort::Default), by(Effort::Reference));
         assert!(best.error() <= quick.error());
         let error: f64 = (0..6)
             .map(|n| {
@@ -127,7 +134,7 @@ fn threads_change_nothing() {
     let data = image(&mut random, PixelFormat::Rgba32f, size, size[0] * 16);
     let pixels = || Pixels::packed(&data, 133, 70, PixelFormat::Rgba32f);
     for format in FORMATS {
-        let settings = Settings::for_format(format, Effort::Fastest).unwrap();
+        let settings = Settings::for_format(format, Effort::Faster).unwrap();
         let encoder = Encoder::new(settings);
         let expected = encoded(&encoder, pixels());
         for (workers, band) in [(2, 1), (3, 40), (8, 100)] {
@@ -196,6 +203,7 @@ fn encodes_fit_a_main_threads_stack() {
                     for format in FORMATS {
                         for (effort, width, height, count) in [
                             (Effort::Fastest, 70, 9, 18 * 3),
+                            (Effort::Default, 70, 9, 18 * 3),
                             // The search takes as much stack for one block.
                             (Effort::Reference, 4, 4, 1),
                         ] {
@@ -216,24 +224,28 @@ fn encodes_fit_a_main_threads_stack() {
     }
 }
 
-/// The bytes of an image, the same on every machine.
+/// The bytes of an image at each effort, the same on every machine.
 #[test]
 fn every_machine_makes_the_same_blocks() {
-    let mut random = Random(88);
-    let mut digest = 0xCBF2_9CE4_8422_2325u64;
-    for (format, source) in FORMATS.into_iter().flat_map(|f| PIXELS.map(|p| (f, p))) {
-        let size = [203, 57];
-        let data = image(
-            &mut random,
-            source,
-            size,
-            size[0] * source.bytes_per_pixel(),
-        );
-        let settings = Settings::for_format(format, Effort::Fastest).unwrap();
-        let pixels = Pixels::packed(&data, 203, 57, source);
-        for byte in encoded(&Encoder::new(settings), pixels).0 {
-            digest = (digest ^ u64::from(byte)).wrapping_mul(0x100_0000_01B3);
+    let mut digests = [0xCBF2_9CE4_8422_2325u64; 4];
+    for (digest, effort) in digests.iter_mut().zip(EFFORTS) {
+        let mut random = Random(88);
+        for (format, source) in FORMATS.into_iter().flat_map(|f| PIXELS.map(|p| (f, p))) {
+            let size = [203, 57];
+            let stride = size[0] * source.bytes_per_pixel();
+            let data = image(&mut random, source, size, stride);
+            let settings = Settings::for_format(format, effort).unwrap();
+            let pixels = Pixels::packed(&data, 203, 57, source);
+            for byte in encoded(&Encoder::new(settings), pixels).0 {
+                *digest = (*digest ^ u64::from(byte)).wrapping_mul(0x100_0000_01B3);
+            }
         }
     }
-    assert_eq!(digest, 0xF908_421B_188D_B629, "{digest:#018x}");
+    let expected = [
+        0xB88A_4D03_6753_FC48,
+        0xB50F_1CFE_D58B_B13E,
+        0xBB9D_DC88_51BD_827B,
+        0x0B42_CA18_2963_2325,
+    ];
+    assert_eq!(digests, expected, "{digests:#018x?}");
 }

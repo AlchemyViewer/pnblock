@@ -40,18 +40,30 @@
 //!
 //! What counts as error is the difference in steps of a half float. From one
 //! half float to the next is about a thousandth of the value, so an error in a
-//! dark pixel counts as much as one as large beside it in a bright one.
+//! dark pixel counts as much as one as large beside it in a bright one. Only
+//! next to black, under 0.00006, are the steps larger beside the value.
 //!
 //! - [`Fastest`] codes 16 blocks at a time, in SIMD code, each as one line. It
-//!   takes the line that the block's colours lie nearest to, solves twice for
-//!   the ends that best fit the places the pixels have along it, and picks the
-//!   mode whose ends come nearest to those.
-//! - `Faster`, `Fast` and `Default` do the same for now.
+//!   takes the line that the block's colours lie nearest to, and lays the
+//!   places along it out in two ways. From the better it solves twice for the
+//!   ends that best fit the places the pixels have, and picks the mode whose
+//!   ends come nearest to those.
+//! - [`Faster`] codes each block as two lines as well, and keeps the better of
+//!   the two blocks. Of the 32 ways to share the pixels between two lines it
+//!   takes the one that leaves them nearest to the lines.
+//! - [`Fast`] takes the best two of those ways, and lays the places out in more
+//!   ways for each.
+//! - [`Default`] takes the best six, and tries each end from either side of
+//!   where it would be. Then it moves the ends of the best block a step at a
+//!   time, wherever that brings the block nearer to the pixels.
 //! - [`Reference`] tries every mode, and every way there is to share the pixels
-//!   between two lines, but for those it can tell are no better than the best
-//!   so far. It takes about 0.15 s a block, and is only good for measuring.
+//!   between two lines, but for those that look no better than the best so
+//!   far. It takes about 0.15 s a block, and is only good for measuring.
 //!
 //! [`Fastest`]: crate::Effort::Fastest
+//! [`Faster`]: crate::Effort::Faster
+//! [`Fast`]: crate::Effort::Fast
+//! [`Default`]: crate::Effort::Default
 //! [`Reference`]: crate::Effort::Reference
 
 #[cfg(feature = "encode")]

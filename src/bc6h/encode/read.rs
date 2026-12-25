@@ -66,7 +66,7 @@ pub(crate) fn batch<S: Simd, const SIGNED: bool>(
 ) {
     let (width, height) = (pixels.width as usize, pixels.height as usize);
     if left + 4 * LANES <= width && top + 4 <= height {
-        batch.weighted = false;
+        batch.alike = u16::MAX;
         for y in 0..4 {
             let size = pixels.format.bytes_per_pixel();
             let row = &pixels.data[pixels.start(top + y) + left * size..][..4 * LANES * size];
@@ -83,11 +83,12 @@ pub(crate) fn batch<S: Simd, const SIGNED: bool>(
         let texels = texels(pixels, left + 4 * n, top, SIGNED);
         put(&texels, lane, batch);
     }
-    batch.weighted = true;
 }
 
 /// Puts a block in the lane `lane` of `batch`, with its weights.
 pub(crate) fn put(texels: &Texels, lane: usize, batch: &mut Batch) {
+    let alike = texels.weights == [[1.0; 16]; 3];
+    batch.alike = batch.alike & !(1 << lane) | u16::from(alike) << lane;
     for channel in 0..3 {
         for pixel in 0..16 {
             batch.values[channel][pixel][lane] = texels.values[channel][pixel] as f32;

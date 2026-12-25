@@ -219,7 +219,7 @@ impl Encoder {
     ) -> Report {
         let signed = self.settings.format().is_signed();
         let report = if self.settings.effort() != Effort::Reference {
-            let shape = (across, measured);
+            let shape = (across, Plan::of(self.settings.effort()), measured);
             if signed {
                 dispatch!(self.vectors(), simd => planned::<_, true>(simd, pixels, blocks, shape))
             } else {
@@ -241,7 +241,7 @@ fn planned<S: Simd, const SIGNED: bool>(
     simd: S,
     pixels: &Pixels<'_>,
     blocks: &mut [[u8; 16]],
-    (across, measured): (usize, bool),
+    (across, plan, measured): (usize, &Plan, bool),
 ) -> Report {
     let mut report = Report::default();
     let mut batch = Batch::new();
@@ -250,7 +250,7 @@ fn planned<S: Simd, const SIGNED: bool>(
         for (n, run) in blocks.chunks_mut(LANES).enumerate() {
             let at = [4 * LANES * n, 4 * row];
             read::batch::<S, SIGNED>(simd, pixels, at, run.len(), &mut batch);
-            batch.blocks::<S, SIGNED>(simd, &Plan::FASTEST, measured, &mut fits);
+            batch.blocks::<S, SIGNED>(simd, plan, measured, &mut fits);
             for (lane, block) in run.iter_mut().enumerate() {
                 *block = fits.block(lane);
                 report.count(if measured { fits.error(lane) } else { 0 });

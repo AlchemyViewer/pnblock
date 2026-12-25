@@ -1,0 +1,683 @@
+//! What the quick fits share: numbers of sixteen blocks at once, the pixels of
+//! a batch and the sums they come to by their indices, and endpoints as they
+//! are stored and decoded.
+
+use fearless_simd::prelude::*;
+use fearless_simd::{f32x16, mask32x16, u32x16};
+
+use super::Batch;
+
+pub(super) type F<S> = f32x16<S>;
+pub(super) type U<S> = u32x16<S>;
+pub(super) type M<S> = mask32x16<S>;
+
+/// A number for each channel.
+pub(super) type Color<S> = [F<S>; 3];
+
+/// 1.5 times 2^23: a float of that size has a unit for its last bit. A number
+/// under 2^22 added to it is rounded to a whole one, of two as near the even,
+/// and the sum's low bits are that number's.
+pub(super) const ROUND: f32 = 12_582_912.0;
+
+/// `x`, a whole number, in the low bits of a word.
+#[cfg_attr(not(debug_assertions), inline(always))]
+pub(super) fn whole<S: Simd>(simd: S, x: F<S>) -> U<S> {
+    (x + F::splat(simd, ROUND)).bitcast()
+}
+
+/// `x` rounded to a whole number, of two as near the even.
+#[cfg_attr(not(debug_assertions), inline(always))]
+pub(super) fn rounded<S: Simd>(simd: S, x: F<S>) -> F<S> {
+    let unit = F::splat(simd, ROUND);
+    (x + unit) - unit
+}
+
+#[cfg_attr(not(debug_assertions), inline(always))]
+pub(super) fn dot<S: Simd>(a: &Color<S>, b: &Color<S>) -> F<S> {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+/// The first eigenvector of the covariance whose sums are `m`: the squares of
+/// red, green and blue, and red by green, red by blue and green by blue.
+#[cfg_attr(not(debug_assertions), inline(always))]
+pub(super) fn axis<S: Simd>(simd: S, mut m: [F<S>; 6], squared: usize) -> Color<S> {
+    let least = F::splat(simd, f32::MIN_POSITIVE);
+    for _ in 0..squared {
+        let size = F::splat(simd, 1.0) / (m[0] + m[1] + m[2]).max(least);
+        let [rr, gg, bb] = [m[0] * size, m[1] * size, m[2] * size];
+        let [rg, rb, gb] = [m[3] * size, m[4] * size, m[5] * size];
+        m = [
+            rr * rr + (rg * rg + rb * rb),
+            gg * gg + (rg * rg + gb * gb),
+            bb * bb + (rb * rb + gb * gb),
+            rg * (rr + gg) + rb * gb,
+            rb * (rr + bb) + rg * gb,
+            gb * (gg + bb) + rg * rb,
+        ];
+    }
+    // The longest column of what is by now nearly one vector by itself.
+    let [rr, gg, bb, rg, rb, gb] = m;
+    let green = gg.simd_gt(rr);
+    let blue = bb.simd_gt(rr.max(gg));
+    [
+        blue.select(rb, green.select(rg, rr)),
+        blue.select(gb, green.select(gg, rg)),
+        blue.select(bb, green.select(gb, rb)),
+    ]
+}
+
+/// One over `count`, or as good as nothing where that is 0.
+#[cfg_attr(not(debug_assertions), inline(always))]
+pub(super) fn over<S: Simd>(simd: S, count: F<S>) -> F<S> {
+    let least = F::splat(simd, f32::MIN_POSITIVE);
+    count
+        .simd_gt(least)
+        .select(F::splat(simd, 1.0) / count.max(least), F::splat(simd, 0.0))
+}
+
+/// What the ends of a line come to by the indices of the pixels.
+///
+/// Where every value counts alike the channels share all but the last, and
+/// only the first of each three is kept.
+#[derive(Clone, Copy)]
+pub(super) struct Sums<S: Simd> {
+    /// The weights.
+    pub(super) count: Color<S>,
+    /// How far along the line each pixel's index is, as a part of the way, and
+    /// that squared, by the weights.
+    pub(super) far: Color<S>,
+    pub(super) square: Color<S>,
+    /// Each channel's values by how far they are.
+    pub(super) by: Color<S>,
+}
+
+/// How much more a later layout of the indices has to gain than the best so far:
+/// more than rounding makes of two that are as good. Of those the first has its
+/// ends at the outermost values, which are then exact.
+pub(super) const MORE: f32 = 1.0 + 1.0 / 1_048_576.0;
+
+/// How far along a line the index `index` of up to `top` is, as a part of the
+/// way: a whole number of 64ths.
+#[cfg_attr(not(debug_assertions), inline(always))]
+pub(super) fn far<S: Simd>(simd: S, index: F<S>, top: f32) -> F<S> {
+    rounded(simd, index * F::splat(simd, 64.0 / top)) * F::splat(simd, 1.0 / 64.0)
+}
+
+impl<S: Simd> Sums<S> {
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    pub(super) fn new(simd: S, count: &Color<S>) -> Self {
+        let zero = [F::splat(simd, 0.0); 3];
+        Self {
+            count: *count,
+            far: zero,
+            square: zero,
+            by: zero,
+        }
+    }
+
+    /// Adds a pixel of `color`, whose errors count by `weight`, that is `far`
+    /// along the line.
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    pub(super) fn add<const WEIGHTED: bool>(
+        &mut self,
+        far: F<S>,
+        color: &Color<S>,
+        weight: &Color<S>,
+    ) {
+        if WEIGHTED {
+            for channel in 0..3 {
+                let by = far * weight[channel];
+                self.far[channel] += by;
+                self.square[channel] += far * by;
+                self.by[channel] += by * color[channel];
+            }
+        } else {
+            self.far[0] += far;
+            self.square[0] += far * far;
+            for channel in 0..3 {
+                self.by[channel] += far * color[channel];
+            }
+        }
+    }
+
+    /// What a channel's values by how far they are, are multiplied by to be its
+    /// two ends.
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    pub(super) fn factors(&self, simd: S, channel: usize) -> [F<S>; 2] {
+        let (count, far) = (self.count[channel], self.far[channel]);
+        let det = count * self.square[channel] - far * far;
+        // Where every pixel has the same index both ends are the mean.
+        let least = count * count * F::splat(simd, 1e-5);
+        let over = det.simd_gt(least).select(
+            F::splat(simd, 1.0) / det.max(F::splat(simd, f32::MIN_POSITIVE)),
+            F::splat(simd, 0.0),
+        );
+        [-(far * over), (count - far) * over]
+    }
+
+    /// The ends that fit best, from the mean.
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    pub(super) fn ends<const WEIGHTED: bool>(&self, simd: S) -> [Color<S>; 2] {
+        let shared = self.factors(simd, 0);
+        let mut ends = [[F::splat(simd, 0.0); 3]; 2];
+        for channel in 0..3 {
+            let [first, second] = if WEIGHTED && channel > 0 {
+                self.factors(simd, channel)
+            } else {
+                shared
+            };
+            ends[0][channel] = self.by[channel] * first;
+            ends[1][channel] = self.by[channel] * second;
+        }
+        ends
+    }
+
+    /// How much less the error is with the ends that fit best than with both at
+    /// the mean.
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    pub(super) fn gain<const WEIGHTED: bool>(&self, simd: S) -> F<S> {
+        let shared = self.apart(simd, 0);
+        let mut gain = F::splat(simd, 0.0);
+        for channel in 0..3 {
+            let apart = if WEIGHTED && channel > 0 {
+                self.apart(simd, channel)
+            } else {
+                shared
+            };
+            gain += self.by[channel] * self.by[channel] * apart;
+        }
+        gain
+    }
+
+    /// What a channel's values by how far they are, are multiplied by to be how
+    /// far apart its two ends are.
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    pub(super) fn apart(&self, simd: S, channel: usize) -> F<S> {
+        let [first, second] = self.factors(simd, channel);
+        second - first
+    }
+
+    /// `self` where `which` is set, and `other` elsewhere.
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    pub(super) fn or<const WEIGHTED: bool>(&self, which: M<S>, other: &Self) -> Self {
+        let mut sums = *other;
+        for channel in 0..3 {
+            if WEIGHTED || channel == 0 {
+                sums.far[channel] = which.select(self.far[channel], other.far[channel]);
+                sums.square[channel] = which.select(self.square[channel], other.square[channel]);
+            }
+            sums.by[channel] = which.select(self.by[channel], other.by[channel]);
+        }
+        sums
+    }
+}
+
+/// The error of a line's pixels, their indices held, by how far a channel's two
+/// ends are from those that fit best: `a x^2 + 2 b x y + c y^2`.
+#[derive(Clone, Copy)]
+pub(super) struct Form<S: Simd> {
+    /// The ends that fit best.
+    pub(super) ends: [Color<S>; 2],
+    a: Color<S>,
+    b: Color<S>,
+    c: Color<S>,
+    /// How far the second end is to go the other way for each step that the
+    /// first is off, and how far along the pixels are, all in all.
+    follows: Color<S>,
+    pub(super) far: Color<S>,
+}
+
+impl<S: Simd> Form<S> {
+    /// The form of `sums`, whose values are from `mean`.
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    pub(super) fn new<const WEIGHTED: bool>(simd: S, sums: &Sums<S>, mean: &Color<S>) -> Self {
+        let mut form = Self {
+            ends: sums.ends::<WEIGHTED>(simd),
+            a: sums.count,
+            b: sums.far,
+            c: sums.square,
+            follows: sums.far,
+            far: sums.far,
+        };
+        for channel in 0..3 {
+            for end in &mut form.ends {
+                end[channel] += mean[channel];
+            }
+            if !WEIGHTED && channel > 0 {
+                form.a[channel] = form.a[0];
+                form.b[channel] = form.b[0];
+                form.c[channel] = form.c[0];
+                form.far[channel] = form.far[0];
+                continue;
+            }
+            let (count, far, square) =
+                (sums.count[channel], sums.far[channel], sums.square[channel]);
+            form.b[channel] = far - square;
+            form.a[channel] = (count - far) - form.b[channel];
+            form.far[channel] = far * over(simd, count);
+        }
+        form.following::<WEIGHTED>(simd)
+    }
+
+    /// The form with its ends the other way around where `which` is set.
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    pub(super) fn turned<const WEIGHTED: bool>(&self, simd: S, which: M<S>) -> Self {
+        Self {
+            ends: [
+                picked(which, &self.ends[1], &self.ends[0]),
+                picked(which, &self.ends[0], &self.ends[1]),
+            ],
+            a: picked(which, &self.c, &self.a),
+            c: picked(which, &self.a, &self.c),
+            ..*self
+        }
+        .following::<WEIGHTED>(simd)
+    }
+
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    fn following<const WEIGHTED: bool>(mut self, simd: S) -> Self {
+        for channel in 0..3 {
+            self.follows[channel] = if WEIGHTED || channel == 0 {
+                // No more than a pixel at the far end could ask for.
+                let c = self.c[channel];
+                let least = (self.a[channel] + c) * F::splat(simd, 1e-3);
+                self.b[channel] / c.max(least).max(F::splat(simd, f32::MIN_POSITIVE))
+            } else {
+                self.follows[0]
+            };
+        }
+        self
+    }
+
+    /// Where the second end is best where the first is `x` from its best.
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    pub(super) fn second(&self, channel: usize, x: F<S>) -> F<S> {
+        self.ends[1][channel] - x * self.follows[channel]
+    }
+
+    /// The error in a channel of two ends that are `x` and `y` from the best.
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    pub(super) fn error(&self, channel: usize, x: F<S>, y: F<S>) -> F<S> {
+        let b = self.b[channel] * y;
+        x * (self.a[channel] * x + (b + b)) + self.c[channel] * (y * y)
+    }
+}
+
+/// The error of a block, as the decoder has it.
+#[derive(Clone, Copy)]
+pub(super) struct Tally<S: Simd> {
+    /// By the weights.
+    pub(super) by: F<S>,
+    /// Every value of the pixels that count alike: about, and the exact sum's
+    /// low 32 bits.
+    pub(super) about: F<S>,
+    pub(super) low: U<S>,
+}
+
+impl<S: Simd> Tally<S> {
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    pub(super) fn new(simd: S) -> Self {
+        let zero = F::splat(simd, 0.0);
+        Self {
+            by: zero,
+            about: zero,
+            low: U::splat(simd, 0),
+        }
+    }
+
+    /// Adds a pixel whose values are `apart` from what they decode to.
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    pub(super) fn add<const WEIGHTED: bool>(
+        &mut self,
+        simd: S,
+        apart: &Color<S>,
+        pixels: &Pixels<'_, S, WEIGHTED>,
+        pixel: usize,
+    ) {
+        let zero = F::splat(simd, 0.0);
+        let weight = pixels.weight(simd, pixel);
+        let counts = pixels.own(simd, pixel).simd_gt(zero);
+        for channel in 0..3 {
+            let mut apart = apart[channel];
+            if WEIGHTED {
+                apart = counts.select(apart, zero);
+                self.by += apart * apart * weight[channel];
+            }
+            self.about += apart * apart;
+            let apart = whole(simd, apart) & U::splat(simd, 0xFFFF);
+            self.low += apart * apart;
+        }
+        if !WEIGHTED {
+            self.by = self.about;
+        }
+    }
+
+    /// `self` where `which` is set, and `other` elsewhere.
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    pub(super) fn or(&self, which: M<S>, other: &Self) -> Self {
+        Self {
+            by: which.select(self.by, other.by),
+            about: which.select(self.about, other.about),
+            low: which.select(self.low, other.low),
+        }
+    }
+}
+
+/// The values of `pixel`.
+#[cfg_attr(not(debug_assertions), inline(always))]
+fn color<S: Simd>(simd: S, batch: &Batch, pixel: usize) -> Color<S> {
+    [
+        F::load_array_ref(simd, &batch.values[0][pixel]),
+        F::load_array_ref(simd, &batch.values[1][pixel]),
+        F::load_array_ref(simd, &batch.values[2][pixel]),
+    ]
+}
+
+/// The pixels of a batch.
+pub(super) struct Pixels<'a, S: Simd, const WEIGHTED: bool> {
+    batch: &'a Batch,
+    /// Each block's mean, and its pixels from there.
+    pub(super) mean: Color<S>,
+    colors: [Color<S>; 16],
+    /// The weights of each channel, or the first's for all.
+    pub(super) count: Color<S>,
+}
+
+impl<'a, S: Simd, const WEIGHTED: bool> Pixels<'a, S, WEIGHTED> {
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    pub(super) fn of(simd: S, batch: &'a Batch) -> Self {
+        let zero = F::splat(simd, 0.0);
+        let mut pixels = Self {
+            batch,
+            mean: [zero; 3],
+            colors: [[zero; 3]; 16],
+            count: [F::splat(simd, 16.0); 3],
+        };
+        let mut sum = [zero; 3];
+        let mut count = sum;
+        for pixel in 0..16 {
+            let (color, weight) = (color(simd, batch, pixel), pixels.weight(simd, pixel));
+            for channel in 0..3 {
+                if WEIGHTED {
+                    count[channel] += weight[channel];
+                    sum[channel] += weight[channel] * color[channel];
+                } else {
+                    sum[channel] += color[channel];
+                }
+            }
+        }
+        for channel in 0..3 {
+            pixels.mean[channel] = if WEIGHTED {
+                sum[channel] / count[channel].max(F::splat(simd, f32::MIN_POSITIVE))
+            } else {
+                sum[channel] * F::splat(simd, 1.0 / 16.0)
+            };
+        }
+        if WEIGHTED {
+            pixels.count = count;
+        }
+        for pixel in 0..16 {
+            let color = color(simd, batch, pixel);
+            for channel in 0..3 {
+                pixels.colors[pixel][channel] = color[channel] - pixels.mean[channel];
+            }
+        }
+        pixels
+    }
+
+    /// The values of `pixel` as they are.
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    pub(super) fn values(&self, simd: S, pixel: usize) -> Color<S> {
+        color(simd, self.batch, pixel)
+    }
+
+    /// The values of `pixel`, from the block's mean.
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    pub(super) fn color(&self, pixel: usize) -> Color<S> {
+        self.colors[pixel]
+    }
+
+    /// The same, where they are weighted by `root`.
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    pub(super) fn evened(&self, root: &Color<S>, pixel: usize) -> Color<S> {
+        let [r, g, b] = self.color(pixel);
+        if WEIGHTED {
+            [r * root[0], g * root[1], b * root[2]]
+        } else {
+            [r, g, b]
+        }
+    }
+
+    /// What evens the channels where an error counts for more in one than in
+    /// another: the root of what each counts for in all. The line has to
+    /// follow such a channel more closely, and this makes them alike.
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    pub(super) fn root(&self) -> Color<S> {
+        if WEIGHTED {
+            let [r, g, b] = self.count;
+            [r.sqrt(), g.sqrt(), b.sqrt()]
+        } else {
+            self.count
+        }
+    }
+
+    /// What `pixel` counts for, every channel together.
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    pub(super) fn own(&self, simd: S, pixel: usize) -> F<S> {
+        if WEIGHTED {
+            let [r, g, b] = self.weight(simd, pixel);
+            r + g + b
+        } else {
+            F::splat(simd, 1.0)
+        }
+    }
+
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    pub(super) fn weight(&self, simd: S, pixel: usize) -> Color<S> {
+        if !WEIGHTED {
+            return [F::splat(simd, 1.0); 3];
+        }
+        [
+            F::load_array_ref(simd, &self.batch.weights[0][pixel]),
+            F::load_array_ref(simd, &self.batch.weights[1][pixel]),
+            F::load_array_ref(simd, &self.batch.weights[2][pixel]),
+        ]
+    }
+
+    /// The nearest index for `pixel` between the ends of `line`, of up to `top`.
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    pub(super) fn index(&self, simd: S, line: &Line<S>, pixel: usize, top: f32) -> F<S> {
+        let color = self.color(pixel);
+        if WEIGHTED {
+            // The weights are the pixel's own, and so is how long the line is.
+            let weight = self.weight(simd, pixel);
+            let mut far = F::splat(simd, 0.0);
+            let mut length = far;
+            for channel in 0..3 {
+                let by = weight[channel] * line.by[channel];
+                far += by * (color[channel] - line.start[channel]);
+                length += by * line.by[channel];
+            }
+            index(simd, far * per_index(simd, length, top), top)
+        } else {
+            index(simd, dot(&line.by, &color) - line.from, top)
+        }
+    }
+}
+
+/// `better`'s channels where it is set, and `other`'s elsewhere.
+#[cfg_attr(not(debug_assertions), inline(always))]
+pub(super) fn picked<S: Simd>(which: M<S>, better: &Color<S>, other: &Color<S>) -> Color<S> {
+    [
+        which.select(better[0], other[0]),
+        which.select(better[1], other[1]),
+        which.select(better[2], other[2]),
+    ]
+}
+
+/// What a way along a line is multiplied by to be in indices of up to `top`,
+/// where the whole is `length`; 0 where there is none.
+#[cfg_attr(not(debug_assertions), inline(always))]
+pub(super) fn per_index<S: Simd>(simd: S, length: F<S>, top: f32) -> F<S> {
+    let least = F::splat(simd, f32::MIN_POSITIVE);
+    let scale = F::splat(simd, top) / length.max(least);
+    length.simd_gt(least).select(scale, F::splat(simd, 0.0))
+}
+
+/// The index nearest to `x`, from 0 to `top`.
+#[cfg_attr(not(debug_assertions), inline(always))]
+pub(super) fn index<S: Simd>(simd: S, x: F<S>, top: f32) -> F<S> {
+    let x = x.max(F::splat(simd, 0.0)).min(F::splat(simd, top));
+    rounded(simd, x)
+}
+
+/// A line between two ends, by which a pixel has its index.
+#[derive(Clone, Copy)]
+pub(super) struct Line<S: Simd> {
+    /// From the first end to the second; and, where every value counts alike,
+    /// what a color is multiplied by to be in indices, `from` too many.
+    by: Color<S>,
+    from: F<S>,
+    start: Color<S>,
+}
+
+impl<S: Simd> Line<S> {
+    /// `one` where `which` is set, and `other` elsewhere.
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    pub(super) fn picked(which: M<S>, one: &Self, other: &Self) -> Self {
+        Self {
+            by: picked(which, &one.by, &other.by),
+            from: which.select(one.from, other.from),
+            start: picked(which, &one.start, &other.start),
+        }
+    }
+
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    pub(super) fn new<const WEIGHTED: bool>(simd: S, ends: &[Color<S>; 2], top: f32) -> Self {
+        let way = [
+            ends[1][0] - ends[0][0],
+            ends[1][1] - ends[0][1],
+            ends[1][2] - ends[0][2],
+        ];
+        let start = ends[0];
+        if WEIGHTED {
+            let from = F::splat(simd, 0.0);
+            return Self {
+                by: way,
+                from,
+                start,
+            };
+        }
+        let scale = per_index(simd, dot(&way, &way), top);
+        let by = [way[0] * scale, way[1] * scale, way[2] * scale];
+        Self {
+            by,
+            from: dot(&by, &start),
+            start,
+        }
+    }
+}
+
+/// How far `value` is from what the decoder makes of `between`, a way between
+/// two endpoints in 64ths and a half more.
+#[cfg_attr(not(debug_assertions), inline(always))]
+pub(super) fn apart<S: Simd, const SIGNED: bool>(simd: S, between: F<S>, value: F<S>) -> F<S> {
+    let between = (between * F::splat(simd, 1.0 / 64.0)).floor();
+    let decoded = if SIGNED {
+        (between * F::splat(simd, 31.0 / 32.0)).trunc()
+    } else {
+        (between * F::splat(simd, 31.0 / 64.0)).floor()
+    };
+    (decoded - value).abs()
+}
+
+/// The endpoint of `bits` bits nearest to what decodes to `value`.
+#[cfg_attr(not(debug_assertions), inline(always))]
+pub(super) fn quantized<S: Simd, const SIGNED: bool>(simd: S, value: F<S>, bits: u32) -> F<S> {
+    let (scale, top) = if SIGNED {
+        (32.0 / 31.0, ((1u32 << (bits - 1)) - 1) as f32)
+    } else {
+        (64.0 / 31.0, ((1u32 << bits) - 1) as f32)
+    };
+    let step = 1.0 / (1u32 << (16 - bits)) as f32;
+    let size = if SIGNED { value.abs() } else { value };
+    // To the middle of what decodes to it, and in steps.
+    let steps = (size + F::splat(simd, 0.5)) * F::splat(simd, scale * step);
+    let end = if bits == 16 {
+        rounded(simd, steps)
+    } else {
+        // An endpoint stands for the middle of its step.
+        steps.floor()
+    };
+    let end = end.max(F::splat(simd, 0.0)).min(F::splat(simd, top));
+    if SIGNED { end.copysign(value) } else { end }
+}
+
+/// What `end`, an endpoint of which each stands for `step` of sixteen bits, is
+/// once it has as many itself. The step is more than one.
+#[cfg_attr(not(debug_assertions), inline(always))]
+pub(super) fn unquantized<S: Simd, const SIGNED: bool>(simd: S, end: F<S>, step: F<S>) -> F<S> {
+    let most = if SIGNED { 32_767.0 } else { 65_535.0 };
+    let size = if SIGNED { end.abs() } else { end };
+    let start = size * step;
+    let middle = start + F::splat(simd, 0.5) * step;
+    // The last stands for the most there is.
+    let last = F::splat(simd, most + 1.0) - step;
+    let middle = start.simd_ge(last).select(F::splat(simd, most), middle);
+    let wide = size
+        .simd_gt(F::splat(simd, 0.0))
+        .select(middle, F::splat(simd, 0.0));
+    if SIGNED { wide.copysign(end) } else { wide }
+}
+
+/// The middle of what `end`, an endpoint of `bits` bits, decodes to.
+#[cfg_attr(not(debug_assertions), inline(always))]
+pub(super) fn decoded<S: Simd, const SIGNED: bool>(simd: S, end: F<S>, bits: u32) -> F<S> {
+    let scale = if SIGNED { 31.0 / 32.0 } else { 31.0 / 64.0 };
+    let size = if SIGNED { end.abs() } else { end };
+    let step = (1u32 << (16 - bits)) as f32 * scale;
+    let zero = F::splat(simd, 0.0);
+    // As [`unquantized`] has it, all of it scaled already, and exact.
+    let value = if bits == 16 {
+        size * F::splat(simd, scale) - F::splat(simd, 0.5)
+    } else {
+        let (top, most) = if SIGNED {
+            ((1u32 << (bits - 1)) - 1, 32_767.0)
+        } else {
+            ((1u32 << bits) - 1, 65_535.0)
+        };
+        let middle = size * F::splat(simd, step) + F::splat(simd, 0.5 * step - 0.5);
+        size.simd_ge(F::splat(simd, top as f32))
+            .select(F::splat(simd, most * scale - 0.5), middle)
+    };
+    if SIGNED {
+        size.simd_eq(zero).select(end, value.copysign(end))
+    } else if bits == 16 {
+        value
+    } else {
+        size.simd_eq(zero).select(F::splat(simd, -0.5), value)
+    }
+}
+
+/// The endpoint of `bits` bits on the other side of `value` from `end`.
+#[cfg_attr(not(debug_assertions), inline(always))]
+pub(super) fn beside<S: Simd, const SIGNED: bool>(
+    simd: S,
+    end: F<S>,
+    value: F<S>,
+    bits: u32,
+) -> F<S> {
+    let one = F::splat(simd, 1.0);
+    let up = value.simd_gt(decoded::<S, SIGNED>(simd, end, bits));
+    let other = end + up.select(one, -one);
+    let bits = if SIGNED { bits - 1 } else { bits };
+    let top = F::splat(simd, ((1u32 << bits) - 1) as f32);
+    let least = if SIGNED { -top } else { F::splat(simd, 0.0) };
+    other.max(least).min(top)
+}
+
+/// The middle of what `end` decodes to once it has sixteen bits.
+#[cfg_attr(not(debug_assertions), inline(always))]
+pub(super) fn middle<S: Simd, const SIGNED: bool>(simd: S, end: F<S>) -> F<S> {
+    decoded::<S, SIGNED>(simd, end, 16)
+}

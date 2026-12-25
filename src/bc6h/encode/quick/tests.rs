@@ -13,21 +13,30 @@ use crate::bc6h::encode::{Fitted, fit, read};
 use crate::bc6h::fields::Fields;
 use crate::bc6h::tables::MODES;
 use crate::bc7::block::tests::Random;
+use crate::encode::Effort;
 use crate::testing::{fresh, host_levels};
+
+/// The efforts that have a plan.
+const EFFORTS: [Effort; 4] = [
+    Effort::Fastest,
+    Effort::Faster,
+    Effort::Fast,
+    Effort::Default,
+];
 
 /// The quick fit of up to sixteen blocks, all signed or none, at `level`: each
 /// one's fields and its error by weights of 1 and 0.
-fn quick(level: fearless_simd::Level, texels: &[Texels]) -> Vec<Fitted> {
+fn quick(level: fearless_simd::Level, effort: Effort, texels: &[Texels]) -> Vec<Fitted> {
     let mut batch = Batch::new();
     for lane in 0..LANES {
         read::put(&texels[lane.min(texels.len() - 1)], lane, &mut batch);
     }
-    batch.weighted = texels.iter().any(|texels| texels.weights != [[1.0; 16]; 3]);
+    let plan = Plan::of(effort);
     let mut fits = Fits::new();
     dispatch!(level, simd => if texels[0].signed {
-        batch.blocks::<_, true>(simd, &Plan::FASTEST, true, &mut fits);
+        batch.blocks::<_, true>(simd, plan, true, &mut fits);
     } else {
-        batch.blocks::<_, false>(simd, &Plan::FASTEST, true, &mut fits);
+        batch.blocks::<_, false>(simd, plan, true, &mut fits);
     });
     (0..texels.len())
         .map(|lane| Fitted {
@@ -55,7 +64,7 @@ fn runs(random: &mut Random, count: usize) -> Vec<Vec<Texels>> {
 #[test]
 fn every_block_keeps_its_promises_and_is_the_same_at_every_level() {
     let mut random = Random(fresh(82));
-    for mut run in runs(&mut random, 40) {
+    for mut run in runs(&mut random, 24) {
         for absent in [false, true] {
             if absent {
                 // As at an image's edge.
@@ -67,57 +76,133 @@ fn every_block_keeps_its_promises_and_is_the_same_at_every_level() {
                     }
                 }
             }
-            let mut first: Option<Vec<Fitted>> = None;
-            for level in host_levels() {
-                let found = quick(level, &run);
-                for (texels, fitted) in run.iter().zip(&found) {
-                    checked(texels, fitted);
-                    assert_eq!(MODES[fitted.fields.row].subsets(), 1);
-                    if texels.solid().is_some() {
-                        assert!(fitted.error <= 0.0, "{texels:?}");
+            for effort in EFFORTS {
+                let mut first: Option<Vec<Fitted>> = None;
+                for level in host_levels() {
+                    let found = quick(level, effort, &run);
+                    for (texels, fitted) in run.iter().zip(&found) {
+                        checked(texels, fitted);
+                        let subsets = MODES[fitted.fields.row].subsets();
+                        assert!(subsets == 1 || effort != Effort::Fastest);
+                        if texels.solid().is_some() {
+                            assert!(fitted.error <= 0.0, "{texels:?}");
+                        }
                     }
-                }
-                let first = first.get_or_insert_with(|| found.clone());
-                for (a, b) in first.iter().zip(&found) {
-                    assert_eq!(a.fields, b.fields, "{level:?}");
+                    let first = first.get_or_insert_with(|| found.clone());
+                    for (a, b) in first.iter().zip(&found) {
+                        assert_eq!(a.fields, b.fields, "{level:?} {effort:?}");
+                    }
                 }
             }
         }
     }
 }
 
+/// A block of one colour, with the channels it can have beside each other: a 0
+/// is exact in every mode, and must not make up for what the others are off by.
 #[test]
 fn every_half_float_alone_is_exact() {
     let level = host_levels()[0];
     for signed in [false, true] {
         let least = if signed { -0x7BFF } else { 0 };
-        let mut values = least..=0x7BFF;
-        loop {
-            let run: Vec<Texels> = values
-                .by_ref()
-                .take(LANES)
-                .map(|v| Texels::uniform(&[[v, v / 2, (0x7BFF - v.abs()) / 3]; 16], signed))
-                .collect();
-            if run.is_empty() {
-                break;
-            }
-            for fitted in quick(level, &run) {
-                assert!(fitted.error <= 0.0, "{fitted:?}");
+        for beside in 0..4 {
+            let mut values = least..=0x7BFF;
+            loop {
+                let color = |v: i16| match beside {
+                    0 => [v, v / 2, (0x7BFF - v.abs()) / 3],
+                    1 => [v, 0, 0],
+                    2 => [0, v, v],
+                    _ => [v / 2, 0, if signed { -v } else { v }],
+                };
+                let run: Vec<Texels> = values
+                    .by_ref()
+                    .take(LANES)
+                    .map(|v| Texels::uniform(&[color(v); 16], signed))
+                    .collect();
+                if run.is_empty() {
+                    break;
+                }
+                for effort in [Effort::Fastest, Effort::Faster] {
+                    for fitted in quick(level, effort, &run) {
+                        assert!(fitted.error <= 0.0, "{fitted:?}");
+                    }
+                }
             }
         }
     }
+}
+
+/// A block is the same beside blocks that lack pixels, and in any lane.
+#[test]
+fn a_block_is_its_own() {
+    let mut random = Random(fresh(90));
+    let level = host_levels()[0];
+    for run in runs(&mut random, 40) {
+        for effort in EFFORTS {
+            let alone = quick(level, effort, &run);
+            let mut mixed = run.clone();
+            mixed.reverse();
+            for texels in mixed.iter_mut().step_by(3) {
+                for weights in &mut texels.weights {
+                    weights[random.below(15) as usize + 1..].fill(0.0);
+                }
+            }
+            let mixed = quick(level, effort, &mixed);
+            for (n, (own, other)) in alone.iter().zip(mixed.iter().rev()).enumerate() {
+                let lane = run.len() - 1 - n;
+                if lane % 3 != 0 {
+                    assert_eq!(own.fields, other.fields, "{effort:?} {n}");
+                    assert!((own.error - other.error).abs() < 0.5);
+                }
+            }
+        }
+    }
+}
+
+/// More effort is less error, over many blocks if not in each.
+#[test]
+fn each_effort_is_better_than_the_last() {
+    // Chosen: of any blocks this holds as a rule.
+    let mut random = Random(91);
+    let level = host_levels()[0];
+    let mut errors = [0.0; 4];
+    for run in runs(&mut random, 120) {
+        for (all, effort) in errors.iter_mut().zip(EFFORTS) {
+            // By how much each block is off as a whole, so that no few count
+            // for all of it.
+            for fitted in quick(level, effort, &run) {
+                *all += logarithm(fitted.error);
+            }
+        }
+    }
+    assert!(
+        errors.windows(2).all(|pair| pair[1] < pair[0]),
+        "{errors:?}"
+    );
+}
+
+/// About the binary logarithm of an error and one more.
+fn logarithm(error: f64) -> f64 {
+    let bits = (error + 1.0).to_bits();
+    (bits >> 52) as f64 + (bits & ((1 << 52) - 1)) as f64 / (1u64 << 52) as f64
 }
 
 /// Weights of any kind: what the fit makes of them is held to the best of one
 /// subset by the same weights.
 #[test]
 fn weights_are_what_the_fit_goes_by() {
+    for effort in [Effort::Fastest, Effort::Default] {
+        weighted(effort);
+    }
+}
+
+fn weighted(effort: Effort) {
     // Chosen: the fit is a quick one, and of any blocks this holds as a rule.
     let mut random = Random(83);
     let level = host_levels()[0];
     let (mut by, mut alike, mut best) = (0.0, 0.0, 0.0);
     for mut run in runs(&mut random, 6) {
-        let uniform = quick(level, &run);
+        let uniform = quick(level, effort, &run);
         for texels in &mut run {
             // One channel counts for far more than the others, and one pixel in
             // four for far less.
@@ -129,7 +214,7 @@ fn weights_are_what_the_fit_goes_by() {
                 }
             }
         }
-        for ((texels, own), uniform) in run.iter().zip(quick(level, &run)).zip(uniform) {
+        for ((texels, own), uniform) in run.iter().zip(quick(level, effort, &run)).zip(uniform) {
             by += texels.measured(own.fields).error;
             alike += texels.measured(uniform.fields).error;
             best += one_subset(texels);
