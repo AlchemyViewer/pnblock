@@ -139,10 +139,6 @@ impl Fields {
 
 /// What only an encoder needs.
 #[cfg(any(feature = "encode", test))]
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "for the encoder: only the tests use it yet")
-)]
 impl Fields {
     /// Writes the block's sixteen bytes, which [`Fields::parse`] reads as
     /// these fields.

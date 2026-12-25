@@ -89,6 +89,13 @@ pub(crate) const fn counted(format: Format, metric: Metric) -> Result<(), Error>
 #[cfg(feature = "std")]
 pub(crate) fn buffer(format: Format, pixels: &Pixels<'_>) -> Result<std::vec::Vec<u8>, Error> {
     readable(format, pixels)?;
+    room(format, pixels)
+}
+
+/// [`buffer`], where the caller has found that `format` is encoded from such
+/// pixels.
+#[cfg(feature = "std")]
+pub(crate) fn room(format: Format, pixels: &Pixels<'_>) -> Result<std::vec::Vec<u8>, Error> {
     Size::image(pixels)?.across(pixels)?;
     Ok(std::vec![0; sizes(pixels).blocks_len(format)?])
 }

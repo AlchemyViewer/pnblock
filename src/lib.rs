@@ -385,6 +385,10 @@ compile_error!(
 #[cfg(any(feature = "std", test))]
 extern crate std;
 
+#[cfg(feature = "encode")]
+#[cfg_attr(docsrs, doc(cfg(feature = "encode")))]
+pub mod bc6h;
+#[cfg(not(feature = "encode"))]
 mod bc6h;
 pub mod bc7;
 mod bptc;
