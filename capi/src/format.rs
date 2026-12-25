@@ -35,8 +35,8 @@ pub struct pnblock_format_info {
     pub block_height: u32,
     /// The channels a block holds: 1 to 4.
     pub channels: u32,
-    /// The `pnblock_pixel_format` that keeps all a decode gives by
-    /// `PNBLOCK_PROFILE_EXACT`.
+    /// The `pnblock_pixel_format` that keeps all the detail the blocks have.
+    /// For BC4 and BC5 it rounds each value to 16 bits.
     pub full_pixel_format: u32,
     /// Whether a block holds alpha.
     pub has_alpha: bool,

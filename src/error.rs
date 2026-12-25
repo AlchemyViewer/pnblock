@@ -65,8 +65,10 @@ pub enum Error {
         /// stride there can be ([`PixelFormat::row_bytes`]).
         row: usize,
     },
-    /// The pixels' buffer is too short for the image's rows at its stride:
-    /// the pixels to encode, or the buffer a decode writes to.
+    /// The pixels' buffer is too short for the image's rows at its stride: the
+    /// pixels to encode, or the buffer a decode writes to. Or the pixels to
+    /// encode are packed ([`Pixels::packed`](crate::Pixels::packed)), and the
+    /// buffer isn't exactly their length.
     ///
     /// The last row doesn't need to fill a whole stride
     /// ([`PixelFormat::len`]).
