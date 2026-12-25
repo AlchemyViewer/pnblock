@@ -1,5 +1,6 @@
 use super::block::encode_by_block;
 use super::*;
+use crate::bc7::block::tests::Random;
 use crate::bc7::encode::perceptual;
 use crate::encode::Metric;
 use crate::encode::color::texels::Texels;
@@ -7,26 +8,17 @@ use crate::testing::fresh;
 use std::vec;
 use std::vec::Vec;
 
-/// SplitMix64.
-fn next(state: &mut u64) -> u64 {
-    *state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
-    let mut z = *state;
-    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-    z ^ (z >> 31)
-}
-
 /// A made-up image of `width` by `height` pixels: ramps, noise, hard
 /// edges, flat runs and alpha of every kind, a kind a row of blocks;
 /// where `soft`, alpha's soft edges among them, and blocks clear
 /// throughout.
 fn image(width: usize, height: usize, seed: u64, soft: bool) -> Vec<u8> {
-    let mut state = seed;
+    let mut random = Random(seed);
     let mut rgba = vec![0u8; 4 * width * height];
     for y in 0..height {
         let kind = (y / 4) % 5;
         for x in 0..width {
-            let noise = next(&mut state).to_le_bytes();
+            let noise = random.next().to_le_bytes();
             let at = 4 * (y * width + x);
             for channel in 0..4 {
                 let ramp = ((x * 37 + y * 11 + channel * 53) % 256) as u8;
@@ -141,12 +133,12 @@ fn every_level_alike() {
 /// Fastest fits ([`Lean::exact_room`]), each as near or nearer.
 #[test]
 fn faster_is_no_worse_than_fastest_on_a_block_with_alpha() {
-    let mut random = fresh(101);
+    let mut random = Random(fresh(101));
     let (width, height) = (160, 160);
     let across = width / 4;
     let mut nearer = 0;
     for round in 0..24 {
-        let rgba = image(width, height, next(&mut random), round % 2 == 0);
+        let rgba = image(width, height, random.next(), round % 2 == 0);
         let pixels = Pixels::rgba8(&rgba, width as u32, height as u32, 4 * width);
         for weights in [[1; 4], [3, 5, 1, 2]].map(Weigh::normalised) {
             for (fastest, faster) in [(&FASTEST, &FASTER), (&FASTEST_EXACT, &FASTER_EXACT)] {

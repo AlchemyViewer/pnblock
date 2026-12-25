@@ -7,6 +7,7 @@ use std::vec::Vec;
 use proptest::prelude::*;
 
 use super::*;
+use crate::bc7::block::tests::Random;
 
 /// The shapes of plane the modes have: channels, stored bits, P-bits,
 /// whether those are held at 1, and index bits.
@@ -360,23 +361,18 @@ fn least_of_all(plane: &Plane) -> u64 {
 /// `shape` as fitted, the least any endpoints give them, and how many are
 /// fitted to that least.
 fn fitted_against_the_least(shape: usize, planes: usize) -> (u64, u64, usize) {
-    // SplitMix64.
-    let mut state = 7u64 + shape as u64;
-    let mut random = move || {
-        state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
-        let mut z = state;
-        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-        z ^ (z >> 31)
-    };
+    let mut random = Random(7 + shape as u64);
     let (mut fitted, mut least, mut same) = (0, 0, 0);
     for n in 0..planes {
         // Noise over a span, a ramp, or two values with noise.
-        let count = 1 + (random() % 16) as usize;
-        let (base, span) = ((random() % 200) as i32, 1 + (random() % 56) as i32);
+        let count = 1 + (random.next() % 16) as usize;
+        let (base, span) = (
+            (random.next() % 200) as i32,
+            1 + (random.next() % 56) as i32,
+        );
         let x: Vec<[u8; 4]> = (0..count)
             .map(|at| {
-                let r = random();
+                let r = random.next();
                 let value = match n % 3 {
                     0 => base + (r % span as u64) as i32,
                     1 => base + span * at as i32 / count as i32 + (r % 3) as i32,

@@ -1,5 +1,6 @@
 use super::super::super::Holds;
 use super::*;
+use crate::bc7::block::tests::Random;
 use crate::bc7::encode::perceptual;
 use crate::encode::Metric;
 use crate::encode::color::check::Limit;
@@ -7,25 +8,16 @@ use crate::encode::color::texels::Texels;
 use std::vec;
 use std::vec::Vec;
 
-/// SplitMix64.
-fn next(state: &mut u64) -> u64 {
-    *state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
-    let mut z = *state;
-    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-    z ^ (z >> 31)
-}
-
 /// A made-up image of `width` by `height` pixels: ramps, noise, hard
 /// edges, flat runs, small steps and alpha of every kind, a kind a row
 /// of blocks; where `soft`, alpha's soft edges among them.
 fn image(width: usize, height: usize, seed: u64, soft: bool) -> Vec<u8> {
-    let mut state = seed;
+    let mut random = Random(seed);
     let mut rgba = vec![0u8; 4 * width * height];
     for y in 0..height {
         let kind = (y / 4) % 6;
         for x in 0..width {
-            let noise = next(&mut state).to_le_bytes();
+            let noise = random.next().to_le_bytes();
             let at = 4 * (y * width + x);
             for channel in 0..4 {
                 let ramp = ((x * 37 + y * 11 + channel * 53) % 256) as u8;
