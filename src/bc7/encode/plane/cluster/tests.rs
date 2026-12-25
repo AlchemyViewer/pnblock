@@ -570,7 +570,10 @@ fn every_level_alike() {
             assert_eq!(at.x, sorted.x, "{level:?}");
         }
         for level in crate::level::every_level() {
-            for ends in [sorted.first(&[0; 15]).ends, sorted.fit().ends] {
+            for ends in [
+                sorted.solve(&sorted.indices_of(&[0; 15])).ends,
+                sorted.fit().ends,
+            ] {
                 let expected = sorted.assign_two(&ends);
                 let found = lanes::assign_at(level, &sorted, &ends);
                 assert_eq!(
@@ -676,7 +679,7 @@ proptest! {
         cut.sort_unstable();
         let mut first = [0; 15];
         first[..3].copy_from_slice(&cut);
-        let expected = plane.first(&first);
+        let expected = plane.solve(&plane.indices_of(&first));
         let found = plane.fit_cut(&plane.prefix(), cut, 0, Plane::assign_two);
         prop_assert_eq!(
             (found.ends, found.indices, found.error),

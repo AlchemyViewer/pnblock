@@ -307,10 +307,8 @@ proptest! {
         plane.sort();
         let prefix = plane.prefix();
         let mut top = Top::new();
-        let mut cut = [0; 15];
         let stops: [u8; 17] = core::array::from_fn(|at| at as u8);
-        let stops = &stops[..=plane.n];
-        plane.every_cut(&prefix, stops, 0, 0, &Sums::default(), &mut cut, &mut top);
+        plane.rank_cuts(&prefix, &stops[..=plane.n], &mut top);
 
         // Every run of indices that never falls, ranked directly.
         let levels = plane.levels();

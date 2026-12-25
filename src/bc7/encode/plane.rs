@@ -80,10 +80,10 @@
 //! at all, which no rounded pair can be under
 //! ([`Plane::could_rank_under`]).
 //!
-//! The best cuts by rank are then measured ([`Plane::first`]): endpoints
+//! The best cuts by rank are then measured ([`Plane::fits_of`]): endpoints
 //! by [`Plane::quantise`] under every setting of the P-bits, each
 //! assigned its nearest indices and its error taken exactly. The best of
-//! those by error go on ([`Plane::refine`]): the endpoints are solved
+//! those by error go on ([`refined`]): the endpoints are solved
 //! again for the indices they were given, for as long as the exact error
 //! falls.
 //!
@@ -460,6 +460,9 @@ impl Top {
     }
 }
 
+/// For each end, the two stored values each channel is offered.
+type Pairs = [[[u8; 2]; 4]; 2];
+
 /// The best `N` fits offered so far, the best first.
 #[derive(Debug)]
 struct Pool<const N: usize> {
@@ -657,48 +660,71 @@ impl Plane {
         stored
     }
 
-    /// The pair of stored values, one from each of `low` and `high`, at
-    /// which `channel`'s form is least under the P-bits `p`.
-    fn least(
-        &self,
-        sums: &Sums,
-        channel: usize,
-        low: [u8; 2],
-        high: [u8; 2],
-        p: [u8; 2],
-    ) -> [u8; 2] {
-        let mut best = [low[0], high[0]];
-        let mut least = i64::MAX;
-        for low in low {
-            for high in high {
-                let e0 = i64::from(self.widen(low, p[0]));
-                let e1 = i64::from(self.widen(high, p[1]));
-                let form = sums.form(channel, e0, e1);
-                if form < least {
-                    least = form;
-                    best = [low, high];
+    /// The stored values under and over each of `targets`, under the P-bits
+    /// `p`.
+    fn around(&self, targets: &[[i64; 4]; 2], p: [u8; 2]) -> Pairs {
+        let mut pairs = [[[0; 2]; 4]; 2];
+        for (end, pairs) in pairs.iter_mut().enumerate() {
+            for (pair, &target) in pairs.iter_mut().zip(&targets[end][..self.channels]) {
+                let under = self.under(target, p[end]);
+                *pair = [under, under + u8::from(under < self.most())];
+            }
+        }
+        pairs
+    }
+
+    /// The stored values of `ends` once its P-bits are changed to `p`: over a
+    /// changed bit each stays or moves one, whichever keeps the widened value
+    /// within one step of where it was.
+    fn beside(&self, ends: &Ends, p: [u8; 2]) -> Pairs {
+        let mut pairs = [[[0; 2]; 4]; 2];
+        for (end, pairs) in pairs.iter_mut().enumerate() {
+            for (pair, &stored) in pairs.iter_mut().zip(&ends.stored[end][..self.channels]) {
+                // A bit set lifts the value, so the other neighbour is the
+                // stored value below; a bit cleared lowers it.
+                let other = if p[end] == ends.p[end] {
+                    stored
+                } else if p[end] == 1 {
+                    stored.saturating_sub(1)
+                } else {
+                    stored + u8::from(stored < self.most())
+                };
+                *pair = [stored, other];
+            }
+        }
+        pairs
+    }
+
+    /// Of the stored values `pairs` offers, the pair at which each channel's
+    /// form of `sums` is least under the P-bits `p`.
+    fn choose(&self, sums: &Sums, pairs: &Pairs, p: [u8; 2]) -> Ends {
+        let mut ends = Ends {
+            stored: [[0; 4]; 2],
+            p,
+        };
+        for channel in 0..self.channels {
+            let mut least = i64::MAX;
+            for low in pairs[0][channel] {
+                for high in pairs[1][channel] {
+                    let e0 = i64::from(self.widen(low, p[0]));
+                    let e1 = i64::from(self.widen(high, p[1]));
+                    let form = sums.form(channel, e0, e1);
+                    if form < least {
+                        least = form;
+                        ends.stored[0][channel] = low;
+                        ends.stored[1][channel] = high;
+                    }
                 }
             }
         }
-        best
+        ends
     }
 
     /// The endpoints nearest `targets` under the P-bits `p`: in each
     /// channel, of the stored values under and over each target, the pair
     /// at which the form of `sums` is least.
     fn quantise(&self, sums: &Sums, targets: &[[i64; 4]; 2], p: [u8; 2]) -> Ends {
-        let mut ends = Ends {
-            stored: [[0; 4]; 2],
-            p,
-        };
-        for channel in 0..self.channels {
-            let low = self.under(targets[0][channel], p[0]);
-            let high = self.under(targets[1][channel], p[1]);
-            let over = |stored: u8| stored + u8::from(stored < self.most());
-            let [low, high] = self.least(sums, channel, [low, over(low)], [high, over(high)], p);
-            ends.stored[0][channel] = low;
-            ends.stored[1][channel] = high;
-        }
+        let mut ends = self.choose(sums, &self.around(targets, p), p);
         self.pin(&mut ends, targets);
         ends
     }
@@ -735,34 +761,10 @@ impl Plane {
         }
     }
 
-    /// `ends` with its P-bits changed to `p`: each stored value over a
-    /// changed bit stays or moves one, whichever keeps the widened value
-    /// within one step of where it was, by the form of `sums`.
+    /// `ends` with its P-bits changed to `p`, each stored value staying or
+    /// moving one ([`Plane::beside`]) by the form of `sums`.
     fn turn(&self, ends: &Ends, p: [u8; 2], sums: &Sums) -> Ends {
-        let mut turned = Ends {
-            stored: ends.stored,
-            p,
-        };
-        for channel in 0..self.channels {
-            // A bit set lifts the value, so the other neighbour is the
-            // stored value below; a bit cleared lowers it.
-            let beside = |end: usize| {
-                let stored = ends.stored[end][channel];
-                if p[end] == ends.p[end] {
-                    stored
-                } else if p[end] == 1 {
-                    stored.saturating_sub(1)
-                } else {
-                    stored + u8::from(stored < self.most())
-                }
-            };
-            let low = [ends.stored[0][channel], beside(0)];
-            let high = [ends.stored[1][channel], beside(1)];
-            let [low, high] = self.least(sums, channel, low, high, p);
-            turned.stored[0][channel] = low;
-            turned.stored[1][channel] = high;
-        }
-        turned
+        self.choose(sums, &self.beside(ends, p), p)
     }
 
     /// The plainest endpoints there are, under the P-bits `p`: each
@@ -918,6 +920,18 @@ impl Plane {
                 *along += weight[c] * axis[c] * (n * i64::from(x[c]) - sum[c]) as f64;
             }
         }
+        let order = self.order_of(&along);
+        let (x, unsorted) = (self.x, along);
+        for (at, &pixel) in order[..self.n].iter().enumerate() {
+            self.x[at] = x[usize::from(pixel)];
+            along[at] = unsorted[usize::from(pixel)];
+        }
+        (order, along)
+    }
+
+    /// The pixels in the order of their places `along`, those at one place in
+    /// the order they are in.
+    fn order_of(&self, along: &[f64; 16]) -> [u8; 16] {
         // By insertion, which keeps the order of pixels at one place.
         let mut order: [u8; 16] = core::array::from_fn(|pixel| pixel as u8);
         for pixel in 1..self.n {
@@ -927,12 +941,7 @@ impl Plane {
                 at -= 1;
             }
         }
-        let (x, unsorted) = (self.x, along);
-        for (at, &pixel) in order[..self.n].iter().enumerate() {
-            self.x[at] = x[usize::from(pixel)];
-            along[at] = unsorted[usize::from(pixel)];
-        }
-        (order, along)
+        order
     }
 
     /// The running totals of the pixels' values: entry `i` is the sum of
@@ -1056,51 +1065,72 @@ impl Plane {
         (stops, count)
     }
 
-    /// Ranks every cut between runs of the sorted pixels and offers each
-    /// to `top`: the runs from `from` on take the indices from `level` up,
-    /// the runs before being at lower indices with the sums `sums`.
-    #[expect(clippy::too_many_arguments, reason = "where a recursion stands")]
-    fn every_cut(
+    /// Gives `offer` every cut between runs of the sorted pixels, which end at
+    /// `stops`, and its sums: the runs from `from` on take the indices from
+    /// `level` up, the runs before being at lower indices with the sums
+    /// `sums`. `add` counts more sorted pixels, from one to another, at a
+    /// weight.
+    fn every_cut<T: Copy>(
         &self,
-        prefix: &[[i64; 4]; 17],
         stops: &[u8],
-        level: usize,
-        from: usize,
-        sums: &Sums,
+        (level, from): (usize, usize),
+        sums: &T,
         cut: &mut [u8; 15],
-        top: &mut Top,
+        add: &impl Fn(&mut T, i64, usize, usize),
+        offer: &mut impl FnMut(&T, &[u8; 15]),
     ) {
         let weights = bptc::weights(self.index_bits);
         let w = i64::from(weights[level]);
         let first = usize::from(stops[from]);
         if level + 1 == weights.len() {
             let mut sums = *sums;
-            sums.add_run(w, first, self.n, prefix);
-            // Most cuts are nowhere near the best, which a few products
-            // show without the rounding a rank takes.
-            if self.could_rank_under(&sums, top.bar()) {
-                top.offer(self.rank(&sums), cut);
-            }
+            add(&mut sums, w, first, self.n);
+            offer(&sums, cut);
             return;
         }
         for to in from..stops.len() {
             let mut sums = *sums;
-            sums.add_run(w, first, usize::from(stops[to]), prefix);
+            add(&mut sums, w, first, usize::from(stops[to]));
             cut[level] = stops[to];
-            self.every_cut(prefix, stops, level + 1, to, &sums, cut, top);
+            self.every_cut(stops, (level + 1, to), &sums, cut, add, offer);
         }
     }
 
-    /// Ranks the cuts that spread the indices evenly along the axis, over
-    /// the span of the pixels' places `along` and over spans drawn in or
-    /// pushed out at each end, and offers each to `top`.
-    fn spans(&self, along: &[f64; 16], prefix: &[[i64; 4]; 17], top: &mut Top) {
+    /// Ranks every cut between runs of the sorted pixels, which end at
+    /// `stops`, and offers each to `top`.
+    fn rank_cuts(&self, prefix: &[[i64; 4]; 17], stops: &[u8], top: &mut Top) {
+        self.every_cut(
+            stops,
+            (0, 0),
+            &Sums::default(),
+            &mut [0; 15],
+            &|sums, w, from, to| sums.add_run(w, from, to, prefix),
+            // Most cuts are nowhere near the best, which a few products
+            // show without the rounding a rank takes.
+            &mut |sums, cut| {
+                if self.could_rank_under(sums, top.bar()) {
+                    top.offer(self.rank(sums), cut);
+                }
+            },
+        );
+    }
+
+    /// Gives `offer` the cuts that spread the indices evenly along the axis,
+    /// over the span of the pixels' places `along` and over spans drawn in or
+    /// pushed out at each end, and their sums, which `add` counts from
+    /// nothing.
+    fn spans<T: Copy + Default>(
+        &self,
+        along: &[f64; 16],
+        add: &impl Fn(&mut T, i64, usize, usize),
+        offer: &mut impl FnMut(&T, &[u8; 15]),
+    ) {
         let weights = bptc::weights(self.index_bits);
         let last = weights.len() - 1;
         let (least, most) = (along[0], along[self.n - 1]);
         let span = most - least;
-        let offer = |cut: &[u8; 15], top: &mut Top| {
-            let mut sums = Sums::default();
+        let mut whole = |cut: &[u8; 15]| {
+            let mut sums = T::default();
             let mut from = 0;
             for (level, &w) in weights.iter().enumerate() {
                 let to = if level == last {
@@ -1108,16 +1138,16 @@ impl Plane {
                 } else {
                     usize::from(cut[level])
                 };
-                sums.add_run(i64::from(w), from, to, prefix);
+                add(&mut sums, i64::from(w), from, to);
                 from = to;
             }
-            top.offer(self.rank(&sums), cut);
+            offer(&sums, cut);
         };
         let mut cut = [0; 15];
         if span <= 0.0 {
             // One place for every pixel: one index for all.
             cut[..last].fill(self.n as u8);
-            offer(&cut, top);
+            whole(&cut);
             return;
         }
         for low in INSETS {
@@ -1135,19 +1165,16 @@ impl Plane {
                     }
                     cut[level] = pixel as u8;
                 }
-                offer(&cut, top);
+                whole(&cut);
             }
         }
     }
 
-    /// The best fit whose endpoints are the least-squares ones of
-    /// `indices`, quantised under each setting of the P-bits.
-    pub(crate) fn solve(&self, indices: &[u8; 16]) -> Fit {
-        let sums = self.sums(indices);
-        let targets = self.targets(&sums);
+    /// The best of the fits `fit` gives, one for each setting of the P-bits.
+    fn best_setting(&self, fit: impl Fn([u8; 2]) -> Fit) -> Fit {
         let mut best: Option<Fit> = None;
         for &p in self.settings() {
-            let fit = self.assign(&self.quantise(&sums, &targets, p));
+            let fit = fit(p);
             if best.is_none_or(|best| fit.error < best.error) {
                 best = Some(fit);
             }
@@ -1155,10 +1182,16 @@ impl Plane {
         best.unwrap_or_default()
     }
 
-    /// The first fit of the cut `cut` of the sorted pixels: the endpoints
-    /// solved for its indices, and each pixel at the index that is then
-    /// nearest.
-    fn first(&self, cut: &[u8; 15]) -> Fit {
+    /// The best fit whose endpoints are the least-squares ones of
+    /// `indices`, quantised under each setting of the P-bits.
+    pub(crate) fn solve(&self, indices: &[u8; 16]) -> Fit {
+        let sums = self.sums(indices);
+        let targets = self.targets(&sums);
+        self.best_setting(|p| self.assign(&self.quantise(&sums, &targets, p)))
+    }
+
+    /// The sorted pixels' indices by the cut `cut`.
+    fn indices_of(&self, cut: &[u8; 15]) -> [u8; 16] {
         let last = self.levels() - 1;
         let mut indices = [0; 16];
         for (pixel, index) in indices[..self.n].iter_mut().enumerate() {
@@ -1167,32 +1200,40 @@ impl Plane {
                 .filter(|&&end| usize::from(end) <= pixel)
                 .count() as u8;
         }
-        self.solve(&indices)
+        indices
     }
 
-    /// Solves the endpoints again for `fit`'s indices, and again for the
-    /// indices that gives, while the error falls.
-    fn refine(&self, fit: Fit) -> Fit {
-        let mut best = fit;
-        for _ in 1..ROUNDS {
-            let next = self.solve(&best.indices);
-            if next.error >= best.error {
-                break;
-            }
-            best = next;
-        }
-        best
-    }
-
-    /// Offers `pool` the best of the cuts `top` kept, fitted in full.
-    fn fits_of(&self, top: &Top, pool: &mut Pool<STARTS>) {
+    /// Offers `pool` the best of the cuts `top` kept, fitted in full: the
+    /// endpoints of each solved by `solve` for its indices, and the best of
+    /// those [refined](refined).
+    fn fits_of(&self, top: &Top, pool: &mut Pool<STARTS>, solve: impl Fn(&[u8; 16]) -> Fit) {
         let mut firsts = Pool::<REFINED>::new();
         for cut in &top.kept[..top.count] {
-            firsts.offer(self.first(&cut.ends));
+            firsts.offer(solve(&self.indices_of(&cut.ends)));
         }
         for &fit in firsts.kept() {
-            pool.offer(self.refine(fit));
+            pool.offer(refined(fit, &solve));
         }
+    }
+
+    /// The best fit `search` finds from those `pool` keeps, with its indices
+    /// in the order the pixels were in before they were sorted to `order`.
+    fn searched(&self, pool: &Pool<STARTS>, order: &[u8; 16], search: impl Fn(Fit) -> Fit) -> Fit {
+        let mut best = search(pool.fits[0]);
+        for &start in &pool.kept()[1..] {
+            if best.error == 0 {
+                break;
+            }
+            let fit = search(start);
+            if fit.error < best.error {
+                best = fit;
+            }
+        }
+        let mut indices = [0; 16];
+        for (at, &pixel) in order[..self.n].iter().enumerate() {
+            indices[usize::from(pixel)] = best.indices[at];
+        }
+        Fit { indices, ..best }
     }
 
     /// Walks the stored values from `start` to a fit no single step
@@ -1324,36 +1365,39 @@ impl Plane {
             pool.offer(flat);
         } else if pool.fits[0].error != 0 {
             let prefix = sorted.prefix();
-            let mut top = Top::new();
+            let solve = |indices: &[u8; 16]| sorted.solve(indices);
             let (stops, runs) = sorted.runs(&along);
-            let mut cut = [0; 15];
-            let none = Sums::default();
-            sorted.every_cut(&prefix, &stops[..=runs], 0, 0, &none, &mut cut, &mut top);
-            sorted.fits_of(&top, &mut pool);
+            let mut top = Top::new();
+            sorted.rank_cuts(&prefix, &stops[..=runs], &mut top);
+            sorted.fits_of(&top, &mut pool, solve);
             if runs < sorted.n {
                 // Runs are a coarse account of many pixels: the cuts that
                 // spread the indices over them are ranked apart, so that
                 // neither kind crowds the other out.
                 let mut top = Top::new();
-                sorted.spans(&along, &prefix, &mut top);
-                sorted.fits_of(&top, &mut pool);
+                let add = |sums: &mut Sums, w: i64, from: usize, to: usize| {
+                    sums.add_run(w, from, to, &prefix);
+                };
+                sorted.spans(&along, &add, &mut |sums, cut| {
+                    top.offer(sorted.rank(sums), cut);
+                });
+                sorted.fits_of(&top, &mut pool, solve);
             }
         }
-        let mut best = sorted.search(pool.fits[0]);
-        for &start in &pool.kept()[1..] {
-            if best.error == 0 {
-                break;
-            }
-            let fit = sorted.search(start);
-            if fit.error < best.error {
-                best = fit;
-            }
-        }
-        // Back to the order the pixels came in.
-        let mut indices = [0; 16];
-        for (at, &pixel) in order[..self.n].iter().enumerate() {
-            indices[usize::from(pixel)] = best.indices[at];
-        }
-        Fit { indices, ..best }
+        sorted.searched(&pool, &order, |start| sorted.search(start))
     }
+}
+
+/// Solves the endpoints again by `solve` for `fit`'s indices, and again for
+/// the indices that gives, while the error falls.
+fn refined(fit: Fit, solve: impl Fn(&[u8; 16]) -> Fit) -> Fit {
+    let mut best = fit;
+    for _ in 1..ROUNDS {
+        let next = solve(&best.indices);
+        if next.error >= best.error {
+            break;
+        }
+        best = next;
+    }
+    best
 }
