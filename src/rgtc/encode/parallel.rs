@@ -43,7 +43,7 @@ impl Encoder {
             return self.run(pixels, blocks, true);
         };
         let count = blocks.len() / self.settings.format().block_bytes();
-        if count > spread.rows(band_blocks(self.settings.effort), across) * across {
+        if count > spread.rows(band_blocks(self.settings.effort()), across) * across {
             spread.workers = threads.count();
         }
         self.run_spread(threads, spread, pixels, blocks)
@@ -83,7 +83,7 @@ impl Encoder {
         across: usize,
         blocks: &mut [[u8; BYTES]],
     ) -> Report {
-        let rows = spread.rows(band_blocks(self.settings.effort), across);
+        let rows = spread.rows(band_blocks(self.settings.effort()), across);
         if spread.workers <= 1 || blocks.len() <= rows * across {
             return self.blocks(pixels, slots, across, blocks, true);
         }
