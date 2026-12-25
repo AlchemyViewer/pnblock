@@ -61,32 +61,31 @@
 //!
 //! The first assignment spreads the index levels over the span of the
 //! pixels along the principal axis of their scatter
-//! ([`principal`]), or over that span drawn in or
-//! pushed out at its ends ([`Tuning::insets`]). Each such assignment is
-//! solved and rounded as above under each setting of the P-bits.
+//! ([`axis`]). It is solved and rounded as above under each setting of the
+//! P-bits, and the setting of the least form is kept.
 //!
-//! The last assignment is against endpoints as stored, and there are two
-//! ways to make it ([`Tuning::exact_indices`]). By the first, a pixel
-//! takes the index that decodes nearest it, every level tried
-//! ([`Plane::nearest`]): that is the decoder's own arithmetic, and it
-//! gives the error of the fit as a sum on the way. By the second, a pixel
-//! takes the index whose point on the line between the two endpoints is
-//! nearest its own projection on that line, a comparison of whole numbers
-//! against the midpoints of the format's weights ([`Plane::along`]): less
-//! work, blind to the rounding of each decoded value, and without an
-//! error.
+//! The last assignment is against the endpoints as stored: a pixel takes the
+//! index whose point on the line between the two endpoints is nearest its
+//! own projection on that line, a comparison of whole numbers against the
+//! midpoints of the format's weights, and then whichever of that level and
+//! the next on the side of the projection decodes nearer
+//! ([`Plane::corrected`]). That is the decoder's own arithmetic, and gives
+//! the error of the fit as a sum on the way.
 //!
-//! Which of the first assignments and settings is kept is by that error
-//! where it is to hand and asked for ([`Tuning::check_p`]), and by the
-//! form otherwise. The form misjudges most where the pixels' values are
-//! few code values apart: it holds the first assignment's indices, and
-//! there the last assignment moves nearly every one. The endpoints may
-//! then be solved again for the last indices, and kept where the error,
-//! or failing that the form, says they are better ([`Tuning::refits`]).
+//! # Other ways
+//!
+//! The repository's tools can ask for more ([`Trial`]): more first
+//! assignments, over the span drawn in or pushed out at its ends; the
+//! endpoints solved again for the last indices, and kept where they are
+//! better; every last index the one that decodes nearest of all the levels
+//! ([`Plane::nearest`]); and every pick made by the error in place of the
+//! form. The form misjudges most where the pixels' values are few code
+//! values apart: it holds the first assignment's indices, and there the last
+//! assignment moves nearly every one.
 //!
 //! On forty textures the error of a quick fit over the reference fit's,
-//! for the choice predicted best, was 0.29 dB by the form and the line
-//! alone, 0.21 dB with every pick made by the error, and 0.15 dB with
+//! for the choice predicted best, was 0.29 dB by the form, each last index
+//! the nearest along the line alone, 0.21 dB with every pick made by the error, and 0.15 dB with
 //! three first assignments in place of one.
 //!
 //! # One value
@@ -102,19 +101,14 @@
 //! Floating point finds the axis, places the first assignment along it,
 //! solves for the real endpoints and takes the form: 32-bit, each
 //! operation correctly rounded, in the order written here. So the form, a
-//! float, picks each channel's pair of stored values; it also picks the
-//! setting of the P-bits, the first assignment and the refit, where the
-//! error does not. The last indices and their error are whole numbers, and
-//! so is every pick made by the error.
+//! float, picks each channel's pair of stored values and the setting of the
+//! P-bits. The last indices and their error are whole numbers.
 //!
 //! The pixels stay in their four planes of sixteen and a subset is a mask
 //! over them, so that each step over pixels is one a vector of sixteen
 //! lanes can take: nothing is gathered or sorted.
 //!
-//! [`Tuning::insets`]: super::Tuning::insets
-//! [`Tuning::refits`]: super::Tuning::refits
-//! [`Tuning::exact_indices`]: super::Tuning::exact_indices
-//! [`Tuning::check_p`]: super::Tuning::check_p
+//! [`Trial`]: super::Trial
 
 pub(in crate::bc7::encode::analytic) mod lanes;
 #[cfg(test)]
@@ -126,6 +120,8 @@ use crate::bc7::block::PBits;
 use crate::bc7::encode::scalar::{self, interpolate};
 use crate::bptc;
 
+#[cfg(any(feature = "unstable-measure", test))]
+use super::Trial;
 use super::kernel::layout::{LANE_WEIGHT, SETTING_COUNTS, SETTINGS, WEIGHT_MAGIC};
 #[cfg(any(feature = "unstable-measure", test))]
 use super::model::principal;
@@ -535,10 +531,9 @@ pub(crate) struct Plane<'a> {
     pub(crate) keep: Keep,
 }
 
-/// What exact extremes ask of a plane ([`Tuning::extremes`]): that its
-/// pixels whose alpha is 0 or 255 decode to exactly that. An end of
-/// alpha is pinned to each extreme the subset holds, and those pixels
-/// take only the levels that decode to it.
+/// What a plane keeps of extreme alpha ([`Tuning::extremes`]): an end of
+/// alpha is pinned to each of 0 and 255 the subset holds, so that its
+/// pixels of that alpha can decode to exactly that.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Keep {
     /// Alpha's place among the plane's channels; 4 where nothing is kept.
@@ -550,18 +545,6 @@ pub(crate) struct Keep {
     /// The one alpha every pixel of the subset has, where it is 0 or 255:
     /// then both ends are pinned to it.
     every: Option<u8>,
-    /// Whether those pixels take only the levels that keep their alpha.
-    exact: bool,
-}
-
-/// Whether `tuning` fits a plane both efforts' way: one first assignment,
-/// solved once, and the last indices corrected, nothing refitted.
-const fn quick_way(tuning: &Tuning) -> bool {
-    tuning.inset_count == 1
-        && tuning.refits == 0
-        && tuning.corrected
-        && !tuning.exact_indices
-        && !tuning.packed
 }
 
 impl Keep {
@@ -571,7 +554,6 @@ impl Keep {
         high: false,
         low: false,
         every: None,
-        exact: false,
     };
 
     /// Whether anything is kept.
@@ -784,55 +766,7 @@ impl Plane<'_> {
         Some((stored, value))
     }
 
-    /// The alpha the pixel `pixel` must decode to under exact extremes,
-    /// where it must: a pixel of the image whose alpha is 0 or 255.
-    fn exact_at(&self, values: &[[u8; 16]; 4], pixel: usize) -> Option<u8> {
-        if !self.keep.exact || self.stats.mask >> pixel & 1 == 0 {
-            return None;
-        }
-        match values[3][pixel] {
-            value @ (0 | 255) => Some(value),
-            _ => None,
-        }
-    }
-
-    /// Each pixel that must keep its extreme alpha moved to the level that
-    /// decodes nearest it of those that keep it, where there is one.
-    fn restrict(&self, ends: &Ends, values: &[[u8; 16]; 4], indices: &mut [u8; 16]) {
-        let weights = bptc::weights(self.index_bits);
-        for (pixel, index) in indices.iter_mut().enumerate() {
-            if self.mask >> pixel & 1 == 0 {
-                continue;
-            }
-            let Some(alpha) = self.exact_at(values, pixel) else {
-                continue;
-            };
-            let mut best: Option<(usize, u64)> = None;
-            for (level, &w) in weights.iter().enumerate() {
-                let w = u32::from(w);
-                let mut error = 0;
-                let mut exact = true;
-                for (channel, &source) in self.channels().iter().enumerate() {
-                    let (low, high) = (
-                        u32::from(ends.wide[0][channel]),
-                        u32::from(ends.wide[1][channel]),
-                    );
-                    let decoded = interpolate(low, high, w) as u8;
-                    exact &= channel != self.keep.at || decoded == alpha;
-                    let difference = u64::from(decoded.abs_diff(values[source][pixel]));
-                    error += u64::from(self.weight[source]) * difference * difference;
-                }
-                if exact && best.is_none_or(|(_, least)| error < least) {
-                    best = Some((level, error));
-                }
-            }
-            if let Some((level, _)) = best {
-                *index = level as u8;
-            }
-        }
-    }
-
-    /// What exact extremes ask of the plane over the pixels of `mask`.
+    /// What the plane keeps of extreme alpha over the pixels of `mask`.
     fn keep_of(&self, mask: u16) -> Keep {
         // Alpha of no weight is free.
         if self.weight[3] == 0 {
@@ -863,7 +797,6 @@ impl Plane<'_> {
             high,
             low,
             every,
-            exact: false,
         }
     }
 
@@ -1249,44 +1182,6 @@ impl Plane<'_> {
         }
     }
 
-    /// Each pixel's index against the endpoints `ends`: the level whose
-    /// point on the line between them is nearest the pixel's projection
-    /// on it, the lower of two as near. `values` are the pixels'.
-    fn along(&self, ends: &Ends, values: &[[u8; 16]; 4]) -> [u8; 16] {
-        let weights = bptc::weights(self.index_bits);
-        let mut step = [0i64; 4];
-        let mut length = 0;
-        for (channel, &source) in self.channels().iter().enumerate() {
-            let d = i64::from(ends.wide[1][channel]) - i64::from(ends.wide[0][channel]);
-            step[channel] = i64::from(self.weight[source]) * d;
-            length += step[channel] * d;
-        }
-        let mut indices = [0; 16];
-        if length == 0 {
-            if self.keep.exact {
-                self.restrict(ends, values, &mut indices);
-            }
-            return indices;
-        }
-        let mut at = [0i64; 16];
-        for (channel, &source) in self.channels().iter().enumerate() {
-            let from = i64::from(ends.wide[0][channel]);
-            for (at, &value) in at.iter_mut().zip(&values[source]) {
-                *at += step[channel] * (i64::from(value) - from);
-            }
-        }
-        for pair in weights.windows(2) {
-            let middle = i64::from(pair[0] + pair[1]) * length;
-            for (index, &at) in indices.iter_mut().zip(&at) {
-                *index += u8::from(128 * at > middle);
-            }
-        }
-        if self.keep.exact {
-            self.restrict(ends, values, &mut indices);
-        }
-        indices
-    }
-
     /// Each pixel's index against the endpoints `ends`: the level that
     /// decodes nearest the pixel, the lowest of those as near. `values` are
     /// the pixels'. With them, the squared error of the subset's pixels
@@ -1316,6 +1211,7 @@ impl Plane<'_> {
     /// where its error must be over the least, never as good, so the lowest
     /// of the levels as near is still the one found. The test against
     /// every level is `nearest_every`.
+    #[cfg(any(feature = "unstable-measure", test))]
     fn nearest(&self, ends: &Ends, values: &[[u8; 16]; 4], bound: u64) -> Option<([u8; 16], u64)> {
         match self.count {
             1 => self.nearest_of::<1>(ends, values, bound),
@@ -1326,6 +1222,7 @@ impl Plane<'_> {
     }
 
     /// [`Plane::nearest`] for a plane of `N` channels.
+    #[cfg(any(feature = "unstable-measure", test))]
     fn nearest_of<const N: usize>(
         &self,
         ends: &Ends,
@@ -1386,23 +1283,7 @@ impl Plane<'_> {
                 continue;
             }
             let x: [u8; N] = core::array::from_fn(|channel| values[self.channels[channel]][pixel]);
-            // Under exact extremes, of the levels that keep the pixel's
-            // alpha, the nearest.
-            let kept = self.exact_at(values, pixel).and_then(|alpha| {
-                let mut best: Option<(usize, u64)> = None;
-                for (level, &value) in palette[self.keep.at][..levels].iter().enumerate() {
-                    if value == alpha {
-                        let error = error_of(level, &x);
-                        if best.is_none_or(|(_, least)| error < least) {
-                            best = Some((level, error));
-                        }
-                    }
-                }
-                best
-            });
-            let (index, least) = if let Some(kept) = kept {
-                kept
-            } else if length == 0 {
+            let (index, least) = if length == 0 {
                 // Every level decodes alike where anything counts.
                 (0, error_of(0, &x))
             } else {
@@ -1468,13 +1349,14 @@ impl Plane<'_> {
         Some((indices, total))
     }
 
-    /// Each pixel's index against the endpoints `ends` by its projection
-    /// on the line between them, as [`Plane::along`] gives it, and then
-    /// whichever of that level and the next on the side of the projection
-    /// decodes nearer the pixel, the lower of two as near; with the
-    /// squared error of the subset's pixels that the image has as they
-    /// then decode, each channel's by its weight. `values` are the
-    /// pixels'.
+    /// Each pixel's index against the endpoints `ends`: the level whose
+    /// point on the line between them is nearest the pixel's projection on
+    /// it, the lower of two as near, and then whichever of that level and
+    /// the next on the side of the projection decodes nearer the pixel, the
+    /// lower of two as near; with the squared error of the subset's pixels
+    /// that the image has as they then decode, each channel's by its weight.
+    /// `values` are the pixels'.
+    #[cfg(any(feature = "unstable-measure", test))]
     fn corrected(&self, ends: &Ends, values: &[[u8; 16]; 4]) -> ([u8; 16], u64) {
         match self.count {
             1 => self.corrected_shaped::<1>(ends, values),
@@ -1491,37 +1373,35 @@ impl Plane<'_> {
         ends: &Ends,
         values: &[[u8; 16]; 4],
     ) -> ([u8; 16], u64) {
-        // In lanes where no pixel need keep its alpha and the weights are
-        // small enough for every number to fit 32 bits.
-        if !self.keep.exact {
-            if N == 1 {
+        // In lanes where the weights are small enough for every number to
+        // fit 32 bits.
+        if N == 1 {
+            return match self.index_bits {
+                2 => self.corrected_one::<2>(ends, values),
+                3 => self.corrected_one::<3>(ends, values),
+                _ => self.corrected_one::<4>(ends, values),
+            };
+        }
+        let weights: [u32; N] =
+            core::array::from_fn(|channel| self.weight[self.channels[channel] & 3]);
+        if weights.iter().all(|&weight| weight == 1) {
+            if N == 2 {
                 return match self.index_bits {
-                    2 => self.corrected_one::<2>(ends, values),
-                    3 => self.corrected_one::<3>(ends, values),
-                    _ => self.corrected_one::<4>(ends, values),
+                    2 => self.corrected_two::<2>(ends, values),
+                    3 => self.corrected_two::<3>(ends, values),
+                    _ => self.corrected_two::<4>(ends, values),
                 };
             }
-            let weights: [u32; N] =
-                core::array::from_fn(|channel| self.weight[self.channels[channel] & 3]);
-            if weights.iter().all(|&weight| weight == 1) {
-                if N == 2 {
-                    return match self.index_bits {
-                        2 => self.corrected_two::<2>(ends, values),
-                        3 => self.corrected_two::<3>(ends, values),
-                        _ => self.corrected_two::<4>(ends, values),
-                    };
-                }
-                return self.corrected_lanes::<N, true>(ends, values);
-            }
-            if weights.iter().sum::<u32>() <= LANE_WEIGHT {
-                return self.corrected_lanes::<N, false>(ends, values);
-            }
+            return self.corrected_lanes::<N, true>(ends, values);
+        }
+        if weights.iter().sum::<u32>() <= LANE_WEIGHT {
+            return self.corrected_lanes::<N, false>(ends, values);
         }
         self.corrected_of::<N>(ends, values)
     }
 
-    /// [`Plane::corrected`] for a plane of one channel of any weight that
-    /// keeps no pixel's alpha, in 16-bit lanes.
+    /// [`Plane::corrected`] for a plane of one channel of any weight, in
+    /// 16-bit lanes.
     ///
     /// The pick needs only the two levels either side of the projection.
     /// Of the levels' points on the line, say `c` lie strictly under a
@@ -1591,10 +1471,10 @@ impl Plane<'_> {
         (indices, weight * u64::from(total))
     }
 
-    /// [`Plane::corrected`] for a plane of two channels of weight 1 that
-    /// keeps no pixel's alpha, by the pair either side of the projection as
-    /// [`Plane::corrected_one`] finds it: the projections and the points in
-    /// 32-bit lanes, the levels, weights and values in 16-bit lanes.
+    /// [`Plane::corrected`] for a plane of two channels of weight 1, by the
+    /// pair either side of the projection as [`Plane::corrected_one`] finds
+    /// it: the projections and the points in 32-bit lanes, the levels,
+    /// weights and values in 16-bit lanes.
     #[inline(never)]
     fn corrected_two<const BITS: u8>(
         &self,
@@ -1649,9 +1529,9 @@ impl Plane<'_> {
 
     /// [`Plane::corrected_of`] in sixteen lanes of whole numbers within 32
     /// bits, for a plane whose channels' weights sum to at most
-    /// [`LANE_WEIGHT`] and that keeps no pixel's alpha: the same indices
-    /// and the same error, each step taken for every pixel before the next,
-    /// with no branch on a pixel. `UNIT` says every weight is 1.
+    /// [`LANE_WEIGHT`]: the same indices and the same error, each step taken
+    /// for every pixel before the next, with no branch on a pixel. `UNIT`
+    /// says every weight is 1.
     ///
     /// The level along the line and the side of it the projection lies on
     /// come from one count. Of the lower half's points of the levels,
@@ -1835,21 +1715,7 @@ impl Plane<'_> {
                 continue;
             }
             let x: [u8; N] = core::array::from_fn(|channel| values[self.channels[channel]][pixel]);
-            let kept = self.exact_at(values, pixel).and_then(|alpha| {
-                let mut best: Option<(usize, u64)> = None;
-                for (level, &value) in palette[self.keep.at][..levels].iter().enumerate() {
-                    if value == alpha {
-                        let error = error_of(level, &x);
-                        if best.is_none_or(|(_, least)| error < least) {
-                            best = Some((level, error));
-                        }
-                    }
-                }
-                best
-            });
-            let (index, least) = if let Some(kept) = kept {
-                kept
-            } else if length == 0 {
+            let (index, least) = if length == 0 {
                 (0, error_of(0, &x))
             } else {
                 let mut at = 0;
@@ -1879,73 +1745,6 @@ impl Plane<'_> {
         (indices, total)
     }
 
-    /// The plainest fit there is of the plane's pixels: each channel's
-    /// least and greatest value cut to the bits stored as the endpoints,
-    /// both P-bits set, and each pixel at the index that decodes nearest
-    /// it, the lowest of those as near; or nothing, as soon as its error
-    /// reaches `bound`. A plane of no pixels has endpoints of nothing.
-    pub(crate) fn plainest(&self, bound: u64) -> Option<Fitted> {
-        let mask = self.mask & self.stats.mask;
-        let ends = if mask == 0 {
-            let wide = self.wide(0, 1);
-            Ends {
-                p: [1, 1],
-                wide: [[wide; 4]; 2],
-                ..Ends::default()
-            }
-        } else {
-            self.bounds(mask, [1, 1])
-        };
-        let (indices, error) = self.nearest(&ends, &self.stats.x, bound)?;
-        Some(Fitted {
-            stored: ends.stored,
-            p: ends.p,
-            indices,
-            error,
-        })
-    }
-
-    /// The places `at` of the first and the last pixel of `mask` along the
-    /// axis `axis` ([`Tuning::packed`]): the axis by the channels'
-    /// `weight` made whole numbers, its longest entry 2,048, and each
-    /// pixel's product with it times sixteen and its number added, so that
-    /// one least and one greatest of whole numbers find both pixels, the
-    /// lower-numbered of the least alike and the higher of the greatest.
-    #[cfg(any(feature = "unstable-measure", test))]
-    fn extremes(
-        &self,
-        at: &[f32; 16],
-        mask: u16,
-        weight: &[f32; 4],
-        axis: &[f32; 4],
-    ) -> (f32, f32) {
-        let mut scale = [0f32; 4];
-        let mut most = 0f32;
-        for (channel, &source) in self.channels().iter().enumerate() {
-            scale[channel] = weight[source] * axis[channel];
-            most = most.max(scale[channel].abs());
-        }
-        if most <= 0.0 || mask == 0 {
-            return (0.0, 0.0);
-        }
-        let factor = 2048.0 / most;
-        let whole: [i32; 4] = core::array::from_fn(|channel| (scale[channel] * factor) as i32);
-        let (mut least, mut greatest) = (i32::MAX, i32::MIN);
-        for pixel in 0..16 {
-            if mask >> pixel & 1 == 0 {
-                continue;
-            }
-            let mut dot = 0i32;
-            for (channel, &source) in self.channels().iter().enumerate() {
-                dot += whole[channel] * i32::from(self.stats.x[source][pixel]);
-            }
-            let key = dot * 16 + pixel as i32;
-            least = least.min(key);
-            greatest = greatest.max(key);
-        }
-        (at[(least & 15) as usize], at[(greatest & 15) as usize])
-    }
-
     /// The pixels of the block as a fit of the subset of `moments` sees
     /// them: the image's own, and the subset's mean, rounded, where it
     /// has none.
@@ -1962,77 +1761,21 @@ impl Plane<'_> {
         values
     }
 
-    /// The last indices against `ends` by the rule the tuning asks for,
-    /// and their error; nothing as soon as the error reaches `bound`,
-    /// where it is known as it goes.
+    /// The last indices against `ends` by the rule `trial` asks for, and
+    /// their error; nothing as soon as the error reaches `bound`, where it
+    /// is known as it goes.
+    #[cfg(any(feature = "unstable-measure", test))]
     fn last(
         &self,
-        tuning: &Tuning,
+        trial: &Trial,
         ends: &Ends,
         values: &[[u8; 16]; 4],
         bound: u64,
     ) -> Option<([u8; 16], u64)> {
-        if tuning.exact_indices {
+        if trial.exact_indices {
             self.nearest(ends, values, bound)
-        } else if tuning.corrected {
+        } else {
             Some(self.corrected(ends, values))
-        } else {
-            Some((self.along(ends, values), 0))
-        }
-    }
-
-    /// The fit of the subset straight from two of its pixels, `low` and
-    /// `high`, as the two ends: each channel of each at the stored value
-    /// nearest it, each end's P-bit the one that leaves it nearer, summed
-    /// by the weights (0 of two as near), and the indices by the tuning's
-    /// rule for the last ones. No axis and no least squares.
-    pub(crate) fn between(&self, tuning: &Tuning, low: usize, high: usize) -> Fitted {
-        debug_assert!(self.p != PBits::Subset, "each end's P-bit is its own");
-        let mask = self.mask & self.stats.mask;
-        let moments = self.stats.moments(mask);
-        let values = self.values(&moments);
-        let mut ends = Ends::default();
-        for (end, pixel) in [low, high].into_iter().enumerate() {
-            let mut least = u64::MAX;
-            let options: &[u8] = match self.p {
-                PBits::None => &[0],
-                _ if self.p_one => &[1],
-                _ => &[0, 1],
-            };
-            for &p in options {
-                let mut stored = [0u8; 4];
-                let mut wide = [0u8; 4];
-                let mut total = 0;
-                for (channel, &source) in self.channels().iter().enumerate() {
-                    let value = values[source][pixel];
-                    let [under, over] = self.beside(value, p);
-                    let (a, b) = (under.1.abs_diff(value), over.1.abs_diff(value));
-                    let (code, d) = if b < a { (over, b) } else { (under, a) };
-                    stored[channel] = code.0;
-                    wide[channel] = code.1;
-                    total += u64::from(self.weight[source]) * u64::from(d) * u64::from(d);
-                }
-                if total < least {
-                    least = total;
-                    ends.stored[end] = stored;
-                    ends.wide[end] = wide;
-                    ends.p[end] = p;
-                }
-            }
-        }
-        let Some((indices, error)) = self.last(tuning, &ends, &values, u64::MAX) else {
-            unreachable!("no error reaches the greatest number");
-        };
-        let error = if tuning.exact_indices || tuning.corrected {
-            error
-        } else {
-            self.measure(&ends, &indices, mask)
-        };
-        Fitted {
-            stored: ends.stored,
-            p: ends.p,
-            indices,
-            error,
         }
     }
 
@@ -2073,6 +1816,7 @@ impl Plane<'_> {
 
     /// The stored value `stored` over the P-bit `p`, as the decoder
     /// widens it.
+    #[cfg(any(feature = "unstable-measure", test))]
     fn wide(&self, stored: u8, p: u8) -> u8 {
         if self.p == PBits::None {
             widen(i32::from(stored), self.bits) as u8
@@ -2081,19 +1825,13 @@ impl Plane<'_> {
         }
     }
 
-    /// The plainest endpoints there are under the P-bits `p`: each
-    /// channel's least and greatest value over the pixels of `mask`, cut
-    /// to the bits stored.
-    fn bounds(&self, mask: u16, p: [u8; 2]) -> Ends {
-        self.bounds_of(&self.range(mask), p)
-    }
-
     /// Each channel's least and greatest value over the pixels of `mask`,
     /// cut to the bits stored: an end a row.
     ///
     /// Taking every pixel, those outside the mask as 255 for the least and
     /// 0 for the greatest, was slower: the compiler made sixteen spilled
     /// scalar masks of it, and most planes are of every pixel anyway.
+    #[cfg(any(feature = "unstable-measure", test))]
     fn range(&self, mask: u16) -> [[u8; 4]; 2] {
         let mut range = [[0u8; 4]; 2];
         for (channel, &source) in self.channels().iter().enumerate() {
@@ -2118,8 +1856,10 @@ impl Plane<'_> {
         range
     }
 
-    /// The plainest endpoints under the P-bits `p` from the stored values
+    /// The plainest endpoints there are under the P-bits `p`, each channel's
+    /// least and greatest value cut to the bits stored, from the values
     /// [`Plane::range`] gives.
+    #[cfg(any(feature = "unstable-measure", test))]
     fn bounds_of(&self, range: &[[u8; 4]; 2], p: [u8; 2]) -> Ends {
         let mut ends = Ends {
             p,
@@ -2245,38 +1985,23 @@ impl Plane<'_> {
     /// above nothing.
     pub(crate) fn fit_along(&self, tuning: &Tuning, axis: Option<[f32; 4]>) -> Fitted {
         if tuning.extremes != Extremes::Free && !self.keep.active() {
-            // Exact extremes are kept, both efforts' way, by a price no
-            // error reaches, as the lanes keep them; any other way, by
-            // taking only the levels that keep them.
-            let keep = Keep {
-                exact: tuning.extremes == Extremes::Exact && !quick_way(tuning),
-                ..self.keep_of(self.mask & self.stats.mask)
-            };
+            let keep = self.keep_of(self.mask & self.stats.mask);
             if keep.active() {
                 let pinned = Plane { keep, ..*self }.fit_along(tuning, axis);
-                if tuning.margin_of() == 0 {
+                if !tuning.tries_free() {
                     return pinned;
                 }
-                // Where pinning costs more than the margin's factor on the
-                // error the plane is fitted to with alpha free, it is not
-                // pinned; or, at a price on extremes lost, where it costs
-                // more than the free fit and the price of what it loses.
+                // Where pinning costs more than the free fit and the price
+                // of the extremes it loses, the plane is not pinned.
                 let free = Tuning {
                     extremes: Extremes::Free,
                     ..*tuning
                 };
                 let unpinned = self.fit_along(&free, axis);
-                if tuning.extreme_price != 0 {
-                    let price = u64::from(tuning.extreme_price) << self.shift;
-                    let pinned_cost = pinned.error + price * self.lost(&pinned, keep.at);
-                    let free_cost = unpinned.error + price * self.lost(&unpinned, keep.at);
-                    return if pinned_cost > free_cost {
-                        unpinned
-                    } else {
-                        pinned
-                    };
-                }
-                return if pinned.error > u64::from(tuning.pin_margin) * unpinned.error {
+                let price = u64::from(tuning.extreme_price) << self.shift;
+                let pinned_cost = pinned.error + price * self.lost(&pinned, keep.at);
+                let free_cost = unpinned.error + price * self.lost(&unpinned, keep.at);
+                return if pinned_cost > free_cost {
                     unpinned
                 } else {
                     pinned
@@ -2285,10 +2010,9 @@ impl Plane<'_> {
         }
         // Any other way is the tools' alone.
         #[cfg(any(feature = "unstable-measure", test))]
-        if !quick_way(tuning) {
+        if !tuning.trial.none() {
             return self.general(tuning);
         }
-        debug_assert!(quick_way(tuning), "an effort's tuning");
         // Both efforts' way: one first assignment, solved once, and the
         // last indices corrected, in fixed counts of channels and levels.
         match self.count {
@@ -2299,12 +2023,8 @@ impl Plane<'_> {
         }
     }
 
-    /// [`Plane::fit`] for a plane of `N` channels,
-    /// under a tuning of one first assignment, no refit and the last
-    /// indices corrected, as both efforts are: the steps of
-    /// [`Plane::general`] for that tuning, in the same arithmetic, each
-    /// over a fixed count of channels. `given` is the axis where it is
-    /// known already ([`Plane::fit_along`]).
+    /// [`Plane::fit`] for a plane of `N` channels, both efforts' way. `given`
+    /// is the axis where it is known already ([`Plane::fit_along`]).
     #[inline(never)]
     fn small<const N: usize>(&self, tuning: &Tuning, given: Option<[f32; 4]>) -> Fitted {
         let mask = self.mask & self.stats.mask;
@@ -2379,9 +2099,7 @@ impl Plane<'_> {
             filled = self.values(&moments);
             &filled
         };
-        let span = high - low;
-        let inset = &tuning.insets[0];
-        let first = self.spread(&at, low + inset[0] * span, high - inset[1] * span);
+        let first = self.spread(&at, low, high);
         let sums = self.sums_of::<N>(&first, mask, moments.n, &sum);
         let targets = sums.targets_of::<N>(&sum);
         let ends = match self.settings() {
@@ -2509,6 +2227,7 @@ impl Plane<'_> {
     /// module's account of how. Only the tools' tunings fit by it.
     #[cfg(any(feature = "unstable-measure", test))]
     fn general(&self, tuning: &Tuning) -> Fitted {
+        let trial = &tuning.trial;
         let mask = self.mask & self.stats.mask;
         let moments = self.stats.moments(mask);
         if moments.n == 0 {
@@ -2532,11 +2251,7 @@ impl Plane<'_> {
                 *at += scale * f32::from(value);
             }
         }
-        let (low, high) = if tuning.packed {
-            self.extremes(&at, mask, &weight, &outline.axis)
-        } else {
-            reach(&at, mask)
-        };
+        let (low, high) = reach(&at, mask);
 
         let sum: [i64; 4] = core::array::from_fn(|channel| {
             if channel < self.count {
@@ -2546,52 +2261,10 @@ impl Plane<'_> {
             }
         });
         // The pixels as the last assignment sees them: the image's own,
-        // and the mean where it has none; where it has every one, as most
-        // blocks are, the image's own as they stand.
-        let filled;
-        let values = if self.stats.mask == u16::MAX {
-            &self.stats.x
-        } else {
-            filled = self.values(&moments);
-            &filled
-        };
-        // A fit's indices and its measure, the less the better: the
-        // error as it decodes where the indices are each pixel's nearest
-        // or corrected so, and nothing yet where they are its nearest
-        // along the line.
-        let assign = |ends: &Ends, bound: u64| self.last(tuning, ends, values, bound);
-        let measured = tuning.exact_indices && tuning.check_p;
-        if !measured && tuning.inset_count == 1 && tuning.refits == 0 {
-            // One first assignment, its setting of the P-bits picked by the
-            // form, the first of those as good, and the last indices once:
-            // what the general way below does then, with nothing to keep
-            // between tries.
-            let span = high - low;
-            let inset = &tuning.insets[0];
-            let first = self.spread(&at, low + inset[0] * span, high - inset[1] * span);
-            let (fits, count) = self.solve(&self.sums(&first, mask, &sum), &sum);
-            let mut ends = Ends::default();
-            let mut least = f32::INFINITY;
-            for fit in &fits[..count] {
-                if fit.1 < least {
-                    ends = fit.0;
-                    least = fit.1;
-                }
-            }
-            let Some((indices, mut error)) = assign(&ends, u64::MAX) else {
-                unreachable!("no error reaches the greatest number");
-            };
-            if !tuning.exact_indices && !tuning.corrected {
-                error = self.measure(&ends, &indices, mask);
-            }
-            debug_assert_eq!(error, self.measure(&ends, &indices, mask));
-            return Fitted {
-                stored: ends.stored,
-                p: ends.p,
-                indices,
-                error,
-            };
-        }
+        // and the mean where it has none.
+        let values = &self.values(&moments);
+        let assign = |ends: &Ends, bound: u64| self.last(trial, ends, values, bound);
+        let measured = trial.exact_indices && trial.check_p;
         // The endpoints measured so far. Different starts often round to
         // the same endpoints, and one measured again cannot win: a pick
         // takes only an error under the least so far.
@@ -2635,7 +2308,7 @@ impl Plane<'_> {
                 }
             }
         }
-        for inset in &tuning.insets[..usize::from(tuning.inset_count)] {
+        for inset in &trial.insets[..usize::from(trial.inset_count)] {
             let first = self.spread(&at, low + inset[0] * span, high - inset[1] * span);
             let (fits, count) = self.solve(&self.sums(&first, mask, &sum), &sum);
             for fit in &fits[..count] {
@@ -2662,12 +2335,12 @@ impl Plane<'_> {
         let (mut indices, mut error) = found;
 
         // The endpoints solved again for the indices as they stand, and
-        // kept where they are better: by the error as it decodes where
-        // that is known, and by the form of the new indices where not.
-        for _ in 0..tuning.refits {
+        // kept where they are better: by the error as it decodes, or by the
+        // form of the new indices.
+        for _ in 0..trial.refits {
             let sums = self.sums(&indices, mask, &sum);
             let (fits, count) = self.solve(&sums, &sum);
-            let mut least = if tuning.exact_indices {
+            let mut least = if trial.exact_indices {
                 0.0
             } else {
                 self.form(&sums, &sum, &ends)
@@ -2677,7 +2350,7 @@ impl Plane<'_> {
                 if fit.0 == ends {
                     continue;
                 }
-                if tuning.exact_indices {
+                if trial.exact_indices {
                     if fit.1.is_infinite() || !fresh(&fit.0) {
                         continue;
                     }
@@ -2695,14 +2368,15 @@ impl Plane<'_> {
             if !better {
                 break;
             }
-            if !tuning.exact_indices {
+            if !trial.exact_indices {
                 let Some(assigned) = assign(&ends, u64::MAX) else {
                     unreachable!("no error reaches the greatest number");
                 };
                 (indices, error) = assigned;
             }
         }
-        if !tuning.exact_indices && !tuning.corrected {
+        let price = tuning.price_of();
+        if price != 0 && self.priced(&ends, values, &mut indices, price_in(price, self.shift)) {
             error = self.measure(&ends, &indices, mask);
         }
         debug_assert_eq!(error, self.measure(&ends, &indices, mask));

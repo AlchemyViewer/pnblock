@@ -1464,13 +1464,11 @@ impl Encoder {
             return Ok(Report::default());
         };
         let (blocks, _) = blocks.as_chunks_mut::<16>();
-        // Each block's statistics are made in the one place, and the
-        // tuning's curves laid out once.
+        // Each block's statistics are made in the one place.
         let mut stats = analytic::stats::Stats::EMPTY;
-        let families = analytic::model::Families::of(&tuning.model);
         let (level, weigh) = (self.level.unwrap_or_else(crate::level::best), &self.weigh);
         let report = fit::blockwise(pixels, blocks, (across, weigh, false), |_, texels| {
-            analytic::encode_by(level, &mut stats, texels, weigh, tuning, &families)
+            analytic::encode_by(level, &mut stats, texels, weigh, tuning)
         });
         Ok(self.in_metric_units(report))
     }

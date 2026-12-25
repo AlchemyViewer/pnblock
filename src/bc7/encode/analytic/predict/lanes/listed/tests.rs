@@ -19,7 +19,7 @@ fn by_block(
     let level = crate::level::best();
     for (n, bytes) in blocks.iter_mut().enumerate() {
         let texels = Texels::cut(pixels, 4 * (n % across), 4 * (n / across));
-        let fitted = encode_within(level, &mut stats, &texels, weigh, tuning, &FAMILIES, limit);
+        let fitted = encode_within(level, &mut stats, &texels, weigh, tuning, limit);
         *bytes = fitted.block.bytes();
         report.count(fitted.block.mode, texels.mask.count_ones(), fitted.error);
     }

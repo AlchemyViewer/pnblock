@@ -212,9 +212,8 @@ impl<S: Simd, const N: usize> Fits<'_, S, N> {
         self.errors = lanes.select(other.errors, self.errors);
     }
 
-    /// Takes the free fit `free` of each lane whose error is over `margin`
-    /// times the free one's: both whole numbers under 2^28, and the
-    /// margin at most 15. At a price on `extremes`, in place of that, of
+    /// Takes the free fit `free` of each lane whose error is over the free
+    /// one's: both whole numbers under 2^28. At a price on `extremes`, of
     /// each lane whose error and the price of the pixels at 0 or 255 it
     /// loses are over the free one's: under 2^28 and 2^24; at a price no
     /// error reaches, of each that loses more, or as many and is over.
@@ -222,7 +221,6 @@ impl<S: Simd, const N: usize> Fits<'_, S, N> {
     pub(in crate::bc7::encode::analytic) fn keep_free(
         &mut self,
         free: &Fits<'_, S, N>,
-        margin: u32,
         extremes: Option<&Priced<'_, S, N>>,
     ) {
         let simd = free.errors.simd;
@@ -237,7 +235,7 @@ impl<S: Simd, const N: usize> Fits<'_, S, N> {
                 let pinned = self.errors + price * extremes.lost(self);
                 pinned.simd_gt(free.errors + price * extremes.lost(free))
             }
-            None => self.errors.simd_gt(free.errors * U::splat(simd, margin)),
+            None => self.errors.simd_gt(free.errors),
         };
         self.take_where(free, over);
     }
@@ -372,20 +370,19 @@ pub(in crate::bc7::encode::analytic) struct LeanFits<'a, S: Simd, const N: usize
 /// The sixteen planes `planes`, the first `count` of them, stored as
 /// `shape` and of the settings of the P-bits of row `KIND`, fitted as the
 /// quick fit fits them, Fast's and Default's, under `tuning`: the levels
-/// spread along each plane's axis over its pixels' span, drawn in by the
-/// tuning's insets ([`assign::spread`]), the endpoints of least squares in
-/// 32-bit floats ([`solve::quick`]), and [`finish`]; with alpha's ends held as each lane's code in `pins`
-/// says ([`settle::pins_of`]); `unit` where every weight is 1, and the
-/// price read in a unit of `2^shift`. Pinned, and free where the pinned
-/// fit's error is over the free one's by more than the tuning's margin, or
-/// at a price, its error and the price of what it loses over the free
-/// one's; a plane of one value fitted as one ([`settle::one_value`]).
-/// Each plane's ends, P-bits, indices and error go to `out`, which packs
-/// them, there to be read in place: a fit of sixteen planes is too large
-/// to hand back without a copy. The lanes to be fitted alone, a bit each:
-/// those whose plane is of one value and which no setting and index fit
-/// as pinned, and at the edge those whose subset lies wholly past the
-/// image.
+/// spread along each plane's axis over its pixels' span
+/// ([`assign::spread`]), the endpoints of least squares in 32-bit floats
+/// ([`solve::quick`]), and [`finish`]; with alpha's ends held as each
+/// lane's code in `pins` says ([`settle::pins_of`]); `unit` where every
+/// weight is 1, and the price read in a unit of `2^shift`. Pinned, and
+/// free where the pinned fit's error and the price of what it loses are
+/// over the free one's ([`Tuning::tries_free`]); a plane of one value
+/// fitted as one ([`settle::one_value`]). Each plane's ends, P-bits,
+/// indices and error go to `out`, which packs them, there to be read in
+/// place: a fit of sixteen planes is too large to hand back without a
+/// copy. The lanes to be fitted alone, a bit each: those whose plane is of
+/// one value and which no setting and index fit as pinned, and at the edge
+/// those whose subset lies wholly past the image.
 ///
 /// `edge` is for a bin holding a block at the image's edge: for each
 /// pixel, the lanes whose subset holds it, whether the image has it or
@@ -457,11 +454,10 @@ pub(in crate::bc7::encode::analytic) fn fit_quick<S: Simd, const N: usize, const
         extremes,
         fitted_indices,
     );
-    // Pinned, and free where the pinned fit's error is over the free one's
-    // by more than the margin, or at a price, its error and the price of
-    // what it loses over the free one's.
-    let margin = tuning.margin_of();
-    if margin != 0 && pins.is_some() {
+    // Pinned, and free where the pinned fit's error and the price of what it
+    // loses are over the free one's.
+    let free_too = tuning.tries_free() && pins.is_some();
+    if free_too {
         let free = finish::<S, N, KIND>(
             simd,
             (planes, inside),
@@ -471,7 +467,7 @@ pub(in crate::bc7::encode::analytic) fn fit_quick<S: Simd, const N: usize, const
             extremes,
             free_indices,
         );
-        fitted.keep_free(&free, margin, extremes);
+        fitted.keep_free(&free, extremes);
     }
     let lanes = (1u32 << count) - 1;
     let flat = u32::from(first.flat) & lanes;
@@ -491,12 +487,12 @@ pub(in crate::bc7::encode::analytic) fn fit_quick<S: Simd, const N: usize, const
             one_indices,
         );
         alone |= u32::from(one.unreached) & flat;
-        if margin != 0 && pins.is_some() {
+        if free_too {
             // The free fit's indices are taken where they were kept: that
             // room is free again.
             let free =
                 settle::one_value::<S, N, KIND>(simd, planes, &first, (None, shape), free_indices);
-            one.fitted.keep_free(&free.fitted, margin, extremes);
+            one.fitted.keep_free(&free.fitted, extremes);
         }
         fitted.take(&one.fitted, flat as u16);
     }

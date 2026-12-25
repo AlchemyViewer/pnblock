@@ -2,7 +2,7 @@
 //! blocks and the fit's planes in vector lanes: what
 //! [`super::encode_image`] runs.
 //!
-//! The predictor ([`super::rank_with`]) takes a block at a time, and most
+//! The predictor ([`super::rank_by`]) takes a block at a time, and most
 //! of its steps are short chains of scalar arithmetic, each waiting on the
 //! last. Here a lane is a block instead, sixteen at a time, and the steps
 //! the predictor takes under [`Tuning::FAST`] are taken for all of them at
@@ -85,7 +85,7 @@ use super::super::stats::{Moments, PAIR, SECOND, Stats};
 use super::super::{
     FAST, IN_ORDER, TWO_COLORS, Tuning, encode_within, exact_offers, fit_under, grey_kept,
 };
-use super::{Axes, Best, Candidate, Families, List, Model, threes};
+use super::{Axes, Candidate, List, Model, threes};
 use crate::encode::color::weigh::Weigh;
 
 /// The most choices the tuning fits an opaque block: the first, and a
@@ -96,26 +96,10 @@ const KEPT: usize = Tuning::FAST.checked as usize;
 const KEPT_ALPHA: usize = Tuning::FAST.checked_alpha as usize;
 
 // One choice or two for an opaque block, and as many as are listed for one
-// with alpha, the best of them kept as it is fitted: no fewer for a low
-// prediction, no weight on alpha's error apart from the metric's, no floor,
-// and no block coded from its extreme pixels.
+// with alpha, the best of them kept as it is fitted.
 const _: () = assert!(
-    (KEPT == 1 || KEPT == 2)
-        && KEPT_ALPHA >= 1
-        && Tuning::FAST.margin_alpha <= 0.0
-        && Tuning::FAST.narrow[0] <= 0.0
-        && Tuning::FAST.narrow[1] <= 0.0
-        && Tuning::FAST.narrow[2] <= 0.0
-        && Tuning::FAST.alpha_weight <= 1
-        && !Tuning::FAST.floor
-        && Tuning::FAST.flat <= 0.0,
+    (KEPT == 1 || KEPT == 2) && KEPT_ALPHA >= 1,
     "the best of the choices fitted is the block"
-);
-
-// Both efforts' partitions into three are every one ([`threes::every`]).
-const _: () = assert!(
-    !Tuning::FAST.split && !Tuning::DEFAULT.split,
-    "every partition into three predicted"
 );
 
 // Fast asks for partitions into three by its first choice alone
@@ -150,9 +134,6 @@ pub(super) mod listed;
 mod threes;
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 use super::super::kernel::load::entries;
-
-/// The tuning's curves, laid out once.
-static FAMILIES: Families = Families::of(&Tuning::FAST.model);
 
 /// The predictor's room, set up once an encode or kept in a scratch
 /// ([`KeptRooms`]): the lanes' arrays ([`Room`]); for Default's ranking the
@@ -420,7 +401,7 @@ fn encode_in<S: Simd>(
     if !predicts_in_lanes(weigh) || (limit.is_some() && !in_lanes) {
         let (level, tuning) = (simd.level(), work.fast());
         return blockwise(pixels, blocks, (across, weigh, false), |_, texels| {
-            encode_within(level, &mut stats, texels, weigh, tuning, &FAMILIES, limit)
+            encode_within(level, &mut stats, texels, weigh, tuning, limit)
         });
     }
     let mut start = 0;
@@ -631,7 +612,6 @@ fn blocks<S: Simd>(
     // are given partitions into three.
     let model = Model {
         tuning: &FAST,
-        families: &FAMILIES,
         weight: held_wf,
         unit: held_wf.map(f32::to_bits) == [1f32.to_bits(); 4],
     };
@@ -935,23 +915,10 @@ fn check_told(
 }
 
 /// The partitions into three of the `at`th block, whose statistics are
-/// `stats`, offered to its list as the predictor offers them: to the best
-/// choice alone, or to a list of two.
+/// `stats`, offered to its list as the predictor offers them.
 #[cfg_attr(debug_assertions, inline(never))]
 #[cfg_attr(not(debug_assertions), inline(always))]
 fn threes_of(stats: &Stats, model: &Model<'_>, work: &mut Work, at: usize) {
-    let whole = &work.whole[at];
-    if KEPT == 1 {
-        let mut best = Best {
-            choice: choice_of(work.listed[at][0]),
-            predicted: work.listed_cost[at][0],
-            any: true,
-        };
-        threes(stats, model, &[0, 1, 2], whole, &mut best);
-        work.listed[at][0] = best.choice.bits();
-        work.listed_cost[at][0] = best.predicted;
-        return;
-    }
     let mut out = [Candidate::NONE; KEPT];
     for (place, out) in out.iter_mut().enumerate() {
         out.choice = choice_of(work.listed[at][place]);
@@ -961,7 +928,7 @@ fn threes_of(stats: &Stats, model: &Model<'_>, work: &mut Work, at: usize) {
         out: &mut out,
         count: KEPT,
     };
-    threes(stats, model, &[0, 1, 2], whole, &mut list);
+    threes(stats, model, &[0, 1, 2], &mut list);
     for (place, out) in out.iter().enumerate() {
         work.listed[at][place] = out.choice.bits();
         work.listed_cost[at][place] = out.predicted;
@@ -1006,7 +973,7 @@ fn choice_of(bits: u16) -> Choice {
 }
 
 /// How many of the `at`th block's choices are fitted, as
-/// [`rank_with`](super::rank_with) counts them: every one listed for a block
+/// [`rank_by`](super::rank_by) counts them: every one listed for a block
 /// with alpha; for an opaque one the first, and each after it while it is
 /// predicted within [`Tuning::margin`] times the first's, every one where
 /// there is no margin.
@@ -1107,7 +1074,7 @@ fn check_block(
     let texels = &own_texels_of(work, at);
     let mut stats = Stats::EMPTY;
     let (tuning, limit) = (work.fast(), work.limit);
-    let fitted = encode_within(level, &mut stats, texels, weigh, tuning, &FAMILIES, limit);
+    let fitted = encode_within(level, &mut stats, texels, weigh, tuning, limit);
     assert_eq!(
         made,
         (fitted.block.bytes(), fitted.error),
@@ -1192,18 +1159,9 @@ fn check(stats: &Stats, weigh: &Weigh, work: &Work, at: usize) {
     );
     let opaque = super::super::opaque(stats);
     let mut out = [Candidate::NONE; Tuning::MOST_CHECKED];
-    let mut axes = Axes::NONE;
     let size = FAST.checked_for(opaque);
     let wf = weigh.floats();
-    let count = super::rank_by(
-        stats,
-        opaque,
-        (weights, &wf),
-        &FAST,
-        &FAMILIES,
-        &mut out[..size],
-        &mut axes,
-    );
+    let count = super::rank_by(stats, opaque, (weights, &wf), &FAST, &mut out[..size]);
     // The whole list, and how many of it are fitted.
     let mut expected = [(0u16, 0u32); Tuning::MOST_CHECKED];
     for (expected, candidate) in expected.iter_mut().zip(&out[..size]) {
@@ -1258,10 +1216,11 @@ fn mean_of(wf: &[f32; 4], channels: &[usize]) -> f32 {
     sum / channels.len() as f32
 }
 
-/// [`super::principal_turned`] of the matrix `s` of `N` channels, three
-/// or four, weighed by `w`, by `turns` multiplications before the one the
-/// eigenvalue is read from, a lane a plane: the outline, whose axis is the
-/// vector after those turns, and that vector one multiplication on.
+/// The outline [`principal`](super::super::model::principal) finds of the
+/// matrix `s` of `N` channels, three or four, weighed by `w`, by `turns`
+/// multiplications before the one the eigenvalue is read from, a lane a
+/// plane: the outline, whose axis is the vector after those turns, and that
+/// vector one multiplication on.
 ///
 /// Each step is a function of its own in a debug build, whose frames hold
 /// every value a function names: one after another, their frames are never
@@ -1357,35 +1316,14 @@ fn paired<S: Simd>(s: &[[F<S>; 2]; 2], w: &[F<S>; 2]) -> Outline<S> {
 }
 
 /// What the model reads of a plane of `n` pixels with the outline
-/// `outline`, its channels' mean weight `mean`: [`super::read_at`], its
-/// quotients by the count and its square, and the place found as
-/// [`Place::of`](super::Place::of) finds it.
+/// `outline`, its channels' mean weight `mean`, as
+/// [`Model::read`](super::Model::read) reads it: by quotients by the count
+/// and its square.
 #[cfg_attr(debug_assertions, inline(never))]
 #[cfg_attr(not(debug_assertions), inline(always))]
 fn read<S: Simd>(outline: &Outline<S>, n: F<S>, mean: f32) -> Reading<S> {
-    let simd = n.simd;
     let line = (outline.trace - outline.l1) / n;
-    let spread = outline.l1 / (n * n);
-    // A quotient by 1 is the number itself, to the bit.
-    let spread = if mean.to_bits() == 1f32.to_bits() {
-        spread
-    } else {
-        spread / F::splat(simd, mean)
-    };
-    let small = spread.simd_lt(F::splat(simd, 0.125));
-    let bits: U<S> = spread.bitcast();
-    let knot = ((bits >> 23) - U::splat(simd, 127 - 3 - 1)).min(U::splat(simd, 18));
-    let fraction: F<S> =
-        ((bits & U::splat(simd, 0x007F_FFFF)) | U::splat(simd, 0x3F80_0000)).bitcast();
-    Reading {
-        line,
-        knot: small.select(U::splat(simd, 0), knot),
-        along: pick(
-            small,
-            spread * F::splat(simd, 8.0),
-            fraction - F::splat(simd, 1.0),
-        ),
-    }
+    Reading::of(line, outline.l1 / (n * n), mean)
 }
 
 /// Each lane's entry at its place `knot`, under 32, of each of three
@@ -1550,7 +1488,7 @@ fn least<S: Simd>(simd: S, predicted: &[F<S>; 16]) -> (U<S>, F<S>) {
 /// Mode 6's prediction for the blocks of `group`, then that of modes 5 and
 /// 4 offered after it, four rotations a family, to a list of `KEPT` for
 /// each block, kept in `work` with each block's moments and its outline in
-/// mode 6's channels: what `whole_lean` offers a list, opaque blocks'
+/// mode 6's channels: what `whole_block` offers a list, opaque blocks'
 /// where `HELD` and others' otherwise, by the model's turns and the
 /// prediction that settles a block of `tuning`, Fast's or Default's. Where
 /// `AXES`, as for Fast's fit, the axes the fit would find again are kept

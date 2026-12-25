@@ -94,45 +94,7 @@ pub(crate) fn principal(
     weight: &[f32; 4],
     turns: u8,
 ) -> Principal {
-    outline_of(|c, d| moments.scatter(c, d) as f32, channels, weight, turns)
-}
-
-/// A scatter matrix as floats, times its pixels' count: its upper
-/// triangle, each entry at its place in [`PAIR`]. The matrix is
-/// symmetric, so this is all of it.
-pub(crate) type Scatter = [f32; 10];
-
-/// The scatter matrix of `moments`, each entry made once for every plane
-/// of the same pixels to read.
-pub(crate) fn scatter(moments: &Moments) -> Scatter {
-    let mut entries = [0.0; 10];
-    for c in 0..4 {
-        for d in c..4 {
-            entries[PAIR[c][d]] = moments.scatter(c, d) as f32;
-        }
-    }
-    entries
-}
-
-/// [`principal`] of the scatter matrix `scatter`: the same outline, from
-/// the same entries.
-pub(crate) fn principal_in(
-    scatter: &Scatter,
-    channels: &[usize],
-    weight: &[f32; 4],
-    turns: u8,
-) -> Principal {
-    outline_of(|c, d| scatter[PAIR[c][d]], channels, weight, turns)
-}
-
-/// [`principal`] of the matrix whose entries `entry` gives.
-#[inline(always)]
-fn outline_of(
-    entry: impl Fn(usize, usize) -> f32,
-    channels: &[usize],
-    weight: &[f32; 4],
-    turns: u8,
-) -> Principal {
+    let entry = |c: usize, d: usize| moments.scatter(c, d) as f32;
     // As in `principals`, a plane whose weights are all 1 leaves out the
     // multiplications by them.
     let unit = channels
@@ -150,6 +112,23 @@ fn outline_of(
         (3, true) => principal_of::<3, true>(entry, channels, weight, turns),
         (_, true) => principal_of::<4, true>(entry, channels, weight, turns),
     }
+}
+
+/// A scatter matrix as floats, times its pixels' count: its upper
+/// triangle, each entry at its place in [`PAIR`]. The matrix is
+/// symmetric, so this is all of it.
+pub(crate) type Scatter = [f32; 10];
+
+/// The scatter matrix of `moments`, each entry made once for every plane
+/// of the same pixels to read.
+pub(crate) fn scatter(moments: &Moments) -> Scatter {
+    let mut entries = [0.0; 10];
+    for c in 0..4 {
+        for d in c..4 {
+            entries[PAIR[c][d]] = moments.scatter(c, d) as f32;
+        }
+    }
+    entries
 }
 
 /// The sum of `term` over `N` channels, added from the first.
@@ -170,27 +149,12 @@ fn sum<const N: usize>(term: impl Fn(usize) -> f32) -> f32 {
 /// short of the sign of a zero, which nothing that reads an outline tells
 /// apart.
 #[inline(always)]
-pub(crate) fn principal_of<const N: usize, const UNIT: bool>(
+fn principal_of<const N: usize, const UNIT: bool>(
     entry: impl Fn(usize, usize) -> f32,
     channels: &[usize],
     weight: &[f32; 4],
     turns: u8,
 ) -> Principal {
-    principal_turned::<N, UNIT>(entry, channels, weight, turns).0
-}
-
-/// [`principal_of`], and the vector it multiplied `turns` times taken one
-/// turn more, which the eigenvalue is read from: the axis the quick fit
-/// finds by `turns + 1` turns of its own from the same matrix, the same
-/// floats by the same operations in the same order, wherever the trace is
-/// above nothing (`quick::axis`).
-#[inline(always)]
-pub(crate) fn principal_turned<const N: usize, const UNIT: bool>(
-    entry: impl Fn(usize, usize) -> f32,
-    channels: &[usize],
-    weight: &[f32; 4],
-    turns: u8,
-) -> (Principal, [f32; N]) {
     let mut scatter = [[0f32; N]; N];
     let mut w = [0f32; N];
     for i in 0..N {
@@ -259,12 +223,11 @@ pub(crate) fn principal_turned<const N: usize, const UNIT: bool>(
     for (wide, &axis) in wide.iter_mut().zip(&axis) {
         *wide = pick(some, axis, 0.0);
     }
-    let outline = Principal {
+    Principal {
         trace: pick(some, trace, 0.0),
         l1: pick(some, l1, 0.0),
         axis: wide,
-    };
-    (outline, next)
+    }
 }
 
 /// Whether `trace` is not at or under nothing: the test a plane is told
@@ -886,9 +849,10 @@ pub(in crate::bc7::encode::analytic) const FITTED: [Curve; KINDS] = [
     },
 ];
 
-/// The model's curves for the planes the lean ways cost as several kinds
-/// at once, each group laid out entry by entry ([`Laid`]): made once an
-/// encode from the tuning's, for each block to read.
+/// The model's curves for the planes the lean estimate costs as several
+/// kinds at once, each group laid out entry by entry ([`Laid`]): for the
+/// tests, which make it a block at a time.
+#[cfg(test)]
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Families {
     /// The colours of three channels in modes 5, 4 with two-bit indices and
@@ -905,6 +869,7 @@ pub(crate) struct Families {
     pub(super) six: Laid,
 }
 
+#[cfg(test)]
 impl Families {
     /// The curves of `model`, one for each kind, laid out.
     pub(crate) const fn of(model: &[Curve; KINDS]) -> Self {

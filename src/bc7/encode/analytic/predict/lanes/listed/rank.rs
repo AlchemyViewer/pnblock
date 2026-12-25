@@ -1,5 +1,5 @@
 //! [`Effort::Default`](crate::Effort::Default)'s predictor with blocks in
-//! vector lanes: the choices [`rank_with`](super::super::super::rank_with)
+//! vector lanes: the choices [`rank_by`](super::super::super::rank_by)
 //! lists for each block, sixteen blocks at a time.
 //!
 //! Under [`Tuning::DEFAULT`] the predictor offers a block mode 6, mode 5's
@@ -37,11 +37,11 @@
 use fearless_simd::prelude::*;
 
 use crate::bc7::encode::analytic::model::lanes::{CURVES, costs};
-use crate::bc7::encode::analytic::model::{Curve, KINDS, KNOTS, M1, M3, M7};
+use crate::bc7::encode::analytic::model::{Curve, FITTED, KINDS, KNOTS, M1, M3, M7};
 use crate::bc7::encode::analytic::stats::{PAIR, SECOND};
 
 use super::super::super::super::kernel::channels;
-use super::super::super::{Form, MARGIN, Shortlist, Tuning};
+use super::super::super::{MARGIN, Shortlist, Tuning};
 use super::super::{
     F, LANES, M, Ranked, Rooms, U, Work, bit, entries_at, gather_in, mean_of, offer_threes, pick,
     read, scatter, sums, turned, weighed,
@@ -68,21 +68,15 @@ const fn same_curves(a: &[Curve; KINDS], b: &[Curve; KINDS]) -> bool {
     true
 }
 
-// The curves laid out for Fast's lanes are this tuning's too.
+// The curves laid out for the lanes ([`CURVES`]) are both efforts'.
 const _: () = assert!(
-    same_curves(&Tuning::FAST.model, &Tuning::DEFAULT.model),
-    "Fast's curves are Default's"
+    same_curves(&Tuning::FAST.model, &FITTED) && same_curves(&Tuning::DEFAULT.model, &FITTED),
+    "the lanes' curves are the efforts'"
 );
 
-// The predictor as it is here: every mode, every partition scored, no
-// gates, the small planes in closed form, and costs read off the curves.
+// The predictor as it is here: every mode, and every partition scored.
 const _: () = assert!(
-    Tuning::DEFAULT.modes == 0xFF
-        && matches!(Tuning::DEFAULT.shortlist, Shortlist::Every)
-        && !Tuning::DEFAULT.gates
-        && !Tuning::DEFAULT.split
-        && Tuning::DEFAULT.closed
-        && matches!(Tuning::DEFAULT.form, Form::Curves),
+    Tuning::DEFAULT.modes == 0xFF && matches!(Tuning::DEFAULT.shortlist, Shortlist::Every),
     "Default's predictor as offered here"
 );
 
@@ -94,11 +88,12 @@ const _: () = assert!(
     "four choices kept for every block"
 );
 
-/// A list of four in lanes that takes choices offered in any order, as the
-/// predictor's list does: by their prediction, and of two predicted alike,
-/// the one earlier in the predictor's order first, each place's order kept
-/// beside its choice. What it is made of was offered before any partition
-/// into two, and comes before them all.
+/// A list of four in lanes that takes choices offered in any order and
+/// keeps them as the predictor's list does, offered them in its own: by
+/// their prediction, and of two predicted alike, the one earlier in the
+/// predictor's order first, each place's order kept beside its choice.
+/// What it is made of was offered before any partition into two, and comes
+/// before them all.
 struct Ordered<S: Simd> {
     list: Ranked<S, KEPT>,
     order: [U<S>; KEPT],

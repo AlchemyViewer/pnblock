@@ -5,7 +5,7 @@
 //! A batch of blocks is cut from the image and binned, the opaque blocks
 //! and the others, as Fast's are. The predictor's lists are made sixteen
 //! blocks at a time ([`rank`]), each block's four choices those
-//! [`rank_with`](super::super::rank_with) lists. The planes of every choice
+//! [`rank_by`](super::super::rank_by) lists. The planes of every choice
 //! listed are then binned by how they are stored and fitted sixteen at a
 //! time ([`super::fit`]), and each block is the first of its choices of
 //! least error.
@@ -44,7 +44,6 @@ use crate::pixels::Pixels;
 use super::super::super::bins::Estimates;
 use super::super::super::kernel::Room;
 use super::super::super::kernel::layout::{LANE_WEIGHT, LAYOUTS, Layout};
-use super::super::super::model::Families;
 use super::super::super::stats::Stats;
 use super::super::super::{
     DEFAULT, DEFAULT_EXACT, IN_ORDER, Tuning, encode_within, fit_under, grey_kept, order,
@@ -56,9 +55,6 @@ use super::{BATCH, Binned, LANES, PLANES, Rooms, Work, assembled, extremes, fit_
 use crate::bc7::encode::visible::Scales;
 use crate::encode::color::weigh::Weigh;
 
-/// The tuning's curves, laid out once.
-static FAMILIES: Families = Families::of(&Tuning::DEFAULT.model);
-
 /// [`Effort::Default`](crate::Effort::Default)'s tuning for the encode
 /// `work` is for: with exact extremes where it asks for them.
 #[cfg_attr(not(debug_assertions), inline(always))]
@@ -69,19 +65,11 @@ fn default_of(work: &Work) -> &'static Tuning {
 /// The most planes a block's choices can have: three each.
 const MOST_PLANES: usize = 3 * Tuning::MOST_CHECKED;
 
-// A block is the best of its choices fitted: no weight on alpha's error
-// apart from the metric's, no floor of the plainest block, and no block
-// coded straight from its extreme pixels. The list is the predictor's
-// whole: none of its choices left unfitted for being predicted far over
-// the best. A block with alpha has room for those offered beside it.
+// The list is the predictor's whole: none of its choices left unfitted for
+// being predicted far over the best. A block with alpha has room for those
+// offered beside it.
 const _: () = assert!(
-    Tuning::DEFAULT.alpha_weight <= 1
-        && !Tuning::DEFAULT.floor
-        && Tuning::DEFAULT.flat <= 0.0
-        && Tuning::DEFAULT.margin <= 0.0
-        && Tuning::DEFAULT.narrow[0] <= 0.0
-        && Tuning::DEFAULT.narrow[1] <= 0.0
-        && Tuning::DEFAULT.narrow[2] <= 0.0
+    Tuning::DEFAULT.margin <= 0.0
         && Tuning::DEFAULT.exact_more >= 1
         && (Tuning::DEFAULT.checked_alpha + Tuning::DEFAULT.exact_more) as usize
             <= Tuning::MOST_CHECKED,
@@ -106,15 +94,12 @@ pub(super) fn listed_alone(
     let opaque = super::super::super::opaque(stats);
     let size = DEFAULT.checked_for(opaque);
     let mut out = [super::super::Candidate::NONE; Tuning::MOST_CHECKED];
-    let mut axes = super::super::Axes::NONE;
     let count = super::super::rank_by(
         stats,
         opaque,
         (&weigh.weights, &weigh.floats()),
         &DEFAULT,
-        &FAMILIES,
         &mut out[..size],
-        &mut axes,
     );
     for (place, candidate) in out[..count].iter().enumerate() {
         work.listed[at][place] = candidate.choice.bits();
@@ -210,7 +195,7 @@ fn encode_in<S: Simd>(
     if !super::predicts_in_lanes(weigh) || (limit.is_some() && !in_lanes) {
         let (level, tuning) = (simd.level(), default_of(work));
         return blockwise(pixels, blocks, (across, weigh, false), |_, texels| {
-            encode_within(level, &mut stats, texels, weigh, tuning, &FAMILIES, limit)
+            encode_within(level, &mut stats, texels, weigh, tuning, limit)
         });
     }
     let mut start = 0;
@@ -635,17 +620,8 @@ fn check_list(stats: &Stats, work: &Work, at: usize, weigh: &Weigh) {
     let opaque = super::super::super::opaque(stats);
     let mut out = [super::super::Candidate::NONE; Tuning::MOST_CHECKED];
     let size = DEFAULT.checked_for(opaque);
-    let mut axes = super::super::Axes::NONE;
     let wf = weigh.floats();
-    let count = super::super::rank_by(
-        stats,
-        opaque,
-        (weights, &wf),
-        &DEFAULT,
-        &FAMILIES,
-        &mut out[..size],
-        &mut axes,
-    );
+    let count = super::super::rank_by(stats, opaque, (weights, &wf), &DEFAULT, &mut out[..size]);
     let mut expected = [(0u16, 0u32); Tuning::MOST_CHECKED];
     for (expected, candidate) in expected.iter_mut().zip(&out[..count]) {
         *expected = (candidate.choice.bits(), candidate.predicted.to_bits());
@@ -686,7 +662,7 @@ fn check(
     let texels = &super::own_texels_of(work, at);
     let (mut stats, tuning) = (Stats::EMPTY, default_of(work));
     let limit = work.limit;
-    let fitted = encode_within(level, &mut stats, texels, weigh, tuning, &FAMILIES, limit);
+    let fitted = encode_within(level, &mut stats, texels, weigh, tuning, limit);
     assert_eq!(
         made,
         (fitted.block.bytes(), fitted.error),

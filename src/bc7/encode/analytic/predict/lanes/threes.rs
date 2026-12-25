@@ -12,9 +12,7 @@ use crate::bc7::encode::analytic::stats::THIRD;
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 use super::entries;
 
-use super::{
-    F, LANES, Offered, Outline, Reading, U, mean_of, pick, scatter, sums, turned, weighed,
-};
+use super::{F, LANES, Offered, Outline, Reading, U, mean_of, scatter, sums, turned, weighed};
 
 /// Each pixel's products of two colours of sixteen blocks whose pixels are
 /// `x`, in the order [`Whole::pairs`] holds them: red by red, by green and
@@ -342,26 +340,7 @@ fn read_counted<S: Simd>(outline: &Outline<S>, size: u8, mean: f32) -> Reading<S
             outline.l1 / (count * count),
         )
     };
-    // The rest as `read` takes it.
-    let spread = if mean.to_bits() == 1f32.to_bits() {
-        spread
-    } else {
-        spread / F::splat(simd, mean)
-    };
-    let small = spread.simd_lt(F::splat(simd, 0.125));
-    let bits: U<S> = spread.bitcast();
-    let knot = ((bits >> 23) - U::splat(simd, 127 - 3 - 1)).min(U::splat(simd, 18));
-    let fraction: F<S> =
-        ((bits & U::splat(simd, 0x007F_FFFF)) | U::splat(simd, 0x3F80_0000)).bitcast();
-    Reading {
-        line,
-        knot: small.select(U::splat(simd, 0), knot),
-        along: pick(
-            small,
-            spread * F::splat(simd, 8.0),
-            fraction - F::splat(simd, 1.0),
-        ),
-    }
+    Reading::of(line, spread, mean)
 }
 
 /// The costs [`costs`] reads of modes 0 and 2 for a subset of `count`

@@ -2,148 +2,14 @@
 //! order, and each fast way beside the general one it stands for.
 
 use super::super::Tuning;
-use super::super::model::{Families, LANES, M1, M3, M7, Principal};
+use super::super::model::{LANES, M1, M3, M7};
 use super::super::stats::{Moments, SECOND, Stats};
 use super::bounds::{Bound, leasts};
 use super::curves::{Model, counted};
 use super::shortlists::wanted;
 use super::subsets::{partitions, partitions_at_once};
-use super::whole::{whole_general, whole_lean};
-use super::{Axes, Candidate, List, NO_PART, Part, Sink, choice, order, rank_into};
+use super::{Candidate, List, NO_PART, Part, Sink, choice, order, rank_into};
 use crate::bc7::choice::Choice;
-
-/// Mode 6 and modes 5 and 4 for the block `stats` is of, each with its
-/// parts, the general way and then the way taken where every channel has
-/// some weight and the curves are read, with the whole block's outline
-/// and whether mode 6 settles it: for the tests to hold the two alike. The
-/// second is empty where its way is not taken.
-#[cfg(test)]
-pub(crate) fn rotations_both(
-    stats: &Stats,
-    opaque: bool,
-    weights: &[u32; 4],
-    tuning: &Tuning,
-) -> [(std::vec::Vec<Candidate>, Principal, bool); 2] {
-    let families = Families::of(&tuning.model);
-    let model = Model {
-        tuning,
-        families: &families,
-        weight: weights.map(|weight| weight as f32),
-        unit: *weights == [1; 4],
-    };
-    let held = opaque && weights[3] != 0;
-    let (whole_channels, whole_count) = if held {
-        counted(&[0, 1, 2], weights)
-    } else {
-        counted(&[0, 1, 2, 3], weights)
-    };
-    let whole_channels = &whole_channels[..whole_count];
-    let whole = &stats.whole;
-    let n = whole.n;
-    let six = tuning.modes >> 6 & 1 != 0;
-    let modes = [tuning.modes >> 5 & 1 != 0, tuning.modes >> 4 & 1 != 0];
-    let mut lists = [[Candidate::NONE; 13]; 2];
-    let mut list = List {
-        out: &mut lists[0],
-        count: 0,
-    };
-    let (outline, settled) = whole_general(
-        stats,
-        &model,
-        held,
-        weights,
-        whole_channels,
-        modes,
-        &mut list,
-    );
-    let general = (list.count, outline, settled);
-    let mut lean = (0, Principal::default(), false);
-    if !(n == 0 || model.spans() || weights.contains(&0)) {
-        let mut list = List {
-            out: &mut lists[1],
-            count: 0,
-        };
-        let l = &mut list;
-        let mut kept = Axes::NONE;
-        let (outline, settled) = match (held, model.unit, n == 16) {
-            (false, false, false) => {
-                whole_lean::<false, false, false>(&model, whole, six, modes, l, &mut kept)
-            }
-            (false, false, true) => {
-                whole_lean::<false, false, true>(&model, whole, six, modes, l, &mut kept)
-            }
-            (false, true, false) => {
-                whole_lean::<false, true, false>(&model, whole, six, modes, l, &mut kept)
-            }
-            (false, true, true) => {
-                whole_lean::<false, true, true>(&model, whole, six, modes, l, &mut kept)
-            }
-            (true, false, false) => {
-                whole_lean::<true, false, false>(&model, whole, six, modes, l, &mut kept)
-            }
-            (true, false, true) => {
-                whole_lean::<true, false, true>(&model, whole, six, modes, l, &mut kept)
-            }
-            (true, true, false) => {
-                whole_lean::<true, true, false>(&model, whole, six, modes, l, &mut kept)
-            }
-            (true, true, true) => {
-                whole_lean::<true, true, true>(&model, whole, six, modes, l, &mut kept)
-            }
-        };
-        lean = (list.count, outline, settled);
-    }
-    let [first, second] = &lists;
-    [
-        (first[..general.0].to_vec(), general.1, general.2),
-        (second[..lean.0].to_vec(), lean.1, lean.2),
-    ]
-}
-
-/// The axes the predictor keeps for the block `stats` is of, every choice
-/// offered: each with the channels and the pixels of its plane, for the
-/// tests to hold each to the fit's own.
-#[cfg(test)]
-pub(crate) fn axes_of(
-    stats: &Stats,
-    opaque: bool,
-    weights: &[u32; 4],
-    tuning: &Tuning,
-) -> std::vec::Vec<(std::vec::Vec<usize>, u16, [f32; 4])> {
-    let mut every = Every(std::vec::Vec::new());
-    let mut axes = Axes::NONE;
-    let families = Families::of(&tuning.model);
-    let weight = weights.map(|weight| weight as f32);
-    rank_into(
-        stats,
-        opaque,
-        (weights, &weight),
-        tuning,
-        &families,
-        &mut every,
-        &mut axes,
-    );
-    let second = SECOND[usize::from(axes.partition) & 63];
-    let mut kept = std::vec::Vec::new();
-    for (at, (&key, &axis)) in axes.keys.iter().zip(&axes.planes).enumerate() {
-        let channels: std::vec::Vec<usize> = (0..4)
-            .map(|place| usize::from(key >> (4 * place) & 15))
-            .take_while(|&channel| channel != 0)
-            .map(|channel| channel - 1)
-            .collect();
-        let mask = if at == Axes::SUBSET {
-            !second
-        } else if at == Axes::SUBSET + 1 {
-            second
-        } else {
-            u16::MAX
-        };
-        if key != 0 {
-            kept.push((channels, mask, axis));
-        }
-    }
-    kept
-}
 
 /// The list of `size` that `offers` leave, offered in the order given: for
 /// the tests to hold a list offered out of the predictor's order to the
@@ -200,7 +66,6 @@ pub(super) struct Every(std::vec::Vec<Candidate>);
 #[cfg(test)]
 impl Sink for Every {
     const ORDERED: bool = false;
-    const LEAST: bool = false;
 
     fn offer(&mut self, choice: Choice, predicted: f32, parts: impl FnOnce() -> [Part; 3]) {
         self.0.push(Candidate {
@@ -237,18 +102,8 @@ pub(crate) fn rank_in_order(
     tuning: &Tuning,
 ) -> std::vec::Vec<Candidate> {
     let mut every = Every(std::vec::Vec::new());
-    let mut axes = Axes::NONE;
-    let families = Families::of(&tuning.model);
     let weight = weights.map(|weight| weight as f32);
-    rank_into(
-        stats,
-        opaque,
-        (weights, &weight),
-        tuning,
-        &families,
-        &mut every,
-        &mut axes,
-    );
+    rank_into(stats, opaque, (weights, &weight), tuning, &mut every);
     every.0.sort_by(|a, b| {
         a.predicted
             .partial_cmp(&b.predicted)
@@ -269,10 +124,8 @@ pub(crate) fn leasts_both(
     weights: &[u32; 4],
     tuning: &Tuning,
 ) -> ([f32; 64], Option<[f32; 64]>) {
-    let families = Families::of(&tuning.model);
     let model = Model {
         tuning,
-        families: &families,
         weight: weights.map(|weight| weight as f32),
         unit: *weights == [1; 4],
     };
@@ -293,18 +146,13 @@ pub(crate) fn leasts_both(
     let (kinds, wanted) = wanted(&model, modes);
     let kinds = &kinds[..wanted];
     let whole = &stats.whole;
-    let many = if model.spans() || wanted == 0 {
-        None
-    } else {
-        match (channels, model.unit) {
-            ([0, 1, 2], false) => Some(leasts::<3, false>(&stats.seconds(), whole, &model, kinds)),
-            ([0, 1, 2], true) => Some(leasts::<3, true>(&stats.seconds(), whole, &model, kinds)),
-            ([0, 1, 2, 3], false) => {
-                Some(leasts::<4, false>(&stats.seconds(), whole, &model, kinds))
-            }
-            ([0, 1, 2, 3], true) => Some(leasts::<4, true>(&stats.seconds(), whole, &model, kinds)),
-            _ => None,
-        }
+    let many = match (channels, model.unit) {
+        _ if wanted == 0 => None,
+        ([0, 1, 2], false) => Some(leasts::<3, false>(&stats.seconds(), whole, &model, kinds)),
+        ([0, 1, 2], true) => Some(leasts::<3, true>(&stats.seconds(), whole, &model, kinds)),
+        ([0, 1, 2, 3], false) => Some(leasts::<4, false>(&stats.seconds(), whole, &model, kinds)),
+        ([0, 1, 2, 3], true) => Some(leasts::<4, true>(&stats.seconds(), whole, &model, kinds)),
+        _ => None,
     };
     (alone, many)
 }
@@ -322,10 +170,8 @@ pub(crate) fn partitions_both(
     weights: &[u32; 4],
     tuning: &Tuning,
 ) -> [std::vec::Vec<Candidate>; 2] {
-    let families = Families::of(&tuning.model);
     let model = Model {
         tuning,
-        families: &families,
         weight: weights.map(|weight| weight as f32),
         unit: *weights == [1; 4],
     };
@@ -345,34 +191,24 @@ pub(crate) fn partitions_both(
             moments[2 * at] = stats.whole.less(&second);
             moments[2 * at + 1] = second;
         }
-        partitions(
-            stats,
-            &model,
-            channels,
-            modes,
-            batch,
-            &moments,
-            &mut general,
-        );
+        partitions(&model, channels, modes, batch, &moments, &mut general);
     }
     let mut at_once = Every(std::vec::Vec::new());
-    if !model.spans() {
-        let every = &mut at_once;
-        match (channels, model.unit) {
-            ([0, 1, 2], false) => {
-                partitions_at_once::<3, false, _>(stats, &model, modes, !0, every);
-            }
-            ([0, 1, 2], true) => {
-                partitions_at_once::<3, true, _>(stats, &model, modes, !0, every);
-            }
-            ([0, 1, 2, 3], false) => {
-                partitions_at_once::<4, false, _>(stats, &model, modes, !0, every);
-            }
-            ([0, 1, 2, 3], true) => {
-                partitions_at_once::<4, true, _>(stats, &model, modes, !0, every);
-            }
-            _ => {}
+    let every = &mut at_once;
+    match (channels, model.unit) {
+        ([0, 1, 2], false) => {
+            partitions_at_once::<3, false, _>(stats, &model, modes, !0, every);
         }
+        ([0, 1, 2], true) => {
+            partitions_at_once::<3, true, _>(stats, &model, modes, !0, every);
+        }
+        ([0, 1, 2, 3], false) => {
+            partitions_at_once::<4, false, _>(stats, &model, modes, !0, every);
+        }
+        ([0, 1, 2, 3], true) => {
+            partitions_at_once::<4, true, _>(stats, &model, modes, !0, every);
+        }
+        _ => {}
     }
     [general.0, at_once.0]
 }

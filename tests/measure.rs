@@ -306,8 +306,11 @@ fn a_measure_refuses_rows_past_their_bound() {
     let _ = metrics::error(pixels, &rgba, &measure);
 }
 
+/// The list a tool is given holds one partition into two a mode where the
+/// tuning scores only the one nearest the block's split, and several where
+/// it scores every one; and the predictor and an encode run under either.
 #[test]
-fn a_shortlist_of_none_lists_no_choice_of_two_subsets() {
+fn the_shortlist_says_how_many_partitions_are_listed() {
     let (width, height) = (32, 32);
     let (smooth, rough) = (photo(width, height), harsh(width, height));
     let pixels = Pixels::rgba8(&rough, width, height, 4 * width as usize);
@@ -321,33 +324,24 @@ fn a_shortlist_of_none_lists_no_choice_of_two_subsets() {
         predicted: 0.0,
         parts: [measure::Part::default(); 3],
     };
-    // How many choices of two subsets `tuning`'s lists for the blocks hold.
-    let twos = |tuning: &Tuning| -> usize {
-        let mut twos = 0;
-        let mut ranked = vec![empty; measure::CHOICES];
-        for block in &blocks {
-            let count = measure::rank(block, Metric::Uniform, tuning, &mut ranked);
-            assert!(count > 0, "{tuning:?}");
-            twos += ranked[..count]
-                .iter()
-                .filter(|ranked| matches!(ranked.choice.mode().number(), 1 | 3 | 7))
-                .count();
-        }
-        twos
-    };
-    for shortlist in [Shortlist::Sign(0), Shortlist::Shape(0), Shortlist::Proxy(0)] {
+    for (shortlist, most) in [(Shortlist::Sign, 1), (Shortlist::Every, 64)] {
         for base in [Tuning::DEFAULT, Tuning::FAST] {
             let tuning = Tuning { shortlist, ..base };
-            assert_eq!(twos(&tuning), 0, "{shortlist:?}");
-            let one = Tuning {
-                shortlist: match shortlist {
-                    Shortlist::Sign(_) => Shortlist::Sign(1),
-                    Shortlist::Shape(_) => Shortlist::Shape(1),
-                    _ => Shortlist::Proxy(1),
-                },
-                ..base
-            };
-            assert!(twos(&one) > 0, "{shortlist:?}");
+            let mut ranked = vec![empty; measure::CHOICES];
+            let mut twos = 0;
+            for block in &blocks {
+                let count = measure::rank(block, Metric::Uniform, &tuning, &mut ranked);
+                assert!(count > 0, "{tuning:?}");
+                for mode in [1, 3, 7] {
+                    let listed = ranked[..count]
+                        .iter()
+                        .filter(|ranked| ranked.choice.mode().number() == mode)
+                        .count();
+                    assert!(listed == 0 || listed == most, "{shortlist:?}: {listed}");
+                    twos += listed;
+                }
+            }
+            assert!(twos > 0, "{shortlist:?}");
             let _ = measure::predict_all(&blocks, Metric::Uniform, &tuning, true);
             for effort in [Effort::Fast, Effort::Default] {
                 let mut out = blocks_of(width, height);

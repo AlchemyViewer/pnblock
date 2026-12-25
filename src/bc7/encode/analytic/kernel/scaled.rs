@@ -141,7 +141,7 @@ fn spread<S: Simd, const N: usize>(
     let (omega, scatter) = scatter_of(simd, planes, scales);
     let ones = [F::splat(simd, 1.0); N];
     let (axis, flat) = axis::<S, N>(&scatter, &ones, tuning.fit_turns);
-    let weight = weights_along(simd, planes, (&omega, &axis), index_bits, tuning);
+    let weight = weights_along(simd, planes, (&omega, &axis), index_bits);
     (weight, flat)
 }
 
@@ -226,8 +226,8 @@ fn scatter_of<S: Simd, const N: usize>(
 
 /// Each pixel's weight, that of the level it is assigned, along the axis
 /// `axis` of the planes `planes`, of `index_bits`-bit indices, between the
-/// least and greatest places of the pixels whose weight `omega` counts, as
-/// the tuning `tuning` insets them, for [`spread`].
+/// least and greatest places of the pixels whose weight `omega` counts, for
+/// [`spread`].
 #[cfg_attr(debug_assertions, inline(never))]
 #[cfg_attr(not(debug_assertions), inline(always))]
 fn weights_along<S: Simd, const N: usize>(
@@ -235,7 +235,6 @@ fn weights_along<S: Simd, const N: usize>(
     planes: &Planes<'_, S, N>,
     (omega, axis): (&[F<S>; 16], &[F<S>; N]),
     index_bits: u8,
-    tuning: &Tuning,
 ) -> [F<S>; 16] {
     let zero = F::splat(simd, 0.0);
     let x = planes.x;
@@ -254,11 +253,7 @@ fn weights_along<S: Simd, const N: usize>(
         low = low.min(pick(counts, place, F::splat(simd, f32::INFINITY)));
         high = high.max(pick(counts, place, F::splat(simd, f32::NEG_INFINITY)));
     }
-    let span = high - low;
-    let [inset_low, inset_high] = tuning.insets[0];
-    let from = low + F::splat(simd, inset_low) * span;
-    let to = high - F::splat(simd, inset_high) * span;
-    let reach = to - from;
+    let (from, reach) = (low, high - low);
     let levels = bptc::weights(index_bits);
     let mut weight = [zero; 16];
     if index_bits == 2 {
@@ -1049,12 +1044,12 @@ pub(in crate::bc7::encode::analytic) fn fit<S: Simd, const N: usize, const KIND:
         extremes,
         fitted_indices,
     );
-    // Pinned, and free where the pinned fit's error is over the free one's
-    // by more than the margin: none under exact extremes, which pin always.
-    let margin = tuning.margin_of();
-    if margin != 0 && pins.is_some() {
+    // Pinned, and free where the pinned fit's error and the price of what it
+    // loses are over the free one's.
+    let free_too = tuning.tries_free() && pins.is_some();
+    if free_too {
         let free = finish::<S, N, KIND>(simd, both, &first, (None, shape), extremes, free_indices);
-        fitted.keep_free(&free, margin, extremes);
+        fitted.keep_free(&free, extremes);
     }
     // The ends the quick fit finds without the scales, indexed and
     // counted by them: kept in each lane where they cost less. The scales
@@ -1075,14 +1070,14 @@ pub(in crate::bc7::encode::analytic) fn fit<S: Simd, const N: usize, const KIND:
         let pins = pins_of::<S, N>(simd, codes, &first.targets, shape);
         let ends = super::round::round::<S, N, KIND>(simd, &first, &planes.w, pins.as_ref(), shape);
         let mut unscaled = indexed::<S, N>(simd, both, (&ends, shape), extremes, unscaled_indices);
-        if margin != 0 && pins.is_some() {
+        if free_too {
             let ends = super::round::round::<S, N, KIND>(simd, &first, &planes.w, None, shape);
             let free = indexed::<S, N>(simd, both, (&ends, shape), extremes, unscaled_free);
-            unscaled.keep_free(&free, margin, extremes);
+            unscaled.keep_free(&free, extremes);
         }
         unscaled
     };
-    fitted.keep_free(&unscaled, 1, extremes);
+    fitted.keep_free(&unscaled, extremes);
     let lanes = (1u32 << count) - 1;
     let flat = u32::from(first.flat) & lanes;
     let mut alone = 0;
@@ -1090,9 +1085,9 @@ pub(in crate::bc7::encode::analytic) fn fit<S: Simd, const N: usize, const KIND:
         let (mut one, unreached) =
             one_value::<S, N, KIND>(simd, both, &first, (pins.as_ref(), shape), one_indices);
         alone |= u32::from(unreached) & flat;
-        if margin != 0 && pins.is_some() {
+        if free_too {
             let (free, _) = one_value::<S, N, KIND>(simd, both, &first, (None, shape), one_free);
-            one.keep_free(&free, margin, extremes);
+            one.keep_free(&free, extremes);
         }
         fitted.take(&one, flat as u16);
     }

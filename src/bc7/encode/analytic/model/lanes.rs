@@ -12,15 +12,15 @@ use fearless_simd::u8x64;
 
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 use super::super::kernel::load::entries;
-use super::super::kernel::{F, LANES, U};
+use super::super::kernel::{F, LANES, U, pick};
 use super::{
     FITTED, KNOTS, M0, M1, M2, M3, M4_COLOR_2, M4_COLOR_3, M4_LONE_2, M4_LONE_3, M4_PAIR_2,
     M4_PAIR_3, M5_COLOR, M5_LONE, M5_PAIR, M6, M6_HELD, M7,
 };
 
-/// The fitted curves laid out a kind at a time, in the families
-/// [`Families`](super::Families) lays out entry by entry, for a vector of
-/// planes to read: what both lanes' estimates read.
+/// The fitted curves laid out a kind at a time, each family's four kinds
+/// together, for a vector of planes to read: what both lanes' estimates
+/// read.
 pub(in crate::bc7::encode::analytic) static CURVES: Curves = Curves {
     six: columns([M6_HELD, M6, M6_HELD, M6]),
     color: columns([M5_COLOR, M4_COLOR_2, M4_COLOR_3, M5_COLOR]),
@@ -30,8 +30,10 @@ pub(in crate::bc7::encode::analytic) static CURVES: Curves = Curves {
     three: columns([M0, M2, M0, M2]),
 };
 
-/// The families of curves the predictor reads planes by: see
-/// [`Families`](super::Families), and modes 0 and 2.
+/// The families of curves the estimates read planes by, the kinds a plane is
+/// costed as together: mode 6 with alpha held, and fitted; the colours of
+/// modes 5 and 4, of three channels and of two; their lone channels; a
+/// subset of modes 1, 3 and 7; and one of modes 0 and 2.
 pub(in crate::bc7::encode::analytic) struct Curves {
     pub(in crate::bc7::encode::analytic) six: Columns,
     pub(in crate::bc7::encode::analytic) color: Columns,
@@ -78,12 +80,44 @@ const fn columns(kinds: [usize; 4]) -> Columns {
 
 /// What the model reads of a plane, a lane a plane: what no line reaches
 /// over the count, and the entry of the curves its spread is at and how
-/// far along, as [`super::read_at`] finds them.
+/// far along.
 #[derive(Clone, Copy)]
 pub(in crate::bc7::encode::analytic) struct Reading<S: Simd> {
     pub(in crate::bc7::encode::analytic) line: F<S>,
     pub(in crate::bc7::encode::analytic) knot: U<S>,
     pub(in crate::bc7::encode::analytic) along: F<S>,
+}
+
+impl<S: Simd> Reading<S> {
+    /// What the model reads of a plane of which no line reaches `line` over
+    /// its count, and whose spread is `spread`, its channels' mean weight
+    /// `mean`: the curves read at the spread over the mean, at the place
+    /// [`Place::of`](super::Place::of) finds.
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    pub(in crate::bc7::encode::analytic) fn of(line: F<S>, spread: F<S>, mean: f32) -> Self {
+        let simd = spread.simd;
+        // A quotient by 1 is the number itself, to the bit.
+        let spread = if mean.to_bits() == 1f32.to_bits() {
+            spread
+        } else {
+            spread / F::splat(simd, mean)
+        };
+        let small = spread.simd_lt(F::splat(simd, 0.125));
+        let bits: U<S> = spread.bitcast();
+        let last = U::splat(simd, KNOTS as u32 - 1);
+        let knot = ((bits >> 23) - U::splat(simd, 127 - 3 - 1)).min(last);
+        let fraction: F<S> =
+            ((bits & U::splat(simd, 0x007F_FFFF)) | U::splat(simd, 0x3F80_0000)).bitcast();
+        Self {
+            line,
+            knot: small.select(U::splat(simd, 0), knot),
+            along: pick(
+                small,
+                spread * F::splat(simd, 8.0),
+                fraction - F::splat(simd, 1.0),
+            ),
+        }
+    }
 }
 
 /// The error each of the kinds `kinds` of `curves` predicts for a plane of

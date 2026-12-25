@@ -51,31 +51,29 @@
 //! the reference's, with both fits.
 //!
 //! `TUNING` starts from the encoder's `Default` effort and takes any of
-//! `--checked N` (choices fitted), `--shortlist every|shape:K|proxy:K`,
+//! `--checked N` (choices fitted), `--shortlist every|sign` (every
+//! partition into two, or the one nearest the split at the mean),
 //! `--settle E` (no partition scored where mode 6 is predicted under E; 0
 //! scores them always, which `calibrate` does), `--modes 0,1,2,3,4,5,6,7`,
 //! `--planned` (the plan's curves in place of the fitted ones), `--curves
-//! FILE` (those a `calibrate` wrote), `--turns MODEL,FIT`, `--insets
-//! LOW:HIGH,...`, `--refits N`, `--along` (last indices along the line,
-//! not by nearest decode) and `--no-check` (P-bits and first assignment
-//! by the form, not by the error). The `Fast` effort is `--checked 1
-//! --shortlist proxy:8 --settle 64`.
+//! FILE` (those a `calibrate` wrote), `--turns MODEL,FIT`, `--margin F`
+//! (an opaque block's later choices fitted only where they are predicted
+//! within F times the first), and `--free` (nothing kept of alpha at 0 or
+//! 255), `--ends` (alpha's ends pinned to the 0 and 255 a subset holds, the
+//! efforts' own) or `--extremes` (every alpha of 0 or 255 kept exact). The
+//! `Fast` effort is `--fast`, which later arguments change in turn.
 //!
-//! The switches measured against another encoder's ideas are each off
-//! unless given: `--shortlist sign:K` (partitions nearest the split at the
-//! mean), `--gates` (variance and line gates before any partition),
-//! `--flat V` (mode 6 straight from the extreme pixels under a variance of
-//! V a pixel), `--corrected` (with `--along`: each index corrected by one
-//! level where that decodes nearer), `--correlation` (modes 4 and 5 only
-//! where a channel moves apart), `--packed` (extremes by whole numbers
-//! with the pixel's number in their low bits), `--split` (partitions into
-//! three by splitting twice), `--spans` (the spans form of the model
-//! in place of the curves), `--no-floor` (no block held to the plain
-//! mode 6 block), `--free` (nothing kept of alpha at 0 or 255), `--ends`
-//! (alpha's ends pinned to the 0 and 255 a subset holds, the efforts'
-//! own) and `--extremes` (those and every alpha of 0 or 255 kept exact). `calibrate` takes `--kinds K,...` to search
-//! only those kinds' curves, and always prints the plan's curves' and the
-//! spans form's regret beside the curves given.
+//! Four more add steps to the fit that no effort takes, to measure what
+//! they would be worth: `--insets LOW:HIGH,...` (first assignments over the
+//! span of the pixels drawn in by these parts of it, or pushed out where
+//! negative), `--refits N` (the endpoints solved again for the last
+//! indices), `--exact` (each last index the nearest of every level) and
+//! `--check` (with `--exact`: P-bits and first assignment picked by the
+//! error, not by the form).
+//!
+//! `calibrate` takes `--kinds K,...` to search only those kinds' curves,
+//! and always prints the regret of the plan's curves beside the curves
+//! given.
 //!
 //! `planes` measures the ordered cluster fit of planes with two-bit
 //! indices against the reference fit and the quick fit (`Default`'s, with
@@ -117,8 +115,8 @@ use std::time::Instant;
 use pnblock::bc7::{Block, Choice, Mode};
 use pnblock::bc7::{Encoder, Settings};
 use pnblock::measure::{
-    self, CHOICES, Cluster, Curve, Extremes, Form, KINDS, KNOTS, MOST_KEPT, Polish, Ranked,
-    Shortlist, SubsetPlane, Tuning,
+    self, CHOICES, Cluster, Curve, Extremes, KINDS, KNOTS, MOST_KEPT, Polish, Ranked, Shortlist,
+    SubsetPlane, Trial, Tuning,
 };
 use pnblock::{Effort, Level, Metric, Pixels};
 
@@ -445,23 +443,15 @@ fn args(list: impl Iterator<Item = String>) -> Args {
             "--per" => args.per = value("a count").parse().expect("a count"),
             "--seed" => args.seed = value("a number").parse().expect("a number"),
             "--first" => args.first = Some(value("a count").parse().expect("a count")),
-            "--refits" => args.tuning.refits = value("a count").parse().expect("a count"),
-            "--along" => args.tuning.exact_indices = false,
-            "--exact" => args.tuning.exact_indices = true,
-            "--no-corrected" => args.tuning.corrected = false,
+            "--refits" => {
+                args.tuning.trial.refits = value("a count").parse().expect("a count");
+            }
+            "--exact" => args.tuning.trial.exact_indices = true,
+            "--check" => args.tuning.trial.check_p = true,
             "--settle" => args.tuning.settle = value("an error").parse().expect("an error"),
-            "--gates" => args.tuning.gates = true,
-            "--flat" => args.tuning.flat = value("a variance").parse().expect("a variance"),
-            "--corrected" => args.tuning.corrected = true,
-            "--correlation" => args.tuning.correlation = true,
-            "--packed" => args.tuning.packed = true,
-            "--split" => args.tuning.split = true,
-            "--spans" => args.tuning.form = Form::Spans,
-            "--no-floor" => args.tuning.floor = false,
             "--extremes" => args.tuning.extremes = Extremes::Exact,
             "--ends" => args.tuning.extremes = Extremes::Ends,
             "--free" => args.tuning.extremes = Extremes::Free,
-            "--closed" => args.tuning.closed = true,
             "--fast" => args.tuning = Tuning::FAST,
             "--effort" => {
                 args.effort = Some(match value("an effort").as_str() {
@@ -472,24 +462,7 @@ fn args(list: impl Iterator<Item = String>) -> Args {
                     _ => panic!("--effort takes fastest, faster, fast or default"),
                 });
             }
-            "--narrow" => {
-                let given = value("three errors");
-                let parts: Vec<f32> = given
-                    .split(',')
-                    .map(|x| x.parse().expect("an error"))
-                    .collect();
-                args.tuning.narrow = [parts[0], parts[1], parts[2]];
-            }
             "--margin" => args.tuning.margin = value("a factor").parse().expect("a factor"),
-            "--margin-alpha" => {
-                args.tuning.margin_alpha = value("a factor").parse().expect("a factor");
-            }
-            "--pin-margin" => {
-                args.tuning.pin_margin = value("a factor").parse().expect("a factor");
-            }
-            "--alpha-weight" => {
-                args.tuning.alpha_weight = value("a factor").parse().expect("a factor");
-            }
             "--penalty" => args.penalty = value("a penalty").parse().expect("a penalty"),
             "--tolerance" => args.tolerance = value("decibels").parse().expect("decibels"),
             "--quality" => args.quality = value("a weight").parse().expect("a weight"),
@@ -509,7 +482,6 @@ fn args(list: impl Iterator<Item = String>) -> Args {
                     .map(|kind| 1u32 << kind.parse::<u32>().expect("a kind"))
                     .fold(0, |kinds, kind| kinds | kind);
             }
-            "--no-check" => args.tuning.check_p = false,
             "--turns" => {
                 let given = value("two counts");
                 let (model, fit) = given.split_once(',').expect("two counts, as 3,4");
@@ -529,8 +501,9 @@ fn args(list: impl Iterator<Item = String>) -> Args {
                     (1..=4).contains(&pairs.len()),
                     "one to four pairs of insets"
                 );
-                args.tuning.inset_count = pairs.len() as u8;
-                args.tuning.insets[..pairs.len()].copy_from_slice(&pairs);
+                let trial = &mut args.tuning.trial;
+                trial.inset_count = pairs.len() as u8;
+                trial.insets[..pairs.len()].copy_from_slice(&pairs);
             }
             "--planned" => args.tuning.model = Tuning::PLANNED.model,
             "--checked" => args.tuning.checked = value("a count").parse().expect("a count"),
@@ -544,13 +517,10 @@ fn args(list: impl Iterator<Item = String>) -> Args {
                     .fold(0, |modes, mode| modes | mode);
             }
             "--shortlist" => {
-                let given = value("every, shape:K or proxy:K");
-                args.tuning.shortlist = match given.split_once(':') {
-                    None if given == "every" => Shortlist::Every,
-                    Some(("shape", count)) => Shortlist::Shape(count.parse().expect("a count")),
-                    Some(("proxy", count)) => Shortlist::Proxy(count.parse().expect("a count")),
-                    Some(("sign", count)) => Shortlist::Sign(count.parse().expect("a count")),
-                    _ => panic!("--shortlist takes every, shape:K, proxy:K or sign:K"),
+                args.tuning.shortlist = match value("every or sign").as_str() {
+                    "every" => Shortlist::Every,
+                    "sign" => Shortlist::Sign,
+                    _ => panic!("--shortlist takes every or sign"),
                 };
             }
             "--curves" => args.tuning.model = read_curves(&value("a file of curves")),
@@ -676,8 +646,6 @@ struct Row {
     /// predicted, and of each mode's choices.
     best: u32,
     best_mode: [u32; 8],
-    /// The plainest encode's error.
-    plain: u32,
     /// The oracle's least error of any choice, of each mode's choices, and
     /// of the choices of the families predicted.
     least: u32,
@@ -686,15 +654,10 @@ struct Row {
 }
 
 impl Row {
-    /// The least quick-fit error of the first `k` of the list, held to
-    /// the floor.
+    /// The least quick-fit error of the first `k` of the list.
     fn first(&self, k: usize) -> u32 {
         let list = &self.list[..k.min(self.list.len())];
-        list.iter()
-            .map(|entry| entry.quick)
-            .min()
-            .unwrap_or(NONE)
-            .min(self.plain)
+        list.iter().map(|entry| entry.quick).min().unwrap_or(NONE)
     }
 
     /// The mode of the oracle's best choice: of choices as good, the one
@@ -789,7 +752,6 @@ fn rows(sample: &Sample, oracle: Option<&Oracle>, args: &Args) -> Vec<Row> {
             list,
             best: best_mode.iter().copied().min().unwrap_or(NONE),
             best_mode,
-            plain: measure::plain(&block.rgba, Metric::Uniform).1 as u32,
             least: least_mode.iter().copied().min().unwrap_or(NONE),
             least_mode,
             least_families,
@@ -819,7 +781,7 @@ const COLUMNS: [Column; 10] = [
     ("of 4", |row| row.first(4)),
     ("of 8", |row| row.first(8)),
     ("of list", |row| row.first(usize::MAX)),
-    ("of families", |row| row.best.min(row.plain)),
+    ("of families", |row| row.best),
     ("Reference, first", |row| row.list[0].reference),
     ("of families", |row| row.least_families),
     ("Oracle", |row| row.least),
@@ -973,15 +935,6 @@ fn tables(title: &str, rows: &[&Row], channels: f64) {
         .map(|count| format!("{:.1}%", 100.0 * *count as f64 / rows.len() as f64))
         .collect();
     println!("| Blocks | {} |", cells.join(" | "));
-
-    let floor = rows
-        .iter()
-        .filter(|row| row.plain < row.list[0].quick)
-        .count();
-    println!(
-        "\nThe plainest mode 6 beats the quick fit of the first choice on {floor} blocks ({:.2}%).",
-        100.0 * floor as f64 / rows.len() as f64,
-    );
 }
 
 /// The table of PSNR an image, over the image's sampled blocks, those of
@@ -990,7 +943,7 @@ fn tables(title: &str, rows: &[&Row], channels: f64) {
 fn textures(sample: &Sample, rows: &[Row]) {
     println!("\n## By image\n");
     println!("PSNR over the image's sampled blocks, in every channel the image has (three");
-    println!("without alpha, four with). The quick fits are held to the plainest mode 6.\n");
+    println!("without alpha, four with).\n");
     let heads: Vec<&str> = COLUMNS.iter().map(|c| c.0).collect();
     println!("| Image | Blocks | Opaque | {} |", heads.join(" | "));
     println!("|---|---|---|{}", "---|".repeat(COLUMNS.len()));
@@ -1041,6 +994,24 @@ fn textures(sample: &Sample, rows: &[Row]) {
     }
 }
 
+/// `tuning` in a line: what the predictor lists, and how the fit departs
+/// from the efforts'.
+fn described(tuning: &Tuning) -> String {
+    let fit = if tuning.trial == Trial::NONE {
+        "the efforts' own".to_string()
+    } else {
+        let trial = &tuning.trial;
+        format!(
+            "{} insets, {} refits, exact {}, check {}",
+            trial.inset_count, trial.refits, trial.exact_indices, trial.check_p
+        )
+    };
+    format!(
+        "Modes {:08b}, shortlist {:?}, settle {}, checked {}, extremes {:?}, fit: {fit}",
+        tuning.modes, tuning.shortlist, tuning.settle, tuning.checked, tuning.extremes,
+    )
+}
+
 fn report(args: &Args) {
     let [input, oracle] = &*args.rest else {
         panic!("a sample and its oracle to read");
@@ -1061,15 +1032,8 @@ fn report(args: &Args) {
     );
     let tuning = &args.tuning;
     println!(
-        "Modes {:08b}, shortlist {:?}, settle {}, checked {}, fit: {} insets, {} refits, exact {}, check {}; curves {}",
-        tuning.modes,
-        tuning.shortlist,
-        tuning.settle,
-        tuning.checked,
-        tuning.inset_count,
-        tuning.refits,
-        tuning.exact_indices,
-        tuning.check_p,
+        "{}; curves {}",
+        described(tuning),
         if tuning.model == Tuning::PLANNED.model {
             "the plan's"
         } else if tuning.model == Tuning::DEFAULT.model {
@@ -1092,9 +1056,8 @@ type Feature = (u8, f32, f32, f32);
 /// and its quick fit, and the best quick fit there was.
 struct Case {
     /// For each choice: each part's kind (`u8::MAX` for none), pixels,
-    /// what no line reaches and spread; the quick fit's error; and what
-    /// the spans form predicts, where the rows were ranked under it.
-    choices: Vec<([Feature; 3], u32, f32)>,
+    /// what no line reaches and spread; and the quick fit's error.
+    choices: Vec<([Feature; 3], u32)>,
     best: u32,
 }
 
@@ -1113,8 +1076,7 @@ fn cases(rows: &[&Row]) -> Vec<Case> {
                             (part.kind, part.n, line, part.l1 / (part.n * part.n))
                         }
                     });
-                    let spans = entry.ranked.parts.iter().map(measure::Part::by_spans).sum();
-                    (parts, entry.quick, spans)
+                    (parts, entry.quick)
                 })
                 .collect(),
             best: row.best,
@@ -1135,7 +1097,7 @@ fn regret_of(cases: &[Case], model: &[Curve; KINDS], threads: usize) -> f64 {
                     let mut regret = 0.0;
                     for case in chunk {
                         let mut first = (f32::INFINITY, NONE);
-                        for (parts, quick, _) in &case.choices {
+                        for (parts, quick) in &case.choices {
                             let mut predicted = 0.0;
                             for &(kind, n, line, spread) in parts {
                                 if kind != u8::MAX {
@@ -1161,22 +1123,6 @@ fn regret_of(cases: &[Case], model: &[Curve; KINDS], threads: usize) -> f64 {
     parts.iter().sum()
 }
 
-/// The prediction regret of `cases` under the spans form: as
-/// [`regret_of`], the choice first by what the spans form predicts.
-fn regret_by_spans(cases: &[Case]) -> f64 {
-    let mut regret = 0.0;
-    for case in cases {
-        let mut first = (f32::INFINITY, NONE);
-        for &(_, quick, spans) in &case.choices {
-            if spans < first.0 {
-                first = (spans, quick);
-            }
-        }
-        regret += f64::from(first.1) - f64::from(case.best);
-    }
-    regret
-}
-
 /// The curves found by a search from `start` for the least prediction
 /// regret over `cases`: each kind's curve as a whole, its line's factor
 /// and each of its costs in turn, multiplied or divided by a factor that
@@ -1185,7 +1131,7 @@ fn regret_by_spans(cases: &[Case]) -> f64 {
 fn search(cases: &[Case], start: &[Curve; KINDS], kinds: u32, threads: usize) -> [Curve; KINDS] {
     let mut read = [[false; KNOTS]; KINDS];
     for case in cases {
-        for (parts, _, _) in &case.choices {
+        for (parts, _) in &case.choices {
             for &(kind, _, _, spread) in parts {
                 if kind != u8::MAX {
                     let (at, _) = knot(spread);
@@ -1253,17 +1199,12 @@ fn calibrate(args: &Args) {
     };
     let sample = Sample::read(input).expect("the sample is read");
     // Every partition is scored, so that every choice has its parts, in
-    // every block, and the spans taken, for that form's regret beside the
-    // curves'. No gate keeps any choice off.
+    // every block.
     let args = Args {
         tuning: Tuning {
             shortlist: Shortlist::Every,
             settle: 0.0,
-            gates: false,
-            correlation: false,
             settle_last: 0.0,
-            split: false,
-            form: Form::Spans,
             ..args.tuning
         },
         rest: Vec::new(),
@@ -1282,14 +1223,11 @@ fn calibrate(args: &Args) {
     let whole = cases(&all);
     let half_cases = [cases(&halves[0]), cases(&halves[1])];
     let total = |cases: &[Case]| cases.iter().map(|case| f64::from(case.best)).sum::<f64>();
-    let describe = |label: &str, fit: &[Case], test: &[Case], model: Option<&[Curve; KINDS]>| {
-        let (a, b) = match model {
-            Some(model) => (
-                regret_of(fit, model, threads),
-                regret_of(test, model, threads),
-            ),
-            None => (regret_by_spans(fit), regret_by_spans(test)),
-        };
+    let describe = |label: &str, fit: &[Case], test: &[Case], model: &[Curve; KINDS]| {
+        let (a, b) = (
+            regret_of(fit, model, threads),
+            regret_of(test, model, threads),
+        );
         println!(
             "| {label} | {:.0} ({:.3} dB) | {:.0} ({:.3} dB) |",
             a,
@@ -1316,32 +1254,20 @@ fn calibrate(args: &Args) {
             "The plan's",
             &half_cases[fit],
             &half_cases[test],
-            Some(&Tuning::PLANNED.model),
+            &Tuning::PLANNED.model,
         );
-        describe("Spans form", &half_cases[fit], &half_cases[test], None);
-        describe(
-            "As given",
-            &half_cases[fit],
-            &half_cases[test],
-            Some(&start),
-        );
+        describe("As given", &half_cases[fit], &half_cases[test], &start);
         let model = search(&half_cases[fit], &start, args.kinds, threads);
-        describe(
-            "Searched",
-            &half_cases[fit],
-            &half_cases[test],
-            Some(&model),
-        );
+        describe("Searched", &half_cases[fit], &half_cases[test], &model);
     }
 
     let model = search(&whole, &start, args.kinds, threads);
     println!("\nSearched on every image:\n");
     println!("| Curves | Prediction regret | |");
     println!("|---|---|---|");
-    describe("The plan's", &whole, &[], Some(&Tuning::PLANNED.model));
-    describe("Spans form", &whole, &[], None);
-    describe("As given", &whole, &[], Some(&start));
-    describe("Searched", &whole, &[], Some(&model));
+    describe("The plan's", &whole, &[], &Tuning::PLANNED.model);
+    describe("As given", &whole, &[], &start);
+    describe("Searched", &whole, &[], &model);
     println!("\n```rust");
     for curve in &model {
         let costs: Vec<String> = curve.cost.iter().map(|c| format!("{c:.4}")).collect();
@@ -1389,9 +1315,7 @@ struct Lists {
 struct Rules {
     checked: usize,
     checked_alpha: usize,
-    narrow: [f32; 3],
     margin: f32,
-    margin_alpha: f32,
     settle: f32,
     settle_three: f32,
     settle_last: f32,
@@ -1407,9 +1331,7 @@ impl Rules {
                 usize::from(tuning.checked_alpha)
             }
             .clamp(1, Tuning::MOST_CHECKED),
-            narrow: tuning.narrow,
             margin: tuning.margin,
-            margin_alpha: tuning.margin_alpha,
             settle: tuning.settle,
             settle_three: tuning.settle_three,
             settle_last: tuning.settle_last,
@@ -1494,9 +1416,6 @@ fn make_lists(sample: &Sample, args: &Args) -> Vec<Lists> {
         settle: 0.0,
         settle_three: 0.0,
         settle_last: 0.0,
-        gates: false,
-        correlation: false,
-        form: Form::Curves,
         ..args.tuning
     };
     let blocks: Vec<&Sampled> = sample
@@ -1651,18 +1570,10 @@ fn left_of(
     list.sort_by(order);
     let best = list[0].0;
     let mut most = size;
-    for (fewer, &under) in rules.narrow.iter().enumerate() {
-        if best < under {
-            most = most.min(3 - fewer);
-        }
-    }
-    let margin = if case.opaque {
-        rules.margin
-    } else {
-        rules.margin_alpha
-    };
-    if margin > 0.0 {
-        let bar = margin * best;
+    // An opaque block's alone: the predictor is less sure of the order of
+    // another's.
+    if case.opaque && rules.margin > 0.0 {
+        let bar = rules.margin * best;
         let mut within = 1;
         while within < most && list[within].0 <= bar {
             within += 1;
@@ -1831,25 +1742,19 @@ fn search_lists(
     for factor in [1.5f32, 1.2, 1.08, 1.03] {
         for _ in 0..3 {
             let mut moved = false;
-            // The margin and each error the list narrows under, as far as
-            // each goes each way.
-            for which in 0..4 {
-                for scale in [factor, 1.0 / factor] {
-                    if !margin {
+            // The margin, as far as it goes each way.
+            for scale in [factor, 1.0 / factor] {
+                if !margin {
+                    break;
+                }
+                loop {
+                    let mut trial = rules;
+                    trial.margin *= scale;
+                    let tried = score(&model, &trial);
+                    if tried >= least {
                         break;
                     }
-                    loop {
-                        let mut trial = rules;
-                        match which {
-                            0 => trial.margin *= scale,
-                            at => trial.narrow[at - 1] *= scale,
-                        }
-                        let tried = score(&model, &trial);
-                        if tried >= least {
-                            break;
-                        }
-                        (least, rules, moved) = (tried, trial, true);
-                    }
+                    (least, rules, moved) = (tried, trial, true);
                 }
             }
             for kind in (0..KINDS).filter(|kind| kinds >> kind & 1 != 0) {
@@ -1873,10 +1778,7 @@ fn search_lists(
                     }
                 }
             }
-            eprintln!(
-                "factor {factor}: score {least:.4}, margin {}, narrow {:?}",
-                rules.margin, rules.narrow
-            );
+            eprintln!("factor {factor}: score {least:.4}, margin {}", rules.margin);
             if !moved {
                 break;
             }
@@ -1935,11 +1837,10 @@ fn lists(args: &Args) {
         quality: args.quality,
     };
     println!(
-        "{} blocks; checked {} ({} with alpha), narrow {:?}, margin {}, settle {}, settle three {}, settle last {}; penalty {}, tolerance {} dB, quality {}\n",
+        "{} blocks; checked {} ({} with alpha), margin {}, settle {}, settle three {}, settle last {}; penalty {}, tolerance {} dB, quality {}\n",
         cases.len(),
         rules.checked,
         rules.checked_alpha,
-        rules.narrow,
         rules.margin,
         rules.settle,
         rules.settle_three,
@@ -2028,10 +1929,7 @@ fn lists(args: &Args) {
         threads,
     );
     show(
-        &format!(
-            "Searched, margin {}, narrow {:?}",
-            found.margin, found.narrow
-        ),
+        &format!("Searched, margin {}", found.margin),
         &model,
         &found,
     );
@@ -2223,18 +2121,7 @@ fn exact(args: &Args) {
         }
         Some((name(path).to_string(), exact))
     });
-    let tuning = &args.tuning;
-    println!(
-        "Shortlist {:?}, settle {}, checked {}, exact {}, check {}, corrected {}, floor {}, extremes {:?}\n",
-        tuning.shortlist,
-        tuning.settle,
-        tuning.checked,
-        tuning.exact_indices,
-        tuning.check_p,
-        tuning.corrected,
-        tuning.floor,
-        tuning.extremes,
-    );
+    println!("{}\n", described(&args.tuning));
     println!("| Image | 255s | lost: no end, index missed | 0s | lost: no end, index missed |");
     println!("|---|---|---|---|---|");
     let mut total = Exact::default();
@@ -2281,26 +2168,7 @@ fn images(args: &Args) {
         let image = load(path).unwrap_or_else(|error| panic!("{path}: {error}"));
         score(&image, args)
     });
-    let tuning = &args.tuning;
-    println!(
-        "Modes {:08b}, shortlist {:?}, settle {}, checked {}, fit: {} insets, {} refits, exact {}, check {}, corrected {}; gates {}, flat {}, correlation {}, packed {}, split {}, form {:?}, floor {}\n",
-        tuning.modes,
-        tuning.shortlist,
-        tuning.settle,
-        tuning.checked,
-        tuning.inset_count,
-        tuning.refits,
-        tuning.exact_indices,
-        tuning.check_p,
-        tuning.corrected,
-        tuning.gates,
-        tuning.flat,
-        tuning.correlation,
-        tuning.packed,
-        tuning.split,
-        tuning.form,
-        tuning.floor,
-    );
+    println!("{}\n", described(&args.tuning));
     println!("| Image | Colour PSNR | Alpha PSNR | Blocks by mode, 0 to 7 | Digest |");
     println!("|---|---|---|---|---|");
     for (path, scored) in args.rest.iter().zip(&scored) {
@@ -2574,7 +2442,6 @@ fn ranked_of(rgba: &Rgba, mode: u8, count: usize) -> Vec<Choice> {
     let tuning = Tuning {
         modes: 1 << mode,
         settle: 0.0,
-        split: false,
         shortlist: Shortlist::Every,
         settle_three: 0.0,
         settle_last: 0.0,
