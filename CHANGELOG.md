@@ -29,8 +29,13 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `with_exact_extremes` keeps every 0 and 255 of BC3's alpha exact, and
   `with_clear_color_ignored` leaves the colour of pixels whose alpha is 0 out
   of the fit, the threshold and the report.
-- `pnblock::encode` encodes an image to any format pnblock has an encoder
-  for (every one but BC6H) with one call, and `pnblock::encode_to_vec`
+- An encoder for BC6H, unsigned and signed, in `pnblock::bc6h`. It takes all
+  five efforts, and encodes RGBA images of half floats and of single floats.
+  `Settings::bc6h` and `bc6h_sfloat` start the settings. NaN is encoded as 0,
+  and what is past the largest half float as that. The report gives the exact
+  error, in steps of a half float, and the PSNR. With the `parallel` feature,
+  an encode spreads over a thread pool.
+- `pnblock::encode` encodes an image to any format but BC6H with one call, and `pnblock::encode_to_vec`
   does so into a new buffer. `bc7::Encoder`, `rgtc::Encoder` and
   `s3tc::Encoder` have an `encode_to_vec` too, which also returns the report.
 - `bc7::Report::psnr` gives a BC7 encode's peak signal-to-noise ratio, as the

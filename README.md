@@ -5,11 +5,10 @@
 [![Rust 1.89+](https://img.shields.io/badge/rust-1.89%2B-blue.svg)](#platform-support)
 [![MIT or Apache-2.0](https://img.shields.io/badge/licence-MIT%20or%20Apache--2.0-blue.svg)](#licence)
 
-**Fast, exact BC texture decoding, and BC1 to BC5 and BC7 encoding, in safe
-Rust.**
+**Fast, exact BC texture decoding and encoding, in safe Rust.**
 
-pnblock decodes every BC texture format, BC1 through BC7, and encodes
-all of them but BC6H. It's made for software that loads, streams or caches
+pnblock decodes and encodes every BC texture format, BC1 through BC7.
+(BC6H is encoded from Rust only for now, by `pnblock::bc6h`.) It's made for software that loads, streams or caches
 GPU textures, such as viewers, game engines, asset pipelines and texture
 tools. It runs SIMD code on every modern CPU, and gives the same bytes on
 every machine.

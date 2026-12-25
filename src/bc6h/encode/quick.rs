@@ -19,8 +19,7 @@
 //!    without another look at the pixels. What rounding takes the first end off
 //!    by, the second makes up for as well as it can.
 //! 4. **The indices** are the nearest between the endpoints that are stored. A
-//!    plan can start again from them, or move the endpoints a step at a time
-//!    for as long as that is better.
+//!    plan can move those a step at a time where that is better.
 //!
 //! # Numbers
 //!
@@ -43,87 +42,50 @@ use lanes::Pixels;
 /// The blocks fitted at once.
 pub(crate) const LANES: usize = 16;
 
-/// How much of the fit is made.
+/// How much of the fits is made.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Plan {
-    /// Of one subset.
-    one: Care,
-    /// How many times the fit of one subset starts again from the endpoints it
-    /// has stored.
-    again: usize,
+    /// How many ways the indices of one subset are laid out to start with.
+    starts: usize,
     /// How many partitions into two subsets are fitted, the likeliest first.
     partitions: usize,
-    /// Of two subsets, for each partition.
-    two: Care,
-    /// How many times over each endpoint of the best of those is moved a step
-    /// wherever that is better.
-    sweeps: usize,
-}
-
-/// How carefully a line is fitted.
-#[derive(Clone, Copy, Debug)]
-struct Care {
-    /// How many ways the indices are laid out to start with.
-    starts: usize,
-    /// How many times least squares is made, each from the ends of the last.
-    rounds: usize,
-    /// Whether each endpoint is tried from either side of where it would be.
+    /// Whether the first end of each half is tried from either side of where it
+    /// would be. The second is always where it is best for the first.
     both: bool,
-}
-
-impl Care {
-    /// With `starts` starts, two rounds of least squares. A third gains a
-    /// hundredth of a decibel.
-    const fn of(starts: usize) -> Self {
-        Self {
-            starts,
-            rounds: 2,
-            both: false,
-        }
-    }
+    /// How many times over each endpoint of the best block of either kind is
+    /// moved a step wherever that is better.
+    sweeps: usize,
 }
 
 impl Plan {
     /// One subset. The second start gains 0.05 dB for a tenth more time.
     const FASTEST: Self = Self {
-        one: Care::of(2),
-        again: 0,
+        starts: 2,
         partitions: 0,
-        two: Care::of(0),
+        both: false,
         sweeps: 0,
     };
 
     /// The likeliest partition too.
     const FASTER: Self = Self {
+        starts: 4,
         partitions: 1,
-        two: Care::of(3),
         ..Self::FASTEST
     };
 
-    /// Another partition, and more starts, which cost less than what follows
-    /// them.
+    /// Three partitions. The next would gain 0.01 dB.
     const FAST: Self = Self {
-        one: Care::of(4),
-        partitions: 2,
-        two: Care::of(8),
-        ..Self::FASTEST
+        partitions: 3,
+        ..Self::FASTER
     };
 
-    /// Six partitions. More of them gain nothing, and neither do more sweeps,
-    /// which make a second round of least squares needless.
+    /// Six partitions, and every care there is. More partitions gain nothing,
+    /// and neither do more sweeps.
     const DEFAULT: Self = Self {
-        one: Care {
-            both: true,
-            ..Care::of(4)
-        },
-        again: 1,
         partitions: 6,
-        two: Care {
-            rounds: 1,
-            both: true,
-            ..Care::of(8)
-        },
+        both: true,
         sweeps: 2,
+        ..Self::FASTER
     };
 
     /// The plan of `effort`. The reference search has none, and gets the
@@ -144,8 +106,9 @@ impl Plan {
 pub(crate) struct Batch {
     /// By channel, pixel and block.
     pub(crate) values: [[[f32; LANES]; 16]; 3],
-    /// What a squared error in each counts for, read but where every value of
-    /// every block counts alike. Zero or more, and finite.
+    /// What a squared error in each counts for, from 0 to 1, where a block's
+    /// largest is 1: more would overflow the sums. Not read where every value
+    /// of every block counts alike.
     pub(crate) weights: [[[f32; LANES]; 16]; 3],
     /// The blocks all of whose weights are 1, a bit each.
     pub(crate) alike: u16,
@@ -170,6 +133,7 @@ impl Batch {
         measured: bool,
         fits: &mut Fits,
     ) {
+        debug_assert!(self.alike == u16::MAX || self.weights_are_in_range());
         if self.alike != u16::MAX {
             self.fitted::<S, SIGNED, true>(simd, plan, measured, fits);
         }
@@ -189,6 +153,12 @@ impl Batch {
                 fits.low[lane] = low[lane];
             }
         }
+    }
+
+    /// Whether every weight is from 0 to 1.
+    fn weights_are_in_range(&self) -> bool {
+        let mut all = self.weights.as_flattened().as_flattened().iter();
+        all.all(|weight| (0.0..=1.0).contains(weight))
     }
 
     #[inline(never)]

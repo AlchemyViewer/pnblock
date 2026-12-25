@@ -85,14 +85,20 @@ pub(crate) fn batch<S: Simd, const SIGNED: bool>(
     }
 }
 
-/// Puts a block in the lane `lane` of `batch`, with its weights.
+/// Puts a block in the lane `lane` of `batch`, with its weights, the largest of
+/// them made 1.
 pub(crate) fn put(texels: &Texels, lane: usize, batch: &mut Batch) {
-    let alike = texels.weights == [[1.0; 16]; 3];
+    let weights = texels.weights.as_flattened();
+    let most = weights
+        .iter()
+        .fold(0.0f64, |most, &weight| most.max(weight));
+    let alike = most > 0.0 && weights.iter().all(|&weight| weight >= most);
     batch.alike = batch.alike & !(1 << lane) | u16::from(alike) << lane;
+    let over = if most > 0.0 { most } else { 1.0 };
     for channel in 0..3 {
         for pixel in 0..16 {
             batch.values[channel][pixel][lane] = texels.values[channel][pixel] as f32;
-            batch.weights[channel][pixel][lane] = texels.weights[channel][pixel] as f32;
+            batch.weights[channel][pixel][lane] = (texels.weights[channel][pixel] / over) as f32;
         }
     }
 }

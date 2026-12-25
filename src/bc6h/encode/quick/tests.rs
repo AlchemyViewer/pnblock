@@ -132,6 +132,56 @@ fn every_half_float_alone_is_exact() {
     }
 }
 
+/// The values of a block all but in one line leave nothing of the other two axes
+/// but what rounding does, and the partitions are still told apart.
+#[test]
+fn a_step_between_two_greys_gets_two_lines() {
+    let rows = [
+        [22_889, 22_889, 15_246, 15_246],
+        [23_180, 23_180, 15_537, 15_537],
+        [23_471, 23_471, 15_828, 15_828],
+        [23_762, 23_762, 16_119, 16_119],
+    ];
+    let block: [[i16; 3]; 16] = core::array::from_fn(|n| [rows[n / 4][n % 4]; 3]);
+    for level in host_levels() {
+        for effort in &EFFORTS[1..] {
+            let [found] = quick(level, *effort, &[Texels::uniform(&block, false)])[..] else {
+                unreachable!()
+            };
+            assert!(found.error < 50_000.0, "{effort:?} {found:?}");
+        }
+    }
+}
+
+/// Only how the weights of a block are to each other counts.
+#[test]
+fn weights_of_any_size_come_to_the_same() {
+    let mut random = Random(fresh(92));
+    let level = host_levels()[0];
+    for mut run in runs(&mut random, 8) {
+        for texels in &mut run {
+            for weight in texels.weights.as_flattened_mut() {
+                *weight = random.below(8) as f64 / 8.0;
+            }
+        }
+        for effort in EFFORTS {
+            let found = quick(level, effort, &run);
+            // Powers of 2, by which no weight is rounded.
+            for scale in [f64::exp2(-100.0), f64::exp2(100.0)] {
+                let mut scaled = run.clone();
+                for texels in &mut scaled {
+                    for weight in texels.weights.as_flattened_mut() {
+                        *weight *= scale;
+                    }
+                }
+                for (a, b) in found.iter().zip(quick(level, effort, &scaled)) {
+                    assert_eq!(a.fields, b.fields, "{effort:?}");
+                }
+            }
+        }
+    }
+}
+
 /// A block is the same beside blocks that lack pixels, and in any lane.
 #[test]
 fn a_block_is_its_own() {
