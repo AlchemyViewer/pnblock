@@ -164,6 +164,10 @@ unstable-rdo` writes them again. Keep the names the package exports, types
 included, apart from those of pnj2k's package: wasm-bindgen refuses to
 build one module of two crates that share one.
 
+They also run every JavaScript example in `wasm/README.md`, each as a module
+of its own. An example that uses something neither the package nor Node has,
+such as a canvas, needs a stand-in for it in `wasm/tests/readme.test.mjs`.
+
 The measuring hooks' feature without the cfg should fail, with
 "pnblock's `unstable-measure` feature also needs `--cfg pnblock_unstable`":
 
