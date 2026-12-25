@@ -20,7 +20,7 @@ use crate::encode::color::weigh::Weigh;
 use super::super::kernel::layout::{ROUND, Shape};
 #[cfg(debug_assertions)]
 use super::super::kernel::load::floats;
-use super::super::quick::{BESIDE, row};
+use super::super::quick::ends::{BESIDE, row};
 use super::super::stats::{Moments, SECOND, Stats, THIRD};
 use super::super::{UNLIMITED, bytes_of, opaque, price_in};
 use super::{Lean, outline};

@@ -1,5 +1,8 @@
 //! The quick fit's parts, each held to what its derivation says of it.
 
+use super::super::kernel::layout::WEIGHT_MAGIC;
+use super::ends::Sums;
+use super::index::folded;
 use super::*;
 use crate::bc7::block::{Block, Mode};
 use crate::encode::color::texels::Texels;
@@ -26,6 +29,150 @@ fn noise(random: &mut Random) -> Texels {
     Texels {
         rgba,
         mask: u16::MAX,
+    }
+}
+
+/// The steps the fit is held to, each written out as its derivation has it.
+impl Sums {
+    /// [`Sums::form`] in whole numbers, exactly: what the tests hold its
+    /// algebra to.
+    const fn exact_form(&self, channel: usize, e0: i64, e1: i64) -> i64 {
+        let a = self.w2;
+        let b = 64 * self.w1 - self.w2;
+        let g = 4096 * self.n - 128 * self.w1 + self.w2;
+        g * e0 * e0 + 2 * b * e0 * e1 + a * e1 * e1 - 128 * self.q[channel] * (e1 - e0)
+    }
+
+    /// [`Sums::targets_of`] for `count` channels.
+    fn targets(&self, sum: &[i64; 4], count: usize) -> [[f32; 4]; 2] {
+        match count {
+            1 => self.targets_of::<1>(sum),
+            2 => self.targets_of::<2>(sum),
+            3 => self.targets_of::<3>(sum),
+            _ => self.targets_of::<4>(sum),
+        }
+    }
+}
+
+impl Plane<'_> {
+    /// The values an index can take.
+    const fn levels(&self) -> usize {
+        1 << self.index_bits
+    }
+
+    /// The endpoints nearest the real `targets` under the P-bits `p`, and
+    /// their form, each channel's by its weight: see the module's account.
+    /// [`Plane::solve`] finds the same for every setting at once; this is
+    /// what it is held to.
+    fn quantise(
+        &self,
+        sums: &Sums,
+        sum: &[i64; 4],
+        targets: &[[f32; 4]; 2],
+        p: [u8; 2],
+    ) -> (Ends, f32) {
+        let mut ends = Ends {
+            p,
+            ..Ends::default()
+        };
+        // Exact extremes pin alpha's ends, the higher in alpha to 255 and
+        // the other to 0, as the subset holds them; a setting of the
+        // P-bits that cannot reach them is no fit at all.
+        let wanted = if self.keep.active() {
+            let at = self.keep.at;
+            self.keep
+                .wanted(usize::from(targets[0][at] <= targets[1][at]))
+        } else {
+            [None; 2]
+        };
+        let mut total = 0.0;
+        for (channel, &source) in self.channels().iter().enumerate() {
+            let (first, second) = (targets[0][channel], targets[1][channel]);
+            let mut low = self.beside(first as u8, p[0]);
+            let mut high = self.beside(second as u8, p[1]);
+            if channel == self.keep.at {
+                for (end, wanted) in wanted.iter().enumerate() {
+                    let Some(value) = *wanted else {
+                        continue;
+                    };
+                    let Some(code) = self.pinned(value, p[end]) else {
+                        return (ends, f32::INFINITY);
+                    };
+                    if end == 0 {
+                        low = [code; 2];
+                    } else {
+                        high = [code; 2];
+                    }
+                }
+            }
+            // The pair farthest apart first, so that it is kept where
+            // another is as good.
+            let pairs = if first <= second {
+                [(0, 1), (0, 0), (1, 1), (1, 0)]
+            } else {
+                [(1, 0), (0, 0), (1, 1), (0, 1)]
+            };
+            // The form is a term of each end and one of both: each end's
+            // made once for its two values, in the same order.
+            let [a, twice_b, g, q] = sums.factors(channel);
+            let e0 = low.map(|(_, wide)| (sums.n * i64::from(wide) - sum[channel]) as f32);
+            let e1 = high.map(|(_, wide)| (sums.n * i64::from(wide) - sum[channel]) as f32);
+            let first = e0.map(|e0| e0 * (g * e0 + q));
+            let second = e1.map(|e1| e1 * (a * e1 - q));
+            let mut least = f32::INFINITY;
+            for (l, h) in pairs {
+                let form = first[l] + twice_b * e0[l] * e1[h] + second[h];
+                debug_assert_eq!(form, sums.form(channel, e0[l], e1[h]));
+                if form < least {
+                    least = form;
+                    ends.stored[0][channel] = low[l].0;
+                    ends.stored[1][channel] = high[h].0;
+                    ends.wide[0][channel] = low[l].1;
+                    ends.wide[1][channel] = high[h].1;
+                }
+            }
+            total += self.weight[source] as f32 * least;
+        }
+        (ends, total)
+    }
+
+    /// The same as [`Plane::nearest`] with no bound, by trying every
+    /// level: what it is held to.
+    fn nearest_every(&self, ends: &Ends, values: &[[u8; 16]; 4]) -> ([u8; 16], u64) {
+        let weights = bptc::weights(self.index_bits);
+        let present = self.mask & self.stats.mask;
+        let mut indices = [0; 16];
+        let mut total = 0;
+        for pixel in 0..16 {
+            if self.mask >> pixel & 1 == 0 {
+                continue;
+            }
+            let mut least = u64::MAX;
+            for (level, &w) in weights.iter().enumerate() {
+                let w = u32::from(w);
+                let mut error = 0;
+                for (channel, &source) in self.channels().iter().enumerate() {
+                    let (low, high) = (ends.wide[0][channel], ends.wide[1][channel]);
+                    let decoded =
+                        (((64 - w) * u32::from(low) + w * u32::from(high) + 32) >> 6) as u8;
+                    let difference = u64::from(decoded.abs_diff(values[source][pixel]));
+                    error += u64::from(self.weight[source]) * difference * difference;
+                }
+                if error < least {
+                    least = error;
+                    indices[pixel] = level as u8;
+                }
+            }
+            if present >> pixel & 1 != 0 {
+                total += least;
+            }
+        }
+        (indices, total)
+    }
+
+    /// [`Plane::fit_along`] with no axis given.
+    pub(crate) fn fit(&self, tuning: &Tuning) -> Fitted {
+        self.fit_along(tuning, None)
     }
 }
 
