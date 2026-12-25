@@ -15,7 +15,6 @@
 pub(crate) mod exhaustive;
 pub(crate) mod fit;
 mod gather;
-mod job;
 #[cfg(feature = "parallel")]
 mod parallel;
 mod read;
@@ -28,6 +27,7 @@ pub(crate) mod values;
 use fearless_simd::dispatch;
 
 use super::block::{Block, Mode};
+use crate::encode::job::job;
 use crate::encode::size::{Size, readable};
 use crate::encode::{Effort, REFERENCE, no_reference};
 use crate::error::Error;
@@ -37,7 +37,6 @@ use fit::bytes::ByteBatch;
 use fit::floats::FloatBatch;
 use fit::{How, Plan};
 use gather::apart;
-pub use job::Job;
 use read::Slot;
 pub use report::Report;
 pub use settings::{Channel, Settings};
@@ -364,4 +363,22 @@ impl core::fmt::Debug for Encoder {
             .field("level", &self.level())
             .finish()
     }
+}
+
+job! {
+    /// ```
+    /// use pnblock::rgtc::{Encoder, Settings};
+    /// use pnblock::{Effort, PixelFormat, Pixels};
+    ///
+    /// let grey = vec![90; 1024 * 1024];
+    /// let pixels = Pixels::packed(&grey, 1024, 1024, PixelFormat::R8);
+    /// let mut blocks = vec![0; 256 * 256 * 8];
+    /// let encoder = Encoder::new(Settings::bc4(Effort::Default));
+    /// let job = encoder.job(pixels, &mut blocks);
+    /// # #[cfg(feature = "parallel")]
+    /// let job = job.parallel();
+    /// let report = job.encode()?;
+    /// assert_eq!(report.blocks(), 256 * 256);
+    /// # Ok::<(), pnblock::Error>(())
+    /// ```
 }

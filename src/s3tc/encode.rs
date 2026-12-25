@@ -18,7 +18,6 @@ mod black;
 pub(crate) mod colors;
 pub(crate) mod exhaustive;
 pub(crate) mod fit;
-mod job;
 mod over;
 #[cfg(feature = "parallel")]
 mod parallel;
@@ -35,6 +34,7 @@ use fearless_simd::prelude::*;
 
 use super::block::Color;
 use crate::encode::color::texels::Texels;
+use crate::encode::job::job;
 use crate::encode::size::{Size, counted, readable};
 use crate::encode::{REFERENCE, no_reference};
 use crate::error::Error;
@@ -44,7 +44,6 @@ use crate::pixels::Pixels;
 use alpha::Alphas;
 use colors::{Colors, Palettes};
 use fit::{Batch, Fits, How, LANES, Plan};
-pub use job::Job;
 pub use report::Report;
 use settings::LeftOut;
 pub use settings::Settings;
@@ -469,4 +468,22 @@ impl core::fmt::Debug for Encoder {
             .field("level", &self.level())
             .finish_non_exhaustive()
     }
+}
+
+job! {
+    /// ```
+    /// use pnblock::s3tc::{Encoder, Settings};
+    /// use pnblock::{Effort, PixelFormat, Pixels};
+    ///
+    /// let rgba = [90, 160, 220, 255].repeat(1024 * 1024);
+    /// let pixels = Pixels::packed(&rgba, 1024, 1024, PixelFormat::Rgba8);
+    /// let mut blocks = vec![0; 256 * 256 * 8];
+    /// let encoder = Encoder::new(Settings::bc1(Effort::Default));
+    /// let job = encoder.job(pixels, &mut blocks);
+    /// # #[cfg(feature = "parallel")]
+    /// let job = job.parallel();
+    /// let report = job.encode()?;
+    /// assert_eq!(report.blocks(), 256 * 256);
+    /// # Ok::<(), pnblock::Error>(())
+    /// ```
 }
