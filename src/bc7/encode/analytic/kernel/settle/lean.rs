@@ -5,10 +5,10 @@
 use fearless_simd::prelude::*;
 
 use super::super::super::UNLIMITED;
-use super::super::layout::Shape;
 use super::super::{F, I, LANES, M, U, bit};
 use super::{Pins, Priced};
 
+use crate::bc7::encode::fit::planes::Shape;
 use crate::bc7::encode::scalar::interpolate;
 use crate::bptc;
 

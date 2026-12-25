@@ -48,6 +48,7 @@ use crate::bc7::block::Block;
 use crate::bc7::block::Mode;
 use crate::bc7::choice::Choice;
 use crate::bc7::encode::Report;
+use crate::bc7::encode::fit::planes::Shape;
 use crate::bc7::encode::solid;
 use crate::bc7::encode::told;
 use crate::encode::color::texels::Texels;
@@ -58,7 +59,7 @@ use super::super::bins::{self, Bin, Bins, Estimates};
 use super::super::cut;
 use super::super::kernel;
 use super::super::kernel::assign::{Outline, nearest, outline, part, scatter, sums, weighed};
-use super::super::kernel::layout::{KIND_LIST, KINDS, LAYOUTS, PLACES, Shape};
+use super::super::kernel::layout::{KIND_LIST, KINDS, LAYOUTS, PLACES};
 use super::super::kernel::load::{gather_in, lanes_in, turn, vector};
 use super::super::kernel::place::fields;
 use super::super::kernel::settle::lean::Extremes;
@@ -107,7 +108,7 @@ struct Job {
     /// The plane among its choice's.
     at: u8,
     /// The choice's bits, and whether its alpha is held, as
-    /// [`PLANS`](super::super::kernel::layout::PLANS) is laid out: twice the
+    /// [`PLACES`] is laid out: twice the
     /// bits, and one more where held.
     plan: u16,
     /// The block's channel each of the plane's channels is, two bits
@@ -1472,7 +1473,7 @@ fn selects_cost<S: Simd>(simd: S) -> bool {
 /// `rounded`, its last `indices` and their `errors` by channel, each
 /// channel's weighed by `w` (one total where every weight is 1, `unit`; in
 /// 32-bit lanes where the weights allow, `narrow`). The fields go where
-/// `one::put` puts them: where the anchor's index has its top bit set,
+/// `Spec::put` puts them: where the anchor's index has its top bit set,
 /// the ends change places and every index turns about, which decodes the
 /// same. A plane of no pixel has no ends, its P-bits held as its shape
 /// holds them, its indices nothing, and no error.

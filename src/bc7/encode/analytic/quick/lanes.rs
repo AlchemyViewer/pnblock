@@ -10,10 +10,11 @@
 use fearless_simd::prelude::*;
 use fearless_simd::u8x16;
 
+use crate::bc7::encode::fit::planes::Shape;
 use crate::encode::color::texels::Texels;
 
 use super::super::cut;
-use super::super::kernel::layout::{KIND_LIST, KINDS, LAYOUTS, Shape};
+use super::super::kernel::layout::{KIND_LIST, KINDS, LAYOUTS};
 use super::super::kernel::load::{lanes_in, turn};
 use super::super::kernel::{BATCH, F, LANES, M, Room, U, bit, settle};
 use super::super::model::Principal;

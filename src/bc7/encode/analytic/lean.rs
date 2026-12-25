@@ -57,11 +57,11 @@ use fearless_simd::{Level, dispatch, f32x16};
 use crate::bc7::block::{Mode, PBits};
 use crate::bc7::choice::Choice;
 use crate::bc7::encode::Report;
+use crate::bc7::encode::fit::planes::Shape;
 use crate::encode::color::weigh::Weigh;
 use crate::pixels::Pixels;
 
 use super::UNLIMITED;
-use super::kernel::layout::Shape;
 use super::kernel::load::floats;
 use super::model::{FITTED, Laid, M0, M2, Place, Scatter, pick, scatter, something};
 use super::predict::KeptRooms;

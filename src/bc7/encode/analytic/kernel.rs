@@ -30,10 +30,11 @@ use fearless_simd::prelude::*;
 use fearless_simd::{f32x16, i32x16, mask32x16, u32x16};
 
 use super::{Tuning, UNLIMITED, price_in};
+use crate::bc7::encode::fit::planes::Shape;
 use crate::encode::color::weigh::Weigh;
 use assign::{even, outline, scatter, sums};
 use index::along;
-use layout::{Shape, WEIGHT_MAGIC};
+use layout::WEIGHT_MAGIC;
 use round::to_nearest;
 use settle::lean::{Extremes, priced_alone};
 use settle::{Pins, Priced, priced};

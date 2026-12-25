@@ -11,9 +11,10 @@ use crate::bc7::encode::Metric;
 use crate::bc7::encode::analytic::Tuning;
 use crate::bc7::encode::analytic::quick;
 use crate::bc7::encode::analytic::stats::Stats;
+use crate::bc7::encode::fit::planes::Plan;
+use crate::bc7::encode::fit::{PLAIN, Subset};
 use crate::bc7::encode::plane::cluster::polish;
 use crate::bc7::encode::plane::{Ends, Keep, Plane, cluster};
-use crate::bptc;
 use crate::encode::color::texels::Texels;
 
 /// The most cuts [`Cluster::kept`] can be.
@@ -384,102 +385,21 @@ pub fn subset_planes(
         mask: u16::MAX,
     };
     let weights = super::weights_of(metric, &texels);
-    let mode = choice.mode();
-    let m = mode.info();
-    // The channel each slot of an endpoint holds: under a rotation, alpha
-    // and a colour change places.
-    let rotation = usize::from(choice.rotation());
-    let mut source = [0usize, 1, 2, 3];
-    if rotation != 0 {
-        source.swap(3, rotation - 1);
-    }
-    let alpha = if rotation == 0 { 3 } else { rotation - 1 };
-    let held = m.alpha_bits != 0 && texels.opaque() && weights[3] != 0;
-    // Each set of indices: its slots, their bits, its index bits, and
-    // whether it is the lone channel's.
-    let layers = if m.index_bits2 == 0 {
-        let slots = if m.alpha_bits == 0 { 0..3 } else { 0..4 };
-        [
-            (slots, m.color_bits, m.index_bits, false),
-            (0..0, 0, 0, false),
-        ]
-    } else {
-        let swapped = choice.index_selector();
-        let (narrow, wide) = (m.index_bits, m.index_bits2);
-        [
-            (
-                0..3,
-                m.color_bits,
-                if swapped { wide } else { narrow },
-                false,
-            ),
-            (
-                3..4,
-                m.alpha_bits,
-                if swapped { narrow } else { wide },
-                true,
-            ),
-        ]
-    };
-    let subset_of = bptc::partition(m.subsets, choice.partition());
+    let plan = Plan::of(choice, texels.opaque() && weights[3] != 0);
     let mut planes = [None, None, None];
-    let mut count = 0;
-    let mut stats = None;
-    for subset in 0..m.subsets {
-        let mut mask = 0u16;
-        for (pixel, &of) in subset_of.iter().enumerate() {
-            mask |= u16::from(of == subset) << pixel;
-        }
-        for (slots, bits, layer_bits, lone) in layers.iter().cloned() {
-            if slots.is_empty() || layer_bits != index_bits {
-                continue;
-            }
-            let holds = held && slots.contains(&alpha);
-            let mut plane = Plane {
-                n: 0,
-                x: [[0; 4]; 16],
-                channels: 0,
-                weight: [0; 4],
-                bits,
-                p: mode.p_bits(),
-                p_one: holds,
-                index_bits,
-                keep: Keep::NONE,
-            };
-            let mut channels = [0; 4];
-            for slot in slots {
-                if holds && slot == alpha {
-                    continue;
-                }
-                channels[plane.channels] = source[slot];
-                plane.weight[plane.channels] = weights[source[slot]];
-                plane.channels += 1;
-            }
-            if plane.channels == 0 {
-                continue;
-            }
-            for (pixel, texel) in rgba.iter().enumerate() {
-                if mask >> pixel & 1 != 0 {
-                    let values = plane.x[plane.n].iter_mut().zip(&channels);
-                    for (value, &channel) in values.take(plane.channels) {
-                        *value = texel[channel];
-                    }
-                    plane.n += 1;
-                }
-            }
-            let stats = stats.get_or_insert_with(|| Stats::of(&texels)).clone();
-            planes[count] = Some(SubsetPlane {
-                plane,
-                stats,
-                mask,
-                channels,
-                weights,
-                p_one: holds && mode.p_bits() != PBits::None,
-                mode: mode.number(),
-                lone,
-            });
-            count += 1;
-        }
+    let specs = plan.specs().iter();
+    let specs = specs.filter(|spec| spec.shape.index_bits == index_bits);
+    for (out, spec) in planes.iter_mut().zip(specs) {
+        *out = Some(SubsetPlane {
+            plane: Subset::of(&texels, spec.mask, &PLAIN).plane(spec, &weights),
+            stats: Stats::of(&texels),
+            mask: spec.mask,
+            channels: spec.channels.map(usize::from),
+            weights,
+            p_one: spec.shape.held,
+            mode: choice.mode().number(),
+            lone: spec.slots[0] == 3,
+        });
     }
     planes
 }

@@ -7,10 +7,11 @@ use fearless_simd::prelude::*;
 use super::{F, I, M, U};
 
 use crate::bc7::block::PBits;
+use crate::bc7::encode::fit::planes::Shape;
 use crate::bptc;
 
 use super::super::UNLIMITED;
-use super::layout::{SETTING_COUNTS, SETTINGS, Shape};
+use super::layout::{SETTING_COUNTS, SETTINGS};
 use super::round::beside;
 use super::{Ends, First, Fits, Planes, decode, level_weight, widen};
 

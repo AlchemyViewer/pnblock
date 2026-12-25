@@ -6,8 +6,8 @@ use fearless_simd::{u8x16, u64x8};
 
 use crate::bc7::block::PBits;
 
-use super::layout::Shape;
 use super::{M, U, bit};
+use crate::bc7::encode::fit::planes::Shape;
 
 /// Each lane's plane's fields in its block's bits, the places of each
 /// field `places` turned from [`PLACES`](super::layout::PLACES),

@@ -18,7 +18,7 @@ use super::super::kernel::load::floats;
 use super::super::model::{FITTED, Families, pick, scatter};
 use super::super::stats::{SECOND, Stats, nearest, parts};
 use super::super::{EXACT_CHOICES, UNLIMITED, extreme, grey_kept, offers_within, opaque};
-use super::one::{Known, clear, fit_in, outline, outline_in};
+use super::one::{clear, fit_in, outline, outline_in};
 use super::{Best, Count, Lean, THREE, choice, lanes, reading, sign, threes};
 
 /// The model's curves the per-block estimates read, laid out once.
@@ -168,18 +168,17 @@ fn block_own<S: Simd>(
     // held, or not.
     let opaque = opaque(stats);
     let clear = !opaque && clear(stats) && weights[3] != 0;
-    let mut known = Known::NONE;
     let six = choice(6, 0, 0, false);
     let (choice, more) = if opaque {
-        let best = decide_held(simd, stats, &xf, &wf, lean, false, &mut known);
+        let best = decide_held(simd, stats, &xf, &wf, lean, false);
         let (second, cost) = best.next[0];
         let within = lean.margin > 0.0 && cost <= lean.margin * best.cost;
         (best.choice, [within.then_some(second), None])
     } else if clear {
         // Estimated as held, at 0, and checked as a block with alpha.
-        decide_held(simd, stats, &xf, &wf, lean, true, &mut known).choices(lean.checks_alpha)
+        decide_held(simd, stats, &xf, &wf, lean, true).choices(lean.checks_alpha)
     } else {
-        decide_alpha(simd, stats, &xf, &wf, lean, &mut known)
+        decide_alpha(simd, stats, &xf, &wf, lean)
     };
     // Mode 6 as well on an opaque block with colours tied, estimated best in
     // modes 5 or 4, where there is room.
@@ -208,7 +207,7 @@ fn block_own<S: Simd>(
     } else {
         (EXACT_CHOICES, 0)
     };
-    let mut fitted = fit_in(simd, stats, &xf, choice, weigh, lean, &known);
+    let mut fitted = fit_in(stats, &xf, choice, weigh, lean);
     // On a block with alpha, where asked, the next best too, and the one
     // whose error is the least kept, the first of those as good.
     for choice in more
@@ -216,7 +215,7 @@ fn block_own<S: Simd>(
         .flatten()
         .chain(offers[..offered].iter().copied())
     {
-        let other = fit_in(simd, stats, &xf, choice, weigh, lean, &known);
+        let other = fit_in(stats, &xf, choice, weigh, lean);
         if other.error < fitted.error {
             fitted = other;
         }
@@ -241,7 +240,6 @@ fn decide_held<S: Simd>(
     wf: &[f32; 4],
     lean: &Lean,
     clear: bool,
-    known: &mut Known,
 ) -> Best {
     let whole = &stats.whole;
     let count = Count::of(whole.n);
@@ -250,7 +248,6 @@ fn decide_held<S: Simd>(
     let colors = [0, 1, 2];
     let mean = (wf[0] + wf[1] + wf[2]) / 3.0;
     let six = outline_in::<3>(&entries, colors, wf, lean.turns);
-    known.whole = Some(six.axis);
     let read = reading(&six, count, mean);
     // With alpha held, or free where it has no weight.
     let free = usize::from(wf[3].to_bits() == 0);
@@ -311,9 +308,6 @@ fn decide_held<S: Simd>(
         best.offer(choice(1, partition, 0, false), cost[0]);
         best.offer(choice(3, partition, 0, false), cost[1]);
     }
-    known.partition = Some(partition);
-    known.second = second;
-    known.axes = [outlines[0].axis, outlines[1].axis];
     if !clear && lean.three && best.cost >= lean.settle_three {
         threes(stats, xf, wf, lean, &six.axis, &mut best);
     }
@@ -330,7 +324,6 @@ fn decide_alpha<S: Simd>(
     xf: &[f32x16<S>; 4],
     wf: &[f32; 4],
     lean: &Lean,
-    known: &mut Known,
 ) -> Choices {
     let whole = &stats.whole;
     let count = Count::of(whole.n);
@@ -339,7 +332,6 @@ fn decide_alpha<S: Simd>(
     let every = [0, 1, 2, 3];
     let mean = (wf[0] + wf[1] + wf[2] + wf[3]) / 4.0;
     let six = outline_in::<4>(&entries, every, wf, lean.turns);
-    known.whole = Some(six.axis);
     let mut best = Best::of(
         FAMILIES
             .six
@@ -393,9 +385,6 @@ fn decide_alpha<S: Simd>(
         cost += pick(moments.n != 0, part, 0.0);
     }
     best.offer(choice(7, partition, 0, false), cost);
-    known.partition = Some(partition);
-    known.second = second;
-    known.axes = [outlines[0].axis, outlines[1].axis];
     best.choices(lean.checks_alpha)
 }
 

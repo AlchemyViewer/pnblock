@@ -39,12 +39,13 @@
 use fearless_simd::prelude::*;
 
 use crate::bc7::block::PBits;
+use crate::bc7::encode::fit::planes::Shape;
 use crate::bptc;
 
 use super::super::{Tuning, UNLIMITED, price_in};
 use super::assign::{axis, under};
 use super::index::levels_at;
-use super::layout::{SETTING_COUNTS, SETTINGS, Shape};
+use super::layout::{SETTING_COUNTS, SETTINGS};
 use super::round::{Candidates, about, beside, ends_of, least_form, least_pair};
 use super::settle::{Pins, Priced, extremes_of, pins_of};
 use super::solve::clamp;

@@ -30,11 +30,10 @@ pub(crate) mod stats;
 #[cfg(test)]
 mod tests;
 
-use core::hint::select_unpredictable;
-
-use crate::bc7::block::{Block, Mode, PBits};
+use crate::bc7::block::Mode;
 use crate::bc7::choice::Choice;
 use crate::bc7::encode::fit::Fitted;
+use crate::bc7::encode::fit::planes::Plan;
 use crate::bc7::encode::grey::{self, Grey};
 use crate::bc7::encode::solid;
 use crate::bptc;
@@ -575,23 +574,6 @@ pub(crate) static DEFAULT_EXACT: Tuning = Tuning {
     ..Tuning::DEFAULT
 };
 
-/// One set of indices and the channels it interpolates, as a mode lays
-/// them out: the slots of the block's endpoints it fits.
-#[derive(Clone, Copy)]
-struct Layer {
-    /// The slots, as the block stores them: under a rotation alpha's slot
-    /// holds a colour.
-    slots: [usize; 4],
-    /// How many slots.
-    count: usize,
-    /// The bits stored of each of them.
-    bits: u8,
-    /// The bits of an index.
-    index_bits: u8,
-    /// Whether the indices are the block's secondary ones.
-    secondary: bool,
-}
-
 /// The block for `texels` coded as `choice` says, by the quick fit, and
 /// its squared error as it decodes.
 ///
@@ -646,8 +628,8 @@ const IN_ORDER: [u8; 3] = [0, 1, 2];
 /// whose axis the predictor kept in `axes` is fitted along it.
 ///
 /// The planes are fitted in the order `order` gives them, a permutation of
-/// the choice's planes as [`IN_ORDER`] numbers them, the rest of it
-/// unread. Each plane is fitted alone, so a choice fitted whole is the
+/// their numbers as [`IN_ORDER`] has them, those the choice lacks passed
+/// over. Each plane is fitted alone, so a choice fitted whole is the
 /// same block in any order, and one given up is given up in any order:
 /// only how soon changes.
 #[expect(
@@ -665,25 +647,11 @@ fn fit_under(
     order: [u8; 3],
 ) -> Fitted {
     let weights = &weigh.weights;
-    let mode = choice.mode();
-    let m = mode.info();
-    let mut block = Block::new(mode);
-    block.partition = choice.partition();
-    block.rotation = choice.rotation();
-    block.index_selector = choice.index_selector();
-
-    // The channel each slot of an endpoint holds: under a rotation, alpha
-    // and a colour change places.
-    let rotation = usize::from(choice.rotation());
-    let mut source = [0usize, 1, 2, 3];
-    if rotation != 0 {
-        source.swap(3, rotation - 1);
-    }
-    let alpha = if rotation == 0 { 3 } else { rotation - 1 };
-    let held = m.alpha_bits != 0 && opaque(stats) && weights[3] != 0;
+    let plan = Plan::of(choice, opaque(stats) && weights[3] != 0);
+    let mut block = plan.block(choice, false);
 
     let mut error = 0;
-    if m.alpha_bits == 0 {
+    if choice.mode().alpha_bits() == 0 {
         // A mode that stores no alpha decodes it to 255.
         let below = stats.whole.below_opaque();
         error = u64::from(weights[3]) * below;
@@ -699,128 +667,32 @@ fn fit_under(
         }
     }
 
-    let colors = Layer {
-        slots: [0, 1, 2, 3],
-        count: 3,
-        bits: m.color_bits,
-        index_bits: m.index_bits,
-        secondary: false,
-    };
-    let (layers, count) = if m.index_bits2 == 0 {
-        let count = if m.alpha_bits == 0 { 3 } else { 4 };
-        ([Layer { count, ..colors }, colors], 1)
-    } else {
-        // The primary indices take the colours and the secondary the lone
-        // channel, or the other way about under the index selector.
-        let (narrow, wide) = (m.index_bits, m.index_bits2);
-        let swapped = choice.index_selector();
-        let lone = Layer {
-            slots: [3, 0, 0, 0],
-            count: 1,
-            bits: m.alpha_bits,
-            index_bits: if swapped { narrow } else { wide },
-            secondary: !swapped,
+    let planes = plan.specs();
+    debug_assert!((0..planes.len()).all(|plane| order.contains(&(plane as u8))));
+    for &at in &order {
+        // Past the choice's planes, or the lone channel of a block whose
+        // alpha is held there.
+        let Some(spec) = planes.get(usize::from(at)) else {
+            continue;
         };
-        let colors = Layer {
-            index_bits: if swapped { wide } else { narrow },
-            secondary: swapped,
-            ..colors
-        };
-        ([colors, lone], 2)
-    };
-
-    // Each subset's pixels, a bit each, and its anchor.
-    let subset_of = bptc::partition(m.subsets, choice.partition());
-    let anchors = bptc::anchors(m.subsets, choice.partition());
-    // A mode has several subsets or several layers, not both.
-    let planes = usize::from(m.subsets) * count;
-    debug_assert!(m.subsets == 1 || count == 1);
-    debug_assert!((0..planes).all(|plane| order[..planes].contains(&(plane as u8))));
-    for &plane_at in &order[..planes] {
-        let (subset, layer) = if count == 1 {
-            (plane_at, &layers[0])
-        } else {
-            (0, &layers[usize::from(plane_at & 1)])
-        };
-        let mask = if m.subsets == 1 {
-            u16::MAX
-        } else {
-            let mut mask = 0u16;
-            for (pixel, &of) in subset_of.iter().enumerate() {
-                mask |= u16::from(of == subset) << pixel;
-            }
-            mask
-        };
-        // Under 3, which the bounds of the anchors and endpoints need not
-        // check.
-        let subset = usize::from(subset) % 3;
-        let anchor = usize::from(anchors[subset] & 15);
-        let slots = &layer.slots[..layer.count];
-        let holds = held && slots.contains(&alpha);
-        if holds {
-            // The greatest value stored widens to 255.
-            let most = ((1u16 << layer.bits) - 1) as u8;
-            block.endpoints[subset][0][alpha] = most;
-            block.endpoints[subset][1][alpha] = most;
-        }
-        let mut plane = Plane {
+        let plane = Plane {
             stats,
-            mask,
-            channels: [0; 4],
-            count: 0,
+            mask: spec.mask,
+            channels: spec.channels.map(usize::from),
+            count: usize::from(spec.count),
             weight: *weights,
             shift: weigh.shift,
-            bits: layer.bits,
-            p: mode.p_bits(),
-            p_one: holds && mode.p_bits() != PBits::None,
-            index_bits: layer.index_bits,
+            bits: spec.shape.bits,
+            p: spec.shape.p,
+            p_one: spec.shape.held,
+            index_bits: spec.shape.index_bits,
             keep: Keep::NONE,
         };
-        let mut fitted_slots = [0; 4];
-        for &slot in slots {
-            if holds && slot == alpha {
-                continue;
-            }
-            plane.channels[plane.count] = source[slot];
-            fitted_slots[plane.count] = slot;
-            plane.count += 1;
-        }
-        if plane.count == 0 {
-            continue;
-        }
+        let colors = choice.mode().subsets() > 1 || at == 0;
         let channels = &plane.channels[..plane.count];
-        let colors = count == 1 || plane_at & 1 == 0;
-        let axis = axes.of(tuning, choice, subset, colors, channels);
+        let axis = axes.of(tuning, choice, usize::from(spec.subset), colors, channels);
         let fitted = plane.fit_along(tuning, axis);
-        // The anchor's index is stored without its top bit, which must
-        // be clear: where it is set, the plane's two ends change places
-        // and every index of the subset turns about, which decodes the
-        // same. By selects, since which way it goes is the block's own.
-        let top = 1u8 << (layer.index_bits - 1);
-        let turn = fitted.indices[anchor] & top != 0;
-        let flip = select_unpredictable(turn, 2 * top - 1, 0);
-        let [low, high] = fitted.stored.map(u32::from_le_bytes);
-        let first = select_unpredictable(turn, high, low).to_le_bytes();
-        let second = select_unpredictable(turn, low, high).to_le_bytes();
-        let ends = &mut block.endpoints[subset];
-        for (channel, &slot) in fitted_slots[..plane.count].iter().enumerate() {
-            ends[0][slot] = first[channel];
-            ends[1][slot] = second[channel];
-        }
-        if mode.p_bits() != PBits::None {
-            let [p0, p1] = fitted.p;
-            block.p_bits[subset] = select_unpredictable(turn, [p1, p0], [p0, p1]);
-        }
-        let indices = if layer.secondary {
-            &mut block.indices2
-        } else {
-            &mut block.indices
-        };
-        // The subset's own indices, by a mask of bytes made from its
-        // mask of bits rather than a branch a pixel, sixteen at once.
-        let own = u128::from(bytes_of(mask as u8)) | u128::from(bytes_of((mask >> 8) as u8)) << 64;
-        let turned = u128::from_le_bytes(fitted.indices) ^ u128::from_le_bytes([flip; 16]);
-        *indices = ((u128::from_le_bytes(*indices) & !own) | (turned & own)).to_le_bytes();
+        spec.put(&mut block, (&fitted.stored, fitted.p), &fitted.indices);
         error += fitted.error;
         if error >= bound {
             return Fitted { block, error };
@@ -835,15 +707,6 @@ fn fit_under(
         "every anchor's top bit is clear"
     );
     Fitted { block, error }
-}
-
-/// Each bit of `bits` widened to a byte of all ones or of none, the lowest
-/// bit the lowest byte: the byte's own bit picked out of copies of `bits`,
-/// carried into its top place by adding 127, and that place spread down.
-fn bytes_of(bits: u8) -> u64 {
-    let picked = (u64::from(bits) * 0x0101_0101_0101_0101) & 0x8040_2010_0804_0201;
-    let tops = (picked + 0x7F7F_7F7F_7F7F_7F7F) & 0x8080_8080_8080_8080;
-    (tops >> 7) * 0xFF
 }
 
 /// The square root of `x`, correctly rounded: the processor's where the

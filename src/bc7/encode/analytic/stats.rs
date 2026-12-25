@@ -536,7 +536,7 @@ pub(crate) fn count(x: u16) -> u32 {
 
 /// For each partition into three, the pixels of its second subset and of
 /// its third: a bit a pixel, the lowest the first.
-pub(in crate::bc7::encode::analytic) static THIRD: [[u16; 2]; 64] = {
+pub(crate) static THIRD: [[u16; 2]; 64] = {
     let mut masks = [[0; 2]; 64];
     let mut partition = 0;
     while partition < 64 {
