@@ -28,8 +28,7 @@ pub(in crate::bc7::encode::analytic) struct Extremes<S: Simd> {
 
 /// [`super::pins_of`] of the planes whose pixels at 0 and 255 are
 /// `extremes`, alpha their channel of `alpha`'s bit, their real endpoints
-/// `targets`, stored as `shape`: the same pins, made in every lane at once
-/// in place of a lane at a time. Nothing where no plane has any.
+/// `targets`, stored as `shape`. Nothing where no plane has any.
 #[cfg_attr(debug_assertions, inline(never))]
 #[cfg_attr(not(debug_assertions), inline(always))]
 pub(in crate::bc7::encode::analytic) fn pins_in<S: Simd, const N: usize>(
@@ -46,44 +45,12 @@ pub(in crate::bc7::encode::analytic) fn pins_in<S: Simd, const N: usize>(
     let at_high = extremes.high.simd_ne(zero);
     let at_low = extremes.low.simd_ne(zero);
     let has = at_high | at_low;
-    // Each plane's alpha among its channels, and which end is the higher in
-    // alpha, by the real endpoints.
-    let none = M::from_bitmask(simd, 0);
-    let mut alpha_lanes = [none; N];
-    let mut second_high = none;
-    for k in 0..N {
-        alpha_lanes[k] = has & bit(simd, alpha, k);
-        second_high |= alpha_lanes[k] & targets[0][k].simd_le(targets[1][k]);
+    let mut lanes = [has; N];
+    for (k, lanes) in lanes.iter_mut().enumerate() {
+        *lanes = has & bit(simd, alpha, k);
     }
-    // Both ends pinned to the one extreme where every pixel is at it; else
-    // the higher end to 255 where the subset holds it, the other to 0.
-    let one = !extremes.other & (at_high ^ at_low);
-    let rest = !one;
-    let first = !second_high;
-    let pinned = [
-        one | (rest & ((at_high & first) | (at_low & second_high))),
-        one | (rest & ((at_high & second_high) | (at_low & first))),
-    ];
-    let high = [
-        (one & at_high) | (rest & at_high & first),
-        (one & at_high) | (rest & at_high & second_high),
-    ];
-    let most = (1u32 << shape.bits) - 1;
-    Some(Pins {
-        alpha: alpha_lanes,
-        pinned,
-        high,
-        pinned_bits: [pinned[0].to_bitmask() as u16, pinned[1].to_bitmask() as u16],
-        high_bits: [high[0].to_bitmask() as u16, high[1].to_bitmask() as u16],
-        code: [
-            high[0].select(U::splat(simd, most), zero),
-            high[1].select(U::splat(simd, most), zero),
-        ],
-        wide: [
-            high[0].select(U::splat(simd, 255), zero),
-            high[1].select(U::splat(simd, 255), zero),
-        ],
-    })
+    let holds = [at_high, at_low, extremes.other];
+    Some(Pins::of(simd, lanes, holds, targets, shape))
 }
 
 /// [`super::extremes_of`] of the planes whose pixels at 0 and 255 are

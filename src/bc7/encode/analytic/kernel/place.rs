@@ -64,7 +64,7 @@ pub(in crate::bc7::encode::analytic) fn fields<S: Simd, const N: usize>(
 
 /// The sixteen bytes of `bytes` as whole numbers.
 #[cfg_attr(not(debug_assertions), inline(always))]
-fn words_of<S: Simd>(bytes: u8x16<S>) -> U<S> {
+pub(super) fn words_of<S: Simd>(bytes: u8x16<S>) -> U<S> {
     let (low, high) = bytes.widen();
     let (a, b) = low.widen();
     let (c, d) = high.widen();
