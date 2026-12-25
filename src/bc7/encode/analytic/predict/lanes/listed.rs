@@ -7,7 +7,7 @@
 //! blocks at a time ([`rank`]), each block's four choices those
 //! [`rank_by`](super::super::rank_by) lists. The planes of every choice
 //! listed are then binned by how they are stored and fitted sixteen at a
-//! time ([`super::fit`]), and each block is the first of its choices of
+//! time ([`fit_planes`]), and each block is the first of its choices of
 //! least error.
 //!
 //! That is the block the encode a block at a time keeps. There a choice
@@ -40,18 +40,18 @@ use crate::bc7::encode::Report;
 use crate::encode::color::texels::Texels;
 
 use super::super::super::bins::Estimates;
-use super::super::super::kernel::Room;
 use super::super::super::kernel::layout::{LAYOUTS, Layout};
+use super::super::super::kernel::{LANES, Room};
+use super::super::super::quick::lanes::within::held_to;
+use super::super::super::quick::lanes::{Binned, PLANES, assembled, extremes, fit_planes};
 use super::super::super::stats::Stats;
 use super::super::super::{DEFAULT, Tuning};
 #[cfg(any(feature = "unstable-measure", test))]
 use super::Shown;
 #[cfg(debug_assertions)]
 use super::check_block;
-use super::{
-    Binned, LANES, PLANES, Rooms, Work, assembled, extremes, fit_planes, held_to, kept_of,
-    tuning_of,
-};
+use super::whole::whole;
+use super::{Rooms, Work, kept_of, tuning_of};
 #[cfg(all(debug_assertions, any(feature = "unstable-measure", test)))]
 use crate::bc7::encode::visible::Scales;
 use crate::encode::color::weigh::Weigh;
@@ -126,7 +126,7 @@ impl Estimates for Listed {
         wf: &[f32; 4],
     ) -> u64 {
         let room = (work, &mut rooms.lanes);
-        super::whole::<S, HELD, { rank::KEPT }>(simd, room, group, wf, &Tuning::DEFAULT)
+        whole::<S, HELD, { rank::KEPT }>(simd, room, group, wf, &Tuning::DEFAULT)
     }
 
     #[cfg_attr(not(debug_assertions), inline(always))]
