@@ -3,10 +3,12 @@
 
 #[path = "rgtc/input.rs"]
 mod input;
+mod random;
 
 use pnblock::rgtc::{Channel, Encoder, Report, Settings};
 use pnblock::{Effort, Error, Format, Level, PixelFormat, Pixels, bc7};
 use proptest::prelude::*;
+use random::Random;
 
 const EFFORTS: [Effort; 5] = [
     Effort::Fastest,
@@ -43,19 +45,6 @@ const PIXELS: [PixelFormat; 11] = [
     PixelFormat::R32f,
     PixelFormat::Rg32f,
 ];
-
-/// SplitMix64, for bytes that are the same in every run.
-struct Random(u64);
-
-impl Random {
-    fn next(&mut self) -> u64 {
-        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
-        let mut z = self.0;
-        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-        z ^ (z >> 31)
-    }
-}
 
 /// `values` whole numbers of `bits` bits, in rows of `width`, little-endian:
 /// smooth ramps, some with noise, flat patches, cut-outs of the least and

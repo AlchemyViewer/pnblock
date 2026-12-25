@@ -2,10 +2,12 @@
 
 #[path = "s3tc/input.rs"]
 mod input;
+mod random;
 
 use pnblock::s3tc::{Encoder, Mode, Report, Settings};
 use pnblock::{Effort, Error, Format, Level, Metric, PixelFormat, Pixels};
 use proptest::prelude::*;
+use random::Random;
 
 const EFFORTS: [Effort; 5] = [
     Effort::Fastest,
@@ -14,19 +16,6 @@ const EFFORTS: [Effort; 5] = [
     Effort::Default,
     Effort::Reference,
 ];
-
-/// SplitMix64, for bytes that are the same in every run.
-struct Random(u64);
-
-impl Random {
-    fn next(&mut self) -> u64 {
-        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
-        let mut z = self.0;
-        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-        z ^ (z >> 31)
-    }
-}
 
 /// `count` pixels of RGBA8 in rows of `width`: smooth ramps between two
 /// colours, some with noise, flat patches, black beside bright colours, and

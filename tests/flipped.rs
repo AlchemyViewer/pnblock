@@ -1,7 +1,10 @@
 //! Images whose last row is the buffer's first: every decode and every encode
 //! of one is that of the same image with its rows turned over.
 
+mod random;
+
 use pnblock::{Decoder, Format, Level, PixelFormat, PixelsMut, Profile};
+use random::Random;
 
 const FORMATS: [Format; 11] = [
     Format::Bc1Rgb,
@@ -29,18 +32,9 @@ const SIZES: [(u32, u32); 7] = [
     (300, 6),
 ];
 
-/// SplitMix64, for bytes that are the same in every run.
-struct Random(u64);
-
 impl Random {
     fn bytes(&mut self, len: usize) -> Vec<u8> {
-        let words = std::iter::repeat_with(|| {
-            self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
-            let mut z = self.0;
-            z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-            z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-            (z ^ (z >> 31)).to_le_bytes()
-        });
+        let words = std::iter::repeat_with(|| self.next().to_le_bytes());
         words.flatten().take(len).collect()
     }
 }

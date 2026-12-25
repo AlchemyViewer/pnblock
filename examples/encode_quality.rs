@@ -36,8 +36,9 @@
 //! checked against the encoder's own report except under the perceptual
 //! metric, whose weights are the encoder's own. The last column is a digest
 //! of the blocks (FNV-1a, 64 bits), to compare builds and machines by: the
-//! same pixels make the same bytes everywhere. Pin the process to a core
-//! before believing the times.
+//! same pixels make the same bytes everywhere. A file that can't be read is
+//! named and passed over, and the example then exits with 1. Pin the process
+//! to a core before believing the times.
 
 use std::ffi::OsString;
 use std::fs::File;
@@ -390,6 +391,16 @@ fn counts(report: &Report) -> String {
     .collect()
 }
 
+/// The alpha column of `pixels` pixels whose alpha's squared error is
+/// `error`: a dash where there are none, as no image had alpha.
+fn alpha_psnr(error: u64, pixels: u64) -> String {
+    if pixels == 0 {
+        format!("{:>8}", "-")
+    } else {
+        format!("{:8.2}", psnr(error, pixels))
+    }
+}
+
 fn main() -> ExitCode {
     let options = match parse(std::env::args_os().skip(1)) {
         Ok(Some(options)) => options,
@@ -426,12 +437,16 @@ fn main() -> ExitCode {
         "blocks by mode, 0 to 7"
     );
     let mut all = Report::default();
-    let (mut all_seconds, mut all_color, mut all_alpha) = (0.0, 0, 0);
+    let (mut all_seconds, mut all_color) = (0.0, 0);
+    // Over the images that have alpha alone, and their pixels.
+    let (mut all_alpha, mut alpha_pixels) = (0, 0);
+    let mut every_file_read = true;
     for path in &files {
         let image = match load(path) {
             Ok(image) => image,
             Err(error) => {
                 println!("{}: {error}", path.display());
+                every_file_read = false;
                 continue;
             }
         };
@@ -510,11 +525,7 @@ fn main() -> ExitCode {
             .iter()
             .map(|&mode| report.blocks_of(mode).to_string())
             .collect();
-        let alpha_psnr = if image.alpha {
-            format!("{:8.2}", psnr(alpha, report.pixels()))
-        } else {
-            format!("{:>8}", "-")
-        };
+        let own_alpha = if image.alpha { report.pixels() } else { 0 };
         println!(
             "{:<NAME$} {:>9} {:>8.3} {:>9.5} {:>8.3} {:>8.2} {} {:>7}{}  {:<36} {:016x}",
             name,
@@ -523,7 +534,7 @@ fn main() -> ExitCode {
             megapixels / seconds,
             1e6 * seconds / count as f64,
             psnr(color, 3 * report.pixels()),
-            alpha_psnr,
+            alpha_psnr(alpha, own_alpha),
             report.worst(),
             counted,
             modes.join(" "),
@@ -532,7 +543,10 @@ fn main() -> ExitCode {
         all.merge(&report);
         all_seconds += seconds;
         all_color += color;
-        all_alpha += alpha;
+        if image.alpha {
+            all_alpha += alpha;
+            alpha_pixels += own_alpha;
+        }
     }
     if files.len() > 1 && all.blocks() != 0 {
         let counted = counts(&all);
@@ -541,18 +555,22 @@ fn main() -> ExitCode {
             .map(|&mode| all.blocks_of(mode).to_string())
             .collect();
         println!(
-            "{:<NAME$} {:>9} {:>8.3} {:>9.5} {:>8.3} {:>8.2} {:>8.2} {:>7}{}  {}",
+            "{:<NAME$} {:>9} {:>8.3} {:>9.5} {:>8.3} {:>8.2} {} {:>7}{}  {}",
             "all, by summed error",
             "",
             all_seconds,
             all.pixels() as f64 / 1e6 / all_seconds,
             1e6 * all_seconds / all.blocks() as f64,
             psnr(all_color, 3 * all.pixels()),
-            psnr(all_alpha, all.pixels()),
+            alpha_psnr(all_alpha, alpha_pixels),
             all.worst(),
             counted,
             modes.join(" "),
         );
     }
-    ExitCode::SUCCESS
+    if every_file_read {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    }
 }

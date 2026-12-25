@@ -15,11 +15,13 @@ use pnblock::bc7::Rdo;
 use pnblock::bc7::{AlphaCounts, Block, Choice, Encoder, Mode, Report, Scratch, Settings};
 use pnblock::{Decoder, Effort, Error, Format, Level, Metric, PixelFormat, Pixels, PixelsMut};
 use proptest::prelude::*;
+use random::Random;
 
 // The fuzz target's checks, which it includes too; a file of `tests/`
 // would be a test of its own.
 #[path = "encode/input.rs"]
 mod input;
+mod random;
 
 /// The reference encoder with the uniform metric.
 fn reference() -> Encoder {
@@ -92,19 +94,6 @@ fn cases(debug: u32, release: u32) -> ProptestConfig {
     } else {
         release
     })
-}
-
-/// SplitMix64.
-struct Random(u64);
-
-impl Random {
-    fn next(&mut self) -> u64 {
-        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
-        let mut z = self.0;
-        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-        z ^ (z >> 31)
-    }
 }
 
 /// An image as RGBA, four bytes a pixel, with no gap between its rows.

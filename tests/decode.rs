@@ -4,7 +4,9 @@
 use pnblock::bc7::Block;
 use pnblock::{Decoder, Error, Format, Level, PixelFormat, PixelsMut, Profile};
 use proptest::prelude::*;
+use random::Random;
 
+mod random;
 /// Decodes of sizes that need not agree, as the fuzz targets hold them.
 #[path = "decode/sizes.rs"]
 mod sizes;
@@ -970,18 +972,7 @@ fn bc4_and_bc5_give_exact_sevenths_and_fifths_and_fill_the_channels_they_lack() 
 // reference at those as well: on fewer random blocks, on every mode and
 // partition of BC6H and BC7, and on the palettes of BC1 to BC5.
 
-/// SplitMix64: the same numbers on any machine.
-struct Random(u64);
-
 impl Random {
-    fn next(&mut self) -> u64 {
-        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
-        let mut z = self.0;
-        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-        z ^ (z >> 31)
-    }
-
     fn below(&mut self, limit: u64) -> u64 {
         self.next() % limit
     }

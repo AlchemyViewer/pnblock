@@ -6,12 +6,15 @@
 //! `RUSTFLAGS='--cfg pnblock_unstable'`.
 #![cfg(feature = "unstable-measure")]
 
+mod random;
+
 use pnblock::bc7::{Choice, Encoder, Mode, Settings};
 use pnblock::measure::{
     self, Cluster, Guard, MOST_BITS, Polish, Rdo, Shape, Shortlist, SubsetPlane, Tuning,
 };
 use pnblock::metrics::{self, ALPHA, Color, LUMA, MOST_ROW, Measure, Visibility};
 use pnblock::{Effort, Error, Format, Level, Metric, PixelFormat, Pixels, PixelsMut};
+use random::Random;
 
 /// An image of `width` by `height` RGBA pixels as hard on the arithmetic as
 /// can be: channels at 0 or 255 or noise, and alpha at 0, 255 or between.
@@ -483,18 +486,7 @@ fn bits_past_their_bound_are_refused() {
 // more memory than its runner has (CONTRIBUTING.md). The plane fit's unit
 // tests hold the same on fewer planes.
 
-/// SplitMix64: the same numbers on any machine.
-struct Random(u64);
-
 impl Random {
-    fn next(&mut self) -> u64 {
-        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
-        let mut z = self.0;
-        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-        z ^ (z >> 31)
-    }
-
     fn below(&mut self, limit: u64) -> u64 {
         self.next() % limit
     }
