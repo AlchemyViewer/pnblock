@@ -1,7 +1,7 @@
 //! The fast decoder against the reference, at every instruction set the
 //! host has, for every format, pixel format and profile.
 
-use crate::testing::{fallback, fresh};
+use crate::testing::{HALF_MAIN_STACK, fresh, host_levels};
 use std::vec;
 use std::vec::Vec;
 
@@ -18,10 +18,6 @@ use crate::profile::Profile;
 use crate::rgtc::palette::{self, AMD_LOW};
 use crate::rgtc::reference;
 
-/// Half the stack of a Windows program's main thread, the least a main
-/// thread has among the platforms the workspace is tested on.
-const HALF_MAIN_STACK: usize = 512 * 1024;
-
 const FORMATS: [Format; 4] = [
     Format::Bc4Unorm,
     Format::Bc4Snorm,
@@ -36,23 +32,6 @@ const PROFILES: [Profile; 5] = [
     Profile::Nvidia,
     Profile::Apple,
 ];
-
-/// Every instruction set level this host can run, best first, down to the
-/// scalar fallback, which a target without SIMD runs, where the build has it.
-fn host_levels() -> Vec<Level> {
-    let best = Level::try_detect().unwrap_or(Level::baseline());
-    let mut all = vec![best];
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-    {
-        all.extend(best.as_avx512().map(Level::Avx512));
-        all.extend(best.as_avx2().map(Level::Avx2));
-        all.extend(best.as_sse4_2().map(Level::Sse4_2));
-        all.extend(best.as_sse2().map(Level::Sse2));
-    };
-    all.push(Level::baseline());
-    all.extend(fallback());
-    all
-}
 
 /// An image `across` blocks wide of `blocks`: its width, height and
 /// stride as `pixels` lays it out.
