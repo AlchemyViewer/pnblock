@@ -37,6 +37,7 @@ use std::slice;
 
 use libfuzzer_sys::arbitrary::Unstructured;
 use libfuzzer_sys::fuzz_target;
+use pnblock::bc6h;
 #[cfg(feature = "unstable-rdo")]
 use pnblock::bc7::Rdo;
 use pnblock::bc7::{Encoder, Mode, Report, Settings};
@@ -105,14 +106,15 @@ fuzz_target!(|data: &[u8]| {
     let mut pool = Pool(null_mut());
     for _ in 0..=choices.up_to(3) {
         choices.sound = choices.seldom(2);
-        match choices.up_to(13) {
+        match choices.up_to(15) {
             0..=2 => decode(&mut choices, content),
             3..=5 => encode(&mut choices, content, &mut scratch, &mut pool),
             6 => merge(&mut choices),
             7 => ask(&mut choices),
             8 | 9 => encode_any(&mut choices, content, &mut pool),
             10 | 11 => encode_rgtc(&mut choices, content, &mut pool),
-            _ => encode_s3tc(&mut choices, content, &mut pool),
+            12 | 13 => encode_s3tc(&mut choices, content, &mut pool),
+            _ => encode_bc6h(&mut choices, content, &mut pool),
         }
     }
 });
@@ -387,6 +389,8 @@ structs!(
     pnblock_encode_params => 24,
     pnblock_rgtc_settings => 24,
     pnblock_rgtc_report => 64,
+    pnblock_bc6h_settings => 16,
+    pnblock_bc6h_report => 48,
     pnblock_s3tc_settings => 48,
     pnblock_s3tc_report => 104,
 );
@@ -1085,8 +1089,8 @@ fn encode(choices: &mut Choices<'_>, content: &[u8], scratch: &mut Scratch, pool
     assert!(read.iter().all(|memory| memory.untouched()));
 }
 
-/// What `pnblock_encode`, `pnblock_rgtc_encode` and `pnblock_s3tc_encode`
-/// all take: the image and its blocks, and the params.
+/// What `pnblock_encode`, `pnblock_rgtc_encode`, `pnblock_s3tc_encode` and
+/// `pnblock_bc6h_encode` all take: the image and its blocks, and the params.
 struct Shared {
     buffers: Buffers,
     /// The image's bytes.
@@ -1216,12 +1220,7 @@ impl Shared {
 
 /// A call of `pnblock_encode`.
 fn encode_any(choices: &mut Choices<'_>, content: &[u8], pool: &mut Pool) {
-    // Any but BC6H; or, as a fault, one with no encoder or none.
-    let format_value = if choices.fault(8) {
-        choices.value(1, 11)
-    } else {
-        [1, 2, 3, 4, 5, 6, 7, 8, 11][choices.up_to(8)]
-    };
+    let format_value = choices.value(1, 11);
     let format = named(&FORMATS, format_value);
     // As small as in `encode`, where the blocks are BC7's.
     let most = match format {
@@ -1231,10 +1230,9 @@ fn encode_any(choices: &mut Choices<'_>, content: &[u8], pool: &mut Pool) {
     let shared = Shared::new(format, most, choices, content, pool);
     let effort_value = choices.value(0, 4);
     let effort = effort(effort_value);
-    let encodes = format.is_some_and(|f| PIXELS.iter().any(|&pixels| f.encodes_from(pixels)));
 
     let mut faults = Faults::default();
-    shared.faults(format, encodes, &mut faults);
+    shared.faults(format, true, &mut faults);
     faults.when(effort.is_none(), PNBLOCK_INVALID_ARGUMENT);
     // SAFETY: as in `encode`.
     let status = unsafe {
@@ -1475,6 +1473,73 @@ fn encode_s3tc(choices: &mut Choices<'_>, content: &[u8], pool: &mut Pool) {
         assert!(report.memory.untouched(), "the report of a refused encode");
     }
     shared.check(want.as_deref(), "encode BC1 to BC3");
+    assert!(settings_given.memory.untouched());
+}
+
+/// A report that is none an encode makes, to tell one written.
+const STALE_BC6H: pnblock_bc6h_report = pnblock_bc6h_report {
+    struct_size: size_of::<pnblock_bc6h_report>(),
+    error: -1.0,
+    worst: -2.0,
+    psnr: -3.0,
+    pixels: 0x44 << 56,
+    blocks: 0x55 << 56,
+};
+
+/// A call of `pnblock_bc6h_encode`.
+fn encode_bc6h(choices: &mut Choices<'_>, content: &[u8], pool: &mut Pool) {
+    // BC6H, unsigned or signed; or, as a fault, any.
+    let format_value = if choices.fault(8) {
+        choices.value(1, 11)
+    } else {
+        choices.value(9, 10)
+    };
+    let format = named(&FORMATS, format_value);
+    let asked = pnblock_bc6h_settings {
+        struct_size: size_of::<pnblock_bc6h_settings>(),
+        format: format_value,
+        effort: choices.value(0, 4),
+    };
+    // Wide enough for the sixteen blocks that are fitted at once.
+    let shared = Shared::new(format, (80, 20), choices, content, pool);
+    let settings_given = Given::new(&asked, choices);
+    let report = Given::optional(&STALE_BC6H, choices);
+    let encodes = matches!(format_value, 9 | 10);
+    let effort = effort(asked.effort);
+
+    let mut faults = Faults::default();
+    shared.faults(format, encodes, &mut faults);
+    let wrong = settings_given.unreadable() || effort.is_none() || (!report.null && report.wrong);
+    faults.when(wrong, PNBLOCK_INVALID_ARGUMENT);
+    // SAFETY: as in `encode`.
+    let status = unsafe {
+        pnblock_bc6h_encode(
+            settings_given.ptr(),
+            shared.image.ptr(),
+            shared.buffers.write.ptr,
+            shared.buffers.write.size,
+            shared.params.ptr(),
+            report.ptr(),
+        )
+    };
+    let want = faults.settle(status, "encode BC6H").then(|| {
+        shared.want(|pixels, want| {
+            let (format, effort) = (format.expect("a format"), effort.expect("an effort"));
+            let settings = bc6h::Settings::for_format(format, effort).expect("settings");
+            let done = bc6h::Encoder::new(settings).encode(pixels, want);
+            let done = done.expect("what the C API encodes");
+            if !report.null {
+                let got: pnblock_bc6h_report = report.written();
+                let errors = [got.error, got.worst, got.psnr];
+                assert_eq!(errors, [done.error(), done.worst(), done.psnr()]);
+                assert_eq!((got.pixels, got.blocks), (done.pixels(), done.blocks()));
+            }
+        })
+    });
+    if want.is_none() {
+        assert!(report.memory.untouched(), "the report of a refused encode");
+    }
+    shared.check(want.as_deref(), "encode BC6H");
     assert!(settings_given.memory.untouched());
 }
 
