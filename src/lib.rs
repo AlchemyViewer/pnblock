@@ -1,5 +1,4 @@
-//! Fast, exact decoders for every BC texture format, and encoders for BC1 to
-//! BC5 and BC7.
+//! Fast, exact decoders and encoders for every BC texture format, BC1 to BC7.
 //!
 //! The BC formats (also known as DXT, S3TC, RGTC and BPTC) store an image
 //! in blocks of 4×4 pixels ([`Format::block_size`]), each 8 or 16 bytes

@@ -71,8 +71,14 @@ pub(crate) struct Fitted {
 /// A block of 4×4 pixels all alike decodes to exactly their half floats, at
 /// every effort.
 ///
+/// The same pixels and settings make the same blocks on every machine and
+/// every instruction set, with the same version of pnblock. A later release
+/// may write different, better blocks.
+///
 /// An encoder holds only its settings. It's small, can be copied, and can be
-/// shared between threads. An encode allocates nothing.
+/// shared between threads. An encode allocates nothing. In an optimised x86-64
+/// build it needs up to 75 KB of stack, or 32 KB at [`Effort::Fastest`] and
+/// 175 KB at [`Effort::Reference`].
 ///
 /// ```
 /// use pnblock::bc6h::{Encoder, Settings};

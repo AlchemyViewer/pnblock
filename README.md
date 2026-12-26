@@ -150,6 +150,8 @@ mapped GPU memory.
 | `Bc4Snorm` | Heights and offsets from -1 to 1 | `R8`, `R16`, signed |
 | `Bc5Unorm` | Normal maps: X and Y, with Z worked out in the shader | `Rg8`, `Rg16`; the red and green of `Rgba8`, `Bgra8` or `Rgb8` |
 | `Bc5Snorm` | Normal maps stored from -1 to 1 | `Rg8`, `Rg16`, signed |
+| `Bc6hUfloat` | HDR colour: skies, reflections, lightmaps, emissive colour | `Rgba16f`, `Rgba32f` |
+| `Bc6hSfloat` | HDR values that go below 0 | `Rgba16f`, `Rgba32f` |
 | `Bc7` | Colour, with or without alpha | `Rgba8`, `Bgra8`, `Rgb8` |
 
 `Pixels::packed` takes rows with nothing between them, and checks that the
@@ -161,8 +163,9 @@ format.
 
 Each format also has an encoder of its own, with settings and a report of
 how closely the blocks match: [`pnblock::s3tc`](#bc1-bc2-and-bc3) for BC1,
-BC2 and BC3, [`pnblock::rgtc`](#bc4-and-bc5) for BC4 and BC5, and
-[`pnblock::bc7`](#encoder-settings) for BC7.
+BC2 and BC3, [`pnblock::rgtc`](#bc4-and-bc5) for BC4 and BC5,
+[`pnblock::bc6h`](#bc6h) for BC6H, and [`pnblock::bc7`](#encoder-settings) for
+BC7.
 
 The [API documentation](https://docs.rs/pnblock) has more examples. It
 also includes a guide for viewers and games, which covers choosing an
@@ -177,8 +180,8 @@ alpha-tested textures.
   compiled to WebAssembly, with TypeScript types. You build it from this
   repository, as [its README][wasm] shows.
 
-Both decode every format here, and encode BC1 to BC5 and BC7 to the same bytes
-as the Rust crate.
+Both decode and encode every format here, to the same bytes as the Rust
+crate.
 
 ### Debug builds
 
@@ -345,6 +348,58 @@ smooth areas, decodes to exactly those values at every effort. If you have
 16-bit normals or heights, encode from those: BC4 and BC5 keep more of
 their precision than 8 bits hold.
 
+### BC6H
+
+| `Effort` | Per block, AVX2 | Per block, AVX-512 | 1024×1024 texture, AVX2 | Median PSNR | Good for |
+|---|---|---|---|---|---|
+| `Fastest` | 55 ns | 32 ns | 3.6 ms | 65.1 dB | Textures as they load |
+| `Faster` | 288 ns | 178 ns | 18.9 ms | 67.7 dB | The same, when there's time to spare |
+| `Fast` | 460 ns | 283 ns | 30.1 ms | 67.8 dB | Blocks written once and loaded many times |
+| `Default` | 1,045 ns | 632 ns | 68.5 ms | 67.9 dB | Build steps |
+| `Reference` | about 0.15 s | | | | Measuring the others |
+
+Times are per block, on one thread of the same machine and build as above,
+from half floats. PSNR is the median over 11 HDR images: surroundings by day,
+evening and night, rooms, a sky, and four lamps. It is `Report::psnr`, in
+steps of a half float, so an error counts by how large it is beside its
+value, in the dark and in the bright alike. Compare it only with other
+encodes to BC6H.
+
+BC6H holds the colour of HDR images, as half floats without alpha. It is
+encoded by `pnblock::bc6h`. Its `Settings` are the format and the effort:
+
+- `Settings::bc6h` for numbers from 0 up, as most HDR images have. It gives
+  them one more bit than the signed format.
+- `Settings::bc6h_sfloat` for numbers that go below 0.
+
+The pixels are half floats or single floats, four to a pixel, and their alpha
+isn't read. Infinity and anything past 65,504, the largest half float, becomes
+that. NaN becomes 0, and in the unsigned format so does anything below 0.
+
+```rust
+use pnblock::bc6h::{Encoder, Settings};
+use pnblock::{Effort, Error, PixelFormat, Pixels};
+
+/// Compresses an HDR image of single floats, as an EXR or HDR loader gives it.
+fn compress_sky(rgba: &[f32], width: u32, height: u32) -> Result<Vec<u8>, Error> {
+    let bytes: Vec<u8> = rgba.iter().flat_map(|value| value.to_le_bytes()).collect();
+    let pixels = Pixels::packed(&bytes, width, height, PixelFormat::Rgba32f);
+
+    let encoder = Encoder::new(Settings::bc6h(Effort::Fast));
+    let (blocks, report) = encoder.encode_to_vec(pixels)?;
+    println!("{} blocks, {:.1} dB", report.blocks(), report.psnr());
+    Ok(blocks)
+}
+
+fn main() -> Result<(), Error> {
+    let sky = [2.5f32, 4.0, 9.0, 1.0].repeat(8 * 8);
+    assert_eq!(compress_sky(&sky, 8, 8)?.len(), 2 * 2 * 16);
+    Ok(())
+}
+```
+
+A block of one colour decodes to exactly its half floats, at every effort.
+
 ### Encoder settings
 
 BC7's `Settings` start from an effort, and you can add options to them:
@@ -449,10 +504,10 @@ Either way:
 - Your thread works too, and the pool's threads join as they come free.
 - pnblock starts no threads itself, and nothing is threaded unless you
   call one of these. A small image stays on your thread.
-- Each of the pool's threads needs up to 230 KB of stack for BC7, or 50
-  KB for the other formats, in an optimised x86-64 build. BC1 to BC3 at
-  `Effort::Reference` need 160 KB. Rayon gives its threads 2 MB unless
-  you ask for less. A `Scratch` given to the job is
+- Each of the pool's threads needs up to 230 KB of stack for BC7, 75 KB for
+  BC6H, or 50 KB for the other formats, in an optimised x86-64 build. At
+  `Effort::Reference`, BC1 to BC3 need 160 KB and BC6H 175 KB. Rayon gives
+  its threads 2 MB unless you ask for less. A `Scratch` given to the job is
   used by your thread.
 - RDO chooses each row of blocks after the row above, so on a narrow
   image it keeps fewer threads busy: about one for every 64 pixels of

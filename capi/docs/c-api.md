@@ -447,9 +447,9 @@ default. The times are for a 1024×1024 texture:
 | Effort | BC7 | BC6H | BC1 | BC5 | BC4 | Good for |
 |---|---|---|---|---|---|---|
 | `PNBLOCK_EFFORT_FASTEST` | About 5 ms | 4 ms | 0.4 ms | 0.9 ms | 0.5 ms | Textures as they stream in |
-| `PNBLOCK_EFFORT_FASTER` | About 8 ms | 15 ms | 1.1 ms | 1.4 ms | 0.9 ms | Re-encoding when there's time to spare |
-| `PNBLOCK_EFFORT_FAST` | About 11 ms | 28 ms | 3.0 ms | 1.9 ms | 1.2 ms | Blocks written once and loaded many times |
-| `PNBLOCK_EFFORT_DEFAULT`, or 0 | About 30 ms | 110 ms | 4.9 ms | 3.4 ms | 2.4 ms | Build steps, where an asset is encoded once for everyone |
+| `PNBLOCK_EFFORT_FASTER` | About 8 ms | 19 ms | 1.1 ms | 1.4 ms | 0.9 ms | Re-encoding when there's time to spare |
+| `PNBLOCK_EFFORT_FAST` | About 11 ms | 30 ms | 3.0 ms | 1.9 ms | 1.2 ms | Blocks written once and loaded many times |
+| `PNBLOCK_EFFORT_DEFAULT`, or 0 | About 30 ms | 69 ms | 4.9 ms | 3.4 ms | 2.4 ms | Build steps, where an asset is encoded once for everyone |
 
 BC2 takes up to half a millisecond more than BC1. BC3 takes up to 0.7 ms more
 than BC1 and BC4 together.
@@ -1067,7 +1067,7 @@ small threads. These are for an optimised x86-64 build:
 | Encode | Stack it uses | Thread size to allow on Windows |
 |---|---|---|
 | BC1 to BC5 | Up to 50 KB | 128 KB |
-| BC6H | Up to 160 KB | 256 KB |
+| BC6H | Up to 75 KB | 128 KB |
 | BC7 with a scratch | Up to 50 KB | 128 KB |
 | BC7 without, at `FASTEST` or `FASTER` | 120 KB | 192 KB |
 | BC7 without, at `FAST` or `DEFAULT` | 220 KB | 256 KB |
