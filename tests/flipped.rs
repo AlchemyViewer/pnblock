@@ -128,7 +128,7 @@ fn a_flipped_decode_is_refused_as_an_upright_one() {
 
 #[cfg(feature = "encode")]
 mod encodes {
-    use pnblock::{Effort, Format, Level, PixelFormat, Pixels, bc7, rgtc, s3tc};
+    use pnblock::{Effort, Format, Level, PixelFormat, Pixels, bc6h, bc7, rgtc, s3tc};
 
     use super::{FORMATS, Random, SIZES, turned};
 
@@ -171,6 +171,8 @@ mod encodes {
             PixelFormat::Rg8,
             PixelFormat::R16,
             PixelFormat::Rg16,
+            PixelFormat::Rgba16f,
+            PixelFormat::Rgba32f,
         ] {
             if !format.encodes_from(pixels) {
                 continue;
@@ -234,6 +236,30 @@ mod encodes {
                                 encoder.encode(pixels, blocks).expect("sizes that agree")
                             });
                         }
+                    }
+                }
+            }
+        }
+    }
+
+    /// At every effort but the reference search, which is slow: its images are
+    /// flipped in the checks of `tests/bc6h_encode/input.rs`.
+    #[test]
+    fn a_flipped_encode_to_bc6h_is_the_turned_images() {
+        let mut random = Random(5);
+        for size in SIZES {
+            for effort in &EFFORTS[..4] {
+                for format in [Format::Bc6hUfloat, Format::Bc6hSfloat] {
+                    let settings = bc6h::Settings::for_format(format, *effort).expect("BC6H");
+                    for level in levels() {
+                        let encoder = match level {
+                            Some(level) => bc6h::Encoder::at(settings, level).expect("a level"),
+                            None => bc6h::Encoder::new(settings),
+                        };
+                        let what = format!("{encoder:?}");
+                        holds(format, &mut random, size, &what, |pixels, blocks| {
+                            encoder.encode(pixels, blocks).expect("sizes that agree")
+                        });
                     }
                 }
             }
@@ -308,6 +334,17 @@ mod encodes {
             let encoder = rgtc::Encoder::new(rgtc::Settings::bc5(effort));
             holds(
                 Format::Bc5Unorm,
+                &mut random,
+                size,
+                "threads",
+                |pixels, blocks| {
+                    let job = encoder.job(pixels, blocks).parallel_in(&pool);
+                    job.encode().expect("sizes that agree")
+                },
+            );
+            let encoder = bc6h::Encoder::new(bc6h::Settings::bc6h(effort));
+            holds(
+                Format::Bc6hUfloat,
                 &mut random,
                 size,
                 "threads",

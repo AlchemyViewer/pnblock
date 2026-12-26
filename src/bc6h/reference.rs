@@ -7,7 +7,7 @@
 //! 1. Its fields, as table 135 places them ([`Fields::parse`]).
 //! 2. Sign extension: of every endpoint where the format is signed, and of
 //!    every endpoint but E0 where the mode is transformed, from the bits
-//!    each is stored in.
+//!    each is stored in ([`Fields::whole`], as the next step).
 //! 3. The transform: E0 added to each other endpoint, the sum wrapped at
 //!    the mode's endpoint bits (EPB). In the signed format the sum wraps
 //!    as a signed number of EPB bits: it is sign-extended from them, as
@@ -25,6 +25,7 @@
 //! Alpha is 1.0. A block of a reserved mode decodes to (0, 0, 0, 1).
 
 use super::fields::Fields;
+use super::palette::{between, bits, unquantize, value};
 use super::tables::MODES;
 use crate::bptc;
 use crate::decode::Image;
@@ -34,59 +35,6 @@ use crate::walk;
 /// 1.0 as a half float: every pixel's alpha.
 pub(crate) const ONE: u16 = 0x3C00;
 
-/// `x`, of `bits` bits, sign-extended.
-const fn sign_extend(x: i32, bits: u8) -> i32 {
-    let unused = 32 - bits as u32;
-    (x << unused) >> unused
-}
-
-/// The section's unquantization of `x`, an endpoint of `epb` bits once
-/// transformed, to 16 bits.
-const fn unquantize(x: i32, epb: u8, signed: bool) -> i32 {
-    let epb = epb as i32;
-    if !signed {
-        if epb >= 15 {
-            x
-        } else if x == 0 {
-            0
-        } else if x == (1 << epb) - 1 {
-            0xFFFF
-        } else {
-            ((x << 15) + 0x4000) >> (epb - 1)
-        }
-    } else if epb >= 16 {
-        x
-    } else {
-        let (negative, x) = if x < 0 { (true, -x) } else { (false, x) };
-        let unq = if x == 0 {
-            0
-        } else if x >= (1 << (epb - 1)) - 1 {
-            0x7FFF
-        } else {
-            ((x << 15) + 0x4000) >> (epb - 1)
-        };
-        if negative { -unq } else { unq }
-    }
-}
-
-/// The section's final unquantization of an interpolated value `i`: the
-/// bits of a half float.
-///
-/// A signed value that scales to a magnitude of zero, -1, gives +0 and not
-/// -0: the sign is put back only on a magnitude that is not zero.
-const fn finish(i: i32, signed: bool) -> u16 {
-    if signed {
-        let magnitude = ((i.abs() * 31) >> 5) as u16;
-        if i < 0 && magnitude != 0 {
-            magnitude | 0x8000
-        } else {
-            magnitude
-        }
-    } else {
-        ((i * 31) >> 6) as u16
-    }
-}
-
 /// The sixteen pixels of the block `bytes`, of the signed format where
 /// `signed` is set, as half floats, red, green, blue and alpha, in rows
 /// from the top left.
@@ -95,34 +43,8 @@ pub(crate) fn texels(bytes: &[u8; 16], signed: bool) -> [[u16; 4]; 16] {
         return [[0, 0, 0, ONE]; 16];
     };
     let m = &MODES[fields.row];
-    let epb = m.endpoint_bits;
-
-    let mut ends = [[0i32; 3]; 4];
-    for (end, values) in ends.iter_mut().enumerate().take(m.endpoints()) {
-        for (channel, value) in values.iter_mut().enumerate() {
-            let x = i32::from(fields.endpoints[end][channel]);
-            let extend = signed || (end > 0 && m.transformed);
-            *value = if extend {
-                sign_extend(x, m.bits(end, channel))
-            } else {
-                x
-            };
-        }
-    }
-    if m.transformed {
-        let base = ends[0];
-        for values in ends.iter_mut().take(m.endpoints()).skip(1) {
-            for (value, base) in values.iter_mut().zip(base) {
-                let wrapped = (base + *value) & ((1 << epb) - 1);
-                *value = if signed {
-                    sign_extend(wrapped, epb)
-                } else {
-                    wrapped
-                };
-            }
-        }
-    }
-    let ends = ends.map(|values| values.map(|x| unquantize(x, epb, signed)));
+    let ends = fields.whole(signed);
+    let ends = ends.map(|values| values.map(|x| unquantize(x, m.endpoint_bits, signed)));
 
     let subsets = bptc::partition(m.subsets() as u8, fields.partition);
     let weights = bptc::weights(m.index_bits());
@@ -131,10 +53,7 @@ pub(crate) fn texels(bytes: &[u8; 16], signed: bool) -> [[u16; 4]; 16] {
         let (low, high) = (ends[2 * subset], ends[2 * subset + 1]);
         let w = i32::from(weights[usize::from(fields.indices[pixel])]);
         let [red, green, blue] = core::array::from_fn(|channel| {
-            finish(
-                ((64 - w) * low[channel] + w * high[channel] + 32) >> 6,
-                signed,
-            )
+            bits(value(between([low[channel], high[channel]], w), signed))
         });
         [red, green, blue, ONE]
     })

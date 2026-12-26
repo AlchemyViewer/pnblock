@@ -3,7 +3,7 @@
 //! error to what the blocks decode to, and passes for blocks that are far
 //! from as near as they could be.
 
-use pnblock::{Effort, Format, Metric, PixelFormat, Pixels, bc7, rgtc, s3tc};
+use pnblock::{Effort, Format, Metric, PixelFormat, Pixels, bc6h, bc7, rgtc, s3tc};
 
 const SIDE: u32 = 64;
 
@@ -15,6 +15,7 @@ const EFFORTS: [Effort; 4] = [
     Effort::Default,
 ];
 
+/// Those encoded from bytes: every one but BC6H.
 const FORMATS: [Format; 7] = [
     Format::Bc1Rgb,
     Format::Bc1Rgba,
@@ -30,6 +31,9 @@ type Image = fn(u32, u32) -> [u8; 3];
 
 /// Its alpha there.
 type Alpha = fn(u32, u32) -> u8;
+
+/// The light that a value of an image has there, for BC6H.
+type Light = fn(f32, u32, u32) -> f32;
 
 /// Noise of a byte that is the same in every run.
 fn noise(x: u32, y: u32) -> u32 {
@@ -70,6 +74,16 @@ const IMAGES: [(&str, Image); 6] = [
     ("noise", |x, y| {
         [noise(x, y), noise(x + 77, y), noise(x, y + 99)].map(|value| value as u8)
     }),
+];
+
+/// Lights to see those images in, with their names.
+const LIGHTS: [(&str, Light); 4] = [
+    ("dim", |value, _, _| value / 4_096.0),
+    ("in the sun", |value, _, _| value * 16.0),
+    ("by a lamp", |value, x, y| {
+        value * 4.0 / (1 + x.abs_diff(21).pow(2) + y.abs_diff(30).pow(2)) as f32
+    }),
+    ("about 0", |value, _, _| value / 128.0 - 1.0),
 ];
 
 /// `image` in RGBA8, each pixel's alpha by `alpha`.
@@ -141,6 +155,42 @@ fn a_slower_effort_comes_as_near_as_a_quicker_one() {
                         );
                         best = best.max(score);
                     }
+                }
+            }
+        }
+    }
+}
+
+/// No effort of BC6H's scores below a quicker one, whatever the image and its
+/// light.
+#[test]
+fn a_slower_effort_of_bc6h_comes_as_near_as_a_quicker_one() {
+    for (name, image) in IMAGES {
+        for (light, of) in LIGHTS {
+            let places = (0..SIDE).flat_map(|y| (0..SIDE).map(move |x| (x, y)));
+            let rgba: Vec<u8> = places
+                .flat_map(|(x, y)| {
+                    let [red, green, blue] = image(x, y).map(|value| of(value.into(), x, y));
+                    [red, green, blue, 1.0].map(f32::to_le_bytes)
+                })
+                .flatten()
+                .collect();
+            let pixels = Pixels::packed(&rgba, SIDE, SIDE, PixelFormat::Rgba32f);
+            for format in [Format::Bc6hUfloat, Format::Bc6hSfloat] {
+                let scores = EFFORTS.map(|effort| {
+                    let settings = bc6h::Settings::for_format(format, effort).expect("BC6H");
+                    let mut blocks = vec![0; format.blocks_len(SIDE, SIDE).expect("a size")];
+                    let report = bc6h::Encoder::new(settings).encode(pixels, &mut blocks);
+                    report.expect("sizes that agree").psnr()
+                });
+                let mut best = f64::NEG_INFINITY;
+                for score in scores {
+                    // Measured: none falls at all.
+                    assert!(
+                        score >= best - 0.1,
+                        "{format:?}, {name}, {light}: {scores:.2?} dB"
+                    );
+                    best = best.max(score);
                 }
             }
         }

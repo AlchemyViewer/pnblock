@@ -115,11 +115,11 @@ static int all_equal(const uint8_t *data, size_t len, uint8_t value) {
     return 1;
 }
 
-/* Copies an image's rows from the last to the first. */
-static void flip(uint8_t *to, const uint8_t *from) {
+/* Copies an image's rows, of `row` bytes each, from the last to the first. */
+static void flip(uint8_t *to, const uint8_t *from, size_t row) {
     size_t y;
     for (y = 0; y < HEIGHT; y++) {
-        memcpy(to + y * ROW, from + (HEIGHT - 1 - y) * ROW, ROW);
+        memcpy(to + y * row, from + (HEIGHT - 1 - y) * row, row);
     }
 }
 
@@ -232,6 +232,19 @@ static void test_layouts(void) {
     LAYOUT_FIELD(pnblock_rgtc_report, blocks_eight, 48);
     LAYOUT_FIELD(pnblock_rgtc_report, blocks_six, 56);
     LAYOUT_END(pnblock_rgtc_report, 64);
+
+    LAYOUT_FIELD(pnblock_bc6h_settings, struct_size, 0);
+    LAYOUT_FIELD(pnblock_bc6h_settings, format, 8);
+    LAYOUT_FIELD(pnblock_bc6h_settings, effort, 12);
+    LAYOUT_END(pnblock_bc6h_settings, 16);
+
+    LAYOUT_FIELD(pnblock_bc6h_report, struct_size, 0);
+    LAYOUT_FIELD(pnblock_bc6h_report, error, 8);
+    LAYOUT_FIELD(pnblock_bc6h_report, worst, 16);
+    LAYOUT_FIELD(pnblock_bc6h_report, psnr, 24);
+    LAYOUT_FIELD(pnblock_bc6h_report, pixels, 32);
+    LAYOUT_FIELD(pnblock_bc6h_report, blocks, 40);
+    LAYOUT_END(pnblock_bc6h_report, 48);
 
     LAYOUT_FIELD(pnblock_s3tc_settings, struct_size, 0);
     LAYOUT_FIELD(pnblock_s3tc_settings, format, 8);
@@ -347,7 +360,7 @@ static void test_decode(void) {
     out.data = flipped;
     CHECK_STATUS(pnblock_decode(PNBLOCK_FORMAT_BC7, blocks, sizeof blocks, &out, &params),
                  PNBLOCK_OK);
-    flip(want, upright);
+    flip(want, upright, ROW);
     CHECK(memcmp(flipped, want, sizeof want) == 0);
 
     /* The profile moves BC3's pixels, and none of BC7's. */
@@ -402,6 +415,22 @@ static void picture(uint8_t *to) {
     }
 }
 
+/* The picture as half floats, 8 bytes a pixel: a value of 8 bits is 24 steps
+ * for each 1 above an eighth. From the 31st row on, blue is under 0. */
+static void hdr_picture(uint8_t *to) {
+    static uint8_t bytes[PIXELS];
+    size_t i;
+    picture(bytes);
+    for (i = 0; i < sizeof bytes; i++) {
+        uint32_t half = 0x3000u + 24u * bytes[i];
+        if (i % 4 == 2 && i / ROW >= 30) {
+            half |= 0x8000u;
+        }
+        *to++ = (uint8_t)half;
+        *to++ = (uint8_t)(half >> 8);
+    }
+}
+
 static void test_encode(void) {
     /* By effort, from PNBLOCK_EFFORT_FASTEST. A change to the encoder's
      * blocks moves them, here and in the crate's test. */
@@ -424,7 +453,7 @@ static void test_encode(void) {
 
     CHECK(scratch != NULL);
     picture(image);
-    flip(turned, image);
+    flip(turned, image, ROW);
     START(settings);
     START(params);
     START(report);
@@ -565,7 +594,7 @@ static void test_rgtc(void) {
     size_t size;
 
     picture(image);
-    flip(turned, image);
+    flip(turned, image, ROW);
     START(settings);
     settings.channel = PNBLOCK_CHANNEL_GREEN;
     START(params);
@@ -681,7 +710,7 @@ static void test_s3tc(void) {
     size_t size, i;
 
     picture(image);
-    flip(turned, image);
+    flip(turned, image, ROW);
     START(settings);
     START(params);
     START(report);
@@ -807,11 +836,162 @@ static void test_s3tc(void) {
     CHECK(all_equal(blocks, sizeof blocks, 7));
 }
 
+/* The half float at `half`, in steps from 0, as the format that is signed or
+ * not holds it. */
+static int steps(const uint8_t *half, uint32_t is_signed) {
+    const int bits = half[0] | half[1] << 8;
+    const int magnitude = bits & 0x7fff;
+    return bits < 0x8000 ? magnitude : is_signed ? -magnitude : 0;
+}
+
+/* Checks that the error `report` gives is what `blocks` of BC6H decode to,
+ * against the image `half`, of as many half floats as the picture has. */
+static void check_bc6h_report(const pnblock_bc6h_report *report, const uint8_t *half,
+                              const uint8_t *blocks, uint32_t is_signed) {
+    static uint8_t decoded[2 * PIXELS];
+    double errors[BLOCKS / 16] = {0}, error = 0, worst = 0;
+    pnblock_pixels_mut out;
+    size_t i;
+
+    START(out);
+    out.data = decoded;
+    out.size = sizeof decoded;
+    out.width = WIDTH;
+    out.height = HEIGHT;
+    out.format = PNBLOCK_PIXELS_RGBA16F;
+    CHECK_STATUS(pnblock_decode(is_signed ? PNBLOCK_FORMAT_BC6H_SFLOAT : PNBLOCK_FORMAT_BC6H_UFLOAT,
+                                blocks, BLOCKS, &out, NULL),
+                 PNBLOCK_OK);
+    for (i = 0; i < PIXELS; i++) {
+        /* A pixel is four values, the last of them alpha, which does not count. */
+        const size_t x = i % ROW / 4, y = i / ROW;
+        const double apart = steps(decoded + 2 * i, is_signed) - steps(half + 2 * i, is_signed);
+        if (i % 4 < 3) {
+            errors[y / 4 * (ACROSS / 16) + x / 4] += apart * apart;
+        }
+    }
+    for (i = 0; i < BLOCKS / 16; i++) {
+        error += errors[i];
+        worst = errors[i] > worst ? errors[i] : worst;
+    }
+    /* Whole numbers, which a double holds exactly. */
+    CHECK(report->error == error && report->worst == worst);
+}
+
+/* BC6H of the picture as half floats, unsigned and signed, at each effort,
+ * flipped and not, and with each refusal. */
+static void test_bc6h(void) {
+    /* A NaN, infinity and -1, with an alpha that is not read; and what the
+     * unsigned format holds in their place: 0, 65,504 and 0, with no alpha. */
+    static const uint8_t lacking[8] = {0x00, 0x7e, 0x00, 0x7c, 0x00, 0xbc, 0x00, 0x7e};
+    static const uint8_t held[8] = {0x00, 0x00, 0xff, 0x7b, 0x00, 0x00, 0x00, 0x3c};
+    static uint8_t image[2 * PIXELS], turned[2 * PIXELS];
+    static uint8_t blocks[BLOCKS], other[BLOCKS];
+    uint8_t small[4 * 4 * 8], decoded[4 * 4 * 8];
+    pnblock_bc6h_settings settings;
+    pnblock_encode_params params;
+    pnblock_bc6h_report report, flipped;
+    pnblock_pixels pixels;
+    pnblock_pixels_mut out;
+    uint32_t effort, is_signed;
+    size_t i;
+
+    hdr_picture(image);
+    flip(turned, image, 2 * ROW);
+    START(settings);
+    START(params);
+    START(report);
+    START(pixels);
+    pixels.size = sizeof image;
+    pixels.width = WIDTH;
+    pixels.height = HEIGHT;
+    pixels.format = PNBLOCK_PIXELS_RGBA16F;
+
+    for (effort = PNBLOCK_EFFORT_FASTEST; effort <= PNBLOCK_EFFORT_DEFAULT; effort++) {
+        for (is_signed = 0; is_signed < 2; is_signed++) {
+            settings.format = is_signed ? PNBLOCK_FORMAT_BC6H_SFLOAT : PNBLOCK_FORMAT_BC6H_UFLOAT;
+            settings.effort = effort;
+            pixels.data = image;
+            CHECK_STATUS(pnblock_bc6h_encode(&settings, &pixels, blocks, sizeof blocks, NULL,
+                                             &report),
+                         PNBLOCK_OK);
+            check_bc6h_report(&report, image, blocks, is_signed);
+            CHECK(report.pixels == WIDTH * HEIGHT && report.blocks == BLOCKS / 16);
+            CHECK(report.worst > 0 && report.error >= report.worst);
+            CHECK(report.psnr > 40 && report.psnr < 80);
+
+            /* The image flipped before, flipped back in the call. */
+            pixels.data = turned;
+            params.flags = PNBLOCK_FLIP_ROWS;
+            START(flipped);
+            CHECK_STATUS(pnblock_bc6h_encode(&settings, &pixels, other, sizeof other, &params,
+                                             &flipped),
+                         PNBLOCK_OK);
+            CHECK(memcmp(other, blocks, sizeof blocks) == 0);
+            CHECK(memcmp(&flipped, &report, sizeof report) == 0);
+        }
+    }
+
+    /* A block of numbers that the format lacks holds what the header says,
+     * exactly, and nothing counts as error. */
+    for (i = 0; i < sizeof small; i += sizeof lacking) {
+        memcpy(small + i, lacking, sizeof lacking);
+    }
+    START(settings);
+    settings.format = PNBLOCK_FORMAT_BC6H_UFLOAT;
+    START(pixels);
+    pixels.data = small;
+    pixels.size = sizeof small;
+    pixels.width = 4;
+    pixels.height = 4;
+    pixels.format = PNBLOCK_PIXELS_RGBA16F;
+    CHECK_STATUS(pnblock_bc6h_encode(&settings, &pixels, blocks, 16, NULL, &report), PNBLOCK_OK);
+    CHECK(report.error == 0 && report.worst == 0 && report.psnr > 1e300);
+    START(out);
+    out.data = decoded;
+    out.size = sizeof decoded;
+    out.width = 4;
+    out.height = 4;
+    out.format = PNBLOCK_PIXELS_RGBA16F;
+    CHECK_STATUS(pnblock_decode(settings.format, blocks, 16, &out, NULL), PNBLOCK_OK);
+    for (i = 0; i < sizeof decoded; i += sizeof held) {
+        CHECK(memcmp(decoded + i, held, sizeof held) == 0);
+    }
+
+    /* Each refusal, with nothing written. */
+    memset(blocks, 7, sizeof blocks);
+    CHECK_STATUS(pnblock_bc6h_encode(NULL, &pixels, blocks, 16, NULL, NULL),
+                 PNBLOCK_INVALID_ARGUMENT);
+    CHECK_STATUS(pnblock_bc6h_encode(&settings, NULL, blocks, 16, NULL, NULL),
+                 PNBLOCK_INVALID_ARGUMENT);
+    CHECK_STATUS(pnblock_bc6h_encode(&settings, &pixels, NULL, 16, NULL, NULL),
+                 PNBLOCK_INVALID_ARGUMENT);
+    CHECK_STATUS(pnblock_bc6h_encode(&settings, &pixels, blocks, 32, NULL, NULL),
+                 PNBLOCK_BAD_BLOCKS_SIZE);
+    settings.effort = PNBLOCK_EFFORT_DEFAULT + 1;
+    CHECK_STATUS(pnblock_bc6h_encode(&settings, &pixels, blocks, 16, NULL, NULL),
+                 PNBLOCK_INVALID_ARGUMENT);
+    settings.effort = 0;
+    settings.format = PNBLOCK_FORMAT_BC7;
+    CHECK_STATUS(pnblock_bc6h_encode(&settings, &pixels, blocks, 16, NULL, NULL),
+                 PNBLOCK_NO_ENCODER);
+    settings.format = PNBLOCK_FORMAT_NONE;
+    CHECK_STATUS(pnblock_bc6h_encode(&settings, &pixels, blocks, 16, NULL, NULL),
+                 PNBLOCK_INVALID_ARGUMENT);
+    settings.format = PNBLOCK_FORMAT_BC6H_SFLOAT;
+    pixels.format = PNBLOCK_PIXELS_RGBA8;
+    CHECK_STATUS(pnblock_bc6h_encode(&settings, &pixels, blocks, 16, NULL, NULL),
+                 PNBLOCK_BAD_PIXEL_FORMAT);
+    CHECK(all_equal(blocks, sizeof blocks, 7));
+}
+
 /* The encode to any format gives the blocks of the format's own, with its
  * defaults, flipped and not. */
 static void test_encode_any(void) {
     static uint8_t image[PIXELS], turned[PIXELS], blocks[BLOCKS], want[BLOCKS];
+    static uint8_t hdr[2 * PIXELS], hdr_turned[2 * PIXELS];
     pnblock_bc7_settings bc7;
+    pnblock_bc6h_settings bc6h;
     pnblock_rgtc_settings rgtc;
     pnblock_s3tc_settings s3tc;
     pnblock_encode_params params;
@@ -824,10 +1004,12 @@ static void test_encode_any(void) {
     CHECK(pnblock_encodes_from(PNBLOCK_FORMAT_BC1_RGB, PNBLOCK_PIXELS_RGB8));
     CHECK(pnblock_encodes_from(PNBLOCK_FORMAT_BC2, PNBLOCK_PIXELS_BGRA8));
     CHECK(pnblock_encodes_from(PNBLOCK_FORMAT_BC3, PNBLOCK_PIXELS_RGBA8));
-    CHECK(!pnblock_encodes_from(PNBLOCK_FORMAT_BC6H_UFLOAT, PNBLOCK_PIXELS_RGBA16F));
+    CHECK(pnblock_encodes_from(PNBLOCK_FORMAT_BC6H_UFLOAT, PNBLOCK_PIXELS_RGBA16F));
+    CHECK(pnblock_encodes_from(PNBLOCK_FORMAT_BC6H_SFLOAT, PNBLOCK_PIXELS_RGBA32F));
+    CHECK(!pnblock_encodes_from(PNBLOCK_FORMAT_BC6H_UFLOAT, PNBLOCK_PIXELS_RGBA8));
 
     picture(image);
-    flip(turned, image);
+    flip(turned, image, ROW);
     START(params);
     params.flags = PNBLOCK_FLIP_ROWS;
     START(pixels);
@@ -878,19 +1060,40 @@ static void test_encode_any(void) {
         pixels.data = image;
     }
 
-    /* A format is encoded to from some pixels, or has no encoder. */
+    START(bc6h);
+    hdr_picture(hdr);
+    flip(hdr_turned, hdr, 2 * ROW);
+    pixels.data = hdr;
+    pixels.size = sizeof hdr;
+    pixels.format = PNBLOCK_PIXELS_RGBA16F;
+    for (format = PNBLOCK_FORMAT_BC6H_UFLOAT; format <= PNBLOCK_FORMAT_BC6H_SFLOAT; format++) {
+        bc6h.format = format;
+        CHECK_STATUS(pnblock_bc6h_encode(&bc6h, &pixels, want, sizeof want, NULL, NULL),
+                     PNBLOCK_OK);
+        CHECK_STATUS(pnblock_encode(format, 0, &pixels, blocks, sizeof blocks, NULL), PNBLOCK_OK);
+        CHECK(memcmp(blocks, want, sizeof want) == 0);
+        pixels.data = hdr_turned;
+        CHECK_STATUS(pnblock_encode(format, 0, &pixels, blocks, sizeof blocks, &params),
+                     PNBLOCK_OK);
+        CHECK(memcmp(blocks, want, sizeof want) == 0);
+        pixels.data = hdr;
+    }
+    pixels.data = image;
+    pixels.size = sizeof image;
+    pixels.format = PNBLOCK_PIXELS_RGBA8;
+
+    /* A format that is not encoded from the pixels is refused as that. Every
+     * one is encoded from some. */
     memset(blocks, 7, sizeof blocks);
     for (format = PNBLOCK_FORMAT_BC1_RGB; format <= PNBLOCK_FORMAT_BC7; format++) {
-        pnblock_status refusal = PNBLOCK_NO_ENCODER;
-        uint32_t from;
-        for (from = PNBLOCK_PIXELS_R8; from <= PNBLOCK_PIXELS_RG32F; from++) {
-            if (pnblock_encodes_from(format, from)) {
-                refusal = PNBLOCK_BAD_PIXEL_FORMAT;
-            }
+        const pnblock_status refusal = pnblock_encodes_from(format, pixels.format)
+                                           ? PNBLOCK_BAD_BLOCKS_SIZE
+                                           : PNBLOCK_BAD_PIXEL_FORMAT;
+        uint32_t from = PNBLOCK_PIXELS_R8;
+        while (from <= PNBLOCK_PIXELS_RG32F && !pnblock_encodes_from(format, from)) {
+            from++;
         }
-        if (pnblock_encodes_from(format, pixels.format)) {
-            refusal = PNBLOCK_BAD_BLOCKS_SIZE;
-        }
+        CHECK(from <= PNBLOCK_PIXELS_RG32F);
         CHECK_STATUS(pnblock_encode(format, PNBLOCK_EFFORT_FASTEST, &pixels, blocks, 8, NULL),
                      refusal);
     }
@@ -1005,6 +1208,56 @@ static void test_s3tc_pool(const pnblock_pool *pool, uint32_t format) {
     }
 }
 
+/* The same of an encode to BC6H. */
+static void test_bc6h_pool(const pnblock_pool *pool) {
+    enum { SIDE = 256 };
+    static uint8_t image[SIDE * SIDE * 8], alone[SIDE * SIDE], pooled[SIDE * SIDE];
+    pnblock_bc6h_settings settings;
+    pnblock_encode_params params;
+    pnblock_bc6h_report want, got;
+    pnblock_pixels pixels;
+    uint32_t x, y, c, flags;
+
+    for (y = 0; y < SIDE; y++) {
+        for (x = 0; x < SIDE; x++) {
+            const uint32_t steps[4] = {8 * x + (x * y) % 97, 8 * y, 5 * (x ^ y), 0};
+            uint8_t *pixel = image + 8 * (y * SIDE + x);
+            for (c = 0; c < 4; c++) {
+                const uint32_t half = 0x3800u + steps[c];
+                pixel[2 * c] = (uint8_t)half;
+                pixel[2 * c + 1] = (uint8_t)(half >> 8);
+            }
+        }
+    }
+    START(settings);
+    settings.format = PNBLOCK_FORMAT_BC6H_UFLOAT;
+    START(params);
+    START(pixels);
+    pixels.data = image;
+    pixels.size = sizeof image;
+    pixels.width = SIDE;
+    pixels.height = SIDE;
+    pixels.format = PNBLOCK_PIXELS_RGBA16F;
+    for (flags = 0; flags <= PNBLOCK_FLIP_ROWS; flags += PNBLOCK_FLIP_ROWS) {
+        params.flags = flags;
+        params.pool = NULL;
+        START(want);
+        CHECK_STATUS(pnblock_bc6h_encode(&settings, &pixels, alone, sizeof alone, &params, &want),
+                     PNBLOCK_OK);
+        params.pool = pool;
+        START(got);
+        CHECK_STATUS(pnblock_bc6h_encode(&settings, &pixels, pooled, sizeof pooled, &params, &got),
+                     PNBLOCK_OK);
+        CHECK(memcmp(pooled, alone, sizeof alone) == 0);
+        CHECK(memcmp(&got, &want, sizeof want) == 0);
+        memset(pooled, 0, sizeof pooled);
+        CHECK_STATUS(pnblock_encode(settings.format, settings.effort, &pixels, pooled,
+                                    sizeof pooled, &params),
+                     PNBLOCK_OK);
+        CHECK(memcmp(pooled, alone, sizeof alone) == 0);
+    }
+}
+
 /* Encodes on a pool, with RDO and without, flipped and not, give the blocks
  * and the report of the calling thread's alone. */
 static void test_pool(void) {
@@ -1058,6 +1311,7 @@ static void test_pool(void) {
     test_rgtc_pool(pool);
     test_s3tc_pool(pool, PNBLOCK_FORMAT_BC1_RGBA);
     test_s3tc_pool(pool, PNBLOCK_FORMAT_BC3);
+    test_bc6h_pool(pool);
 
     pnblock_pool_free(all);
     pnblock_pool_free(one);
@@ -1081,6 +1335,7 @@ int main(void) {
     test_encode();
     test_rgtc();
     test_s3tc();
+    test_bc6h();
     test_encode_any();
     test_pool();
 #endif

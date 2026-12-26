@@ -345,7 +345,6 @@ fn the_simple_calls_write_what_each_formats_encoder_does() {
 fn a_format_is_encoded_from_the_pixels_it_says() {
     let data = [0; 4 * 4 * 16];
     for format in FORMATS {
-        let encoded = PIXELS.iter().any(|&pixels| format.encodes_from(pixels));
         for pixels in PIXELS {
             let image = Pixels::new(&data, 4, 4, 64, pixels);
             let result = encode_to_vec(format, Effort::Fastest, image);
@@ -360,14 +359,7 @@ fn a_format_is_encoded_from_the_pixels_it_says() {
                     format: a,
                     pixels: b,
                     ..
-                }) => {
-                    assert!(encoded);
-                    assert_eq!((a, b), (format, pixels));
-                }
-                Err(Error::NoEncoder { format: a, .. }) => {
-                    assert!(!encoded);
-                    assert_eq!(a, format);
-                }
+                }) => assert_eq!((a, b), (format, pixels)),
                 Err(other) => panic!("{format:?}, {pixels:?}: {other}"),
             }
         }
@@ -405,7 +397,7 @@ fn a_mistake_says_what_it_is() {
     );
     assert_eq!(
         say(Format::Bc6hUfloat, &rgba, PixelFormat::Rgba8, 96),
-        "pnblock has no encoder for Bc6hUfloat blocks"
+        "Bc6hUfloat blocks are not encoded from Rgba8 pixels"
     );
     // Packed pixels are held to their length by each format's encoder too.
     let long = Pixels::packed(&rgba, 6, 6, PixelFormat::Rgba8);

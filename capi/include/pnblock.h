@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: MIT OR Apache-2.0 */
 
 /*
- * pnblock: decoders for BC1 to BC7, and encoders for BC1 to BC5 and BC7.
+ * pnblock: decoders and encoders for BC1 to BC7.
  *
  * ABI
  *   Check pnblock_abi_version() == PNBLOCK_ABI_VERSION once, before any
@@ -54,8 +54,8 @@
  * The encoders
  *   A library built without its `encode` feature has the decoders alone. It
  *   has no pnblock_encode and no pnblock_encodes_from, and none of the
- *   functions named pnblock_s3tc_, pnblock_rgtc_, pnblock_bc7_ or
- *   pnblock_pool_.
+ *   functions named pnblock_s3tc_, pnblock_rgtc_, pnblock_bc6h_,
+ *   pnblock_bc7_ or pnblock_pool_.
  */
 
 #ifndef PNBLOCK_H
@@ -664,8 +664,9 @@ typedef struct pnblock_pixels {
 } pnblock_pixels;
 
 /**
- * What `pnblock_encode`, `pnblock_s3tc_encode` and `pnblock_rgtc_encode`
- * take beside the image and its settings. Zeros are the defaults.
+ * What `pnblock_encode`, `pnblock_s3tc_encode`, `pnblock_rgtc_encode` and
+ * `pnblock_bc6h_encode` take beside the image and its settings. Zeros are the
+ * defaults.
  */
 typedef struct pnblock_encode_params {
   /**
@@ -691,6 +692,77 @@ typedef struct pnblock_encode_params {
    */
   uint32_t reserved;
 } pnblock_encode_params;
+
+/**
+ * How to encode BC6H.
+ *
+ * `format` must be set. Zero in `effort` is `PNBLOCK_EFFORT_DEFAULT`.
+ */
+typedef struct pnblock_bc6h_settings {
+  /**
+   * `sizeof(pnblock_bc6h_settings)`.
+   */
+  size_t struct_size;
+  /**
+   * The blocks' `pnblock_format`: `PNBLOCK_FORMAT_BC6H_UFLOAT`, which
+   * holds numbers from 0 to 65,504, or `PNBLOCK_FORMAT_BC6H_SFLOAT`, which
+   * holds them from -65,504 to 65,504.
+   *
+   * Use the unsigned one for light, which it holds a little more precisely.
+   */
+  uint32_t format;
+  /**
+   * A `pnblock_effort`, or 0 for the default.
+   */
+  uint32_t effort;
+} pnblock_bc6h_settings;
+
+/**
+ * What an encode did.
+ *
+ * Errors are in steps of a half float: from one half float to the next is
+ * one step, near 0 and at 65,504 alike. A step is about a thousandth of the
+ * value, so an error counts by how large it is beside the value it is in.
+ * Only under 0.00006 are the steps all of one size. Each red, green and blue
+ * is compared with what its block decodes to, and one that the format cannot
+ * hold as the number that was encoded in its place.
+ *
+ * No function merges two reports. The library adds the errors up as whole
+ * numbers and rounds the sum once, so sums of these fields can differ from
+ * the whole image's report in their last digits.
+ */
+typedef struct pnblock_bc6h_report {
+  /**
+   * `sizeof(pnblock_bc6h_report)`.
+   */
+  size_t struct_size;
+  /**
+   * The squared error of every value, summed: a pixel's red, green and
+   * blue.
+   */
+  double error;
+  /**
+   * The same of the block with the most.
+   */
+  double worst;
+  /**
+   * The peak signal-to-noise ratio in decibels: higher is closer. It is
+   * infinite where the error is 0.
+   *
+   * The peak is 65,535 steps of a half float, the usual one for encodes of
+   * half floats. No image reaches it, so the number is only good beside
+   * others like it.
+   */
+  double psnr;
+  /**
+   * The pixels encoded, which the error is over.
+   */
+  uint64_t pixels;
+  /**
+   * The blocks encoded.
+   */
+  uint64_t blocks;
+} pnblock_bc6h_report;
 
 /**
  * How to encode BC7.
@@ -1198,8 +1270,9 @@ typedef struct pnblock_format_info {
 /**
  * The function called does not encode to the blocks' format.
  *
- * `pnblock_encode` encodes to every format but BC6H, `pnblock_s3tc_encode`
- * to BC1, BC2 and BC3, and `pnblock_rgtc_encode` to BC4 and BC5.
+ * `pnblock_s3tc_encode` encodes to BC1, BC2 and BC3, `pnblock_rgtc_encode`
+ * to BC4 and BC5, and `pnblock_bc6h_encode` to BC6H. `pnblock_encode` encodes
+ * to every format, and never gives this.
  */
 #define PNBLOCK_NO_ENCODER 10
 
@@ -1262,11 +1335,12 @@ pnblock_status pnblock_decode(uint32_t format,
  * Encodes `pixels` into `blocks` of `format`, a `pnblock_format`, at
  * `effort`, a `pnblock_effort` or 0 for the default.
  *
- * It is the counterpart of `pnblock_decode`. The library encodes to every
- * format but BC6H, for which the call returns `PNBLOCK_NO_ENCODER`.
- * `pnblock_encodes_from` says which pixel formats a format is encoded from.
- * BC4 takes red from pixels with colours, and BC5 red and green. In BC1
- * with alpha, a pixel whose alpha is under 128 becomes transparent.
+ * It is the counterpart of `pnblock_decode`, and encodes to every format.
+ * `pnblock_encodes_from` says which pixel formats a format is encoded from:
+ * floats for BC6H, and integers for the others. BC4 takes red from pixels
+ * with colours, and BC5 red and green. In BC1 with alpha, a pixel whose alpha
+ * is under 128 becomes transparent. `pnblock_bc6h_encode` says what becomes
+ * of NaN, and of the other numbers that BC6H cannot hold.
  *
  * The image can be of any width and height. `blocks_size` is exactly what
  * `pnblock_blocks_size` gives for it. The same pixels and effort make the
@@ -1278,9 +1352,9 @@ pnblock_status pnblock_decode(uint32_t format,
  * the same as on the calling thread alone.
  *
  * The blocks are those that the format's own function, `pnblock_s3tc_encode`,
- * `pnblock_rgtc_encode` or `pnblock_bc7_encode`, writes at the effort with
- * every other setting its default. Use that function for its settings, or
- * for a report.
+ * `pnblock_rgtc_encode`, `pnblock_bc6h_encode` or `pnblock_bc7_encode`,
+ * writes at the effort with every other setting its default. Use that
+ * function for its settings, or for a report.
  *
  * # Safety
  *
@@ -1297,6 +1371,55 @@ pnblock_status pnblock_encode(uint32_t format,
                               uint8_t *blocks,
                               size_t blocks_size,
                               const struct pnblock_encode_params *params);
+
+/**
+ * Encodes `pixels` into BC6H `blocks`, unsigned or signed as `settings`
+ * says.
+ *
+ * BC6H is encoded from RGBA16F and RGBA32F, at any width and height. Alpha
+ * is not read, as the format has none. Numbers it cannot hold are changed
+ * first:
+ *
+ * - NaN becomes 0.
+ * - Infinity, and anything over 65,504, becomes 65,504. Under -65,504 it
+ *   becomes -65,504.
+ * - In the unsigned format, anything under 0 becomes 0.
+ * - Floats of 32 bits are rounded to the nearest half float.
+ *
+ * A block of pixels all alike decodes to exactly their half floats.
+ *
+ * `blocks_size` is exactly what `pnblock_blocks_size` gives for the image.
+ * The same pixels and settings make the same blocks on every machine, with
+ * one version of the library.
+ *
+ * `params` and `report` may each be NULL: for none of what it holds, and
+ * for no report. `settings` may not, as it names the format.
+ *
+ * With `PNBLOCK_FLIP_ROWS` the blocks are those of the image whose last row
+ * is the first in memory.
+ *
+ * With a pool in `params->pool`, the encode spreads over the pool's
+ * threads, and its blocks and report are the same as on the calling thread
+ * alone.
+ *
+ * No block depends on another. So an image can be encoded in bands of
+ * rows, in any order, where each but the last is a multiple of 4 rows.
+ *
+ * # Safety
+ *
+ * `settings` is NULL, or points to a `pnblock_bc6h_settings` whose
+ * `struct_size` is set, as `pixels`, `params` and `report` each are to
+ * theirs. `pixels->data` is NULL or `size` readable bytes, and `blocks` NULL
+ * or `blocks_size` writable bytes that nothing else uses during the call,
+ * which need not be initialised. `params->pool` is NULL, or a pool from
+ * `pnblock_pool_new` not yet freed.
+ */
+pnblock_status pnblock_bc6h_encode(const struct pnblock_bc6h_settings *settings,
+                                   const struct pnblock_pixels *pixels,
+                                   uint8_t *blocks,
+                                   size_t blocks_size,
+                                   const struct pnblock_encode_params *params,
+                                   struct pnblock_bc6h_report *report);
 
 /**
  * Returns new working memory for encodes, or NULL where the library fails.
@@ -1474,8 +1597,7 @@ bool pnblock_decodes_to(uint32_t format, uint32_t pixel_format);
  * Returns whether blocks of `format`, a `pnblock_format`, are encoded from
  * `pixel_format`, a `pnblock_pixel_format`.
  *
- * False for every pixel format where the library has no encoder for
- * `format`, and where either is a value that names none.
+ * False where either is a value that names none.
  */
 bool pnblock_encodes_from(uint32_t format, uint32_t pixel_format);
 

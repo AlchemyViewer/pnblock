@@ -158,9 +158,8 @@ export type PnblockErrorCode =
    */
   | "badOption"
   /**
-   * There is no encoder for the block format, or the package was built
-   * without what the options ask for: `rdo` needs the `unstable-rdo`
-   * feature.
+   * The package was built without what the options ask for: `rdo` needs the
+   * `unstable-rdo` feature.
    */
   | "unsupported"
   /** None of these: a later version of pnblock's own. */
@@ -673,6 +672,77 @@ export interface EncodedChannels {
 }
 
 /**
+ * A `Float16Array`, by a name of this package's own: the `lib` that a program
+ * is compiled with may have none for it.
+ */
+export interface HalfFloatArray extends ArrayBufferView {
+  readonly length: number;
+  readonly [Symbol.toStringTag]: "Float16Array";
+}
+
+/**
+ * How to encode `"bc6h-rgb-ufloat"` or `"bc6h-rgb-float"`: the red, green
+ * and blue of an HDR image, as half floats. Alpha is not looked at, as BC6H
+ * has none.
+ *
+ * What a half float can't hold is changed first: NaN becomes 0, and infinity
+ * or anything past 65504 becomes 65504, or -65504 below 0. The unsigned
+ * format, `"bc6h-rgb-ufloat"`, makes 0 of anything below 0.
+ */
+export interface Bc6hEncodeOptions {
+  /** How much work to do for the quality. Default `"default"`. */
+  effort?: BlockEffort;
+  /**
+   * Half or single floats, four to a pixel: `"rgba16f"` for a
+   * `Float16Array`, or a `Uint16Array` of half floats' bits, and `"rgba32f"`
+   * for a `Float32Array`: the default.
+   */
+  pixelFormat?: "rgba16f" | "rgba32f";
+  /**
+   * The bytes from one row to the next, such as a WebGPU buffer's
+   * `bytesPerRow`. It counts bytes for floats too. Default: a row of pixels,
+   * with no padding.
+   */
+  stride?: number;
+  /**
+   * Encode the last row first, as a texture read back from WebGL has it.
+   * Default `false`.
+   */
+  flipRows?: boolean;
+}
+
+/** How closely BC6H blocks match their pixels. */
+export interface Bc6hReport {
+  /**
+   * The squared error of every red, green and blue, summed, in steps of a
+   * half float: from one half float to the next is one step. A step is about
+   * a thousandth of a value, so an error counts by how large it is beside
+   * the value it is in.
+   */
+  error: number;
+  /** The same of the block with the most. */
+  worst: number;
+  /**
+   * The peak signal-to-noise ratio in decibels: higher is closer. Its peak
+   * is 65535 steps, which no real image reaches, so it compares only with
+   * others like it. `Infinity` where every value is exact, which JSON writes
+   * as `null`.
+   */
+  psnr: number;
+  /** The pixels encoded. */
+  pixels: number;
+  /** The blocks encoded. */
+  blocks: number;
+}
+
+/** BC6H blocks, and how closely they match the pixels. */
+export interface EncodedBc6h {
+  /** The blocks, 16 bytes each, in rows from the top. */
+  blocks: Uint8Array<ArrayBuffer>;
+  report: Bc6hReport;
+}
+
+/**
  * What `encodeBlocks` takes and returns for each block format: the typed
  * arrays that its pixels come in, its options, and what an encode gives.
  */
@@ -737,6 +807,16 @@ export interface BlockEncodes {
     options: Bc5SnormEncodeOptions;
     encoded: EncodedChannels;
   };
+  "bc6h-rgb-ufloat": {
+    pixels: Uint16Array | HalfFloatArray | Float32Array;
+    options: Bc6hEncodeOptions;
+    encoded: EncodedBc6h;
+  };
+  "bc6h-rgb-float": {
+    pixels: Uint16Array | HalfFloatArray | Float32Array;
+    options: Bc6hEncodeOptions;
+    encoded: EncodedBc6h;
+  };
   "bc7-rgba-unorm": {
     pixels: Uint8Array | Uint8ClampedArray;
     options: Bc7EncodeOptions;
@@ -749,7 +829,7 @@ export interface BlockEncodes {
   };
 }
 
-/** A block format that `encodeBlocks` encodes to. */
+/** A block format that `encodeBlocks` encodes to: any `BlockFormat`. */
 export type BlockEncodeFormat = keyof BlockEncodes;
 
 /**
@@ -759,8 +839,9 @@ export type BlockEncodeFormat = keyof BlockEncodes;
  *
  * Bytes are read as RGBA, as `ImageData` holds them, unless
  * `options.pixelFormat` says otherwise. BC4 encodes red, or the channel
- * that `options.channel` names, and BC5 red and green. Values are encoded
- * as they are, so an `-srgb` format gives the blocks of its linear one.
+ * that `options.channel` names, and BC5 red and green. BC6H encodes half or
+ * single floats, four to a pixel. Values are encoded as they are, so an
+ * `-srgb` format gives the blocks of its linear one.
  *
  * `pixels` is exactly as long as the image, with no padding between rows,
  * or is laid out as `options.stride` says. The same pixels and options make
@@ -806,7 +887,7 @@ extern "C" {
 #[cfg(feature = "encode")]
 #[wasm_bindgen]
 extern "C" {
-    /// The name of a block format that has an encoder.
+    /// The name of a block format, to encode to.
     #[wasm_bindgen(typescript_type = "BlockEncodeFormat")]
     pub type BlockEncodeFormat;
 

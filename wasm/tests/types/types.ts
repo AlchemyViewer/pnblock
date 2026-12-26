@@ -21,6 +21,8 @@ import type {
   Bc2Report,
   Bc3EncodeOptions,
   Bc3Report,
+  Bc6hEncodeOptions,
+  Bc6hReport,
   Bc7EncodeOptions,
   Bc4EncodeOptions,
   Bc5EncodeOptions,
@@ -37,8 +39,10 @@ import type {
   EncodedBc1,
   EncodedBc2,
   EncodedBc3,
+  EncodedBc6h,
   EncodedBc7,
   EncodedChannels,
+  HalfFloatArray,
   PnblockError,
   PnblockErrorCode,
 } from "pnblock";
@@ -292,11 +296,54 @@ export function encodesAny(canvas: ImageData, file: BlockFormat): void {
   encodeBlocks("bc4-r-unorm", bytes, 4, 4, { pixelFormat: "rg8" });
   // @ts-expect-error: a yardstick the package leaves out.
   encodeBlocks("bc4-r-unorm", data, width, height, { effort: "reference" });
-  // @ts-expect-error: there is no encoder for it.
+
+  // BC6H, from half floats or single ones.
+  const lit: Required<Bc6hEncodeOptions> = {
+    effort: "fastest",
+    pixelFormat: "rgba32f",
+    stride: 2048,
+    flipRows: true,
+  };
+  const sky = encodeBlocks("bc6h-rgb-ufloat", new Float32Array(64), 4, 4, lit);
+  same<typeof sky, EncodedBc6h>(true);
+  same<typeof sky.report, Bc6hReport>(true);
+  const { error, worst } = sky.report;
+  const summed: number = sky.report.psnr + error + worst + sky.report.pixels + sky.report.blocks;
+  void summed;
+  void new Response(sky.blocks);
+  encodeBlocks("bc6h-rgb-float", new Uint16Array(64), 4, 4, { pixelFormat: "rgba16f" });
+  encodeBlocks("bc6h-rgb-float", new Float16Array(64), 4, 4, null);
+  const half: HalfFloatArray = new Float16Array(64);
+  encodeBlocks("bc6h-rgb-ufloat", half, 4, 4);
+  // @ts-expect-error: a `Float16Array` alone, not the bits of one.
+  const bits: HalfFloatArray = new Uint16Array(64);
+  void bits;
+  // What a decode gives goes straight back in.
+  const decoded = decodeBlocks("bc6h-rgb-float", bytes, 4, 4);
+  if (decoded.pixelFormat === "rgba16f" || decoded.pixelFormat === "rgba32f") {
+    const { data: floats, pixelFormat } = decoded;
+    encodeBlocks("bc6h-rgb-float", floats, 4, 4, { pixelFormat });
+  }
+  // @ts-expect-error: BC6H is encoded from floats.
   encodeBlocks("bc6h-rgb-ufloat", data, width, height);
-  // @ts-expect-error: nor for every format that a file may be in.
+  // @ts-expect-error: signed or not.
+  encodeBlocks("bc6h-rgb-float", new Int16Array(64), 4, 4);
+  // @ts-expect-error: and of four channels.
+  encodeBlocks("bc6h-rgb-ufloat", new Uint16Array(32), 4, 4, { pixelFormat: "rg16" });
+  // @ts-expect-error: BC7's option.
+  encodeBlocks("bc6h-rgb-ufloat", new Uint16Array(64), 4, 4, { metric: "perceptual" });
+  // @ts-expect-error: BC4's and BC5's.
+  encodeBlocks("bc6h-rgb-ufloat", new Uint16Array(64), 4, 4, { exactExtremes: true });
+  // @ts-expect-error: a yardstick the package leaves out.
+  encodeBlocks("bc6h-rgb-float", new Uint16Array(64), 4, 4, { effort: "reference" });
+  // @ts-expect-error: no block is counted by its mode.
+  void sky.report.modes;
+  // @ts-expect-error: BC7 is encoded from bytes.
+  encodeBlocks("bc7-rgba-unorm", new Float32Array(64), 4, 4);
+
+  // Every format has an encoder, whatever a file is in.
   encodeBlocks(file, data, width, height);
-  same<Exclude<BlockEncodeFormat, BlockFormat>, never>(true);
+  same<BlockEncodeFormat, BlockFormat>(true);
 
   // A format chosen as the program runs takes what is common to its choices.
   const effort: BlockEffort = "fast";

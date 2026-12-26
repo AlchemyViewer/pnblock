@@ -166,9 +166,6 @@ impl Format {
     ///
     /// These are the pairs [`encode`](fn@crate::encode) accepts.
     ///
-    /// For BC6H, which pnblock has no encoder for, it is false for every pixel
-    /// format.
-    ///
     /// ```
     /// use pnblock::{Format, PixelFormat};
     ///
@@ -181,7 +178,7 @@ impl Format {
     #[cfg_attr(docsrs, doc(cfg(feature = "encode")))]
     #[must_use]
     pub const fn encodes_from(self, pixels: PixelFormat) -> bool {
-        use PixelFormat::{Bgra8, R8, R16, Rg8, Rg16, Rgb8, Rgba8};
+        use PixelFormat::{Bgra8, R8, R16, Rg8, Rg16, Rgb8, Rgba8, Rgba16f, Rgba32f};
         match self {
             Self::Bc4Unorm => matches!(pixels, R8 | R16 | Rgba8 | Bgra8 | Rgb8),
             Self::Bc4Snorm => matches!(pixels, R8 | R16),
@@ -190,25 +187,8 @@ impl Format {
             Self::Bc1Rgb | Self::Bc1Rgba | Self::Bc2 | Self::Bc3 | Self::Bc7 => {
                 matches!(pixels, Rgba8 | Bgra8 | Rgb8)
             }
-            Self::Bc6hUfloat | Self::Bc6hSfloat => false,
+            Self::Bc6hUfloat | Self::Bc6hSfloat => matches!(pixels, Rgba16f | Rgba32f),
         }
-    }
-
-    /// Whether the crate has an encoder for this format.
-    #[cfg(feature = "encode")]
-    pub(crate) const fn has_encoder(self) -> bool {
-        matches!(
-            self,
-            Self::Bc1Rgb
-                | Self::Bc1Rgba
-                | Self::Bc2
-                | Self::Bc3
-                | Self::Bc4Unorm
-                | Self::Bc4Snorm
-                | Self::Bc5Unorm
-                | Self::Bc5Snorm
-                | Self::Bc7
-        )
     }
 
     /// Returns every pixel format that blocks of this format decode to.

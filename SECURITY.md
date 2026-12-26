@@ -43,7 +43,7 @@ In scope, on any input, however malformed or hostile:
 
 - decoding BC1 to BC7 blocks with `pnblock::decode` or a `Decoder`, at
   any profile and instruction set;
-- encoding BC1 to BC5 and BC7 with `pnblock::encode` or an `Encoder`, at
+- encoding any format with `pnblock::encode` or an `Encoder`, at
   any effort and settings, on one thread or, with the `parallel` feature,
   on a pool;
 - reading a format from a file's header (`Format::from_vk_format`,

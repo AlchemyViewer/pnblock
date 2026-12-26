@@ -29,10 +29,16 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `with_exact_extremes` keeps every 0 and 255 of BC3's alpha exact, and
   `with_clear_color_ignored` leaves the colour of pixels whose alpha is 0 out
   of the fit, the threshold and the report.
-- `pnblock::encode` encodes an image to any format pnblock has an encoder
-  for (every one but BC6H) with one call, and `pnblock::encode_to_vec`
-  does so into a new buffer. `bc7::Encoder`, `rgtc::Encoder` and
-  `s3tc::Encoder` have an `encode_to_vec` too, which also returns the report.
+- An encoder for BC6H, unsigned and signed, in `pnblock::bc6h`. It takes all
+  five efforts, and encodes RGBA images of half floats and of single floats.
+  `Settings::bc6h` and `bc6h_sfloat` start the settings. NaN is encoded as 0,
+  and what is past the largest half float as that. The report gives the exact
+  error, in steps of a half float, and the PSNR. With the `parallel` feature,
+  an encode spreads over a thread pool.
+- `pnblock::encode` encodes an image to any format with one call, and
+  `pnblock::encode_to_vec` does so into a new buffer. `bc7::Encoder`,
+  `bc6h::Encoder`, `rgtc::Encoder` and `s3tc::Encoder` have an
+  `encode_to_vec` too, which also returns the report.
 - `bc7::Report::psnr` gives a BC7 encode's peak signal-to-noise ratio, as the
   other encoders' reports do. It is of all four channels, each counted by its
   weight in the metric.
@@ -44,16 +50,17 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   writes each row in its place and never reads the buffer, and an encode
   copies nothing.
 - `Format::encodes_from` tells you whether a format is encoded from a pixel
-  format. `Error::NoEncoder` is returned for a format with no encoder.
+  format.
 - `pnblock-capi`, a C API: decodes of every format by every profile,
-  encodes to every format but BC6H with every setting but
+  encodes to every format with every setting but
   `Effort::Reference`, the sizes of buffers, and the codes containers
   name formats by. Rows can be flipped in a decode and in an encode.
   `pnblock_encode` encodes to any of them with one call, and
   `pnblock_encodes_from` says which pixels a format is encoded from.
   `pnblock_s3tc_encode` has the settings of BC1 to BC3, `pnblock_rgtc_encode`
-  those of BC4 and BC5, and `pnblock_bc7_encode` those of BC7. An encode
-  to any other format fails with `PNBLOCK_NO_ENCODER`. The header
+  those of BC4 and BC5, `pnblock_bc6h_encode` those of BC6H, and
+  `pnblock_bc7_encode` those of BC7. The first three fail with
+  `PNBLOCK_NO_ENCODER` where their settings name another format. The header
   is `include/pnblock.h`, and the guide, with an example of each task,
   is `docs/c-api.md`. Its `encode` feature, on by default, can be turned
   off for a library of the decoders alone. RDO needs its `unstable-rdo`
@@ -64,12 +71,12 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `parallel` feature, which is off by default.
 - `pnblock-wasm`, a JavaScript package built for WebAssembly with
   `cargo xtask wasm`, with TypeScript types. It decodes every format, named as
-  WebGPU names it, by every profile, and encodes all of them but BC6H
-  with every setting but `Effort::Reference`, to the native library's
-  bytes. `encodeBlocks` encodes to any of them. It holds two modules:
-  the whole, and the decoders alone, a tenth of its size. The `rdo` option
-  needs a package built with `--unstable-rdo`: without it, an encode
-  given `rdo` throws a `PnblockError` of code `"unsupported"`.
+  WebGPU names it, by every profile, and encodes to every format with every
+  setting but `Effort::Reference`, to the native library's bytes.
+  `encodeBlocks` encodes to any of them, BC6H from half or single floats. It
+  holds two modules: the whole, and the decoders alone, a tenth of its size.
+  The `rdo` option needs a package built with `--unstable-rdo`: without it,
+  an encode given `rdo` throws a `PnblockError` of code `"unsupported"`.
 - `Profile::Apple` decodes as Apple's GPUs do. It matches an M1 and an M2
   Max on every value of BC1 to BC5, floats bit for bit, through Metal,
   Vulkan and OpenGL, and gives BC7's reserved mode their opaque black. It

@@ -37,7 +37,7 @@ wasm-bindgen = "0.2.130"
 
 [package]
 name = "pnblock"
-description = "Fast, exact decoders for every BC texture format (BC1 to BC7), and encoders for BC1 to BC5 and BC7, in safe Rust with SIMD"
+description = "Fast, exact decoders and encoders for every BC texture format (BC1 to BC7), in safe Rust with SIMD"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -235,6 +235,10 @@ required-features = ["parallel"]
 
 # The tests of the encoders, or of every public type, which a build without
 # the encoders leaves out.
+[[test]]
+name = "bc6h_encode"
+required-features = ["encode"]
+
 [[test]]
 name = "debug"
 required-features = ["encode"]

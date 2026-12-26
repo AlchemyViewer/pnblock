@@ -53,7 +53,7 @@ export const FORMATS = {
   "bc7-rgba-unorm": COLOR,
 };
 
-/** What each format that has an encoder, but for BC7, is encoded from. */
+/** What each format, but for BC7, is encoded from. */
 export const COLORS = ["rgba8", "bgra8", "rgb8"];
 export const SOURCES = {
   "bc1-rgb-unorm": COLORS,
@@ -64,7 +64,12 @@ export const SOURCES = {
   "bc4-r-snorm": ["r8", "r16"],
   "bc5-rg-unorm": [...COLORS, "rg8", "rg16"],
   "bc5-rg-snorm": ["rg8", "rg16"],
+  "bc6h-rgb-ufloat": ["rgba16f", "rgba32f"],
+  "bc6h-rgb-float": ["rgba16f", "rgba32f"],
 };
+
+/** Whether `format` holds numbers below 0. */
+export const isSigned = (format) => /-(snorm|float)$/.test(format);
 
 export const PROFILES = ["exact", "amd", "intel", "nvidia", "apple"];
 export const EFFORTS = ["fastest", "faster", "fast", "default"];
@@ -133,7 +138,9 @@ export function blockOptions(format, pixelFormat) {
       ),
     };
   }
-  const options = { plain: {}, "exact extremes": { exactExtremes: true } };
+  const options = { plain: {} };
+  if (format.startsWith("bc6h")) return options;
+  options["exact extremes"] = { exactExtremes: true };
   if (format === "bc4-r-unorm" && COLORS.includes(pixelFormat)) {
     for (const channel of ["green", "blue", "alpha"]) options[channel] = { channel };
   }
@@ -231,9 +238,29 @@ export function image() {
 }
 
 /**
+ * The bits of a half float, from 16 bits that count up from the least to the
+ * greatest: from 0, or where it is `signed` from below 0. The furthest from 0
+ * are infinity and NaN.
+ */
+function half(value, signed) {
+  if (!signed) return value >> 1;
+  return value & 0x8000 ? value & 0x7fff : value ^ 0xffff;
+}
+
+/**
+ * The bits of a single float with the sign, exponent and mantissa of the half
+ * float `bits`, and `low` below its last bit. Where that is infinity or NaN,
+ * this is a number too large for a half float.
+ */
+function single(bits, low) {
+  const sign = bits & 0x8000 ? 2 ** 31 : 0;
+  return sign + (bits & 0x7fff) * 2 ** 13 + low * 2 ** 5 + 112 * 2 ** 23;
+}
+
+/**
  * The RGBA image `rgba` as pixels of `pixelFormat`, for blocks that are
  * `signed` or not, in the typed array that holds them: digests.rs's
- * `converted`.
+ * `converted`. Half floats are their bits, in a `Uint16Array`.
  */
 export function converted(rgba, pixelFormat, signed = false) {
   const values = [];
@@ -261,8 +288,17 @@ export function converted(rgba, pixelFormat, signed = false) {
       case "rg16":
         values.push((r << 8) | b, (g << 8) | a);
         break;
+      case "rgba16f":
+      case "rgba32f": {
+        const wide = [(r << 8) | g, (g << 8) | b, (b << 8) | a, (a << 8) | r];
+        const bits = wide.map((value) => half(value, signed));
+        values.push(...(pixelFormat === "rgba16f" ? bits : bits.map((bits) => single(bits, a))));
+        break;
+      }
     }
   }
+  if (pixelFormat === "rgba16f") return Uint16Array.from(values);
+  if (pixelFormat === "rgba32f") return new Float32Array(Uint32Array.from(values).buffer);
   if (pixelFormat.endsWith("16")) {
     return signed ? Int16Array.from(values, (v) => v - 32768) : Uint16Array.from(values);
   }
@@ -274,7 +310,7 @@ export function converted(rgba, pixelFormat, signed = false) {
  * digests.rs lays them out.
  */
 export function encodedBlocksBytes(format, encoded) {
-  return format in OWN_OPTIONS ? encodedColorsBytes(encoded) : encodedChannelsBytes(encoded);
+  return format in OWN_OPTIONS ? encodedColorsBytes(encoded) : encodedValuesBytes(encoded);
 }
 
 function encodedColorsBytes({ blocks, report }) {
@@ -306,9 +342,12 @@ function encodedColorsBytes({ blocks, report }) {
   return bytes;
 }
 
-function encodedChannelsBytes({ blocks, report }) {
+/** BC4's, BC5's and BC6H's, whose errors are floats. */
+function encodedValuesBytes({ blocks, report }) {
   const floats = [report.error, report.worst, report.psnr];
-  const counts = [report.pixels, report.blocks, report.modes.eight, report.modes.six];
+  const counts = [report.pixels, report.blocks];
+  // BC6H's report has none.
+  if (report.modes) counts.push(report.modes.eight, report.modes.six);
   const bytes = new Uint8Array(blocks.length + 8 * (floats.length + counts.length));
   const view = new DataView(bytes.buffer);
   bytes.set(blocks);

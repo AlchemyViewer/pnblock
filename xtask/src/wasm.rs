@@ -195,7 +195,7 @@ fn package_json(version: &str) -> String {
         r#"{{
   "name": "pnblock",
   "version": "{version}",
-  "description": "Decoders for BC1 to BC7 textures, and encoders for BC1 to BC5 and BC7, in WebAssembly",
+  "description": "Decoders and encoders for BC1 to BC7 textures, in WebAssembly",
   "license": "MIT OR Apache-2.0",
   "repository": {{
     "type": "git",

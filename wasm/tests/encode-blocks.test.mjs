@@ -1,12 +1,14 @@
-// `encodeBlocks`: BC1 to BC5 encodes, held to the Rust API's, and BC7 ones,
-// held to `encodeBc7`'s. What only BC1 has is in encode-bc1.test.mjs, and
-// what BC2 and BC3 have in encode-bc2-bc3.test.mjs.
+// `encodeBlocks`: BC1 to BC6H encodes, held to the Rust API's, and BC7 ones,
+// held to `encodeBc7`'s. What only BC1 has is in encode-bc1.test.mjs, what
+// BC2 and BC3 have in encode-bc2-bc3.test.mjs, and what BC6H has in
+// encode-bc6h.test.mjs.
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import {
   EFFORTS,
+  FORMATS,
   HEIGHT,
   OPTIONS,
   SOURCES,
@@ -19,14 +21,14 @@ import {
   encodedBlocksBytes,
   flipped,
   image,
+  isSigned,
   load,
 } from "./common.mjs";
 
 const { blocksLength, decodeBlocks, encodeBc7, encodeBlocks } = await load("pnblock");
 
 const rgba = image();
-const signed = (format) => format.endsWith("snorm");
-const pixelsOf = (format, pixelFormat) => converted(rgba, pixelFormat, signed(format));
+const pixelsOf = (format, pixelFormat) => converted(rgba, pixelFormat, isSigned(format));
 
 /** The formats of one or two channels. */
 const CHANNELS = Object.keys(SOURCES).filter((format) => /^bc[45]-/.test(format));
@@ -36,7 +38,11 @@ const PAIRS = Object.entries(SOURCES).flatMap(([format, sources]) =>
   sources.map((pixelFormat) => [format, pixelFormat]),
 );
 
-test("every BC1 to BC5 encode makes the Rust API's blocks and report", () => {
+test("every format is among the cases", () => {
+  assert.deepEqual([...Object.keys(SOURCES), "bc7-rgba-unorm"], Object.keys(FORMATS));
+});
+
+test("every BC1 to BC6H encode makes the Rust API's blocks and report", () => {
   let cases = 0;
   for (const [format, pixelFormat] of PAIRS) {
     const pixels = pixelsOf(format, pixelFormat);
@@ -73,7 +79,7 @@ test("the defaults are the default effort, and the pixels an array usually holds
   for (const format of CHANNELS) {
     // Colours for bytes, and the format's own channels for the rest.
     const own = SOURCES[format].filter((pixelFormat) => /^rg?(8|16)$/.test(pixelFormat));
-    const usual = signed(format) ? own : ["rgba8", own[1]];
+    const usual = isSigned(format) ? own : ["rgba8", own[1]];
     for (const pixelFormat of usual) {
       const pixels = pixelsOf(format, pixelFormat);
       const named = { effort: "default", exactExtremes: false, pixelFormat };
@@ -112,7 +118,7 @@ test("the blocks decode to what the report says", () => {
     const { data } = decodeBlocks(format, blocks, WIDTH, HEIGHT, {
       pixelFormat: channels === 1 ? "r32f" : "rg32f",
     });
-    const top = (pixelFormat.endsWith("16") ? 65535 : 255) >> (signed(format) ? 1 : 0);
+    const top = (pixelFormat.endsWith("16") ? 65535 : 255) >> (isSigned(format) ? 1 : 0);
     let error = 0;
     for (let i = 0; i < data.length; i++) {
       // The least two values of a signed format both mean -1.
@@ -120,7 +126,7 @@ test("the blocks decode to what the report says", () => {
     }
     assert.ok(Math.abs(report.error / error - 1) < 1e-4, `${report.error}, not ${error}`);
     assert.ok(report.worst > 0 && report.worst < report.error);
-    const range = signed(format) ? 2 * top : top;
+    const range = isSigned(format) ? 2 * top : top;
     const psnr = 10 * Math.log10((range ** 2 * data.length) / error);
     assert.ok(Math.abs(report.psnr - psnr) < 1e-3, `${report.psnr}, not ${psnr}`);
     // JSON, as a worker's message or a log would have it.

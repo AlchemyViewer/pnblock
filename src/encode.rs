@@ -2,7 +2,7 @@
 //! ([`Effort`]) and what it counts as error ([`Metric`]), the checks of an
 //! image and its blocks ([`size`]), and an encode spread over a thread pool
 //! ([`threads`]). Those of the colour formats share more ([`color`]), and
-//! those of BC1 to BC5 have one kind of [`job`].
+//! those of BC1 to BC6H have one kind of [`job`].
 //!
 //! What else a format reads, how it fits a block and what it reports are
 //! its own.
@@ -23,7 +23,7 @@ pub use metric::Metric;
 use crate::error::Error;
 use crate::format::Format;
 use crate::pixels::Pixels;
-use crate::{bc7, rgtc, s3tc};
+use crate::{bc6h, bc7, rgtc, s3tc};
 
 /// Encodes the image `pixels` into `blocks` of `format`, at `effort`.
 ///
@@ -33,7 +33,8 @@ use crate::{bc7, rgtc, s3tc};
 /// in rows from the top left. Where the width or height isn't a multiple of
 /// 4, the blocks at the edges are fitted to the pixels there are.
 ///
-/// [`Format::encodes_from`] says which pixels each format is encoded from.
+/// [`Format::encodes_from`] says which pixels each format is encoded from:
+/// floats for BC6H, and integers for the others.
 /// BC4 holds one channel and takes red from a colour image, and BC5 two and
 /// takes red and green. **To encode another channel**, such as the roughness
 /// in the green of a packed map, use
@@ -46,6 +47,7 @@ use crate::{bc7, rgtc, s3tc};
 /// its other settings at their defaults. Use that encoder for its settings,
 /// for a report of how closely the blocks match, or to spread the work over
 /// threads: [`bc7::Encoder`](crate::bc7::Encoder),
+/// [`bc6h::Encoder`](crate::bc6h::Encoder),
 /// [`rgtc::Encoder`](crate::rgtc::Encoder) for BC4 and BC5, or
 /// [`s3tc::Encoder`](crate::s3tc::Encoder) for BC1, BC2 and BC3.
 ///
@@ -64,7 +66,6 @@ use crate::{bc7, rgtc, s3tc};
 ///
 /// Nothing is written when an error is returned. The error is:
 ///
-/// - [`Error::NoEncoder`] if pnblock doesn't encode `format`;
 /// - [`Error::Source`] if `format` isn't encoded from such pixels;
 /// - [`Error::Blocks`] if `blocks` isn't the image's size;
 /// - [`Error::Stride`] if the image's stride is less than a row of its
@@ -79,16 +80,17 @@ pub fn encode(
     pixels: Pixels<'_>,
     blocks: &mut [u8],
 ) -> Result<(), Error> {
+    // Nobody sees a report, so where an encoder can leave the blocks' error
+    // out, it does.
     if let Some(settings) = rgtc::Settings::for_format(format, effort) {
-        // Nobody sees the report, so the blocks' error is not measured.
         rgtc::Encoder::new(settings).run(&pixels, blocks, false)?;
     } else if let Some(settings) = s3tc::Settings::for_format(format, effort) {
         s3tc::Encoder::new(settings).run(&pixels, blocks, false)?;
-    } else if format == Format::Bc7 {
-        bc7::Encoder::new(bc7::Settings::new(effort)).encode(pixels, blocks)?;
+    } else if let Some(settings) = bc6h::Settings::for_format(format, effort) {
+        bc6h::Encoder::new(settings).run(&pixels, blocks, false)?;
     } else {
-        debug_assert!(!format.has_encoder(), "an encoder for {format:?}");
-        return Err(Error::NoEncoder { format });
+        debug_assert_eq!(format, Format::Bc7);
+        bc7::Encoder::new(bc7::Settings::new(effort)).encode(pixels, blocks)?;
     }
     Ok(())
 }

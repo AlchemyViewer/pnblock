@@ -16,6 +16,7 @@ use std::env;
 use std::fmt::Write as _;
 use std::fs;
 
+use pnblock::bc6h;
 use pnblock::bc7::{Encoder, Mode, Rdo, Report, Settings};
 use pnblock::rgtc::{self, Channel};
 use pnblock::s3tc;
@@ -52,8 +53,8 @@ const PIXEL_FORMATS: [(&str, PixelFormat); 10] = [
     ("rg32f", PixelFormat::Rg32f),
 ];
 
-/// The pixels that BC1 to BC5 are encoded from.
-const SOURCES: [(&str, PixelFormat); 7] = [
+/// The pixels that BC1 to BC6H are encoded from.
+const SOURCES: [(&str, PixelFormat); 9] = [
     ("rgba8", PixelFormat::Rgba8),
     ("bgra8", PixelFormat::Bgra8),
     ("rgb8", PixelFormat::Rgb8),
@@ -61,6 +62,8 @@ const SOURCES: [(&str, PixelFormat); 7] = [
     ("rg8", PixelFormat::Rg8),
     ("r16", PixelFormat::R16),
     ("rg16", PixelFormat::Rg16),
+    ("rgba16f", PixelFormat::Rgba16f),
+    ("rgba32f", PixelFormat::Rgba32f),
 ];
 
 const PROFILES: [(&str, Profile); 5] = [
@@ -220,10 +223,30 @@ fn report_bytes(report: &Report) -> Vec<u8> {
     bytes
 }
 
+/// The bits of a half float, from 16 bits that count up from the least to the
+/// greatest: from 0, or where it is `signed` from below 0. The furthest from
+/// 0 are infinity and NaN.
+fn half(value: u16, signed: bool) -> u16 {
+    match (signed, value >> 15) {
+        (false, _) => value >> 1,
+        (true, 0) => !value,
+        (true, _) => value & 0x7fff,
+    }
+}
+
+/// The bits of a single float with the sign, exponent and mantissa of the
+/// half float `bits`, and `low` below its last bit. Where that is infinity or
+/// NaN, this is a number too large for a half float.
+fn single(bits: u16, low: u8) -> u32 {
+    let sign = u32::from(bits >> 15) << 31;
+    let size = (u32::from(bits & 0x7fff) << 13) | (u32::from(low) << 5);
+    sign | (size + (112 << 23))
+}
+
 /// The RGBA `image` as pixels of `format`, whose channels are its first. A
 /// value of 16 bits has another channel for its low byte: red has blue, and
 /// green alpha. A `signed` value has its top bit flipped, so that 0 becomes
-/// the least there is.
+/// the least there is. A float has the channel after its own.
 fn converted(image: &[u8], format: PixelFormat, signed: bool) -> Vec<u8> {
     let top = if signed { 0x80 } else { 0 };
     let (image, _) = image.as_chunks::<4>();
@@ -234,6 +257,16 @@ fn converted(image: &[u8], format: PixelFormat, signed: bool) -> Vec<u8> {
         PixelFormat::Rg8 => vec![r ^ top, g ^ top],
         PixelFormat::R16 => vec![b, r ^ top],
         PixelFormat::Rg16 => vec![b, r ^ top, a, g ^ top],
+        PixelFormat::Rgba16f | PixelFormat::Rgba32f => [[r, g], [g, b], [b, a], [a, r]]
+            .into_iter()
+            .flat_map(|value| {
+                let bits = half(u16::from_be_bytes(value), signed);
+                match format {
+                    PixelFormat::Rgba16f => bits.to_le_bytes().to_vec(),
+                    _ => single(bits, a).to_le_bytes().to_vec(),
+                }
+            })
+            .collect(),
         _ => vec![r, g, b, a],
     };
     image.iter().flat_map(convert).collect()
@@ -338,6 +371,16 @@ fn rgtc_report_bytes(report: &rgtc::Report) -> Vec<u8> {
         .collect()
 }
 
+/// The `report` of a BC6H encode in bytes: its floats, then its counts.
+fn bc6h_report_bytes(report: &bc6h::Report) -> Vec<u8> {
+    let floats = [report.error(), report.worst(), report.psnr()];
+    let counts = [report.pixels(), report.blocks()];
+    let floats = floats.into_iter().flat_map(f64::to_le_bytes);
+    floats
+        .chain(counts.into_iter().flat_map(u64::to_le_bytes))
+        .collect()
+}
+
 /// Every case, a line each.
 fn lines() -> String {
     let mut lines = String::new();
@@ -398,6 +441,13 @@ fn lines() -> String {
                             &written,
                         );
                     }
+                }
+                if let Some(plain) = bc6h::Settings::for_format(format, effort) {
+                    let (mut written, report) = bc6h::Encoder::new(plain)
+                        .encode_to_vec(pixels)
+                        .expect("sizes that agree");
+                    written.extend(bc6h_report_bytes(&report));
+                    add(&format!("encode {to} from {from}, {name}, plain"), &written);
                 }
                 let Some(plain) = rgtc::Settings::for_format(format, effort) else {
                     continue;

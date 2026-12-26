@@ -349,7 +349,7 @@ its random settings:
 ```
 cargo test --release --test decode _at_length -- --ignored
 cargo test --release --features unstable-rdo --test encode _at_length -- --ignored
-cargo test --release --features unstable-rdo --test rgtc --test s3tc -- every_encode no_effort
+cargo test --release --features unstable-rdo --test bc6h_encode --test rgtc --test s3tc -- every_encode no_effort
 RUSTFLAGS='--cfg pnblock_unstable' cargo test --profile ci --features unstable-measure --test measure _at_length -- --ignored
 ```
 
@@ -392,8 +392,8 @@ never see the optimised code a program ships, where every kernel is
 inlined. These runs hold that code to the same bytes, RDO's with `std`:
 
 ```
-cargo test --release --features unstable-rdo --test encode --test rgtc --test s3tc every_machine
-cargo test --release --no-default-features --features encode --test encode --test rgtc --test s3tc every_machine
+cargo test --release --features unstable-rdo --test bc6h_encode --test encode --test rgtc --test s3tc every_machine
+cargo test --release --no-default-features --features encode --test bc6h_encode --test encode --test rgtc --test s3tc every_machine
 ```
 
 ## Continuous integration
@@ -488,8 +488,8 @@ cargo nextest run --cargo-profile ci --features unstable-rdo
 cargo test --release --test decode _at_length -- --ignored
 cargo test --release --features unstable-rdo --test encode _at_length -- --ignored
 RUSTFLAGS='--cfg pnblock_unstable' cargo test --profile ci --features unstable-measure --test measure _at_length -- --ignored
-cargo test --release --features unstable-rdo --test encode --test rgtc --test s3tc every_machine
-cargo test --release --no-default-features --features encode --test encode --test rgtc --test s3tc every_machine
+cargo test --release --features unstable-rdo --test bc6h_encode --test encode --test rgtc --test s3tc every_machine
+cargo test --release --no-default-features --features encode --test bc6h_encode --test encode --test rgtc --test s3tc every_machine
 ```
 
 Record the run in the release's annotated tag: the commit, the machine's
@@ -565,7 +565,8 @@ order, with the new version in place of 0.2.0:
   to every pixel format, under every vendor profile.
 - **`encode`** encodes any pixels as BC7 with any settings, and holds the
   blocks to everything an encode promises.
-- **`rgtc`** does the same for BC4 and BC5, and **`s3tc`** for BC1, BC2 and BC3.
+- **`rgtc`** does the same for BC4 and BC5, **`s3tc`** for BC1, BC2 and BC3,
+  and **`bc6h`** for BC6H.
 
 Each one runs the fast code at every instruction set the machine has and
 checks it against the reference, so the same target covers different code
@@ -647,7 +648,7 @@ AArch64 run is the only one that reaches the NEON code. Each week,
 | Targets | Every change | Weekly |
 |---|---|---|
 | `bc7`, `blocks` | 45 seconds | 20 minutes |
-| `encode`, `rgtc`, `s3tc`, `capi` | 10 minutes | 1 hour |
+| `bc6h`, `encode`, `rgtc`, `s3tc`, `capi` | 10 minutes | 1 hour |
 
 That is the time spent on new inputs. Each run starts from the corpus the
 last weekly run left in GitHub's cache. Running that corpus comes first and

@@ -115,13 +115,6 @@ pub enum Error {
         /// The pixel format asked for.
         pixels: PixelFormat,
     },
-    /// pnblock doesn't encode this format, from any pixels.
-    #[error("pnblock has no encoder for {format:?} blocks")]
-    #[non_exhaustive]
-    NoEncoder {
-        /// The format asked for.
-        format: Format,
-    },
     /// The encoder for this format can't read pixels of this pixel format
     /// ([`Format::encodes_from`]).
     #[error("{format:?} blocks are not encoded from {pixels:?} pixels")]

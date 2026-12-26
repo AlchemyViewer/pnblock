@@ -29,6 +29,13 @@ unstable-rdo = ["pnblock/unstable-rdo"]
 members = ["."]
 
 [[bin]]
+name = "bc6h"
+path = "fuzz_targets/bc6h.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "bc7"
 path = "fuzz_targets/bc7.rs"
 test = false

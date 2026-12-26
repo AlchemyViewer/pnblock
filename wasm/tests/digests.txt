@@ -697,3 +697,19 @@ encode bc5-rg-snorm from rg16, fast, plain: e84506f66fdab756
 encode bc5-rg-snorm from rg16, fast, exact extremes: 58574da17a470fc1
 encode bc5-rg-snorm from rg16, default, plain: a2e4c3fd442729c7
 encode bc5-rg-snorm from rg16, default, exact extremes: eddd9732da6cb427
+encode bc6h-rgb-ufloat from rgba16f, fastest, plain: eb26def60d710a61
+encode bc6h-rgb-ufloat from rgba16f, faster, plain: 1aaef69d72765411
+encode bc6h-rgb-ufloat from rgba16f, fast, plain: 03faabf0daf97906
+encode bc6h-rgb-ufloat from rgba16f, default, plain: 518d59689155a337
+encode bc6h-rgb-ufloat from rgba32f, fastest, plain: 96a041f56fac251c
+encode bc6h-rgb-ufloat from rgba32f, faster, plain: da1cd4144a87a8e8
+encode bc6h-rgb-ufloat from rgba32f, fast, plain: d105165d5e358055
+encode bc6h-rgb-ufloat from rgba32f, default, plain: 6e13d328ad42b666
+encode bc6h-rgb-float from rgba16f, fastest, plain: 4808d26391ca58f3
+encode bc6h-rgb-float from rgba16f, faster, plain: 4dee43c11590d1b8
+encode bc6h-rgb-float from rgba16f, fast, plain: 999a509b147916b0
+encode bc6h-rgb-float from rgba16f, default, plain: 2dd285fbd6c1c360
+encode bc6h-rgb-float from rgba32f, fastest, plain: ba9a825a747d6d8a
+encode bc6h-rgb-float from rgba32f, faster, plain: 0313459d61f7ed26
+encode bc6h-rgb-float from rgba32f, fast, plain: 565b4e83ed7eed1d
+encode bc6h-rgb-float from rgba32f, default, plain: ecb60bdf44605694

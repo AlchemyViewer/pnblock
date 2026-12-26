@@ -67,10 +67,8 @@ pub(crate) const fn readable(format: Format, pixels: &Pixels<'_>) -> Result<(), 
     let pixels = pixels.format;
     if format.encodes_from(pixels) {
         Ok(())
-    } else if format.has_encoder() {
-        Err(Error::Source { format, pixels })
     } else {
-        Err(Error::NoEncoder { format })
+        Err(Error::Source { format, pixels })
     }
 }
 

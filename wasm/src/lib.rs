@@ -1,6 +1,5 @@
 //! JavaScript bindings of pnblock, built for WebAssembly with
-//! wasm-bindgen: decoders for BC1 to BC7, and encoders for each of them but
-//! BC6H.
+//! wasm-bindgen: decoders and encoders for BC1 to BC7.
 //!
 //! `cargo xtask wasm` builds them into a JavaScript package, and the README
 //! says how to use it. The crate is not for Rust programs, which use

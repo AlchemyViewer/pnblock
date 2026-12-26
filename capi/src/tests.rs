@@ -186,6 +186,11 @@ fn the_structs_keep_their_layouts() {
             pnblock_rgtc_report, 64, struct_size 0, error 8, worst 16, psnr 24, pixels 32,
             blocks 40, blocks_eight 48, blocks_six 56
         );
+        layout!(pnblock_bc6h_settings, 16, struct_size 0, format 8, effort 12);
+        layout!(
+            pnblock_bc6h_report, 48, struct_size 0, error 8, worst 16, psnr 24, pixels 32,
+            blocks 40
+        );
         layout!(
             pnblock_s3tc_settings, 48, struct_size 0, format 8, effort 12, metric 16, weights 20,
             alpha_cutoff 28, escalation 32, threshold 36, flags 40, reserved 44
@@ -708,6 +713,8 @@ fn structs_are_read_by_their_size() {
 }
 
 #[cfg(feature = "encode")]
+mod bc6h;
+#[cfg(feature = "encode")]
 mod rgtc;
 #[cfg(feature = "encode")]
 mod s3tc;
@@ -736,8 +743,10 @@ mod encode {
     }
 
     /// A picture of smooth and busy parts, its alpha clear, between and
-    /// opaque, as `format`. Values of 16 bits are two of its bytes, and
-    /// pixels of floats, which no encode reads, are as RGB8.
+    /// opaque, as `format`. Values of 16 bits are two of its bytes. Half
+    /// floats are from an eighth to 8, with blue under 0 in the busy parts,
+    /// and floats from -10 to 54. Pixels of one or two floats, which no encode
+    /// reads, are as RGB8.
     pub(super) fn picture((w, h): (u32, u32), format: PixelFormat) -> Vec<u8> {
         let mut out = Vec::new();
         for y in 0..h {
@@ -761,6 +770,15 @@ mod encode {
                     PixelFormat::Rg8 => out.extend([r, g]),
                     PixelFormat::R16 => out.extend([b, r]),
                     PixelFormat::Rg16 => out.extend([b, r, r, g]),
+                    PixelFormat::Rgba16f => {
+                        let mut halves = [r, g, b, alpha].map(|v| 0x3000 + 24 * u16::from(v));
+                        halves[2] |= u16::from(busy != 0) << 15;
+                        out.extend(halves.into_iter().flat_map(u16::to_le_bytes));
+                    }
+                    PixelFormat::Rgba32f => {
+                        let floats = [r, g, b, alpha].map(|v| f32::from(v) / 4.0 - 10.0);
+                        out.extend(floats.into_iter().flat_map(f32::to_le_bytes));
+                    }
                     _ => out.extend(rgb),
                 }
             }
@@ -1153,8 +1171,7 @@ mod encode {
 
     /// The simple encode gives the Rust API's blocks of every format, at
     /// every effort, from each pixel format it is encoded from, flipped and
-    /// not. It refuses the rest: a format with no encoder as such, whatever
-    /// its pixels.
+    /// not. It refuses the other pixel formats.
     #[test]
     #[cfg_attr(miri, ignore = "minutes under Miri")]
     fn an_encode_to_any_format_is_the_rust_apis() {
@@ -1166,20 +1183,15 @@ mod encode {
         let all = [None, Some(&rgtc::PARAMS), Some(&flipped)];
         for (value, format) in (1..).zip(FORMATS) {
             let len = format.blocks_len(size.0, size.1).unwrap();
-            let encoder = PIXELS.iter().any(|&pixels| format.encodes_from(pixels));
             for (from, pixel_format) in (1..).zip(PIXELS) {
                 let data = picture(size, pixel_format);
                 let image = source(&data, size, from);
                 if !format.encodes_from(pixel_format) {
                     let mut blocks = vec![7; len];
-                    let want = if encoder {
-                        PNBLOCK_BAD_PIXEL_FORMAT
-                    } else {
-                        PNBLOCK_NO_ENCODER
-                    };
                     for params in all {
                         let status = simple(value, 1, &image, &mut blocks, params);
-                        assert_eq!(status, want, "{format:?} from {pixel_format:?}");
+                        let what = format!("{format:?} from {pixel_format:?}");
+                        assert_eq!(status, PNBLOCK_BAD_PIXEL_FORMAT, "{what}");
                         assert!(blocks.iter().all(|&b| b == 7), "no block written");
                     }
                     continue;
@@ -1215,13 +1227,12 @@ mod encode {
     #[cfg_attr(miri, ignore = "minutes under Miri")]
     fn a_simple_encode_on_a_pool_is_the_callers_alone() {
         let pool = Pool::new(3);
-        // 4,420 blocks, which BC7 shares at its quickest, and BC1 to BC5 at
+        // 4,420 blocks, which BC7 shares at its quickest, and the others at
         // their slowest.
         let size = (260, 270);
         for (value, format) in (1..).zip(FORMATS) {
-            let Some(at) = PIXELS.iter().position(|&p| format.encodes_from(p)) else {
-                continue;
-            };
+            let at = PIXELS.iter().position(|&p| format.encodes_from(p));
+            let at = at.expect("pixels that the format is encoded from");
             let effort = if format == Format::Bc7 { 1 } else { 4 };
             let data = picture(size, PIXELS[at]);
             let image = source(&data, size, at as u32 + 1);
@@ -1247,10 +1258,17 @@ mod encode {
     #[test]
     fn a_simple_encode_writes_fresh_memory_and_never_reads_it() {
         let size = (5, 3);
-        let data = picture(size, PixelFormat::Rgba8);
-        let image = source(&data, size, RGBA8);
         let bc5 = pnblock_format::PNBLOCK_FORMAT_BC5_UNORM as u32;
-        for (format, flags) in [(BC7, 0), (bc5, 0), (bc5, PNBLOCK_FLIP_ROWS)] {
+        let bc6h = pnblock_format::PNBLOCK_FORMAT_BC6H_UFLOAT as u32;
+        let halves = pnblock_pixel_format::PNBLOCK_PIXELS_RGBA16F as u32;
+        for (format, from, flags) in [
+            (BC7, RGBA8, 0),
+            (bc5, RGBA8, 0),
+            (bc5, RGBA8, PNBLOCK_FLIP_ROWS),
+            (bc6h, halves, 0),
+        ] {
+            let data = picture(size, PIXELS[from as usize - 1]);
+            let image = source(&data, size, from);
             let (fresh, mut cleared) = (Fresh::new(2 * 16), vec![0; 2 * 16]);
             let params = pnblock_encode_params {
                 flags,
@@ -1302,7 +1320,7 @@ mod encode {
         refused(bad, 12, 1, good, len);
         refused(bad, BC7, 5, good, len);
         let bc6h = pnblock_format::PNBLOCK_FORMAT_BC6H_UFLOAT as u32;
-        refused(PNBLOCK_NO_ENCODER, bc6h, 1, good, len);
+        refused(PNBLOCK_BAD_PIXEL_FORMAT, bc6h, 1, good, len);
         for len in [0, len - 16, len + 16] {
             refused(PNBLOCK_BAD_BLOCKS_SIZE, BC7, 1, good, len);
         }

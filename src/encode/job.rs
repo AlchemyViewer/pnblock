@@ -1,5 +1,5 @@
-//! An encode with options: the `Job` of BC1 to BC3's encoder, and that of BC4
-//! and BC5's. They are two types, and [`job`] defines both.
+//! An encode with options: the `Job` of BC1 to BC3's encoder, that of BC4 and
+//! BC5's, and that of BC6H's. They are three types, and [`job`] defines each.
 
 /// Defines `Job`, an encode with options by the `Encoder` of the module this is
 /// called in. The docs given are its example.
