@@ -7,8 +7,9 @@
 use fearless_simd::prelude::*;
 
 use super::lanes::{
-    Between, Channel, Color, F, Form, Line, M, MORE, Pixels, Sums, Tally, U, Worth, against,
-    beside, decoded, dot, far, index, over, per_index, picked, quantized, range, whole,
+    Between, Channel, Color, F, Form, Line, M, MORE, OUT, Pixels, ROUND, Sums, Tally, U, Worth,
+    against, are_out, beside, decoded, dot, far, index, over, per_index, picked, quantized, range,
+    whole,
 };
 use super::{LANES, Plan};
 use crate::bc6h::tables::{FIELDS, M as M_FIELD, MODES, PB, endpoint};
@@ -132,6 +133,7 @@ impl Halved {
         for (n, end) in ends.iter_mut().enumerate() {
             *end = self.ends[n ^ (turned & (n >> 1))][lane];
         }
+        debug_assert!(fit_the_mode(row, &ends), "{ends:x?} in row {row}");
         let runs = &RUNS[row];
         let low = u64::from(MODES[row].number) | bits(&runs.low, &ends);
         let mut high = (partition as u64) << 13 | bits(&runs.high, &ends);
@@ -148,6 +150,23 @@ impl Halved {
         block[8..].copy_from_slice(&high.to_le_bytes());
         block
     }
+}
+
+/// Whether every end of `ends` is one that the mode of `row` can store: the
+/// bits past its own would be lost, and with them what it stands for.
+fn fit_the_mode(row: usize, ends: &[u32; 16]) -> bool {
+    ends.iter().enumerate().all(|(n, &end)| {
+        let (end_of, channel) = (n / 4, n % 4);
+        // As a float of that size has it: its low bits are the number's.
+        let end = (end as i32).wrapping_sub(ROUND.to_bits() as i32);
+        let half = if end_of == 0 || !MODES[row].transformed {
+            // In the signed format it has a sign, and else a bit more.
+            1 << MODES[row].endpoint_bits
+        } else {
+            1 << (MODES[row].delta_bits[channel.min(2)] - 1)
+        };
+        channel == 3 || (-half..half).contains(&end)
+    })
 }
 
 /// The bits that `runs` have of `ends`.
@@ -569,41 +588,27 @@ fn halves_here<S: Simd, const SIGNED: bool, const WEIGHTED: bool>(
 ) -> Fit<S> {
     let partition = ranking.next(simd, last);
     let split = Split::new(simd, &partition);
-    let (halves, first) = along(simd, pixels, &split, ranking, &partition);
-    let mode = coded::<S, SIGNED, WEIGHTED>(simd, pixels, &halves, first, both);
+    let along = along(simd, pixels, &split, ranking, &partition);
+    let mut laid = laid(simd, pixels, &split, &along);
+    let out = are_out::<S, SIGNED>(simd, &laid.forms[0].ends)
+        | are_out::<S, SIGNED>(simd, &laid.forms[1].ends);
+    if out.any_true() {
+        let (along, best) = (along, laid);
+        laid = kept_in::<S, SIGNED, WEIGHTED>(simd, pixels, &split, &along, &best);
+    }
+    // The first end is the one that the others are stored from, and the first
+    // pixel's index is of the lower half.
+    let turned = laid.first.simd_gt(F::splat(simd, 0.5 * TOP));
+    let [one, two] = laid.forms;
+    let one = one.turned::<WEIGHTED>(simd, turned);
+    let forms = [one.begun::<SIGNED>(simd), two.begun::<SIGNED>(simd)];
+    let mode = held::<S, SIGNED>(simd, &forms, both);
     let partition = U::load_array(simd, partition);
     indexed::<S, SIGNED, WEIGHTED>(simd, pixels, &split, partition, &mode)
 }
 
-/// The best mode for the indices that `halves` were summed by, of which the
-/// first pixel's is `first`.
-#[cfg_attr(not(debug_assertions), inline(always))]
-fn coded<S: Simd, const SIGNED: bool, const WEIGHTED: bool>(
-    simd: S,
-    pixels: &Pixels<'_, S, WEIGHTED>,
-    halves: &[Half<S>; 2],
-    first: F<S>,
-    both: bool,
-) -> Mode<S> {
-    let mut means = [pixels.mean; 2];
-    for (mean, half) in means.iter_mut().zip(halves) {
-        for channel in 0..3 {
-            mean[channel] += half.mean[channel];
-        }
-    }
-    // The first end is the one that the others are stored from, and the first
-    // pixel's index is of the lower half.
-    let turned = first.simd_gt(F::splat(simd, 0.5 * TOP));
-    let forms = [
-        Form::new::<WEIGHTED>(simd, &halves[0].sums, &means[0]).turned::<WEIGHTED>(simd, turned),
-        Form::new::<WEIGHTED>(simd, &halves[1].sums, &means[1]),
-    ];
-    held::<S, SIGNED>(simd, &forms, both)
-}
-
-/// The halves of `split`, which are of the partitions `partition`, by the
-/// indices between the outermost values along the line of each, and the first
-/// pixel's index.
+/// How far each pixel is along the line of its half of `split`, whose partitions
+/// are `partition`, as a part of the way between the outermost.
 #[cfg_attr(not(debug_assertions), inline(always))]
 fn along<S: Simd, const WEIGHTED: bool>(
     simd: S,
@@ -611,7 +616,7 @@ fn along<S: Simd, const WEIGHTED: bool>(
     split: &Split<S>,
     ranking: &Ranked,
     partition: &[u32; LANES],
-) -> ([Half<S>; 2], F<S>) {
+) -> [F<S>; 16] {
     let zero = F::splat(simd, 0.0);
     // The covariance of each half, by the sums that the ranking made.
     let mut parts = [[zero; SUMS]; 2];
@@ -673,17 +678,113 @@ fn along<S: Simd, const WEIGHTED: bool>(
         *along = (*along - from) * first.select(scale[0], scale[1]);
     }
 
-    let layouts = laid_out(simd, pixels, split, &along);
-    let mut indices = [zero; 16];
+    along
+}
+
+/// What the halves come to by a layout of the indices.
+#[derive(Clone, Copy)]
+struct Laid<S: Simd> {
+    /// The first pixel's index.
+    first: F<S>,
+    forms: [Form<S>; 2],
+}
+
+/// The halves of `split` by the layout that fits each best, whose pixels are
+/// `along` of the way.
+#[cfg_attr(not(debug_assertions), inline(always))]
+fn laid<S: Simd, const WEIGHTED: bool>(
+    simd: S,
+    pixels: &Pixels<'_, S, WEIGHTED>,
+    split: &Split<S>,
+    along: &[F<S>; 16],
+) -> Laid<S> {
+    let layouts = laid_out(simd, pixels, split, along);
+    let mut halves = parted(simd, pixels, split);
+    laid_by(simd, pixels, split, along, &layouts, &mut halves)
+}
+
+/// The same by `layouts`, one for each of `halves`, whose sums are made anew.
+#[cfg_attr(not(debug_assertions), inline(always))]
+fn laid_by<S: Simd, const WEIGHTED: bool>(
+    simd: S,
+    pixels: &Pixels<'_, S, WEIGHTED>,
+    split: &Split<S>,
+    along: &[F<S>; 16],
+    layouts: &[[F<S>; 2]; 2],
+    halves: &mut [Half<S>; 2],
+) -> Laid<S> {
+    let mut indices = [F::splat(simd, 0.0); 16];
     for (pixel, index) in indices.iter_mut().enumerate() {
         let first = split.first(simd, pixel);
         let from = first.select(layouts[0][0], layouts[1][0]);
         let by = first.select(layouts[0][1], layouts[1][1]);
         *index = self::index(simd, along[pixel] * by + from, TOP);
     }
-    let mut halves = parted(simd, pixels, split);
-    summed(simd, pixels, split, &indices, &mut halves);
-    (halves, indices[0])
+    summed(simd, pixels, split, &indices, halves);
+    let mut means = [pixels.mean; 2];
+    for (mean, half) in means.iter_mut().zip(&*halves) {
+        for channel in 0..3 {
+            mean[channel] += half.mean[channel];
+        }
+    }
+    Laid {
+        first: indices[0],
+        forms: [
+            Form::new::<WEIGHTED>(simd, &halves[0].sums, &means[0]),
+            Form::new::<WEIGHTED>(simd, &halves[1].sums, &means[1]),
+        ],
+    }
+}
+
+/// `best`, or for a half whose ends are far past what a block can hold, the
+/// layout that fits it best with ends that it can. A layout that leaves the
+/// last indices out reaches past the values there, so each is tried the other
+/// way around too.
+///
+/// Out of line, as few blocks need it.
+#[inline(never)]
+fn kept_in<S: Simd, const SIGNED: bool, const WEIGHTED: bool>(
+    simd: S,
+    pixels: &Pixels<'_, S, WEIGHTED>,
+    split: &Split<S>,
+    along: &[F<S>; 16],
+    best: &Laid<S>,
+) -> Laid<S> {
+    simd.vectorize(
+        #[inline(always)]
+        || {
+            let mut best = *best;
+            let [one, two] = best.forms;
+            let costs = [one.kept::<SIGNED>(simd).1, two.kept::<SIGNED>(simd).1];
+            let far = F::splat(simd, OUT);
+            let out = [
+                costs[0].simd_gt(one.count(0) * far),
+                costs[1].simd_gt(two.count(0) * far),
+            ];
+            if !(out[0] | out[1]).any_true() {
+                return best;
+            }
+            let mut gains = [one.gain(simd) - costs[0], two.gain(simd) - costs[1]];
+            let mut halves = parted(simd, pixels, split);
+            for [from, to] in STARTS {
+                for [from, to] in [[from, to], [TOP - to, TOP - from]] {
+                    let layout = [F::splat(simd, from), F::splat(simd, to - from)];
+                    let other = laid_by(simd, pixels, split, along, &[layout; 2], &mut halves);
+                    for half in 0..2 {
+                        let form = &other.forms[half];
+                        let gain = form.gain(simd) - form.kept::<SIGNED>(simd).1;
+                        let better = gain.simd_gt(gains[half]) & out[half];
+                        gains[half] = better.select(gain, gains[half]);
+                        best.forms[half] = form.or(better, &best.forms[half]);
+                        if half == 0 {
+                            best.first = better.select(other.first, best.first);
+                        }
+                    }
+                }
+            }
+            best
+        },
+    )
 }
 
 /// The layout of the indices that fits the pixels of each half best, which are
@@ -974,8 +1075,8 @@ impl<S: Simd> Own<S> {
 
     #[cfg_attr(not(debug_assertions), inline(always))]
     fn bases<const SIGNED: bool>(&self, simd: S, both: bool) -> Bases<S> {
-        let base = quantized::<S, SIGNED>(simd, self.one.first, self.bits);
-        let start = quantized::<S, SIGNED>(simd, self.two.first, self.bits);
+        let base = quantized::<S, SIGNED>(simd, self.one.start, self.bits);
+        let start = quantized::<S, SIGNED>(simd, self.two.start, self.bits);
         let (second, x) = self.second::<SIGNED>(simd, base);
         let mut bases = Bases {
             one: [base, second],
@@ -985,11 +1086,11 @@ impl<S: Simd> Own<S> {
             starts: [start; 2],
         };
         if both && self.is_coarse() {
-            let base = beside::<S, SIGNED>(simd, base, self.one.first, self.bits);
+            let base = beside::<S, SIGNED>(simd, base, self.one.start, self.bits);
             let (second, y) = self.second::<SIGNED>(simd, base);
             bases.beside = [base, second];
             bases.y = y;
-            bases.starts[1] = beside::<S, SIGNED>(simd, start, self.two.first, self.bits);
+            bases.starts[1] = beside::<S, SIGNED>(simd, start, self.two.start, self.bits);
         }
         bases
     }

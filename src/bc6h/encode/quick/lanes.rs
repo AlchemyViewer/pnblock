@@ -217,6 +217,8 @@ impl<S: Simd> Sums<S> {
 pub(super) struct Form<S: Simd> {
     /// The ends that fit best.
     pub(super) ends: [Color<S>; 2],
+    /// Where the first is best where a block can't hold them ([`Form::kept`]).
+    starts: Color<S>,
     a: Color<S>,
     b: Color<S>,
     c: Color<S>,
@@ -230,8 +232,10 @@ impl<S: Simd> Form<S> {
     /// The form of `sums`, whose values are from `mean`.
     #[cfg_attr(not(debug_assertions), inline(always))]
     pub(super) fn new<const WEIGHTED: bool>(simd: S, sums: &Sums<S>, mean: &Color<S>) -> Self {
+        let ends = sums.ends::<WEIGHTED>(simd);
         let mut form = Self {
-            ends: sums.ends::<WEIGHTED>(simd),
+            ends,
+            starts: ends[0],
             a: sums.count,
             b: sums.far,
             c: sums.square,
@@ -255,6 +259,7 @@ impl<S: Simd> Form<S> {
             form.a[channel] = (count - far) - form.b[channel];
             form.far[channel] = far * over(simd, count);
         }
+        form.starts = form.ends[0];
         form.following::<WEIGHTED>(simd)
     }
 
@@ -266,6 +271,7 @@ impl<S: Simd> Form<S> {
                 picked(which, &self.ends[1], &self.ends[0]),
                 picked(which, &self.ends[0], &self.ends[1]),
             ],
+            starts: picked(which, &self.ends[1], &self.ends[0]),
             a: picked(which, &self.c, &self.a),
             c: picked(which, &self.a, &self.c),
             ..*self
@@ -277,15 +283,82 @@ impl<S: Simd> Form<S> {
     fn following<const WEIGHTED: bool>(mut self, simd: S) -> Self {
         for channel in 0..3 {
             self.follows[channel] = if WEIGHTED || channel == 0 {
-                // No more than a pixel at the far end could ask for.
-                let c = self.c[channel];
-                let least = (self.a[channel] + c) * F::splat(simd, 1e-3);
-                self.b[channel] / c.max(least).max(F::splat(simd, f32::MIN_POSITIVE))
+                following(simd, self.b[channel], self.c[channel], self.a[channel])
             } else {
                 self.follows[0]
             };
         }
         self
+    }
+
+    /// `self` where `which` is set, and `other` elsewhere.
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    pub(super) fn or(&self, which: M<S>, other: &Self) -> Self {
+        Self {
+            ends: [
+                picked(which, &self.ends[0], &other.ends[0]),
+                picked(which, &self.ends[1], &other.ends[1]),
+            ],
+            starts: picked(which, &self.starts, &other.starts),
+            a: picked(which, &self.a, &other.a),
+            b: picked(which, &self.b, &other.b),
+            c: picked(which, &self.c, &other.c),
+            follows: picked(which, &self.follows, &other.follows),
+            far: picked(which, &self.far, &other.far),
+        }
+    }
+
+    /// The best ends that a block can hold, and what they add to the error.
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    pub(super) fn kept<const SIGNED: bool>(&self, simd: S) -> ([Color<S>; 2], F<S>) {
+        let mut ends = self.ends;
+        let mut cost = F::splat(simd, 0.0);
+        for channel in 0..3 {
+            let own = self.channel(channel);
+            // What the second is off by the first makes up for, as far as it
+            // can, and the second for that.
+            let y = within::<S, SIGNED>(simd, own.last) - own.last;
+            let leads = following(simd, self.b[channel], self.a[channel], self.c[channel]);
+            let first = within::<S, SIGNED>(simd, own.first - y * leads);
+            let x = first - own.first;
+            let last = within::<S, SIGNED>(simd, own.second(x));
+            cost += own.error(x, last - own.last);
+            ends[0][channel] = first;
+            ends[1][channel] = last;
+        }
+        (ends, cost)
+    }
+
+    /// The form of ends that are to begin from those that a block can hold.
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    pub(super) fn begun<const SIGNED: bool>(mut self, simd: S) -> Self {
+        if are_out::<S, SIGNED>(simd, &self.ends).any_true() {
+            let form = self;
+            self.starts = begun::<S, SIGNED>(simd, &form);
+        }
+        self
+    }
+
+    /// How much less the error is with the ends that fit best than with both at
+    /// the mean.
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    pub(super) fn gain(&self, simd: S) -> F<S> {
+        let mut gain = F::splat(simd, 0.0);
+        for channel in 0..3 {
+            let own = self.channel(channel);
+            let apart = own.last - own.first;
+            // What the squares of the places come to from their mean.
+            let far = self.far[channel];
+            gain += apart * apart * (own.c - self.count(channel) * (far * far));
+        }
+        gain
+    }
+
+    /// The weights of `channel`.
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    pub(super) fn count(&self, channel: usize) -> F<S> {
+        let b = self.b[channel];
+        self.a[channel] + (b + b) + self.c[channel]
     }
 
     /// The form of `channel` alone.
@@ -295,6 +368,7 @@ impl<S: Simd> Form<S> {
         Channel {
             first: self.ends[0][channel],
             last: self.ends[1][channel],
+            start: self.starts[channel],
             a: self.a[channel],
             twice: b + b,
             c: self.c[channel],
@@ -303,12 +377,61 @@ impl<S: Simd> Form<S> {
     }
 }
 
+/// Where a color of `ends` is past what a block can hold.
+#[cfg_attr(not(debug_assertions), inline(always))]
+pub(super) fn are_out<S: Simd, const SIGNED: bool>(simd: S, ends: &[Color<S>; 2]) -> M<S> {
+    let [[a, b, c], [d, e, f]] = *ends;
+    let least = a.min(b).min(c).min(d.min(e).min(f));
+    let most = a.max(b).max(c).max(d.max(e).max(f));
+    let bound = F::splat(simd, MOST);
+    let low = if SIGNED { -bound } else { F::splat(simd, 0.0) };
+    least.simd_lt(low) | most.simd_gt(bound)
+}
+
+/// Where the first end of `form` is best with both kept to what a block can
+/// hold.
+///
+/// Out of line, as few blocks need it.
+#[inline(never)]
+fn begun<S: Simd, const SIGNED: bool>(simd: S, form: &Form<S>) -> Color<S> {
+    simd.vectorize(
+        #[inline(always)]
+        || form.kept::<SIGNED>(simd).0[0],
+    )
+}
+
+/// The largest half float, as a value.
+const MOST: f32 = 31_743.0;
+
+/// How far one end is to go the other way for each step that the other is off,
+/// by the products of both and the squares of either: no more than a pixel at
+/// its place could ask for.
+#[cfg_attr(not(debug_assertions), inline(always))]
+fn following<S: Simd>(simd: S, both: F<S>, own: F<S>, other: F<S>) -> F<S> {
+    let least = (own + other) * F::splat(simd, 1e-3);
+    both / own.max(least).max(F::splat(simd, f32::MIN_POSITIVE))
+}
+
+/// `value`, or the nearest to it that a block can hold.
+#[cfg_attr(not(debug_assertions), inline(always))]
+fn within<S: Simd, const SIGNED: bool>(simd: S, value: F<S>) -> F<S> {
+    let most = F::splat(simd, MOST);
+    let least = if SIGNED { -most } else { F::splat(simd, 0.0) };
+    value.max(least).min(most)
+}
+
+/// What a layout of the indices has to cost for the ends that a block can't
+/// hold, for each pixel, to be worth another.
+pub(super) const OUT: f32 = 32.0;
+
 /// A channel of a [`Form`].
 #[derive(Clone, Copy)]
 pub(super) struct Channel<S: Simd> {
     /// The ends that fit best.
     pub(super) first: F<S>,
     pub(super) last: F<S>,
+    /// Where the first is to begin.
+    pub(super) start: F<S>,
     a: F<S>,
     twice: F<S>,
     c: F<S>,

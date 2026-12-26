@@ -159,7 +159,14 @@ fn a_step_between_two_greys_gets_two_lines() {
 /// block decodes to something else than was measured.
 #[test]
 fn ends_as_far_apart_as_a_mode_can_store_come_out_as_measured() {
-    let mut random = Random(fresh(93));
+    // The first two had such blocks once, which are few.
+    for seed in [24, 41, fresh(93)] {
+        ends_as_far_apart_as_can_be(seed);
+    }
+}
+
+fn ends_as_far_apart_as_can_be(seed: u64) {
+    let mut random = Random(seed);
     let level = host_levels()[0];
     for n in 0..400u64 {
         let signed = n % 2 == 1;
@@ -192,6 +199,45 @@ fn ends_as_far_apart_as_a_mode_can_store_come_out_as_measured() {
         for effort in EFFORTS {
             for (texels, fitted) in run.iter().zip(quick(level, effort, &run)) {
                 checked(texels, &fitted);
+            }
+        }
+    }
+}
+
+/// A gradient that comes to the top or the bottom of the range is as good as one
+/// in the middle: no layout of the indices is taken for an end that a block
+/// can't hold.
+#[test]
+fn a_gradient_to_the_end_of_the_range_is_as_good_as_any() {
+    const MOST: i32 = 0x7BFF;
+    let gradient = |signed: bool, color: &dyn Fn(i32) -> [i32; 3]| {
+        let block = core::array::from_fn(|n| {
+            let far = 300 * (n % 4 + n / 4) as i32;
+            color(far).map(|value| value as i16)
+        });
+        Texels::uniform(&block, signed)
+    };
+    let level = host_levels()[0];
+    for effort in &EFFORTS[1..] {
+        let error = |texels: Texels| quick(level, *effort, &[texels])[0].error;
+        for signed in [false, true] {
+            let middle = error(gradient(signed, &|far| [9000 + far; 3]));
+            let least = if signed { -MOST } else { 0 };
+            for (n, color) in [
+                (&|far| [MOST - far; 3]) as &dyn Fn(i32) -> [i32; 3],
+                &|far| [MOST - 1800 + far; 3],
+                &|far| [least + far; 3],
+                &|far| [15_000 + far, 14_000 + far, least + 1800 - far],
+                &|far| [MOST - 1800 + far, 9000, least + 1800 - far],
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let error = error(gradient(signed, color));
+                assert!(
+                    error < 1.2 * middle,
+                    "{n} {effort:?} {signed}: {error} for {middle}"
+                );
             }
         }
     }

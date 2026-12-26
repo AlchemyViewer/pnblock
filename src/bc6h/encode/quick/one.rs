@@ -4,8 +4,8 @@
 use fearless_simd::prelude::*;
 
 use super::lanes::{
-    Between, Color, F, Form, Line, M, MORE, Pixels, Sums, Tally, U, Worth, against, axis, decoded,
-    dot, far, index, per_index, picked, quantized, range, rounded, whole,
+    Between, Color, F, Form, Line, M, MORE, OUT, Pixels, Sums, Tally, U, Worth, against, are_out,
+    axis, decoded, dot, far, index, per_index, picked, quantized, range, rounded, whole,
 };
 use super::{Fits, Plan};
 
@@ -62,25 +62,29 @@ pub(super) fn fitted<S: Simd, const SIGNED: bool, const WEIGHTED: bool>(
     plan: &Plan,
     measured: bool,
 ) -> (Fit<S>, [Color<S>; 3]) {
-    let (sums, axes) = along(simd, pixels, plan.starts);
+    let (mut ends, axes) = along::<S, SIGNED, WEIGHTED>(simd, pixels, plan.starts);
     // Least squares a second time, from the ends of the first. A third gains a
     // hundredth of a decibel.
-    let ends = sums.ends::<WEIGHTED>(simd);
+    for end in &mut ends {
+        for channel in 0..3 {
+            end[channel] -= pixels.mean[channel];
+        }
+    }
     let sums = placed(simd, pixels, &Line::new::<WEIGHTED>(simd, &ends, TOP));
-    let form = Form::new::<WEIGHTED>(simd, &sums, &pixels.mean);
+    let form = Form::new::<WEIGHTED>(simd, &sums, &pixels.mean).begun::<SIGNED>(simd);
     let mode = held::<S, SIGNED>(simd, &form);
     let fit = indexed::<S, SIGNED, WEIGHTED>(simd, pixels, &mode, measured);
     (fit, axes)
 }
 
-/// The sums by the indices that fit best of the first `starts` layouts, along the
-/// line that each block lies about; and the block's axes.
+/// The ends that fit the indices of the best of the first `starts` layouts,
+/// along the line that each block lies about; and the block's axes.
 #[cfg_attr(not(debug_assertions), inline(always))]
-fn along<S: Simd, const WEIGHTED: bool>(
+fn along<S: Simd, const SIGNED: bool, const WEIGHTED: bool>(
     simd: S,
     pixels: &Pixels<'_, S, WEIGHTED>,
     starts: usize,
-) -> (Sums<S>, [Color<S>; 3]) {
+) -> ([Color<S>; 2], [Color<S>; 3]) {
     let zero = F::splat(simd, 0.0);
     let root = pixels.root();
     let mut squares = [zero; 6];
@@ -116,22 +120,89 @@ fn along<S: Simd, const WEIGHTED: bool>(
     let length = high - low;
     let scale = per_index(simd, length, 1.0);
 
+    for along in &mut along {
+        *along = (*along - low) * scale;
+    }
+
     let mut best = Sums::new(simd, &pixels.count);
     let mut gains = F::splat(simd, -1.0);
-    for [from, to] in &STARTS[..starts] {
-        let by = scale * F::splat(simd, to - from);
-        let mut sums = Sums::new(simd, &pixels.count);
-        for (pixel, along) in along.iter().enumerate() {
-            let index = index(simd, (*along - low) * by + F::splat(simd, *from), TOP);
-            let (far, weight) = (far(simd, index, TOP), pixels.weight(simd, pixel));
-            sums.add::<WEIGHTED>(far, &pixels.color(pixel), &weight);
-        }
+    for layout in &STARTS[..starts] {
+        let sums = laid(simd, pixels, &along, *layout);
         let gain = sums.gain::<WEIGHTED>(simd);
         let better = gain.simd_gt(gains * F::splat(simd, MORE));
         gains = better.select(gain, gains);
         best = sums.or::<WEIGHTED>(better, &best);
     }
-    (best, axes(simd, &squares, &first))
+    let mut ends = best.ends::<WEIGHTED>(simd);
+    for end in &mut ends {
+        for channel in 0..3 {
+            end[channel] += pixels.mean[channel];
+        }
+    }
+    if are_out::<S, SIGNED>(simd, &ends).any_true() {
+        let (along, best) = (along, best);
+        ends = kept_in::<S, SIGNED, WEIGHTED>(simd, pixels, &along, &best);
+    }
+    (ends, axes(simd, &squares, &first))
+}
+
+/// The sums by the nearest indices to the pixels' places `along` the line, of
+/// which the outermost have the indices `from` and `to`.
+#[cfg_attr(not(debug_assertions), inline(always))]
+fn laid<S: Simd, const WEIGHTED: bool>(
+    simd: S,
+    pixels: &Pixels<'_, S, WEIGHTED>,
+    along: &[F<S>; 16],
+    [from, to]: [f32; 2],
+) -> Sums<S> {
+    let (from, by) = (F::splat(simd, from), F::splat(simd, to - from));
+    let mut sums = Sums::new(simd, &pixels.count);
+    for (pixel, along) in along.iter().enumerate() {
+        let far = far(simd, index(simd, *along * by + from, TOP), TOP);
+        sums.add::<WEIGHTED>(far, &pixels.color(pixel), &pixels.weight(simd, pixel));
+    }
+    sums
+}
+
+/// The ends of `best` that a block can hold, or where that costs much, those of
+/// the layout that fits best with ends that it can. A layout that leaves the
+/// last indices out reaches past the values there, so each is tried the other
+/// way around too.
+///
+/// Out of line, as few blocks need it.
+#[inline(never)]
+fn kept_in<S: Simd, const SIGNED: bool, const WEIGHTED: bool>(
+    simd: S,
+    pixels: &Pixels<'_, S, WEIGHTED>,
+    along: &[F<S>; 16],
+    best: &Sums<S>,
+) -> [Color<S>; 2] {
+    simd.vectorize(
+        #[inline(always)]
+        || {
+            let form = Form::new::<WEIGHTED>(simd, best, &pixels.mean);
+            let (mut ends, cost) = form.kept::<SIGNED>(simd);
+            let out = cost.simd_gt(form.count(0) * F::splat(simd, OUT));
+            if !out.any_true() {
+                return ends;
+            }
+            let mut gains = form.gain(simd) - cost;
+            for [from, to] in STARTS {
+                for layout in [[from, to], [TOP - to, TOP - from]] {
+                    let sums = laid(simd, pixels, along, layout);
+                    let form = Form::new::<WEIGHTED>(simd, &sums, &pixels.mean);
+                    let (others, cost) = form.kept::<SIGNED>(simd);
+                    let gain = form.gain(simd) - cost;
+                    let better = gain.simd_gt(gains) & out;
+                    gains = better.select(gain, gains);
+                    for end in 0..2 {
+                        ends[end] = picked(better, &others[end], &ends[end]);
+                    }
+                }
+            }
+            ends
+        },
+    )
 }
 
 /// The eigenvectors, each of length 1 or 0, of the covariance whose sums are
@@ -378,7 +449,7 @@ fn stored<S: Simd, const SIGNED: bool>(
     for channel in 0..3 {
         let own = form.channel(channel);
         let (first, second) = (own.first, own.last);
-        let end = quantized::<S, SIGNED>(simd, first, bits);
+        let end = quantized::<S, SIGNED>(simd, own.start, bits);
         let mut x = decoded::<S, SIGNED>(simd, end, bits) - first;
         // What the first is off by, the second makes up for.
         let other = quantized::<S, SIGNED>(simd, own.second(x), bits);
