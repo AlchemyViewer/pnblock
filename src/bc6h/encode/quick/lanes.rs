@@ -266,6 +266,8 @@ impl<S: Simd> Form<S> {
     /// The form with its ends the other way around where `which` is set.
     #[cfg_attr(not(debug_assertions), inline(always))]
     pub(super) fn turned<const WEIGHTED: bool>(&self, simd: S, which: M<S>) -> Self {
+        let one = F::splat(simd, 1.0);
+        let [r, g, b] = self.far;
         Self {
             ends: [
                 picked(which, &self.ends[1], &self.ends[0]),
@@ -274,6 +276,7 @@ impl<S: Simd> Form<S> {
             starts: picked(which, &self.ends[1], &self.ends[0]),
             a: picked(which, &self.c, &self.a),
             c: picked(which, &self.a, &self.c),
+            far: picked(which, &[one - r, one - g, one - b], &self.far),
             ..*self
         }
         .following::<WEIGHTED>(simd)
@@ -747,10 +750,10 @@ impl<S: Simd> Line<S> {
 /// Which modes are worth fitting to a block's ends, for modes taken from the
 /// finest endpoints to the coarsest.
 ///
-/// Once a mode can store the ends as they are, none that is coarser is better.
-/// And one that can't store them by far ([`FAR`]) is worse than the one that
-/// can. What a lane is worth fitting to is its own, and a mode that no lane is,
-/// is skipped.
+/// Once a mode can store the ends as they are, one that is coarser is better by
+/// luck alone, which is not worth the time. And one that can't store them by far
+/// ([`FAR`]) is worse than the one that can. What a lane is worth fitting to is
+/// its own, and a mode that no lane is, is skipped.
 #[derive(Clone, Copy)]
 pub(super) struct Worth<S: Simd> {
     /// How far apart the ends are that have to be stored near each other.
@@ -760,9 +763,12 @@ pub(super) struct Worth<S: Simd> {
 }
 
 /// How many times farther apart than a mode can store them two ends may be, for
-/// it to be worth drawing them together. With half as many, blocks that are
-/// nearly flat lose: the next mode's endpoints are 16 times as coarse.
+/// it to be worth drawing them together.
 const FAR: f32 = 3.0;
+
+/// The same for the mode of 16 bits. The next is 16 times as coarse, which costs
+/// every pixel of a block that is flat but for one.
+const FAR_OF_THE_FINEST: f32 = 8.0;
 
 impl<S: Simd> Worth<S> {
     #[cfg_attr(not(debug_assertions), inline(always))]
@@ -788,7 +794,8 @@ impl<S: Simd> Worth<S> {
         };
         let most = (1u32 << (most - 1)) as f32 * step;
         let least = ((1u32 << (least - 1)) as f32 - 1.0) * step;
-        let worth = self.left & self.spread.simd_le(F::splat(simd, FAR * most));
+        let far = if bits == 16 { FAR_OF_THE_FINEST } else { FAR };
+        let worth = self.left & self.spread.simd_le(F::splat(simd, far * most));
         self.left &= self.spread.simd_gt(F::splat(simd, least));
         worth
     }
@@ -927,7 +934,9 @@ fn apart<S: Simd, const SIGNED: bool>(simd: S, between: F<S>, value: F<S>) -> F<
     (decoded - value).abs()
 }
 
-/// The endpoint of `bits` bits nearest to what decodes to `value`.
+/// The endpoint of `bits` bits nearest to what decodes to `value`; or next to 0
+/// the one below, as an endpoint of 0 stands for 0 and not for the middle of its
+/// step.
 #[cfg_attr(not(debug_assertions), inline(always))]
 pub(super) fn quantized<S: Simd, const SIGNED: bool>(simd: S, value: F<S>, bits: u32) -> F<S> {
     let (scale, top) = if SIGNED {

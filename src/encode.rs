@@ -2,7 +2,7 @@
 //! ([`Effort`]) and what it counts as error ([`Metric`]), the checks of an
 //! image and its blocks ([`size`]), and an encode spread over a thread pool
 //! ([`threads`]). Those of the colour formats share more ([`color`]), and
-//! those of BC1 to BC5 have one kind of [`job`].
+//! those of BC1 to BC6H have one kind of [`job`].
 //!
 //! What else a format reads, how it fits a block and what it reports are
 //! its own.

@@ -166,6 +166,7 @@ fn every_machine_makes_the_same_blocks() {
     let mut digests = Vec::new();
     for effort in &EFFORTS[..4] {
         let mut all = Vec::new();
+        let mut lines = 0;
         for format in FORMATS {
             let settings = settings(format, *effort);
             let [halves, singles] = [0, 1].map(|n| {
@@ -182,11 +183,21 @@ fn every_machine_makes_the_same_blocks() {
             // The half floats are those the single ones are rounded to.
             assert!(halves == singles, "{settings:?}");
             let (blocks, report) = halves;
+            // The modes of one line have the numbers 3, 7, 11 and 15.
+            let blocks_of_one = blocks.chunks(16).filter(|block| block[0] & 0x13 == 3);
+            lines += blocks_of_one.count();
             all.extend_from_slice(&blocks);
             for number in [report.error(), report.worst(), report.psnr()] {
                 all.extend_from_slice(&number.to_le_bytes());
             }
         }
+        // Of 400 blocks, some of either kind.
+        let some = if *effort == Effort::Fastest {
+            400..=400
+        } else {
+            40..=360
+        };
+        assert!(some.contains(&lines), "{lines} of one line at {effort:?}");
         digests.push(digest(&all));
     }
     assert_eq!(

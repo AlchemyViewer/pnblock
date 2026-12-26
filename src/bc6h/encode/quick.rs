@@ -15,9 +15,10 @@
 //!    the nearest indices between those ends. A plan does this once or more.
 //! 3. **The mode.** Each mode has those ends in its own endpoints. With the
 //!    indices held, the error of any ends is a sum of a few numbers that the
-//!    pixels gave already ([`lanes::Form`]). So all of the modes are compared
-//!    without another look at the pixels. What rounding takes the first end off
-//!    by, the second makes up for as well as it can.
+//!    pixels gave already ([`lanes::Form`]). So the modes are compared without
+//!    another look at the pixels, but for those that the ends say are not worth
+//!    it ([`lanes::Worth`]). What rounding takes the first end off by, the
+//!    second makes up for as well as it can.
 //! 4. **The indices** are the nearest between the endpoints that are stored. A
 //!    plan can move those a step at a time where that is better.
 //!
@@ -112,7 +113,8 @@ pub(crate) struct Batch {
     /// By channel, pixel and block.
     pub(crate) values: [[[f32; LANES]; 16]; 3],
     /// What a squared error in each counts for, from 0 to 1, where a block's
-    /// largest is 1: more would overflow the sums. Not read where every value
+    /// largest is 1: more would overflow the sums. The first pixel has to count
+    /// for something, as one of every image's block does. Not read where every value
     /// of every block counts alike.
     pub(crate) weights: [[[f32; LANES]; 16]; 3],
     /// The blocks all of whose weights are 1, a bit each.

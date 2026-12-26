@@ -9,7 +9,6 @@ use super::read::texels;
 use super::{Encoder, Report, Settings};
 use crate::bc6h::encode::exhaustive::tests::checked;
 use crate::bc6h::fields::Fields;
-use crate::bc6h::tables::MODES;
 use crate::bc7::block::tests::Random;
 use crate::encode::Effort;
 use crate::error::Error;
@@ -223,60 +222,4 @@ fn encodes_fit_a_main_threads_stack() {
                 .expect("a thread");
         });
     }
-}
-
-/// The bytes of two images at each effort, the same on every machine: one of
-/// noise, and one so smooth that many of its blocks are best as one line.
-#[test]
-fn every_machine_makes_the_same_blocks() {
-    let mut digests = [0xCBF2_9CE4_8422_2325u64; 4];
-    let mut lines = [0; 4];
-    for (n, effort) in EFFORTS.into_iter().enumerate() {
-        let mut random = Random(88);
-        for (format, source) in FORMATS.into_iter().flat_map(|f| PIXELS.map(|p| (f, p))) {
-            let size = [203, 57];
-            let stride = size[0] * source.bytes_per_pixel();
-            let noise = image(&mut random, source, size, stride);
-            let smooth = smooth(&mut random, size);
-            let settings = Settings::for_format(format, effort).unwrap();
-            for pixels in [
-                Pixels::packed(&noise, 203, 57, source),
-                Pixels::packed(&smooth, 203, 57, PixelFormat::Rgba32f),
-            ] {
-                let (blocks, _) = encoded(&Encoder::new(settings), pixels);
-                for block in blocks.as_chunks::<16>().0 {
-                    let row = Fields::parse(block).unwrap().row;
-                    lines[n] += usize::from(MODES[row].subsets() == 1);
-                    for &byte in block {
-                        digests[n] = (digests[n] ^ u64::from(byte)).wrapping_mul(0x100_0000_01B3);
-                    }
-                }
-            }
-        }
-    }
-    // Of 6,120 blocks, some of either kind.
-    assert!(lines[3] > 600 && lines[3] < 5500, "{lines:?}");
-    let expected = [
-        0x8B95_C128_51F8_2DCF,
-        0xFCFE_66E8_B83F_5E71,
-        0x5293_B790_215A_1A3E,
-        0xBE0D_F9A7_22D2_A753,
-    ];
-    assert_eq!(digests, expected, "{digests:#018x?}");
-}
-
-/// A gradient of single floats with a little noise, by arithmetic that is the
-/// same everywhere.
-fn smooth(random: &mut Random, size: [usize; 2]) -> Vec<u8> {
-    let mut data = Vec::new();
-    for y in 0..size[1] {
-        for x in 0..size[0] {
-            for channel in 0..4 {
-                let way = (x * (3 + channel) + y * (5 - channel)) as f32 / 64.0;
-                let noise = random.below(64) as f32 / 2048.0;
-                data.extend_from_slice(&(way - 3.0 + noise).to_le_bytes());
-            }
-        }
-    }
-    data
 }

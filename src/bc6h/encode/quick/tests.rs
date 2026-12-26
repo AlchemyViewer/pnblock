@@ -2,6 +2,7 @@
 //! search for the best.
 
 use fearless_simd::dispatch;
+use std::vec;
 use std::vec::Vec;
 
 use super::{Batch, Fits, LANES, Plan, Twos};
@@ -264,6 +265,47 @@ fn a_block_a_little_too_wide_for_the_finest_mode_still_gets_it() {
         .collect();
     for fitted in quick(level, Effort::Fastest, &run) {
         assert!(fitted.error < 250.0, "{fitted:?}");
+    }
+}
+
+/// A block that is flat but for one pixel is about as near as if the odd one had
+/// the others' colour, or nearer: they don't all pay for it.
+#[test]
+fn one_odd_pixel_does_not_cost_the_others() {
+    let odd = |base: [i16; 3], other: [i16; 3], signed| {
+        Texels::uniform(
+            &core::array::from_fn(|n| if n == 6 { other } else { base }),
+            signed,
+        )
+    };
+    let apart = |texels: &Texels| -> f64 {
+        let each = texels
+            .values
+            .map(|values| f64::from(values[6] - values[0]).powi(2));
+        each.iter().sum()
+    };
+    let mut random = Random(fresh(95));
+    let mut run = vec![odd([-15_547, -15, -23_606], [-15_571, -15, -23_606], true)];
+    for n in 1..320 {
+        let signed = n / 16 % 2 == 0;
+        let least = if signed { -0x7B00 } else { 0x100 };
+        let base = [0, 1, 2].map(|_| least + random.below((0x7B00 - least) as u64) as i64);
+        let far = 1 << (1 + random.below(6));
+        let other = base.map(|value| value + random.below(2 * far + 1) as i64 - far as i64);
+        run.push(odd(base.map(|v| v as i16), other.map(|v| v as i16), signed));
+    }
+    let level = host_levels()[0];
+    for effort in EFFORTS {
+        for run in run.chunks(LANES) {
+            for (texels, fitted) in run.iter().zip(quick(level, effort, run)) {
+                let most = 1.5 * apart(texels) + 12.0 * 16.0;
+                assert!(
+                    fitted.error <= most,
+                    "{effort:?} {fitted:?} {}",
+                    apart(texels)
+                );
+            }
+        }
     }
 }
 
