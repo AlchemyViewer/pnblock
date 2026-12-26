@@ -325,7 +325,7 @@ its random settings:
 ```
 cargo test --release --test decode _at_length -- --ignored
 cargo test --release --features unstable-rdo --test encode _at_length -- --ignored
-cargo test --release --features unstable-rdo --test rgtc --test s3tc -- every_encode no_effort
+cargo test --release --features unstable-rdo --test bc6h_encode --test rgtc --test s3tc -- every_encode no_effort
 RUSTFLAGS='--cfg pnblock_unstable' cargo test --profile ci --features unstable-measure --test measure _at_length -- --ignored
 ```
 

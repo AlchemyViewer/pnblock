@@ -19,7 +19,7 @@ use pnblock::{
     Decoder, Effort, Error, Format, Level, Metric, PixelFormat, Pixels, PixelsMut, Profile,
     Transfer,
 };
-use pnblock::{rgtc, s3tc};
+use pnblock::{bc6h, rgtc, s3tc};
 
 /// Builds where `T` can be sent to and shared with other threads, and
 /// moved when pinned.
@@ -62,6 +62,11 @@ fn every_public_type_has_its_auto_traits() {
     threads::<Report>();
     threads::<Scratch>();
     threads::<Settings>();
+    threads::<bc6h::Encoder>();
+    #[cfg(feature = "parallel")]
+    threads::<bc6h::Job<'static>>();
+    threads::<bc6h::Report>();
+    threads::<bc6h::Settings>();
     threads::<rgtc::Channel>();
     threads::<rgtc::Encoder>();
     #[cfg(feature = "parallel")]
@@ -98,6 +103,9 @@ fn every_public_type_has_its_auto_traits() {
     unwinds::<Report>();
     unwinds::<Scratch>();
     unwinds::<Settings>();
+    unwinds::<bc6h::Encoder>();
+    unwinds::<bc6h::Report>();
+    unwinds::<bc6h::Settings>();
     unwinds::<rgtc::Channel>();
     unwinds::<rgtc::Encoder>();
     unwinds::<rgtc::Mode>();
@@ -111,6 +119,8 @@ fn every_public_type_has_its_auto_traits() {
     // A mutable borrow isn't `UnwindSafe`, but is `RefUnwindSafe`.
     unwinds_shared::<PixelsMut<'static>>();
     unwinds_shared::<Job<'static>>();
+    #[cfg(feature = "parallel")]
+    unwinds_shared::<bc6h::Job<'static>>();
     #[cfg(feature = "parallel")]
     unwinds_shared::<rgtc::Job<'static>>();
     #[cfg(feature = "parallel")]

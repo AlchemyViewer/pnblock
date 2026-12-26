@@ -567,11 +567,11 @@ jobs:
       # RDO's among them; without it, the target's instruction sets alone,
       # and no RDO. The first build also holds the encoders to the stack
       # their docs give, which are an optimised build's.
-      - run: cargo test --release --locked --features unstable-rdo --test encode --test rgtc --test s3tc -- every_machine the_stack_the_docs_give
+      - run: cargo test --release --locked --features unstable-rdo --test bc6h_encode --test encode --test rgtc --test s3tc -- every_machine the_stack_the_docs_give
       - run: cargo test --release --locked --no-default-features --features encode --test encode --test rgtc --test s3tc every_machine
-      # The property tests of BC1 to BC5's encoders at their release case
+      # The property tests of BC1 to BC6H's encoders at their release case
       # counts, ten times the test job's, on the first of those builds.
-      - run: cargo test --release --locked --features unstable-rdo --test rgtc --test s3tc -- every_encode no_effort
+      - run: cargo test --release --locked --features unstable-rdo --test bc6h_encode --test rgtc --test s3tc -- every_encode no_effort
 
   docs-rs:
     name: docs.rs
