@@ -642,17 +642,20 @@ jobs:
           restore-keys: |
             fuzz-corpus-${{ runner.arch }}-
             fuzz-corpus-
-      # Every target of both packages, the C API's in fuzz/capi, as many at
-      # once as the runner has processors, from one seed of the run's own,
-      # which the log and the run's summary print. Each runs its corpus and
-      # the inputs kept in fuzz/regressions first, then new ones: the
-      # encoders' targets, at tens of runs a second, for ten minutes, and the
-      # decoders', at hundreds, for 45 seconds. A target that fails leaves
-      # the others to run, and the step fails at the end.
+      # Every target of both packages, the C API's in fuzz/capi, from one seed
+      # of the run's own, which the log and the run's summary print. Each runs
+      # its corpus and the inputs kept in fuzz/regressions first, then new
+      # ones: the encoders' targets, at tens of runs a second, for ten minutes,
+      # and the decoders', at hundreds, for 45 seconds. Five run at once, one
+      # more than the runner has processors: the encoders have five, and the
+      # last would otherwise have ten minutes of its own after the rest. A
+      # target that fails leaves the others to run, and the step fails at the
+      # end.
       - name: Fuzz every target
         run: bash fuzz/run.sh 600
         env:
           DECODE_SECONDS: 45
+          FUZZ_JOBS: 5
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: failure()
         with:

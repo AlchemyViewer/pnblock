@@ -152,11 +152,13 @@ jobs:
             fuzz-corpus-${{ runner.arch }}-
             fuzz-corpus-
       # An hour for each of the encoders' targets and twenty minutes for the
-      # decoders', against CI's ten minutes and 45 seconds.
+      # decoders', against CI's ten minutes and 45 seconds, and five at once,
+      # as in CI.
       - name: Fuzz every target
         run: bash fuzz/run.sh 3600
         env:
           DECODE_SECONDS: 1200
+          FUZZ_JOBS: 5
       # The corpus cut to the fewest inputs that reach everything it
       # reaches, so that it stays small however long it is kept, and saved
       # for CI's runs (ci.yml) and the next of these to start from.
