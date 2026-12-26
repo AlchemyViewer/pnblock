@@ -15,8 +15,11 @@ use crate::pixels::Pixels;
 /// of work, against a few hundred nanoseconds to set a band up.
 const fn band_blocks(effort: Effort) -> usize {
     match effort {
+        Effort::Fastest => 2_048,
+        Effort::Faster => 512,
+        Effort::Fast => 256,
+        Effort::Default => 128,
         Effort::Reference => 1,
-        _ => 2_048,
     }
 }
 
