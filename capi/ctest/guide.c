@@ -60,7 +60,7 @@ static uint8_t *decode_rgba8(uint32_t format, const uint8_t *blocks,
 }
 
 /* Returns RGBA8 where the format decodes to it, and otherwise the pixel
- * format that keeps everything a decode gives. */
+ * format that keeps all the detail the blocks have. */
 static uint32_t pixels_for(uint32_t format) {
     if (pnblock_decodes_to(format, PNBLOCK_PIXELS_RGBA8)) {
         return PNBLOCK_PIXELS_RGBA8;

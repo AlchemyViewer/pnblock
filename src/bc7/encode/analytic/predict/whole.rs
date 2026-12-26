@@ -11,7 +11,7 @@ use super::{Part, Sink, choice};
 /// Mode 6, and modes 5 and 4, those the tuning predicts, offered to `sink`
 /// for the block `stats` is of. Gives the whole block's outline in the
 /// channels mode 6 fits, `channels`, and whether mode 6 is predicted under
-/// [`Tuning::settle`]. `held` says alpha is held.
+/// [`Tuning::settle`](super::super::Tuning::settle). `held` says alpha is held.
 pub(super) fn whole_block(
     stats: &Stats,
     model: &Model<'_>,

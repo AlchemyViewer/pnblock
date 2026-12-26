@@ -1,5 +1,5 @@
 //! The fields of an RGTC channel's block: [`Block`], read from eight
-//! bytes by [`Block::parse`] and written back by [`Block::pack`].
+//! bytes by `Block::parse` and written back by [`Block::pack`].
 //!
 //! One channel is a whole block of BC4, half of one of BC5 (red, then
 //! green) and the first half of one of BC3, its alpha, which is unsigned.
@@ -9,7 +9,7 @@
 //! neither way can fail.
 //!
 //! No field says which [`Mode`] a block is in: the order of its endpoints
-//! does. [`Block::in_mode`] puts them in the order a mode needs.
+//! does. `Block::in_mode` puts them in the order a mode needs.
 
 #[cfg(test)]
 mod tests;

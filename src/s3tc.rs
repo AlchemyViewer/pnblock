@@ -16,7 +16,7 @@
 //! and closer. BC2 is for files and programs that need it.
 //!
 //! To encode an image and choose nothing but an effort, use
-//! [`pnblock::encode`](crate::encode) or
+//! [`pnblock::encode`](fn@crate::encode) or
 //! [`pnblock::encode_to_vec`](crate::encode_to_vec). This module is for the
 //! rest:
 //!
@@ -52,7 +52,7 @@
 //! # Ok::<(), Error>(())
 //! ```
 //!
-//! To decode images of BC1, BC2 and BC3, use [`decode`](crate::decode).
+//! To decode images of BC1, BC2 and BC3, use [`decode`](fn@crate::decode).
 //!
 //! # BC2 and BC3
 //!

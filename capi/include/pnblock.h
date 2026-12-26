@@ -1188,8 +1188,8 @@ typedef struct pnblock_format_info {
    */
   uint32_t channels;
   /**
-   * The `pnblock_pixel_format` that keeps all a decode gives by
-   * `PNBLOCK_PROFILE_EXACT`.
+   * The `pnblock_pixel_format` that keeps all the detail the blocks have.
+   * For BC4 and BC5 it rounds each value to 16 bits.
    */
   uint32_t full_pixel_format;
   /**

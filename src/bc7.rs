@@ -20,7 +20,7 @@
 //!   that choice for each block, and [`Job::choices`] takes the choices you
 //!   give it.
 //!
-//! To decode whole images of BC7, use [`decode`](crate::decode) with
+//! To decode whole images of BC7, use [`decode`](fn@crate::decode) with
 //! [`Format::Bc7`](crate::Format::Bc7).
 //!
 //! To encode an image and choose nothing but an effort, use

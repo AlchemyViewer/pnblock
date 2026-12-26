@@ -164,6 +164,10 @@ unstable-rdo` writes them again. Keep the names the package exports, types
 included, apart from those of pnj2k's package: wasm-bindgen refuses to
 build one module of two crates that share one.
 
+They also run every JavaScript example in `wasm/README.md`, each as a module
+of its own. An example that uses something neither the package nor Node has,
+such as a canvas, needs a stand-in for it in `wasm/tests/readme.test.mjs`.
+
 The measuring hooks' feature without the cfg should fail, with
 "pnblock's `unstable-measure` feature also needs `--cfg pnblock_unstable`":
 
@@ -201,6 +205,26 @@ little-endian targets only":
 cargo clippy --all-targets --target i686-unknown-linux-gnu -- -D warnings
 cargo clippy --lib --no-default-features --features encode --target i686-unknown-linux-gnu -- -D warnings
 cargo check --lib --target s390x-unknown-linux-gnu
+```
+
+Far smaller images are too large to address on a 32-bit target, so the tests
+of such sizes run on one too. Miri runs them, as it needs no 32-bit system
+libraries. It takes a nightly toolchain with the `miri` and `rust-src`
+components:
+
+```
+cargo +nightly miri nextest run --target i686-unknown-linux-gnu -E 'test(/addressed|wrong_size/)'
+```
+
+### The docs
+
+CI builds the docs as docs.rs does, and then those of the private items too,
+for the links between them. The first command needs a nightly toolchain:
+
+```
+RUSTDOCFLAGS='--cfg docsrs -D warnings' cargo +nightly doc --no-deps --features parallel,unstable-rdo
+RUSTFLAGS='--cfg pnblock_unstable' RUSTDOCFLAGS='--cfg pnblock_unstable -D warnings -A rustdoc::redundant_explicit_links' cargo doc --no-deps --lib --document-private-items --features parallel,unstable-rdo,unstable-measure
+RUSTDOCFLAGS='-D warnings' cargo doc --no-deps --lib --document-private-items --package pnblock-capi --package pnblock-wasm
 ```
 
 ### The C API's unsafe code
@@ -378,7 +402,7 @@ Three workflows live in `.github/workflows`:
 
 | Workflow | When it runs | What it does |
 |---|---|---|
-| `ci.yml` | Every push to `main`, every pull request, and by hand | The checks above, with tests on Linux, Windows, macOS and AArch64 Linux; cargo deny; the MSRV; the long sweeps; the docs as docs.rs builds them; the C API under Miri and AddressSanitizer; a short fuzz run on x86-64 and AArch64; and a lint of the workflows themselves |
+| `ci.yml` | Every push to `main`, every pull request, and by hand | The checks above, with tests on Linux, Windows, macOS and AArch64 Linux; cargo deny; the MSRV; the long sweeps; the docs as docs.rs builds them, and the private items' for their links; the C API under Miri and AddressSanitizer, and the tests of sizes under Miri on a 32-bit target; a short fuzz run on x86-64 and AArch64; and a lint of the workflows themselves |
 | `weekly.yml` | Mondays at 04:17 UTC, and by hand | Security advisories, the newest stable and beta compilers, the C programs linked to a release build of the C API on Windows, macOS and x86-64 Linux, and a longer fuzz run that also trims the fuzz corpus |
 | `codeql.yml` | Every push to `main`, every pull request, and weekly | GitHub's CodeQL scanning of the Rust code and of the workflows |
 

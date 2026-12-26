@@ -350,7 +350,7 @@ struct Head {
     /// The partition's bits within the second half of the block, where
     /// there is one.
     partition_mask: u8,
-    /// The first of the mode's partitions among [`SUBSETS`]' and
+    /// The first of the mode's partitions among [`SECONDS`]' and
     /// [`HIGH`]'s rows: 1 with two subsets, 0 with one.
     shape: u8,
     /// Where the indices begin in the block's second half.
