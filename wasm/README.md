@@ -31,7 +31,7 @@ results.
 
 | Module | What it holds | WebAssembly | Over brotli |
 |---|---|---|---|
-| `pnblock` | Everything: the decoders and the encoders. | 4.6 MiB | 701 KiB |
+| `pnblock` | Everything: the decoders and the encoders. | 4.8 MiB | 733 KiB |
 | `pnblock/decode` | The decoders alone, with the same API. | 574 KiB | 63 KiB |
 
 A page that only shows textures wants `pnblock/decode`, which leaves the
@@ -227,10 +227,10 @@ effort decides whether a page can wait for it:
 
 | `effort` | BC7 | BC1 | BC5 | BC4 | BC6H | Good for |
 |---|---|---|---|---|---|---|
-| `"fastest"` | 15 to 20 ms | 2 to 3 ms | 4 to 5 ms | 2 to 3 ms | 15 to 20 ms | Textures as they load, in a worker |
-| `"faster"` | 20 to 35 ms | 3 to 5 ms | 6 to 10 ms | 3 to 5 ms | 65 to 75 ms | The same, with a little time to spare |
-| `"fast"` | 25 to 45 ms | 9 to 11 ms | 8 to 16 ms | 5 to 8 ms | 135 to 165 ms | Blocks encoded once and kept, as in a cache |
-| `"default"` | 65 to 140 ms | 14 to 20 ms | 13 to 34 ms | 9 to 17 ms | 550 to 570 ms | Tools, where someone asked for the encode and waits for it |
+| `"fastest"` | 15 to 20 ms | 2 to 3 ms | 4 to 5 ms | 2 to 3 ms | 12 ms | Textures as they load, in a worker |
+| `"faster"` | 20 to 35 ms | 3 to 5 ms | 6 to 10 ms | 3 to 5 ms | 50 to 60 ms | The same, with a little time to spare |
+| `"fast"` | 25 to 45 ms | 9 to 11 ms | 8 to 16 ms | 5 to 8 ms | 90 to 100 ms | Blocks encoded once and kept, as in a cache |
+| `"default"` | 65 to 140 ms | 14 to 20 ms | 13 to 34 ms | 9 to 17 ms | 175 to 230 ms | Tools, where someone asked for the encode and waits for it |
 
 These are for a 1024×1024 texture, on one thread, in Node 24 on a Ryzen 9
 9950X3D. Each is the least of 40 runs: for BC7 from a colour texture to a
