@@ -421,8 +421,23 @@ pub(super) fn fitted<S: Simd, const SIGNED: bool, const WEIGHTED: bool>(
 ///
 /// The `axes` are the block's own, so a line that a half lies about is taken to
 /// be in the plane of the first two.
-#[cfg_attr(not(debug_assertions), inline(always))]
+///
+/// Out of line, so that what it takes of the stack is not there for the rest.
+#[inline(never)]
 fn ranked<S: Simd, const WEIGHTED: bool>(
+    simd: S,
+    pixels: &Pixels<'_, S, WEIGHTED>,
+    axes: &[Color<S>; 3],
+    ranking: &mut Ranked,
+) {
+    simd.vectorize(
+        #[inline(always)]
+        || ranked_here(simd, pixels, axes, ranking),
+    );
+}
+
+#[cfg_attr(not(debug_assertions), inline(always))]
+fn ranked_here<S: Simd, const WEIGHTED: bool>(
     simd: S,
     pixels: &Pixels<'_, S, WEIGHTED>,
     axes: &[Color<S>; 3],
@@ -1323,8 +1338,23 @@ const REACH: [[f32; 3]; 10] = {
 /// `fit` with each endpoint moved a step wherever that is better, `sweeps`
 /// times over all of them. Every move is measured with the indices that are the
 /// nearest then.
-#[cfg_attr(not(debug_assertions), inline(always))]
+///
+/// Out of line, so that what it takes of the stack is not there for the rest.
+#[inline(never)]
 pub(super) fn nudged<S: Simd, const SIGNED: bool, const WEIGHTED: bool>(
+    simd: S,
+    pixels: &Pixels<'_, S, WEIGHTED>,
+    fit: &Fit<S>,
+    sweeps: usize,
+) -> Fit<S> {
+    simd.vectorize(
+        #[inline(always)]
+        || nudged_here::<S, SIGNED, WEIGHTED>(simd, pixels, fit, sweeps),
+    )
+}
+
+#[cfg_attr(not(debug_assertions), inline(always))]
+fn nudged_here<S: Simd, const SIGNED: bool, const WEIGHTED: bool>(
     simd: S,
     pixels: &Pixels<'_, S, WEIGHTED>,
     fit: &Fit<S>,

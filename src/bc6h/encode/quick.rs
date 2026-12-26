@@ -88,6 +88,11 @@ impl Plan {
         ..Self::FASTER
     };
 
+    /// Whether blocks are fitted with two subsets, which takes [`Twos`].
+    pub(crate) const fn has_two(&self) -> bool {
+        self.partitions > 0
+    }
+
     /// The plan of `effort`. The reference search has none, and gets the
     /// default's.
     pub(crate) const fn of(effort: Effort) -> &'static Self {
@@ -125,17 +130,18 @@ impl Batch {
     }
 
     /// Each block fitted by `plan`, in the format that is `SIGNED` or not, with
-    /// its error where it is `measured`.
+    /// its error where it is `measured`. Without `twos` it has one subset.
     pub(crate) fn blocks<S: Simd, const SIGNED: bool>(
         &self,
         simd: S,
         plan: &Plan,
         measured: bool,
         fits: &mut Fits,
+        mut twos: Option<&mut Twos>,
     ) {
         debug_assert!(self.alike == u16::MAX || self.weights_are_in_range());
         if self.alike != u16::MAX {
-            self.fitted::<S, SIGNED, true>(simd, plan, measured, fits);
+            self.fitted::<S, SIGNED, true>(simd, plan, measured, fits, twos.as_deref_mut());
         }
         if self.alike == 0 {
             return;
@@ -143,7 +149,7 @@ impl Batch {
         // The sums of weights of 1 are not rounded as those of none are, and a
         // block is to be the same whatever lies beside it.
         let (words, about, low) = (fits.words, fits.about, fits.low);
-        self.fitted::<S, SIGNED, false>(simd, plan, measured, fits);
+        self.fitted::<S, SIGNED, false>(simd, plan, measured, fits, twos);
         for lane in 0..LANES {
             if self.alike >> lane & 1 == 0 {
                 for (to, from) in fits.words.iter_mut().zip(&words) {
@@ -168,10 +174,11 @@ impl Batch {
         plan: &Plan,
         measured: bool,
         fits: &mut Fits,
+        twos: Option<&mut Twos>,
     ) {
         simd.vectorize(
             #[inline(always)]
-            || fitted::<S, SIGNED, WEIGHTED>(simd, self, plan, measured, fits),
+            || fitted::<S, SIGNED, WEIGHTED>(simd, self, plan, measured, fits, twos),
         );
     }
 }
@@ -186,9 +193,6 @@ pub(crate) struct Fits {
     /// low 32 bits of the exact sum.
     about: [f32; LANES],
     low: [u32; LANES],
-    /// What the fits of two subsets are made in.
-    ranking: two::Ranked,
-    halved: two::Halved,
 }
 
 impl Fits {
@@ -197,8 +201,6 @@ impl Fits {
             words: [[0; LANES]; 4],
             about: [0.0; LANES],
             low: [0; LANES],
-            ranking: two::Ranked::new(),
-            halved: two::Halved::new(),
         }
     }
 
@@ -222,6 +224,23 @@ impl Fits {
     }
 }
 
+/// What the fits of two subsets are made in, where a plan has any
+/// ([`Plan::has_two`]).
+#[derive(Clone, Debug)]
+pub(crate) struct Twos {
+    ranking: two::Ranked,
+    halved: two::Halved,
+}
+
+impl Twos {
+    pub(crate) const fn new() -> Self {
+        Self {
+            ranking: two::Ranked::new(),
+            halved: two::Halved::new(),
+        }
+    }
+}
+
 /// How much greater the error of a block of one kind can be than that of the
 /// other's, for it to be moved.
 const NEAR: f32 = 1.5;
@@ -235,19 +254,19 @@ fn fitted<S: Simd, const SIGNED: bool, const WEIGHTED: bool>(
     plan: &Plan,
     measured: bool,
     fits: &mut Fits,
+    twos: Option<&mut Twos>,
 ) {
     let pixels = Pixels::<S, WEIGHTED>::of(simd, batch);
     // The error is needed to choose between one subset and two.
-    let measured = measured || plan.partitions > 0;
+    let measured = measured || twos.is_some();
     let (mut one, axes) = one::fitted::<S, SIGNED, WEIGHTED>(simd, &pixels, plan, measured);
     // Nothing is better than a block that is exact.
     let left = one.error.by.simd_gt(F::splat(simd, 0.0));
-    if plan.partitions == 0 || !left.any_true() {
+    let Some(Twos { ranking, halved }) = twos.filter(|_| left.any_true()) else {
         one.store(simd, fits);
         return;
-    }
+    };
 
-    let ranking = &mut fits.ranking;
     let mut two = two::fitted::<S, SIGNED, WEIGHTED>(simd, &pixels, &axes, plan, ranking);
     if plan.sweeps > 0 {
         // A block of either kind is moved where it could then be the better.
@@ -265,7 +284,6 @@ fn fitted<S: Simd, const SIGNED: bool, const WEIGHTED: bool>(
         }
     }
     one.store(simd, fits);
-    let halved = &mut fits.halved;
     two.store(simd, halved);
     let mut error = [0.0; LANES];
     one.error.by.store_array(&mut error);

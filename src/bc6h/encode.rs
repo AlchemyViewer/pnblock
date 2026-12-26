@@ -41,7 +41,7 @@ use crate::encode::{Effort, REFERENCE, no_reference};
 use crate::error::Error;
 use crate::level::Level;
 use crate::pixels::Pixels;
-use quick::{Batch, Fits, LANES, Plan};
+use quick::{Batch, Fits, LANES, Plan, Twos};
 pub use report::Report;
 pub use settings::Settings;
 
@@ -219,24 +219,60 @@ impl Encoder {
         across: usize,
         measured: bool,
     ) -> Report {
-        let signed = self.settings.format().is_signed();
-        let report = if self.settings.effort() != Effort::Reference {
-            let shape = (across, Plan::of(self.settings.effort()), measured);
-            if signed {
-                dispatch!(self.vectors(), simd => planned::<_, true>(simd, pixels, blocks, shape))
-            } else {
-                dispatch!(self.vectors(), simd => planned::<_, false>(simd, pixels, blocks, shape))
+        let effort = self.settings.effort();
+        let report = if effort == Effort::Reference {
+            if !REFERENCE {
+                no_reference()
             }
-        } else if REFERENCE {
-            searched(pixels, blocks, across, signed)
+            searched(pixels, blocks, across, self.settings.format().is_signed())
         } else {
-            no_reference()
+            let plan = Plan::of(effort);
+            let shape = (across, plan, measured);
+            if plan.has_two() {
+                self.planned_twos(pixels, blocks, shape)
+            } else {
+                self.planned(pixels, blocks, shape, None)
+            }
         };
         report.of_image(u64::from(pixels.width) * u64::from(pixels.height))
     }
+
+    /// [`Encoder::blocks`] by a plan that has two subsets.
+    ///
+    /// Out of line, so that a plan of one has none of the stack this takes.
+    #[inline(never)]
+    fn planned_twos(
+        &self,
+        pixels: &Pixels<'_>,
+        blocks: &mut [[u8; 16]],
+        shape: (usize, &Plan, bool),
+    ) -> Report {
+        self.planned(pixels, blocks, shape, Some(&mut Twos::new()))
+    }
+
+    /// [`Encoder::blocks`] by a plan.
+    ///
+    /// What the blocks are fitted in is made here, once: each instruction set's
+    /// code would have stack of its own for it. Out of line, so that the search
+    /// has none of it.
+    #[inline(never)]
+    fn planned(
+        &self,
+        pixels: &Pixels<'_>,
+        blocks: &mut [[u8; 16]],
+        shape: (usize, &Plan, bool),
+        twos: Option<&mut Twos>,
+    ) -> Report {
+        let room = (&mut Batch::new(), &mut Fits::new(), twos);
+        if self.settings.format().is_signed() {
+            dispatch!(self.vectors(), simd => planned::<_, true>(simd, pixels, blocks, shape, room))
+        } else {
+            dispatch!(self.vectors(), simd => planned::<_, false>(simd, pixels, blocks, shape, room))
+        }
+    }
 }
 
-/// [`Encoder::blocks`] sixteen blocks at a time, in the format that is `SIGNED`
+/// [`Encoder::planned`] sixteen blocks at a time, in the format that is `SIGNED`
 /// or not.
 #[inline(always)]
 fn planned<S: Simd, const SIGNED: bool>(
@@ -244,15 +280,14 @@ fn planned<S: Simd, const SIGNED: bool>(
     pixels: &Pixels<'_>,
     blocks: &mut [[u8; 16]],
     (across, plan, measured): (usize, &Plan, bool),
+    (batch, fits, mut twos): (&mut Batch, &mut Fits, Option<&mut Twos>),
 ) -> Report {
     let mut report = Report::default();
-    let mut batch = Batch::new();
-    let mut fits = Fits::new();
     for (row, blocks) in blocks.chunks_mut(across).enumerate() {
         for (n, run) in blocks.chunks_mut(LANES).enumerate() {
             let at = [4 * LANES * n, 4 * row];
-            read::batch::<S, SIGNED>(simd, pixels, at, run.len(), &mut batch);
-            batch.blocks::<S, SIGNED>(simd, plan, measured, &mut fits);
+            read::batch::<S, SIGNED>(simd, pixels, at, run.len(), batch);
+            batch.blocks::<S, SIGNED>(simd, plan, measured, fits, twos.as_deref_mut());
             for (lane, block) in run.iter_mut().enumerate() {
                 *block = fits.block(lane);
                 report.count(if measured { fits.error(lane) } else { 0 });

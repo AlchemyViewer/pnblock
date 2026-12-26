@@ -339,8 +339,23 @@ fn indexed<S: Simd, const SIGNED: bool, const WEIGHTED: bool>(
 /// `fit` with each endpoint moved a step wherever that is better, `sweeps`
 /// times over all of them. Every move is measured with the indices that are the
 /// nearest then.
-#[cfg_attr(not(debug_assertions), inline(always))]
+///
+/// Out of line, so that what it takes of the stack is not there for the rest.
+#[inline(never)]
 pub(super) fn nudged<S: Simd, const SIGNED: bool, const WEIGHTED: bool>(
+    simd: S,
+    pixels: &Pixels<'_, S, WEIGHTED>,
+    fit: &Fit<S>,
+    sweeps: usize,
+) -> Fit<S> {
+    simd.vectorize(
+        #[inline(always)]
+        || nudged_here::<S, SIGNED, WEIGHTED>(simd, pixels, fit, sweeps),
+    )
+}
+
+#[cfg_attr(not(debug_assertions), inline(always))]
+fn nudged_here<S: Simd, const SIGNED: bool, const WEIGHTED: bool>(
     simd: S,
     pixels: &Pixels<'_, S, WEIGHTED>,
     fit: &Fit<S>,

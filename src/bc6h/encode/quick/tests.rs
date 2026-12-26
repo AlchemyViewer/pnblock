@@ -4,7 +4,7 @@
 use fearless_simd::dispatch;
 use std::vec::Vec;
 
-use super::{Batch, Fits, LANES, Plan};
+use super::{Batch, Fits, LANES, Plan, Twos};
 use crate::bc6h::encode::exhaustive::tests::{blocks, checked};
 use crate::bc6h::encode::part::Part;
 use crate::bc6h::encode::shapes::{Starts, shapes};
@@ -34,10 +34,12 @@ fn quick(level: fearless_simd::Level, effort: Effort, texels: &[Texels]) -> Vec<
     }
     let plan = Plan::of(effort);
     let mut fits = Fits::new();
+    let mut twos = Twos::new();
+    let twos = plan.has_two().then_some(&mut twos);
     dispatch!(level, simd => if texels[0].signed {
-        batch.blocks::<_, true>(simd, plan, true, &mut fits);
+        batch.blocks::<_, true>(simd, plan, true, &mut fits, twos);
     } else {
-        batch.blocks::<_, false>(simd, plan, true, &mut fits);
+        batch.blocks::<_, false>(simd, plan, true, &mut fits, twos);
     });
     (0..texels.len())
         .map(|lane| Fitted {
