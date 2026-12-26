@@ -4,8 +4,8 @@
 use fearless_simd::prelude::*;
 
 use super::lanes::{
-    Between, Color, F, Form, Line, M, MORE, Pixels, Sums, Tally, U, axis, decoded, dot, far, index,
-    per_index, picked, quantized, range, rounded, whole,
+    Between, Color, F, Form, Line, M, MORE, Pixels, Sums, Tally, U, Worth, against, axis, decoded,
+    dot, far, index, per_index, picked, quantized, range, rounded, whole,
 };
 use super::{Fits, Plan};
 
@@ -62,29 +62,25 @@ pub(super) fn fitted<S: Simd, const SIGNED: bool, const WEIGHTED: bool>(
     plan: &Plan,
     measured: bool,
 ) -> (Fit<S>, [Color<S>; 3]) {
-    let (sums, axes, flat) = along(simd, pixels, plan.starts);
+    let (sums, axes) = along(simd, pixels, plan.starts);
     // Least squares a second time, from the ends of the first. A third gains a
     // hundredth of a decibel.
     let ends = sums.ends::<WEIGHTED>(simd);
     let sums = placed(simd, pixels, &Line::new::<WEIGHTED>(simd, &ends, TOP));
     let form = Form::new::<WEIGHTED>(simd, &sums, &pixels.mean);
-    let mut mode = held::<S, SIGNED>(simd, &form, flat);
-    if plan.sweeps > 0 {
-        mode = nudged::<S, SIGNED, WEIGHTED>(simd, pixels, mode, plan.sweeps);
-    }
+    let mode = held::<S, SIGNED>(simd, &form);
     let fit = indexed::<S, SIGNED, WEIGHTED>(simd, pixels, &mode, measured);
     (fit, axes)
 }
 
 /// The sums by the indices that fit best of the first `starts` layouts, along the
-/// line that each block lies about; the block's axes; and whether all of its
-/// pixels are in one place.
+/// line that each block lies about; and the block's axes.
 #[cfg_attr(not(debug_assertions), inline(always))]
 fn along<S: Simd, const WEIGHTED: bool>(
     simd: S,
     pixels: &Pixels<'_, S, WEIGHTED>,
     starts: usize,
-) -> (Sums<S>, [Color<S>; 3], M<S>) {
+) -> (Sums<S>, [Color<S>; 3]) {
     let zero = F::splat(simd, 0.0);
     let root = pixels.root();
     let mut squares = [zero; 6];
@@ -135,8 +131,7 @@ fn along<S: Simd, const WEIGHTED: bool>(
         gains = better.select(gain, gains);
         best = sums.or::<WEIGHTED>(better, &best);
     }
-    let flat = length.simd_le(zero);
-    (best, axes(simd, &squares, &first), flat)
+    (best, axes(simd, &squares, &first))
 }
 
 /// The eigenvectors, each of length 1 or 0, of the covariance whose sums are
@@ -193,7 +188,7 @@ fn placed<S: Simd, const WEIGHTED: bool>(
 
 /// The mode whose endpoints have the least error by `form`.
 #[cfg_attr(not(debug_assertions), inline(always))]
-fn held<S: Simd, const SIGNED: bool>(simd: S, form: &Form<S>, flat: M<S>) -> Mode<S> {
+fn held<S: Simd, const SIGNED: bool>(simd: S, form: &Form<S>) -> Mode<S> {
     let mut best = Mode {
         number: U::splat(simd, 0),
         step: F::splat(simd, 0.0),
@@ -201,17 +196,21 @@ fn held<S: Simd, const SIGNED: bool>(simd: S, form: &Form<S>, flat: M<S>) -> Mod
         ends: form.ends,
     };
     let mut least = F::splat(simd, f32::INFINITY);
-    for (n, mode) in MODES.iter().enumerate() {
+    let mut spread = F::splat(simd, 0.0);
+    for channel in 0..3 {
+        spread = spread.max((form.ends[1][channel] - form.ends[0][channel]).abs());
+    }
+    // Of a block that is flat only the first is worth it, which has every value
+    // there is. What another decodes to is told too roughly for that.
+    let mut worth = Worth::new(simd, spread);
+    for mode in &MODES {
         let &(number, bits, difference) = mode;
+        let worth = worth.next::<SIGNED>(simd, bits, [difference; 2]);
+        if !worth.any_true() {
+            continue;
+        }
         let (ends, error) = stored::<S, SIGNED>(simd, form, *mode);
-        let better = error.simd_lt(least);
-        // The first has the exact value of a block that is flat, whatever the
-        // others seem to come to.
-        let error = if n == 0 {
-            flat.select(F::splat(simd, -1.0), error)
-        } else {
-            error
-        };
+        let better = error.simd_lt(least) & worth;
         least = better.select(error, least);
         let step = (1u32 << (16 - bits)) as f32;
         let most = difference.map_or(1e9, most);
@@ -266,26 +265,28 @@ fn indexed<S: Simd, const SIGNED: bool, const WEIGHTED: bool>(
     }
 }
 
-/// `mode` with each endpoint moved a step wherever that is better, `sweeps`
+/// `fit` with each endpoint moved a step wherever that is better, `sweeps`
 /// times over all of them. Every move is measured with the indices that are the
 /// nearest then.
 #[cfg_attr(not(debug_assertions), inline(always))]
-fn nudged<S: Simd, const SIGNED: bool, const WEIGHTED: bool>(
+pub(super) fn nudged<S: Simd, const SIGNED: bool, const WEIGHTED: bool>(
     simd: S,
     pixels: &Pixels<'_, S, WEIGHTED>,
-    mode: Mode<S>,
+    fit: &Fit<S>,
     sweeps: usize,
-) -> Mode<S> {
+) -> Fit<S> {
+    let mode = fit.mode;
     let Mode { step, most, .. } = mode;
     let (least, top) = range::<S, SIGNED>(simd, step);
     let mut ends = mode.ends;
     let mut between = Between::new::<SIGNED>(simd, &pixels.mean, &ends, step);
     let mut error = between_error::<S, SIGNED, WEIGHTED>(simd, pixels, &between);
     for _ in 0..sweeps {
+        let ways = ways::<S, WEIGHTED>(simd, pixels, &between);
         for channel in 0..3 {
-            for (end, way) in [(0, 1.0), (0, -1.0), (1, 1.0), (1, -1.0)] {
+            for end in 0..2 {
                 let mut next = ends;
-                next[end][channel] += F::splat(simd, way);
+                next[end][channel] += ways[end][channel];
                 let mut tried = between;
                 tried.set::<SIGNED>(simd, &pixels.mean, &next, step, channel);
                 let found = between_error::<S, SIGNED, WEIGHTED>(simd, pixels, &tried);
@@ -301,7 +302,41 @@ fn nudged<S: Simd, const SIGNED: bool, const WEIGHTED: bool>(
             }
         }
     }
-    Mode { ends, ..mode }
+    let mode = Mode { ends, ..mode };
+    indexed::<S, SIGNED, WEIGHTED>(simd, pixels, &mode, true)
+}
+
+/// Which way each end would have to move, a step, for the pixels to come nearer
+/// with the indices they have: against what the error grows by.
+#[cfg_attr(not(debug_assertions), inline(always))]
+fn ways<S: Simd, const WEIGHTED: bool>(
+    simd: S,
+    pixels: &Pixels<'_, S, WEIGHTED>,
+    between: &Between<S>,
+) -> [Color<S>; 2] {
+    let zero = F::splat(simd, 0.0);
+    let line = between.line::<WEIGHTED>(simd, TOP);
+    let mut slopes = [[zero; 3]; 2];
+    for pixel in 0..16 {
+        let index = pixels.index(simd, &line, pixel, TOP);
+        let color = pixels.color(pixel);
+        let off = between.about(simd, index, TOP, &color);
+        let weight = pixels.weight(simd, pixel);
+        let far = far(simd, index, TOP);
+        for channel in 0..3 {
+            let mut off = off[channel];
+            if WEIGHTED {
+                off *= weight[channel];
+            }
+            let second = off * far;
+            slopes[0][channel] += off - second;
+            slopes[1][channel] += second;
+        }
+    }
+    for slope in slopes.as_flattened_mut() {
+        *slope = against(simd, *slope);
+    }
+    slopes
 }
 
 /// The error of the nearest indices along `between`, by the weights.
@@ -341,11 +376,12 @@ fn stored<S: Simd, const SIGNED: bool>(
     let mut ends = form.ends;
     let mut error = F::splat(simd, 0.0);
     for channel in 0..3 {
-        let [first, second] = [form.ends[0][channel], form.ends[1][channel]];
+        let own = form.channel(channel);
+        let (first, second) = (own.first, own.last);
         let end = quantized::<S, SIGNED>(simd, first, bits);
         let mut x = decoded::<S, SIGNED>(simd, end, bits) - first;
         // What the first is off by, the second makes up for.
-        let other = quantized::<S, SIGNED>(simd, form.second(channel, x), bits);
+        let other = quantized::<S, SIGNED>(simd, own.second(x), bits);
         let mut pair = [end, other];
         if let Some(difference) = difference {
             let most = F::splat(simd, most(difference));
@@ -358,7 +394,7 @@ fn stored<S: Simd, const SIGNED: bool>(
             x = decoded::<S, SIGNED>(simd, pair[0], bits) - first;
         }
         let y = decoded::<S, SIGNED>(simd, pair[1], bits) - second;
-        error += form.error(channel, x, y);
+        error += own.error(x, y);
         ends[0][channel] = pair[0];
         ends[1][channel] = pair[1];
     }
@@ -366,6 +402,29 @@ fn stored<S: Simd, const SIGNED: bool>(
 }
 
 impl<S: Simd> Fit<S> {
+    /// `self` where `which` is set, and `other` elsewhere.
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    pub(super) fn or(&self, which: M<S>, other: &Self) -> Self {
+        let (a, b) = (&self.mode, &other.mode);
+        Self {
+            error: self.error.or(which, &other.error),
+            mode: Mode {
+                number: which.select(a.number, b.number),
+                step: which.select(a.step, b.step),
+                most: which.select(a.most, b.most),
+                ends: [
+                    picked(which, &a.ends[0], &b.ends[0]),
+                    picked(which, &a.ends[1], &b.ends[1]),
+                ],
+            },
+            indices: [
+                which.select(self.indices[0], other.indices[0]),
+                which.select(self.indices[1], other.indices[1]),
+            ],
+            turned: (which & self.turned) | (!which & other.turned),
+        }
+    }
+
     /// Writes the blocks to `fits`.
     #[cfg_attr(not(debug_assertions), inline(always))]
     pub(super) fn store(&self, simd: S, fits: &mut Fits) {

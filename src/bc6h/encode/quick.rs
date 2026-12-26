@@ -37,7 +37,7 @@ mod two;
 use fearless_simd::prelude::*;
 
 use crate::encode::Effort;
-use lanes::Pixels;
+use lanes::{F, Pixels};
 
 /// The blocks fitted at once.
 pub(crate) const LANES: usize = 16;
@@ -66,16 +66,16 @@ impl Plan {
         sweeps: 0,
     };
 
-    /// The likeliest partition too.
+    /// The two likeliest partitions too.
     const FASTER: Self = Self {
         starts: 4,
-        partitions: 1,
+        partitions: 2,
         ..Self::FASTEST
     };
 
-    /// Three partitions. The next would gain 0.01 dB.
+    /// Four partitions. The next would gain 0.01 dB.
     const FAST: Self = Self {
-        partitions: 3,
+        partitions: 4,
         ..Self::FASTER
     };
 
@@ -222,6 +222,10 @@ impl Fits {
     }
 }
 
+/// How much greater the error of a block of one kind can be than that of the
+/// other's, for it to be moved.
+const NEAR: f32 = 1.5;
+
 /// The quick fit of `batch` by `plan`, in the format that is `SIGNED` or not,
 /// with each block's error where it is `measured`.
 #[cfg_attr(not(debug_assertions), inline(always))]
@@ -235,16 +239,36 @@ fn fitted<S: Simd, const SIGNED: bool, const WEIGHTED: bool>(
     let pixels = Pixels::<S, WEIGHTED>::of(simd, batch);
     // The error is needed to choose between one subset and two.
     let measured = measured || plan.partitions > 0;
-    let (fit, axes) = one::fitted::<S, SIGNED, WEIGHTED>(simd, &pixels, plan, measured);
-    fit.store(simd, fits);
-    if plan.partitions == 0 {
+    let (mut one, axes) = one::fitted::<S, SIGNED, WEIGHTED>(simd, &pixels, plan, measured);
+    // Nothing is better than a block that is exact.
+    let left = one.error.by.simd_gt(F::splat(simd, 0.0));
+    if plan.partitions == 0 || !left.any_true() {
+        one.store(simd, fits);
         return;
     }
 
+    let ranking = &mut fits.ranking;
+    let mut two = two::fitted::<S, SIGNED, WEIGHTED>(simd, &pixels, &axes, plan, ranking);
+    if plan.sweeps > 0 {
+        // A block of either kind is moved where it could then be the better.
+        let near = F::splat(simd, NEAR);
+        let (a, b) = (one.error.by, two.error.by);
+        let worth = a.simd_lt(b * near) & left;
+        if worth.any_true() {
+            let moved = one::nudged::<S, SIGNED, WEIGHTED>(simd, &pixels, &one, plan.sweeps);
+            one = moved.or(worth, &one);
+        }
+        let worth = b.simd_lt(a * near);
+        if worth.any_true() {
+            let moved = two::nudged::<S, SIGNED, WEIGHTED>(simd, &pixels, &two, plan.sweeps);
+            two = moved.or(worth, &two);
+        }
+    }
+    one.store(simd, fits);
+    let halved = &mut fits.halved;
+    two.store(simd, halved);
     let mut error = [0.0; LANES];
-    fit.error.by.store_array(&mut error);
-    let (ranking, halved) = (&mut fits.ranking, &mut fits.halved);
-    two::fitted::<S, SIGNED, WEIGHTED>(simd, &pixels, &axes, plan, ranking, halved);
+    one.error.by.store_array(&mut error);
     for (lane, error) in error.iter().enumerate() {
         if halved.error[lane] < *error {
             let block = halved.block(lane);

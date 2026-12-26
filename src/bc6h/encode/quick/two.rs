@@ -7,8 +7,8 @@
 use fearless_simd::prelude::*;
 
 use super::lanes::{
-    Between, Color, F, Form, Line, M, MORE, Pixels, Sums, Tally, U, beside, decoded, dot, far,
-    index, over, per_index, picked, quantized, range, whole,
+    Between, Channel, Color, F, Form, Line, M, MORE, Pixels, Sums, Tally, U, Worth, against,
+    beside, decoded, dot, far, index, over, per_index, picked, quantized, range, whole,
 };
 use super::{LANES, Plan};
 use crate::bc6h::tables::{FIELDS, M as M_FIELD, MODES, PB, endpoint};
@@ -77,6 +77,9 @@ const GROUPS: [Group; 6] = [
         modes: &[(9, [0, 0, 0])],
     },
 ];
+
+/// The most bits of endpoints whose rounding is worth trying either way.
+const COARSE: u32 = 8;
 
 /// The best blocks of two subsets.
 #[derive(Clone, Debug)]
@@ -254,8 +257,8 @@ const INDICES: [u64; PARTITIONS] = {
 
 /// The fit of a partition, as [`Halved`] has it.
 #[derive(Clone, Copy)]
-struct Fit<S: Simd> {
-    error: Tally<S>,
+pub(super) struct Fit<S: Simd> {
+    pub(super) error: Tally<S>,
     mode: Mode<S>,
     partition: U<S>,
     /// Three bits a pixel, eight pixels to a word.
@@ -265,7 +268,7 @@ struct Fit<S: Simd> {
 impl<S: Simd> Fit<S> {
     /// `self` where `which` is set, and `other` elsewhere.
     #[cfg_attr(not(debug_assertions), inline(always))]
-    fn or(&self, which: M<S>, other: &Self) -> Self {
+    pub(super) fn or(&self, which: M<S>, other: &Self) -> Self {
         Self {
             error: self.error.or(which, &other.error),
             mode: Mode {
@@ -287,7 +290,7 @@ impl<S: Simd> Fit<S> {
     }
 
     #[cfg_attr(not(debug_assertions), inline(always))]
-    fn store(&self, simd: S, to: &mut Halved) {
+    pub(super) fn store(&self, simd: S, to: &mut Halved) {
         self.error.by.store_array(&mut to.error);
         self.error.about.store_array(&mut to.about);
         self.error.low.store_array(&mut to.low);
@@ -340,28 +343,40 @@ impl Ranked {
         }
     }
 
-    /// The likeliest partition of each lane, which is not found again.
+    /// The likeliest partition of each lane after `last`: the one with the next
+    /// score, or of two that are alike, the later.
     #[cfg_attr(not(debug_assertions), inline(always))]
-    fn next<S: Simd>(&mut self, simd: S) -> [u32; LANES] {
+    fn next<S: Simd>(&self, simd: S, last: &mut Likely<S>) -> [u32; LANES] {
         let mut least = F::splat(simd, f32::INFINITY);
         let mut which = U::splat(simd, 0);
         for (partition, scores) in self.scores.iter().enumerate() {
             let score = F::load_array_ref(simd, scores);
-            let better = score.simd_lt(least);
+            let partition = U::splat(simd, partition as u32);
+            let later = score.simd_eq(last.score) & partition.simd_gt(last.partition);
+            let left = score.simd_gt(last.score) | later;
+            let better = score.simd_lt(least) & left;
             least = better.select(score, least);
-            which = better.select(U::splat(simd, partition as u32), which);
+            which = better.select(partition, which);
         }
+        *last = Likely {
+            score: least,
+            partition: which,
+        };
         let mut next = [0; LANES];
         which.store_array(&mut next);
-        for (lane, partition) in next.iter().enumerate() {
-            self.scores[*partition as usize % PARTITIONS][lane] = f32::INFINITY;
-        }
         next
     }
 }
 
-/// The best block of two subsets for each of a batch, by `plan`, in `halved`.
-/// The `axes` are each block's own.
+/// A partition of each lane, and its score.
+#[derive(Clone, Copy)]
+struct Likely<S: Simd> {
+    score: F<S>,
+    partition: U<S>,
+}
+
+/// The best block of two subsets for each of a batch, by `plan`. The `axes` are
+/// each block's own.
 #[cfg_attr(not(debug_assertions), inline(always))]
 pub(super) fn fitted<S: Simd, const SIGNED: bool, const WEIGHTED: bool>(
     simd: S,
@@ -369,18 +384,18 @@ pub(super) fn fitted<S: Simd, const SIGNED: bool, const WEIGHTED: bool>(
     axes: &[Color<S>; 3],
     plan: &Plan,
     ranking: &mut Ranked,
-    halved: &mut Halved,
-) {
+) -> Fit<S> {
     ranked(simd, pixels, axes, ranking);
-    let mut best = halves::<S, SIGNED, WEIGHTED>(simd, pixels, plan.both, ranking);
+    let mut last = Likely {
+        score: F::splat(simd, f32::NEG_INFINITY),
+        partition: U::splat(simd, 0),
+    };
+    let mut best = halves::<S, SIGNED, WEIGHTED>(simd, pixels, plan.both, ranking, &mut last);
     for _ in 1..plan.partitions {
-        let other = halves::<S, SIGNED, WEIGHTED>(simd, pixels, plan.both, ranking);
+        let other = halves::<S, SIGNED, WEIGHTED>(simd, pixels, plan.both, ranking, &mut last);
         best = other.or(other.error.by.simd_lt(best.error.by), &best);
     }
-    if plan.sweeps > 0 {
-        best = nudged::<S, SIGNED, WEIGHTED>(simd, pixels, &best, plan.sweeps);
-    }
-    best.store(simd, halved);
+    best
 }
 
 /// Ranks the partitions by how near to a line each of their halves lies.
@@ -526,7 +541,7 @@ struct Half<S: Simd> {
     sums: Sums<S>,
 }
 
-/// The fit of the likeliest partition of each lane that is left in `ranking`,
+/// The fit of the likeliest partition of each lane after `last` in `ranking`,
 /// with the first ends tried from either side where `both` is set.
 ///
 /// Out of line, as every partition of a plan takes it.
@@ -535,11 +550,12 @@ fn halves<S: Simd, const SIGNED: bool, const WEIGHTED: bool>(
     simd: S,
     pixels: &Pixels<'_, S, WEIGHTED>,
     both: bool,
-    ranking: &mut Ranked,
+    ranking: &Ranked,
+    last: &mut Likely<S>,
 ) -> Fit<S> {
     simd.vectorize(
         #[inline(always)]
-        || halves_here::<S, SIGNED, WEIGHTED>(simd, pixels, both, ranking),
+        || halves_here::<S, SIGNED, WEIGHTED>(simd, pixels, both, ranking, last),
     )
 }
 
@@ -548,9 +564,10 @@ fn halves_here<S: Simd, const SIGNED: bool, const WEIGHTED: bool>(
     simd: S,
     pixels: &Pixels<'_, S, WEIGHTED>,
     both: bool,
-    ranking: &mut Ranked,
+    ranking: &Ranked,
+    last: &mut Likely<S>,
 ) -> Fit<S> {
-    let partition = ranking.next(simd);
+    let partition = ranking.next(simd, last);
     let split = Split::new(simd, &partition);
     let (halves, first) = along(simd, pixels, &split, ranking, &partition);
     let mode = coded::<S, SIGNED, WEIGHTED>(simd, pixels, &halves, first, both);
@@ -656,39 +673,95 @@ fn along<S: Simd, const WEIGHTED: bool>(
         *along = (*along - from) * first.select(scale[0], scale[1]);
     }
 
-    let mut best = parted(simd, pixels, split);
-    let mut other = best;
-    let mut gains = [F::splat(simd, -1.0); 2];
-    let mut start = zero;
-    for [from, to] in &STARTS {
-        let mut indices = [zero; 16];
-        for (index, along) in indices.iter_mut().zip(&along) {
-            let by = F::splat(simd, to - from);
-            *index = self::index(simd, *along * by + F::splat(simd, *from), TOP);
-        }
-        summed(simd, pixels, split, &indices, &mut other);
+    let layouts = laid_out(simd, pixels, split, &along);
+    let mut indices = [zero; 16];
+    for (pixel, index) in indices.iter_mut().enumerate() {
+        let first = split.first(simd, pixel);
+        let from = first.select(layouts[0][0], layouts[1][0]);
+        let by = first.select(layouts[0][1], layouts[1][1]);
+        *index = self::index(simd, along[pixel] * by + from, TOP);
+    }
+    let mut halves = parted(simd, pixels, split);
+    summed(simd, pixels, split, &indices, &mut halves);
+    (halves, indices[0])
+}
+
+/// The layout of the indices that fits the pixels of each half best, which are
+/// `along` of the way between its outermost values: the index of the first of
+/// those, and how many there are to the other.
+///
+/// How well one fits is how much of the pixels' spread along the line least
+/// squares accounts for. The other two directions are nearly the same in all.
+#[cfg_attr(not(debug_assertions), inline(always))]
+fn laid_out<S: Simd, const WEIGHTED: bool>(
+    simd: S,
+    pixels: &Pixels<'_, S, WEIGHTED>,
+    split: &Split<S>,
+    along: &[F<S>; 16],
+) -> [[F<S>; 2]; 2] {
+    let zero = F::splat(simd, 0.0);
+    // What each pixel counts for in either half, and its place by that.
+    let mut owns = [[zero; 16]; 2];
+    let mut ways = [[zero; 16]; 2];
+    let mut counts = [zero; 2];
+    let mut means = [zero; 2];
+    for (pixel, along) in along.iter().enumerate() {
+        let first = split.first(simd, pixel);
+        let own = pixels.own(simd, pixel);
+        let each = [first.select(own, zero), first.select(zero, own)];
         for half in 0..2 {
-            let gain = other[half].sums.gain::<WEIGHTED>(simd);
-            let better = gain.simd_gt(gains[half] * F::splat(simd, MORE));
-            gains[half] = better.select(gain, gains[half]);
-            best[half].sums = other[half].sums.or::<WEIGHTED>(better, &best[half].sums);
-            if half == 0 {
-                start = better.select(indices[0], start);
-            }
+            owns[half][pixel] = each[half];
+            ways[half][pixel] = each[half] * *along;
+            counts[half] += each[half];
+            means[half] += ways[half][pixel];
         }
     }
-    (best, start)
+    for (mean, count) in means.iter_mut().zip(counts) {
+        *mean *= over(simd, count);
+    }
+
+    let mut best = [[zero; 2]; 2];
+    let mut gains = [F::splat(simd, -1.0); 2];
+    for [from, to] in &STARTS {
+        let (from, by) = (F::splat(simd, *from), F::splat(simd, to - from));
+        let mut fars = [zero; 2];
+        let mut squares = [zero; 2];
+        let mut products = [zero; 2];
+        for pixel in 0..16 {
+            let far = far(simd, index(simd, along[pixel] * by + from, TOP), TOP);
+            for half in 0..2 {
+                let own = far * owns[half][pixel];
+                fars[half] += own;
+                squares[half] += own * far;
+                products[half] += far * ways[half][pixel];
+            }
+        }
+        for half in 0..2 {
+            let (count, far) = (counts[half], fars[half]);
+            let apart = products[half] - far * means[half];
+            let det = count * squares[half] - far * far;
+            // Where every pixel has the same index, nothing is gained.
+            let least = count * count * F::splat(simd, 1e-5);
+            let some = det.simd_gt(least);
+            let gain = apart * apart * count / det.max(F::splat(simd, f32::MIN_POSITIVE));
+            let gain = some.select(gain, zero);
+            let better = gain.simd_gt(gains[half] * F::splat(simd, MORE));
+            gains[half] = better.select(gain, gains[half]);
+            best[half][0] = better.select(from, best[half][0]);
+            best[half][1] = better.select(by, best[half][1]);
+        }
+    }
+    best
 }
 
 /// Where the outermost values of a half are among the indices, to start with.
-/// With so many, least squares gains nothing by a second round.
-const STARTS: [[f32; 2]; 8] = [
+/// With so many, least squares gains nothing by a second round, and others gain
+/// a hundredth of a decibel at most.
+const STARTS: [[f32; 2]; 6] = [
     [-0.07, 7.07],
     [0.0, 6.0],
     [0.0, 5.0],
-    [-0.35, 7.35],
     [0.0, 4.0],
-    [0.35, 6.65],
     [-0.35, 7.0],
     [0.0, 7.35],
 ];
@@ -816,22 +889,35 @@ fn held<S: Simd, const SIGNED: bool>(simd: S, forms: &[Form<S>; 2], both: bool) 
         ends: [[zero; 3]; 4],
     };
     let mut least = F::splat(simd, f32::INFINITY);
+    // By which of the differences, and by channel. They are written in place:
+    // a copy would be read back in wider pieces than it was made in, which a
+    // processor waits for.
+    let mut errors = [[zero; 3]; 2];
+    let mut stored = [[[zero; 3]; 4]; 2];
+    let mut spread = zero;
+    for channel in 0..3 {
+        let base = forms[0].ends[0][channel];
+        for (half, end) in [(0, 1), (1, 0), (1, 1)] {
+            spread = spread.max((forms[half].ends[end][channel] - base).abs());
+        }
+    }
+    let mut worth = Worth::new(simd, spread);
     for group in &GROUPS {
-        // By which of the differences, and by channel.
-        let mut errors = [[zero; 3]; 2];
-        let mut stored = [[[zero; 3]; 4]; 2];
-        for (which, difference) in group.differences.iter().enumerate() {
-            if which == 1 && group.modes.len() == 1 {
-                break;
-            }
-            for channel in 0..3 {
-                let own = Own {
-                    forms,
-                    channel,
-                    bits: group.bits,
-                    difference: *difference,
-                };
-                let (ends, error) = own.ends::<SIGNED>(simd, both);
+        let worth = worth.next::<SIGNED>(simd, group.bits, group.differences);
+        if !worth.any_true() {
+            continue;
+        }
+        let kinds = if group.modes.len() == 1 { 1 } else { 2 };
+        for channel in 0..3 {
+            let own = Own {
+                one: forms[0].channel(channel),
+                two: forms[1].channel(channel),
+                bits: group.bits,
+            };
+            let bases = own.bases::<SIGNED>(simd, both);
+            for which in 0..kinds {
+                let difference = group.differences[which];
+                let (ends, error) = own.ends::<SIGNED>(simd, &bases, difference, both);
                 errors[which][channel] = error;
                 for end in 0..4 {
                     stored[which][end][channel] = ends[end];
@@ -840,7 +926,7 @@ fn held<S: Simd, const SIGNED: bool>(simd: S, forms: &[Form<S>; 2], both: bool) 
         }
         for (row, which) in group.modes {
             let error = errors[which[0]][0] + errors[which[1]][1] + errors[which[2]][2];
-            let better = error.simd_lt(least);
+            let better = error.simd_lt(least) & worth;
             least = better.select(error, least);
             best.row = better.select(U::splat(simd, *row), best.row);
             let step = F::splat(simd, (1u32 << (16 - group.bits)) as f32);
@@ -858,118 +944,154 @@ fn held<S: Simd, const SIGNED: bool>(simd: S, forms: &[Form<S>; 2], both: bool) 
     best
 }
 
-/// A channel of a mode's endpoints.
-struct Own<'a, S: Simd> {
-    forms: &'a [Form<S>; 2],
-    channel: usize,
+/// A channel of the endpoints of the modes that have so many bits.
+#[derive(Clone, Copy)]
+struct Own<S: Simd> {
+    one: Channel<S>,
+    two: Channel<S>,
     bits: u32,
-    difference: Option<u32>,
 }
 
-impl<S: Simd> Own<'_, S> {
-    /// The endpoints, and the error they come to.
+/// Where the ends of a channel begin.
+#[derive(Clone, Copy)]
+struct Bases<S: Simd> {
+    /// The first half's two ends, and how far what the first decodes to is from
+    /// where it would be.
+    one: [F<S>; 2],
+    x: F<S>,
+    /// The same from the other side of where the first would be.
+    beside: [F<S>; 2],
+    y: F<S>,
+    /// The second half's first end, and that on the other side.
+    starts: [F<S>; 2],
+}
+
+impl<S: Simd> Own<S> {
+    /// Whether the first end of each half is worth trying from either side.
+    const fn is_coarse(&self) -> bool {
+        self.bits <= COARSE
+    }
+
     #[cfg_attr(not(debug_assertions), inline(always))]
-    fn ends<const SIGNED: bool>(&self, simd: S, both: bool) -> ([F<S>; 4], F<S>) {
-        let base = quantized::<S, SIGNED>(simd, self.forms[0].ends[0][self.channel], self.bits);
-        let start = self.forms[1].ends[0][self.channel];
-        let near = quantized::<S, SIGNED>(simd, start, self.bits);
-        let (mut ends, mut error) = self.from::<SIGNED>(simd, base, near, both);
-        if both {
-            let first = self.forms[0].ends[0][self.channel];
-            let base = beside::<S, SIGNED>(simd, base, first, self.bits);
-            let (others, other) = self.from::<SIGNED>(simd, base, near, both);
-            let better = other.simd_lt(error);
-            error = better.select(other, error);
-            for end in 0..4 {
-                ends[end] = better.select(others[end], ends[end]);
+    fn bases<const SIGNED: bool>(&self, simd: S, both: bool) -> Bases<S> {
+        let base = quantized::<S, SIGNED>(simd, self.one.first, self.bits);
+        let start = quantized::<S, SIGNED>(simd, self.two.first, self.bits);
+        let (second, x) = self.second::<SIGNED>(simd, base);
+        let mut bases = Bases {
+            one: [base, second],
+            x,
+            beside: [base, second],
+            y: x,
+            starts: [start; 2],
+        };
+        if both && self.is_coarse() {
+            let base = beside::<S, SIGNED>(simd, base, self.one.first, self.bits);
+            let (second, y) = self.second::<SIGNED>(simd, base);
+            bases.beside = [base, second];
+            bases.y = y;
+            bases.starts[1] = beside::<S, SIGNED>(simd, start, self.two.first, self.bits);
+        }
+        bases
+    }
+
+    /// The second end of the first half where the first is `base`, and how far
+    /// what that decodes to is from where it would be: what the first is off
+    /// by, the second makes up for.
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    fn second<const SIGNED: bool>(&self, simd: S, base: F<S>) -> (F<S>, F<S>) {
+        let x = decoded::<S, SIGNED>(simd, base, self.bits) - self.one.first;
+        let second = quantized::<S, SIGNED>(simd, self.one.second(x), self.bits);
+        (second, x)
+    }
+
+    /// The best endpoints that can be stored with `difference`, and the error
+    /// they come to. The first of each half is tried from either side of where
+    /// it would be where `both` is set and the bits are few, and else from the
+    /// nearer.
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    fn ends<const SIGNED: bool>(
+        &self,
+        simd: S,
+        bases: &Bases<S>,
+        difference: Option<u32>,
+        both: bool,
+    ) -> ([F<S>; 4], F<S>) {
+        let (one, x, starts) = (bases.one, bases.x, bases.starts);
+        let (mut ends, mut error) = self.from::<SIGNED>(simd, one, x, starts[0], difference);
+        if both && self.is_coarse() {
+            let (beside, y) = (bases.beside, bases.y);
+            for (one, x, start) in [
+                (one, x, starts[1]),
+                (beside, y, starts[0]),
+                (beside, y, starts[1]),
+            ] {
+                let (others, other) = self.from::<SIGNED>(simd, one, x, start, difference);
+                let better = other.simd_lt(error);
+                error = better.select(other, error);
+                for end in 0..4 {
+                    ends[end] = better.select(others[end], ends[end]);
+                }
             }
         }
         (ends, error)
     }
 
-    /// The endpoints from the first, `base`, and near `near` for the third.
+    /// The endpoints nearest to `one` and `start` that can be stored with
+    /// `difference`, and their error. What the first of the first half decodes
+    /// to is `x` from where it would be.
     #[cfg_attr(not(debug_assertions), inline(always))]
     fn from<const SIGNED: bool>(
         &self,
         simd: S,
-        base: F<S>,
-        near: F<S>,
-        both: bool,
+        [base, second]: [F<S>; 2],
+        x: F<S>,
+        start: F<S>,
+        difference: Option<u32>,
     ) -> ([F<S>; 4], F<S>) {
-        let (second, one) = self.half::<SIGNED>(simd, base, base, 0);
-        let third = self.held(simd, base, near);
-        let (mut fourth, mut two) = self.half::<SIGNED>(simd, base, third, 1);
-        let mut third = third;
-        if both {
-            let start = self.forms[1].ends[0][self.channel];
-            let other = self.held(
-                simd,
-                base,
-                beside::<S, SIGNED>(simd, near, start, self.bits),
-            );
-            let (last, error) = self.half::<SIGNED>(simd, base, other, 1);
-            let better = error.simd_lt(two);
-            two = better.select(error, two);
-            third = better.select(other, third);
-            fourth = better.select(last, fourth);
-        }
-        ([base, second, third, fourth], one + two)
-    }
-
-    /// The endpoint nearest to `end` that can be stored from `base`.
-    #[cfg_attr(not(debug_assertions), inline(always))]
-    fn held(&self, simd: S, base: F<S>, end: F<S>) -> F<S> {
-        match self.difference {
-            Some(bits) => {
-                let half = F::splat(simd, (1u32 << (bits - 1)) as f32);
-                end.max(base - half)
-                    .min(base + (half - F::splat(simd, 1.0)))
-            }
-            None => end,
-        }
-    }
-
-    /// The second end of the half `half` whose first is `end`, and the half's
-    /// error.
-    #[cfg_attr(not(debug_assertions), inline(always))]
-    fn half<const SIGNED: bool>(
-        &self,
-        simd: S,
-        base: F<S>,
-        end: F<S>,
-        half: usize,
-    ) -> (F<S>, F<S>) {
-        let form = &self.forms[half];
-        let [first, second] = [form.ends[0][self.channel], form.ends[1][self.channel]];
-        let x = decoded::<S, SIGNED>(simd, end, self.bits) - first;
-        // What the first is off by, the second makes up for.
-        let near = quantized::<S, SIGNED>(simd, form.second(self.channel, x), self.bits);
-        let other = self.held(simd, base, near);
-        let y = decoded::<S, SIGNED>(simd, other, self.bits) - second;
-        (other, form.error(self.channel, x, y))
+        let bits = self.bits;
+        let second = held_by(simd, base, second, difference);
+        let y = decoded::<S, SIGNED>(simd, second, bits) - self.one.last;
+        let third = held_by(simd, base, start, difference);
+        let u = decoded::<S, SIGNED>(simd, third, bits) - self.two.first;
+        let fourth = quantized::<S, SIGNED>(simd, self.two.second(u), bits);
+        let fourth = held_by(simd, base, fourth, difference);
+        let v = decoded::<S, SIGNED>(simd, fourth, bits) - self.two.last;
+        let error = self.one.error(x, y) + self.two.error(u, v);
+        ([base, second, third, fourth], error)
     }
 }
 
-/// The nearest index for `pixel`, which is of the first half where `first` is
-/// set, along the lines of `between`, which are `lines`; and how far its values
-/// are from what that decodes to.
+/// The endpoint nearest to `end` whose difference from `base` has no more than
+/// `difference` bits.
 #[cfg_attr(not(debug_assertions), inline(always))]
-fn nearest<S: Simd, const SIGNED: bool, const WEIGHTED: bool>(
+fn held_by<S: Simd>(simd: S, base: F<S>, end: F<S>, difference: Option<u32>) -> F<S> {
+    let Some(bits) = difference else {
+        return end;
+    };
+    let half = (1u32 << (bits - 1)) as f32;
+    let least = base - F::splat(simd, half);
+    let most = base + F::splat(simd, half - 1.0);
+    end.max(least).min(most)
+}
+
+/// The nearest index for `pixel`, which is of the first half where `first` is
+/// set, along `lines`.
+#[cfg_attr(not(debug_assertions), inline(always))]
+fn nearest<S: Simd, const WEIGHTED: bool>(
     simd: S,
     pixels: &Pixels<'_, S, WEIGHTED>,
-    (between, lines): (&[Between<S>; 2], &[Line<S>; 2]),
+    lines: &[Line<S>; 2],
     first: M<S>,
     pixel: usize,
-) -> (F<S>, Color<S>) {
+) -> F<S> {
     let line = Line::picked(first, &lines[0], &lines[1]);
-    let mut index = pixels.index(simd, &line, pixel, TOP);
+    let index = pixels.index(simd, &line, pixel, TOP);
     if pixel == 0 {
         // It has two bits.
-        index = index.min(F::splat(simd, 3.0));
+        index.min(F::splat(simd, 3.0))
+    } else {
+        index
     }
-    let between = Between::picked(first, &between[0], &between[1]);
-    let values = pixels.values(simd, pixel);
-    (index, between.apart::<SIGNED>(simd, index, TOP, &values))
 }
 
 /// The block of the endpoints of `mode`, and the nearest indices between them.
@@ -986,12 +1108,13 @@ fn indexed<S: Simd, const SIGNED: bool, const WEIGHTED: bool>(
         between[0].line::<WEIGHTED>(simd, TOP),
         between[1].line::<WEIGHTED>(simd, TOP),
     ];
-    let both = (&between, &lines);
     let mut indices = [U::splat(simd, 0); 2];
     let mut error = Tally::new(simd);
     for pixel in 0..16 {
         let first = split.first(simd, pixel);
-        let (index, off) = nearest::<S, SIGNED, WEIGHTED>(simd, pixels, both, first, pixel);
+        let index = nearest(simd, pixels, &lines, first, pixel);
+        let between = Between::picked(first, &between[0], &between[1]);
+        let off = between.apart::<SIGNED>(simd, index, TOP, &pixels.values(simd, pixel));
         let bits = whole(simd, index) & U::splat(simd, 7);
         indices[pixel / 8] |= bits << (3 * (pixel as u32 % 8));
         error.add(simd, &off, pixels, pixel);
@@ -1004,8 +1127,48 @@ fn indexed<S: Simd, const SIGNED: bool, const WEIGHTED: bool>(
     }
 }
 
-/// The error of each half by the weights, its indices the nearest along
-/// `between`.
+/// Which way each end would have to move, a step, for the pixels to come nearer
+/// with the indices they have: against what the error grows by.
+#[cfg_attr(not(debug_assertions), inline(always))]
+fn ways<S: Simd, const WEIGHTED: bool>(
+    simd: S,
+    pixels: &Pixels<'_, S, WEIGHTED>,
+    split: &Split<S>,
+    between: &[Between<S>; 2],
+) -> [Color<S>; 4] {
+    let zero = F::splat(simd, 0.0);
+    let lines = [
+        between[0].line::<WEIGHTED>(simd, TOP),
+        between[1].line::<WEIGHTED>(simd, TOP),
+    ];
+    let mut slopes = [[zero; 3]; 4];
+    for pixel in 0..16 {
+        let first = split.first(simd, pixel);
+        let index = nearest(simd, pixels, &lines, first, pixel);
+        let between = Between::picked(first, &between[0], &between[1]);
+        let off = between.about(simd, index, TOP, &pixels.color(pixel));
+        let weight = pixels.weight(simd, pixel);
+        let far = far(simd, index, TOP);
+        for channel in 0..3 {
+            let mut off = off[channel];
+            if WEIGHTED {
+                off *= weight[channel];
+            }
+            let last = off * far;
+            slopes[0][channel] += first.select(off - last, zero);
+            slopes[1][channel] += first.select(last, zero);
+            slopes[2][channel] += first.select(zero, off - last);
+            slopes[3][channel] += first.select(zero, last);
+        }
+    }
+    for slope in slopes.as_flattened_mut() {
+        *slope = against(simd, *slope);
+    }
+    slopes
+}
+
+/// About the error of each half by the weights, its indices the nearest along
+/// `between`: what the decoder rounds is left out.
 ///
 /// Out of line, as every move of an endpoint takes it.
 #[inline(never)]
@@ -1023,11 +1186,12 @@ fn errors<S: Simd, const SIGNED: bool, const WEIGHTED: bool>(
                 between[0].line::<WEIGHTED>(simd, TOP),
                 between[1].line::<WEIGHTED>(simd, TOP),
             ];
-            let both = (between, &lines);
             let mut errors = [zero; 2];
             for pixel in 0..16 {
                 let first = split.first(simd, pixel);
-                let (_, off) = nearest::<S, SIGNED, WEIGHTED>(simd, pixels, both, first, pixel);
+                let index = nearest(simd, pixels, &lines, first, pixel);
+                let between = Between::picked(first, &between[0], &between[1]);
+                let off = between.about(simd, index, TOP, &pixels.color(pixel));
                 let error = pixels.squared(simd, &off, pixel);
                 errors[0] += first.select(error, zero);
                 errors[1] += first.select(zero, error);
@@ -1059,7 +1223,7 @@ const REACH: [[f32; 3]; 10] = {
 /// times over all of them. Every move is measured with the indices that are the
 /// nearest then.
 #[cfg_attr(not(debug_assertions), inline(always))]
-fn nudged<S: Simd, const SIGNED: bool, const WEIGHTED: bool>(
+pub(super) fn nudged<S: Simd, const SIGNED: bool, const WEIGHTED: bool>(
     simd: S,
     pixels: &Pixels<'_, S, WEIGHTED>,
     fit: &Fit<S>,
@@ -1083,47 +1247,53 @@ fn nudged<S: Simd, const SIGNED: bool, const WEIGHTED: bool>(
     let mut between = mode.between::<SIGNED>(simd, &pixels.mean);
     let mut errors = self::errors::<S, SIGNED, WEIGHTED>(simd, pixels, &split, &between);
     for _ in 0..sweeps {
+        let ways = ways::<S, WEIGHTED>(simd, pixels, &split, &between);
         for channel in 0..3 {
             let (low, high) = (-reach[channel], reach[channel] - one);
             for end in 0..2 {
-                for way in [one, -one] {
-                    // One end of each half at a time: what either gains is its
-                    // own.
-                    let ends = mode.ends;
-                    let mut next = ends;
-                    next[end][channel] += way;
-                    next[end + 2][channel] += way;
-                    let mut tried = between;
-                    for (half, tried) in tried.iter_mut().enumerate() {
-                        let ends = &next[2 * half..];
-                        tried.set::<SIGNED>(simd, &pixels.mean, ends, mode.step, channel);
-                    }
-                    let found = self::errors::<S, SIGNED, WEIGHTED>(simd, pixels, &split, &tried);
-                    let mut better = [found[0].simd_lt(errors[0]), found[1].simd_lt(errors[1])];
-                    // The first may move only where all the others can still be
-                    // stored from it. The third moves with it by as much.
-                    let base = next[0][channel];
-                    for (half, better) in better.iter_mut().enumerate() {
-                        let moved = next[2 * half + end][channel];
-                        *better = *better & moved.simd_ge(least) & moved.simd_le(top);
-                        if half == 0 && end == 0 {
-                            for other in &ends[1..] {
-                                let far = other[channel] - base;
-                                *better = *better & far.simd_ge(low) & far.simd_le(high);
-                            }
-                        } else {
-                            let far = moved - ends[0][channel];
+                // One end of each half at a time: what either gains is its
+                // own.
+                let ends = mode.ends;
+                let mut next = ends;
+                next[end][channel] += ways[end][channel];
+                next[end + 2][channel] += ways[end + 2][channel];
+                let mut tried = between;
+                for (half, tried) in tried.iter_mut().enumerate() {
+                    let ends = &next[2 * half..];
+                    tried.set::<SIGNED>(simd, &pixels.mean, ends, mode.step, channel);
+                }
+                let found = self::errors::<S, SIGNED, WEIGHTED>(simd, pixels, &split, &tried);
+                let mut better = [found[0].simd_lt(errors[0]), found[1].simd_lt(errors[1])];
+                // The first may move only where all the others can still be
+                // stored from it, and another only where it can. The third
+                // moves at once with the first, so it has to be near enough
+                // to where that is and to where it may go.
+                let base = next[0][channel];
+                for (half, better) in better.iter_mut().enumerate() {
+                    let moved = next[2 * half + end][channel];
+                    *better = *better & moved.simd_ge(least) & moved.simd_le(top);
+                    if half == 0 && end == 0 {
+                        for other in &ends[1..] {
+                            let far = other[channel] - base;
                             *better = *better & far.simd_ge(low) & far.simd_le(high);
                         }
+                    } else {
+                        for from in [ends[0][channel], base] {
+                            let far = moved - from;
+                            *better = *better & far.simd_ge(low) & far.simd_le(high);
+                            if end == 1 {
+                                break;
+                            }
+                        }
                     }
-                    for half in 0..2 {
-                        let at = 2 * half + end;
-                        let moved = better[half];
-                        mode.ends[at][channel] = moved.select(next[at][channel], ends[at][channel]);
-                        errors[half] = moved.select(found[half], errors[half]);
-                        let ends = &mode.ends[2 * half..];
-                        between[half].set::<SIGNED>(simd, &pixels.mean, ends, mode.step, channel);
-                    }
+                }
+                for half in 0..2 {
+                    let at = 2 * half + end;
+                    let moved = better[half];
+                    mode.ends[at][channel] = moved.select(next[at][channel], ends[at][channel]);
+                    errors[half] = moved.select(found[half], errors[half]);
+                    let ends = &mode.ends[2 * half..];
+                    between[half].set::<SIGNED>(simd, &pixels.mean, ends, mode.step, channel);
                 }
             }
         }

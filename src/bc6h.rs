@@ -52,13 +52,13 @@
 //!   ends come nearest to those.
 //! - [`Faster`] codes each block as two lines as well, and keeps the better of
 //!   the two blocks. Of the 32 ways to share the pixels between two lines it
-//!   takes the one that leaves them nearest to the lines. It lays the places
-//!   out in more ways, eight for each of two lines.
-//! - [`Fast`] takes the best three of the 32 ways.
-//! - [`Default`] takes the best six, and tries the first end of each line from
-//!   either side of where it would be. Then it moves the ends of the best block
-//!   of each kind a step at a time, wherever that brings the block nearer to
-//!   the pixels.
+//!   takes the two that leave them nearest to the lines. It lays the places
+//!   out in more ways, six for each of two lines.
+//! - [`Fast`] takes the best four of the 32 ways.
+//! - [`Default`] takes the best six. In the modes whose colours are coarse it
+//!   tries the first end of each line from either side of where it would be.
+//!   Then it moves the ends of the best block of each kind a step at a time,
+//!   wherever that brings the block nearer to the pixels.
 //! - [`Reference`] tries every mode, and every way there is to share the pixels
 //!   between two lines, but for those that look no better than the best so
 //!   far. It takes about 0.15 s a block, and is only good for measuring.

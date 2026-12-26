@@ -257,10 +257,10 @@ fn every_machine_makes_the_same_blocks() {
     // Of 6,120 blocks, some of either kind.
     assert!(lines[3] > 600 && lines[3] < 5500, "{lines:?}");
     let expected = [
-        0x74A5_CCF8_ADE5_9BC9,
-        0xEE58_F9A6_DCEA_2DEC,
-        0x5F16_1704_5FAE_72AF,
-        0x6752_1080_AD3C_6216,
+        0x6037_87CE_4A3C_2C3F,
+        0xB6EE_7408_3648_6995,
+        0xE0D0_A889_51EF_E807,
+        0x0F63_2B6F_AF7E_D427,
     ];
     assert_eq!(digests, expected, "{digests:#018x?}");
 }

@@ -288,17 +288,44 @@ impl<S: Simd> Form<S> {
         self
     }
 
+    /// The form of `channel` alone.
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    pub(super) fn channel(&self, channel: usize) -> Channel<S> {
+        let b = self.b[channel];
+        Channel {
+            first: self.ends[0][channel],
+            last: self.ends[1][channel],
+            a: self.a[channel],
+            twice: b + b,
+            c: self.c[channel],
+            follows: self.follows[channel],
+        }
+    }
+}
+
+/// A channel of a [`Form`].
+#[derive(Clone, Copy)]
+pub(super) struct Channel<S: Simd> {
+    /// The ends that fit best.
+    pub(super) first: F<S>,
+    pub(super) last: F<S>,
+    a: F<S>,
+    twice: F<S>,
+    c: F<S>,
+    follows: F<S>,
+}
+
+impl<S: Simd> Channel<S> {
     /// Where the second end is best where the first is `x` from its best.
     #[cfg_attr(not(debug_assertions), inline(always))]
-    pub(super) fn second(&self, channel: usize, x: F<S>) -> F<S> {
-        self.ends[1][channel] - x * self.follows[channel]
+    pub(super) fn second(&self, x: F<S>) -> F<S> {
+        self.last - x * self.follows
     }
 
-    /// The error in a channel of two ends that are `x` and `y` from the best.
+    /// The error of two ends that are `x` and `y` from the best.
     #[cfg_attr(not(debug_assertions), inline(always))]
-    pub(super) fn error(&self, channel: usize, x: F<S>, y: F<S>) -> F<S> {
-        let b = self.b[channel] * y;
-        x * (self.a[channel] * x + (b + b)) + self.c[channel] * (y * y)
+    pub(super) fn error(&self, x: F<S>, y: F<S>) -> F<S> {
+        x * (self.a * x + self.twice * y) + self.c * (y * y)
     }
 }
 
@@ -594,6 +621,63 @@ impl<S: Simd> Line<S> {
     }
 }
 
+/// Which modes are worth fitting to a block's ends, for modes taken from the
+/// finest endpoints to the coarsest.
+///
+/// Once a mode can store the ends as they are, none that is coarser is better.
+/// And one that can't store them by far ([`FAR`]) is worse than the one that
+/// can. What a lane is worth fitting to is its own, and a mode that no lane is,
+/// is skipped.
+#[derive(Clone, Copy)]
+pub(super) struct Worth<S: Simd> {
+    /// How far apart the ends are that have to be stored near each other.
+    spread: F<S>,
+    /// Where no mode so far could store them.
+    left: M<S>,
+}
+
+/// How many times farther apart than a mode can store them two ends may be, for
+/// it to be worth drawing them together. With half as many, blocks that are
+/// nearly flat lose: the next mode's endpoints are 16 times as coarse.
+const FAR: f32 = 3.0;
+
+impl<S: Simd> Worth<S> {
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    pub(super) fn new(simd: S, spread: F<S>) -> Self {
+        Self {
+            spread,
+            left: spread.simd_ge(F::splat(simd, 0.0)),
+        }
+    }
+
+    /// Where the next mode is worth fitting, whose endpoints have `bits` bits,
+    /// and whose differences `difference`, or none.
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    pub(super) fn next<const SIGNED: bool>(
+        &mut self,
+        simd: S,
+        bits: u32,
+        [most, least]: [Option<u32>; 2],
+    ) -> M<S> {
+        let step = (1u32 << (16 - bits)) as f32 * if SIGNED { 31.0 / 32.0 } else { 31.0 / 64.0 };
+        let (Some(most), Some(least)) = (most, least) else {
+            return self.left;
+        };
+        let most = (1u32 << (most - 1)) as f32 * step;
+        let least = ((1u32 << (least - 1)) as f32 - 1.0) * step;
+        let worth = self.left & self.spread.simd_le(F::splat(simd, FAR * most));
+        self.left &= self.spread.simd_gt(F::splat(simd, least));
+        worth
+    }
+}
+
+/// A step against `slope`: up where the error falls that way, and else down.
+#[cfg_attr(not(debug_assertions), inline(always))]
+pub(super) fn against<S: Simd>(simd: S, slope: F<S>) -> F<S> {
+    let one = F::splat(simd, 1.0);
+    slope.simd_lt(F::splat(simd, 0.0)).select(one, -one)
+}
+
 /// The least and the greatest endpoint of a mode in which two are `step` apart
 /// of sixteen bits.
 #[cfg_attr(not(debug_assertions), inline(always))]
@@ -655,11 +739,14 @@ impl<S: Simd> Between<S> {
         self.way[channel] = second - first;
     }
 
-    /// `one` where `which` is set, and `other` elsewhere, but for the ends.
+    /// `one` where `which` is set, and `other` elsewhere.
     #[cfg_attr(not(debug_assertions), inline(always))]
     pub(super) fn picked(which: M<S>, one: &Self, other: &Self) -> Self {
         Self {
-            decoded: one.decoded,
+            decoded: [
+                picked(which, &one.decoded[0], &other.decoded[0]),
+                picked(which, &one.decoded[1], &other.decoded[1]),
+            ],
             start: picked(which, &one.start, &other.start),
             way: picked(which, &one.way, &other.way),
         }
@@ -669,6 +756,19 @@ impl<S: Simd> Between<S> {
     #[cfg_attr(not(debug_assertions), inline(always))]
     pub(super) fn line<const WEIGHTED: bool>(&self, simd: S, top: f32) -> Line<S> {
         Line::new::<WEIGHTED>(simd, &self.decoded, top)
+    }
+
+    /// About how far `color`, from the block's mean, is from what the index
+    /// `index`, of up to `top`, decodes to: all but the decoder's rounding.
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    pub(super) fn about(&self, simd: S, index: F<S>, top: f32, color: &Color<S>) -> Color<S> {
+        let far = far(simd, index, top);
+        let mut off = *color;
+        for channel in 0..3 {
+            let [first, second] = [self.decoded[0][channel], self.decoded[1][channel]];
+            off[channel] = first + far * (second - first) - color[channel];
+        }
+        off
     }
 
     /// How far `values` are from what the index `index`, of up to `top`,

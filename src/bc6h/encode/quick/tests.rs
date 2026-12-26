@@ -13,6 +13,7 @@ use crate::bc6h::encode::{Fitted, fit, read};
 use crate::bc6h::fields::Fields;
 use crate::bc6h::tables::MODES;
 use crate::bc7::block::tests::Random;
+use crate::bptc::PARTITIONS2;
 use crate::encode::Effort;
 use crate::testing::{fresh, host_levels};
 
@@ -150,6 +151,71 @@ fn a_step_between_two_greys_gets_two_lines() {
             };
             assert!(found.error < 50_000.0, "{effort:?} {found:?}");
         }
+    }
+}
+
+/// Blocks whose ends are about as far apart as a mode can store them: every
+/// difference has to fit its bits, whichever ends are moved at once, or the
+/// block decodes to something else than was measured.
+#[test]
+fn ends_as_far_apart_as_a_mode_can_store_come_out_as_measured() {
+    let mut random = Random(fresh(93));
+    let level = host_levels()[0];
+    for n in 0..400u64 {
+        let signed = n % 2 == 1;
+        // From a few steps to all there are.
+        let far = 1i64 << (3 + n % 12);
+        let run: Vec<Texels> = (0..LANES)
+            .map(|_| {
+                let mut corner = || {
+                    let least = if signed { -0x7BFF } else { 0 };
+                    let from = least + random.below((0x7BFF - least) as u64) as i64;
+                    [0, 1, 2].map(|_| {
+                        let to = from + random.below(2 * far as u64 + 1) as i64 - far;
+                        to.clamp(least, 0x7BFF) as i16
+                    })
+                };
+                let ends = [corner(), corner(), corner()];
+                let two = [
+                    ends[0],
+                    ends[0].map(|v| v.saturating_add(7).min(0x7BFF)),
+                    ends[1],
+                    ends[2],
+                ];
+                let block = core::array::from_fn(|pixel| {
+                    let half = usize::from(PARTITIONS2[n as usize % 32][pixel]);
+                    two[2 * half + pixel % 2]
+                });
+                Texels::uniform(&block, signed)
+            })
+            .collect();
+        for effort in EFFORTS {
+            for (texels, fitted) in run.iter().zip(quick(level, effort, &run)) {
+                checked(texels, &fitted);
+            }
+        }
+    }
+}
+
+/// Nearly flat blocks of a signed image, which are nearest in the finest mode
+/// though it can't store their ends as far apart as they are.
+#[test]
+fn a_block_a_little_too_wide_for_the_finest_mode_still_gets_it() {
+    // Chosen: the fit is a quick one, and of any blocks this holds as a rule.
+    let mut random = Random(94);
+    let level = host_levels()[0];
+    let run: Vec<Texels> = (0..LANES)
+        .map(|_| {
+            let base = [0, 1, 2].map(|_| -12_000 - random.below(4000) as i16);
+            let block = core::array::from_fn(|pixel| {
+                let along = (pixel as i16 * 12) / 15;
+                base.map(|value| value + along + random.below(2) as i16)
+            });
+            Texels::uniform(&block, true)
+        })
+        .collect();
+    for fitted in quick(level, Effort::Fastest, &run) {
+        assert!(fitted.error < 250.0, "{fitted:?}");
     }
 }
 
