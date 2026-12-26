@@ -50,7 +50,6 @@ fn singles_are_rounded_in_lanes_as_one_at_a_time() {
             singles.push(near | (u32::from(bits & 1) << 31));
         }
     }
-    singles.extend((0..100_000).map(|_| random.next() as u32));
     singles.extend([
         0x7F80_0000,
         0xFF80_0000,
@@ -59,9 +58,13 @@ fn singles_are_rounded_in_lanes_as_one_at_a_time() {
         0x477F_F000,
         0x477F_EFFF,
     ]);
+    let len = (singles.len() + 100_000).next_multiple_of(16);
+    singles.resize_with(len, || random.next() as u32);
     for level in host_levels() {
         dispatch!(level, simd => {
-            for run in singles.as_chunks::<16>().0 {
+            let (runs, rest) = singles.as_chunks::<16>();
+            assert_eq!(rest, []);
+            for run in runs {
                 let found = half(simd, U::load_array(simd, *run));
                 for (n, &bits) in run.iter().enumerate() {
                     let single = f32::from_bits(bits);
