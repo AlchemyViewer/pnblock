@@ -10,14 +10,15 @@
 //! First each part is fitted by itself, in endpoints of a mode's fineness but
 //! however far apart ([`Free`]). As far as the search can tell, no block of any
 //! mode with endpoints so fine is better than those two lines together. Modes of
-//! one fineness share them. Where the mode can store the two as they are, that is its block.
+//! one fineness share them. Where the mode can store the two as they are, that
+//! is its block.
 //!
-//! Where it can't, the lines are fitted again, together ([`turns`]). With the
-//! indices held, a channel's four endpoints are the least of a quadratic with
-//! the others all in reach of the first. For each place of the first that
-//! splits into one problem for the second endpoint and one for the other
-//! line's two, and how good the place is curves one way only. So the best is
-//! found by closing in on it, and then by the exact error of what is around
+//! Where it can't, the lines are fitted again, together ([`Halves::turns`]).
+//! With the indices held, a channel's four endpoints are the least of a
+//! quadratic with the others all in reach of the first. For each place of the
+//! first that splits into one problem for the second endpoint and one for the
+//! other line's two, and how good the place is curves one way only. So the best
+//! is found by closing in on it, and then by the exact error of what is around
 //! ([`four`]).
 
 #[cfg(test)]
