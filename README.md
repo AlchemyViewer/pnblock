@@ -27,11 +27,12 @@ code on every modern CPU, and gives the same bytes on every machine.
   correct answer, and pnblock gives it. BC1 to BC5 leave the rounding to
   each decoder, so you choose: exact values (the default), or bit-for-bit
   what AMD, Apple, Intel or NVIDIA hardware produces.
-- **Encoders for colour, normal maps and masks.** BC7 for colour, BC1 for
-  colour at half the size, BC5 for normal maps, and BC4 for roughness,
-  occlusion and masks, all with one call. BC2 and BC3 are there for programs
-  that need them. Each has five efforts, from quick
-  ones for textures as they stream in up to an exhaustive reference search.
+- **Encoders for colour, HDR light, normal maps and masks.** BC7 for colour,
+  BC1 for colour at half the size, BC6H for skies, lightmaps and other HDR
+  images, BC5 for normal maps, and BC4 for roughness, occlusion and masks, all
+  with one call. BC2 and BC3 are there for programs that need them. Each has
+  five efforts, from quick ones for textures as they stream in up to an
+  exhaustive reference search.
 - **The same output everywhere.** Every decoder and every effort
   writes identical bytes whether it runs on AVX-512, AVX2, SSE4.2, NEON,
   WebAssembly SIMD or plain scalar code. An encode does so with the same
@@ -370,7 +371,9 @@ encoded by `pnblock::bc6h`. Its `Settings` are the format and the effort:
 
 - `Settings::bc6h` for numbers from 0 up, as most HDR images have. It gives
   them one more bit than the signed format.
-- `Settings::bc6h_sfloat` for numbers that go below 0.
+- `Settings::bc6h_sfloat` for numbers that go below 0. A block with numbers on
+  both sides of 0 comes out poorly. If you know the least your data can be,
+  subtract it, encode the result as unsigned, and add it again in the shader.
 
 The pixels are half floats or single floats, four to a pixel, and their alpha
 isn't read. Infinity and anything past 65,504, the largest half float, becomes

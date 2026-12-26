@@ -5,6 +5,11 @@
 //! probes, lightmaps and emissive colour. It comes unsigned, from 0 to 65,504,
 //! and signed, from -65,504 to 65,504.
 //!
+//! Use the unsigned format where you can: it is a little more precise, and a
+//! signed block with numbers on both sides of 0 comes out poorly. If you know
+//! the least your data can be, subtract it, encode the result as unsigned, and
+//! add it again in the shader.
+//!
 //! - [`Settings`] picks the format and the effort.
 //! - [`Encoder`] encodes with them, and each encode returns a [`Report`] of
 //!   how closely the blocks match the pixels.
