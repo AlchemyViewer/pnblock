@@ -236,6 +236,10 @@ required-features = ["parallel"]
 # The tests of the encoders, or of every public type, which a build without
 # the encoders leaves out.
 [[test]]
+name = "bc6h_encode"
+required-features = ["encode"]
+
+[[test]]
 name = "debug"
 required-features = ["encode"]
 

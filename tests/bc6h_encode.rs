@@ -1,5 +1,4 @@
 //! BC6H encoded as a caller encodes it, and what its blocks decode to.
-#![cfg(feature = "encode")]
 
 #[path = "bc6h_encode/input.rs"]
 mod input;
@@ -147,6 +146,58 @@ fn no_effort_betters_the_best_blocks() {
             }
         }
     }
+}
+
+/// What each format makes of an image at each effort, as digests: the same
+/// on every machine and at every instruction set, which the tests' runs on
+/// other architectures hold. The reference search has a test of its own beside
+/// its code.
+#[test]
+fn every_machine_makes_the_same_blocks() {
+    /// FNV-1a.
+    fn digest(bytes: &[u8]) -> u64 {
+        bytes.iter().fold(0xCBF2_9CE4_8422_2325, |hash, &byte| {
+            (hash ^ u64::from(byte)).wrapping_mul(0x100_0000_01B3)
+        })
+    }
+    let (width, height) = (77, 38);
+    let image = image(77 * 38, 77, 7);
+    let images = PIXELS.map(|pixels| bytes(&image, pixels));
+    let mut digests = Vec::new();
+    for effort in &EFFORTS[..4] {
+        let mut all = Vec::new();
+        for format in FORMATS {
+            let settings = settings(format, *effort);
+            let [halves, singles] = [0, 1].map(|n| {
+                let pixels = Pixels::packed(&images[n], width, height, PIXELS[n]);
+                let (blocks, report) = encode(settings, pixels);
+                for level in Level::available() {
+                    let mut again = vec![0; blocks.len()];
+                    let encoder = Encoder::at(settings, level).expect("a level it has");
+                    assert_eq!(encoder.encode(pixels, &mut again), Ok(report));
+                    assert!(again == blocks, "{level:?}, {settings:?}");
+                }
+                (blocks, report)
+            });
+            // The half floats are those the single ones are rounded to.
+            assert!(halves == singles, "{settings:?}");
+            let (blocks, report) = halves;
+            all.extend_from_slice(&blocks);
+            for number in [report.error(), report.worst(), report.psnr()] {
+                all.extend_from_slice(&number.to_le_bytes());
+            }
+        }
+        digests.push(digest(&all));
+    }
+    assert_eq!(
+        digests,
+        [
+            0xaeff_c29a_e6de_96ff,
+            0xea7c_9bca_b7e3_e872,
+            0x9a7c_a86a_b874_ee84,
+            0x4423_dc12_b10d_23a9,
+        ]
+    );
 }
 
 /// Every half float there is, in blocks of one colour each: they decode to
@@ -442,8 +493,7 @@ fn an_encode_fits_the_stack_the_docs_give() {
     for (pixels, data) in PIXELS.map(|pixels| (pixels, bytes(&image, pixels))) {
         for level in Level::available() {
             for (format, effort) in FORMATS.into_iter().flat_map(|f| EFFORTS.map(|e| (f, e))) {
-                // The other formats' sizes: BC6H's own are not measured yet. The
-                // reference effort takes as much for one block as for all.
+                // The reference effort takes as much for one block as for all.
                 let (kb, width, height) = match effort {
                     Effort::Reference => (256, 4, 4),
                     _ => (128, 70, 37),
