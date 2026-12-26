@@ -1,14 +1,14 @@
 # pnblock for JavaScript
 
 **[pnblock]'s BC texture decoders and encoders, compiled to WebAssembly.**
-It decodes every BC format, BC1 to BC7, and encodes all of them but BC6H,
-with typed options and results.
+It decodes and encodes every BC format, BC1 to BC7, with typed options and
+results.
 
 - **Textures on any device.** Decode BC textures where the GPU can't read
   them, as on many phones, or to show what a DDS or KTX2 file holds.
 - **Textures from a page.** In a worker, encode a canvas, a photo or a
   render to BC7, or a normal map to BC5, at a quarter of its memory, or
-  colours to BC1 at an eighth.
+  colours to BC1 and an HDR sky to BC6H at an eighth.
 - **WebGPU's names.** A block format is the string `createTexture` takes,
   such as `"bc7-rgba-unorm"`.
 - **Same results.** It gives the native library's pixels and blocks, byte
@@ -31,8 +31,8 @@ with typed options and results.
 
 | Module | What it holds | WebAssembly | Over brotli |
 |---|---|---|---|
-| `pnblock` | Everything: the decoders and the encoders. | 4.7 MiB | 702 KiB |
-| `pnblock/decode` | The decoders alone, with the same API. | 519 KiB | 56 KiB |
+| `pnblock` | Everything: the decoders and the encoders. | 4.6 MiB | 701 KiB |
+| `pnblock/decode` | The decoders alone, with the same API. | 574 KiB | 63 KiB |
 
 A page that only shows textures wants `pnblock/decode`, which leaves the
 encoders out of what it fetches.
@@ -203,13 +203,14 @@ Choose the format by what the image holds:
 | `bc2-rgba-unorm-srgb` | Programs that need it: its alpha has 16 steps | 16 |
 | `bc5-rg-unorm`, `bc5-rg-snorm` | The X and Y of a normal map; the shader works out Z | 16 |
 | `bc4-r-unorm`, `bc4-r-snorm` | One channel: roughness, occlusion, a mask, a height map | 8 |
-
-BC6H has no encoder: it is decoded only.
+| `bc6h-rgb-ufloat` | HDR light: a sky, a reflection probe, a lightmap | 16 |
+| `bc6h-rgb-float` | HDR data that goes below 0 | 16 |
 
 Pixels are read as RGBA, a byte for each channel, as `ImageData` holds them.
-BC5 takes red and green from them, and BC4 takes red. Values are encoded as
-they are, so a name with `-srgb` gives the same blocks as the one without:
-use the one the texture has.
+BC5 takes red and green from them, and BC4 takes red. BC6H is encoded from
+[floats](#bc6h) instead. Values are encoded as they are, so a name with
+`-srgb` gives the same blocks as the one without: use the one the texture
+has.
 
 A fifth argument holds the options. Every format takes `effort`:
 
@@ -224,18 +225,19 @@ const { blocks, report } = encodeBlocks("bc5-rg-unorm", data, width, height, {
 An encode runs to its end before anything else on its thread does, so the
 effort decides whether a page can wait for it:
 
-| `effort` | BC7 | BC1 | BC5 | BC4 | Good for |
-|---|---|---|---|---|---|
-| `"fastest"` | 15 to 20 ms | 2 to 3 ms | 4 to 5 ms | 2 to 3 ms | Textures as they load, in a worker |
-| `"faster"` | 20 to 35 ms | 3 to 5 ms | 6 to 10 ms | 3 to 5 ms | The same, with a little time to spare |
-| `"fast"` | 25 to 45 ms | 9 to 11 ms | 8 to 16 ms | 5 to 8 ms | Blocks encoded once and kept, as in a cache |
-| `"default"` | 65 to 140 ms | 14 to 20 ms | 13 to 34 ms | 9 to 17 ms | Tools, where someone asked for the encode and waits for it |
+| `effort` | BC7 | BC1 | BC5 | BC4 | BC6H | Good for |
+|---|---|---|---|---|---|---|
+| `"fastest"` | 15 to 20 ms | 2 to 3 ms | 4 to 5 ms | 2 to 3 ms | 15 to 20 ms | Textures as they load, in a worker |
+| `"faster"` | 20 to 35 ms | 3 to 5 ms | 6 to 10 ms | 3 to 5 ms | 65 to 75 ms | The same, with a little time to spare |
+| `"fast"` | 25 to 45 ms | 9 to 11 ms | 8 to 16 ms | 5 to 8 ms | 135 to 165 ms | Blocks encoded once and kept, as in a cache |
+| `"default"` | 65 to 140 ms | 14 to 20 ms | 13 to 34 ms | 9 to 17 ms | 550 to 570 ms | Tools, where someone asked for the encode and waits for it |
 
 These are for a 1024×1024 texture, on one thread, in Node 24 on a Ryzen 9
 9950X3D. Each is the least of 40 runs: for BC7 from a colour texture to a
-normal map, for BC1 over colour textures and a cut-out, and for BC5 and BC4
-from a smooth map to a mask with sharp edges. A phone takes several times as
-long. If you name no effort you get `"default"`, as in the native library.
+normal map, for BC1 over colour textures and a cut-out, for BC5 and BC4 from
+a smooth map to a mask with sharp edges, and for BC6H from a smooth sky to
+noise. A phone takes several times as long. If you name no effort you get
+`"default"`, as in the native library.
 
 BC3 takes about as long as BC1 and BC4 together, and BC2 about as long as
 BC1. At the two lowest efforts each takes a millisecond or so more.
@@ -386,6 +388,64 @@ A large image can be encoded a band of rows at a time, where each band but
 the last is a multiple of 4 rows. The bands' blocks, one after another, are
 the whole image's.
 
+### BC6H
+
+BC6H holds red, green and blue as half floats, so its colours can be far
+brighter than white. It has no alpha.
+
+- **`bc6h-rgb-ufloat`** holds numbers from 0 to 65504. It is the one for
+  light, which is never below 0: skies, reflection probes, lightmaps and
+  glowing materials.
+- **`bc6h-rgb-float`** holds numbers from -65504 to 65504, a little less
+  closely. A block with numbers on both sides of 0 comes out poorly. If you
+  know the least your data can be, take that away from all of it, use
+  `bc6h-rgb-ufloat`, and add it again in the shader.
+
+In WebGL both come with the `EXT_texture_compression_bptc` extension, as BC7
+does.
+
+The pixels are floats, four to a pixel, of which alpha is not looked at:
+
+```js
+// Light as linear RGBA: here a canvas's, made four times as bright.
+const light = Float32Array.from(data, (value) => 4 * (value / 255) ** 2.2);
+const { blocks, report } = encodeBlocks("bc6h-rgb-ufloat", light, width, height, {
+  effort: "fast",
+});
+console.log(`${report.psnr.toFixed(1)} dB`);
+```
+
+The typed array says which floats they are, so there is no need to name
+their `pixelFormat`:
+
+| From a | It holds | `pixelFormat` |
+|---|---|---|
+| `Uint16Array` | Half floats as their bits, as `decodeBlocks` gives them, and WebGL's `readPixels` as `HALF_FLOAT` | `rgba16f` |
+| `Float16Array`, in an engine that has it | Half floats | `rgba16f` |
+| `Float32Array` | Single floats, each encoded as the half float nearest to it | `rgba32f` |
+
+**Numbers that BC6H can't hold are changed first.** NaN becomes 0. Infinity,
+and anything past 65504, becomes 65504, or -65504 below 0. In
+`bc6h-rgb-ufloat` anything below 0 becomes 0.
+
+| Option | What it does |
+|---|---|
+| `effort` | How much work to do: the [table above](#which-effort). |
+| `pixelFormat` | `"rgba16f"` or `"rgba32f"`: the table above. |
+| `stride` | The bytes from one row to the next, where rows are padded: the `bytesPerRow` of a buffer that WebGPU copied a texture to. |
+| `flipRows` | Encodes the last row first, for pixels that WebGL's `readPixels` gave. |
+
+**The report** says how closely the blocks match the pixels:
+
+| Field | What it is |
+|---|---|
+| `psnr` | The peak signal-to-noise ratio, in decibels. Higher is closer, and `Infinity` is exact. Its peak is higher than any real image's, so compare it only with other encodes to BC6H. |
+| `error`, `worst` | The squared error of the image, and of its worst block, in steps from one half float to the next. A step is about a thousandth of a value, so errors count alike in the dark and in the light. |
+| `pixels`, `blocks` | How many of each there were. |
+
+A large image can be encoded a band of rows at a time, as [BC4 and
+BC5](#bc4-and-bc5) can.
+
 ### BC7
 
 BC7 has options of its own. Colour textures want `metric: "perceptual"`,
@@ -485,7 +545,7 @@ Where an image's sizes or formats don't go together, the call throws an
 | `"badAboveSize"` | `above` is not one row of the image's blocks. |
 | `"tooLarge"` | The module, or JavaScript, has no room for the image. |
 | `"badOption"` | The block format does not take an option it was given, or its pixels lack the `channel` asked for. |
-| `"unsupported"` | The block format has no encoder, or the package was built without `rdo`, which an option asks for. |
+| `"unsupported"` | The package was built without `rdo`, which an option asks for. |
 
 An argument or an option that is wrong by itself throws a `TypeError`
 where its type is wrong, or a `RangeError` where its value is. An unknown
@@ -532,9 +592,7 @@ in JavaScript:
 
 - **Errors are thrown**, rather than returned as statuses. The codes are
   the same, but for two. `"badOption"` is this package's own, and
-  `"unsupported"` stands for two statuses: `PNBLOCK_NO_ENCODER`, for a
-  format with no encoder, and `PNBLOCK_UNSUPPORTED`, for an `rdo` option in
-  a package built without it.
+  `PNBLOCK_NO_ENCODER` has none, as `encodeBlocks` encodes to every format.
 - **Results are allocated for you**, with no padding between rows.
 - **There is no merging of reports.** Where you encode an image in bands,
   each band's report is its own.

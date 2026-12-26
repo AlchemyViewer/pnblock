@@ -71,12 +71,12 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `parallel` feature, which is off by default.
 - `pnblock-wasm`, a JavaScript package built for WebAssembly with
   `cargo xtask wasm`, with TypeScript types. It decodes every format, named as
-  WebGPU names it, by every profile, and encodes all of them but BC6H
-  with every setting but `Effort::Reference`, to the native library's
-  bytes. `encodeBlocks` encodes to any of them. It holds two modules:
-  the whole, and the decoders alone, a tenth of its size. The `rdo` option
-  needs a package built with `--unstable-rdo`: without it, an encode
-  given `rdo` throws a `PnblockError` of code `"unsupported"`.
+  WebGPU names it, by every profile, and encodes to every format with every
+  setting but `Effort::Reference`, to the native library's bytes.
+  `encodeBlocks` encodes to any of them, BC6H from half or single floats. It
+  holds two modules: the whole, and the decoders alone, a tenth of its size.
+  The `rdo` option needs a package built with `--unstable-rdo`: without it,
+  an encode given `rdo` throws a `PnblockError` of code `"unsupported"`.
 - `Profile::Apple` decodes as Apple's GPUs do. It matches an M1 and an M2
   Max on every value of BC1 to BC5, floats bit for bit, through Metal,
   Vulkan and OpenGL, and gives BC7's reserved mode their opaque black. It

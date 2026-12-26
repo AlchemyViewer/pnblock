@@ -1,17 +1,21 @@
-//! Pixels to blocks: `encodeBlocks`, which encodes to every format that
-//! pnblock has an encoder for, and what it shares with `encodeBc7`.
+//! Pixels to blocks: `encodeBlocks`, which encodes to every format, and what
+//! it shares with `encodeBc7`.
 
+mod bc6h;
 mod bc7;
 mod rgtc;
 mod s3tc;
 
-use js_sys::{Array, Int8Array, Int16Array, JsString, Uint8Array, Uint8ClampedArray, Uint16Array};
+use js_sys::{
+    Array, Float32Array, Int8Array, Int16Array, JsString, Uint8Array, Uint8ClampedArray,
+    Uint16Array,
+};
 use pnblock::{Effort, Format, Metric, PixelFormat, Pixels};
 use wasm_bindgen::prelude::*;
 
 pub use bc7::{Bc7Encoder, encode_bc7};
 
-use crate::format::{BLOCK_FORMATS, block_format};
+use crate::format::block_format;
 use crate::js::{self, Bytes, Options};
 use crate::types::{BlockEncodeFormat, BlockEncodeOptions, BlockPixels, EncodedBlocks, JsNumber};
 
@@ -26,8 +30,8 @@ const EFFORTS: &[(&str, Effort)] = &[
 ];
 
 /// The names of every pixel format that some block format is encoded from:
-/// those of colours, which are `Bc7PixelFormat`'s, and then those of one or
-/// two channels.
+/// those of colours, which are `Bc7PixelFormat`'s, then those of one or two
+/// channels, and then BC6H's floats.
 const SOURCES: &[(&str, PixelFormat)] = &[
     ("rgba8", PixelFormat::Rgba8),
     ("bgra8", PixelFormat::Bgra8),
@@ -36,6 +40,8 @@ const SOURCES: &[(&str, PixelFormat)] = &[
     ("rg8", PixelFormat::Rg8),
     ("r16", PixelFormat::R16),
     ("rg16", PixelFormat::Rg16),
+    ("rgba16f", PixelFormat::Rgba16f),
+    ("rgba32f", PixelFormat::Rgba32f),
 ];
 
 /// The name of `format`, one of [`SOURCES`].
@@ -44,21 +50,21 @@ fn name(format: PixelFormat) -> &'static str {
     found.map_or("", |&(name, _)| name)
 }
 
-/// The options that an encode to `format` takes; none where pnblock has no
-/// encoder for it.
-fn takes(format: Format) -> Option<Vec<&'static str>> {
+/// The options that an encode to `format` takes.
+fn takes(format: Format) -> Vec<&'static str> {
     match format {
-        Format::Bc7 => Some(bc7::keys()),
-        Format::Bc1Rgb => Some([&s3tc::KEYS[..], &[s3tc::BLACK]].concat()),
-        Format::Bc1Rgba => Some([&s3tc::KEYS[..], &[s3tc::ALPHA_CUTOFF]].concat()),
-        Format::Bc2 => Some([&s3tc::KEYS[..], &[s3tc::CLEAR_COLOR]].concat()),
+        Format::Bc1Rgb => [&s3tc::KEYS[..], &[s3tc::BLACK]].concat(),
+        Format::Bc1Rgba => [&s3tc::KEYS[..], &[s3tc::ALPHA_CUTOFF]].concat(),
+        Format::Bc2 => [&s3tc::KEYS[..], &[s3tc::CLEAR_COLOR]].concat(),
         Format::Bc3 => {
             let own = [s3tc::CLEAR_COLOR, s3tc::EXACT_EXTREMES];
-            Some([&s3tc::KEYS[..], &own].concat())
+            [&s3tc::KEYS[..], &own].concat()
         }
-        Format::Bc4Unorm => Some([&rgtc::KEYS[..], &[rgtc::CHANNEL]].concat()),
-        Format::Bc4Snorm | Format::Bc5Unorm | Format::Bc5Snorm => Some(rgtc::KEYS.to_vec()),
-        _ => None,
+        Format::Bc4Unorm => [&rgtc::KEYS[..], &[rgtc::CHANNEL]].concat(),
+        Format::Bc4Snorm | Format::Bc5Unorm | Format::Bc5Snorm => rgtc::KEYS.to_vec(),
+        Format::Bc6hUfloat | Format::Bc6hSfloat => bc6h::KEYS.to_vec(),
+        // BC7, the one format left that the package has a name for.
+        _ => bc7::keys(),
     }
 }
 
@@ -73,14 +79,15 @@ fn takes(format: Format) -> Option<Vec<&'static str>> {
 ///
 /// # Errors
 ///
-/// Throws a `PnblockError` with code `"unsupported"` where pnblock has no
-/// encoder for `format`, `"badOption"` where `format` does not take an
-/// option, `"badPixelFormat"` where it is not encoded from such pixels,
-/// `"badPixelsSize"` where `pixels` is not the image's size, `"badStride"`
-/// where `options.stride` is less than a row of it, `"badAboveSize"` where
-/// `options.above` is not a row of its blocks, and `"tooLarge"` where the
-/// module's memory has no room for it; and a `TypeError` or a `RangeError`
-/// for an argument or an option of the wrong type or out of range.
+/// Throws a `PnblockError` with code `"badOption"` where `format` does not
+/// take an option, `"badPixelFormat"` where it is not encoded from such
+/// pixels, `"badPixelsSize"` where `pixels` is not the image's size,
+/// `"badStride"` where `options.stride` is less than a row of it,
+/// `"badAboveSize"` where `options.above` is not a row of its blocks,
+/// `"unsupported"` for `options.rdo` in a package built without it, and
+/// `"tooLarge"` where the module's memory has no room for the image; and a
+/// `TypeError` or a `RangeError` for an argument or an option of the wrong
+/// type or out of range.
 #[wasm_bindgen(js_name = encodeBlocks, skip_typescript)]
 pub fn encode_blocks(
     format: &BlockEncodeFormat,
@@ -96,7 +103,7 @@ pub fn encode_blocks(
     let options = Options::new(options, &known)?;
     let to = block_format(format.unchecked_ref())?;
     let given = String::from(format.unchecked_ref::<JsString>());
-    let takes = takes(to).ok_or_else(|| no_encoder(&given))?;
+    let takes = takes(to);
     for key in known {
         if !takes.contains(&key) && options.value(key)?.is_some() {
             return Err(js::error(
@@ -118,6 +125,8 @@ pub fn encode_blocks(
         rgtc::encode(settings, &image()?)
     } else if let Some(settings) = s3tc::settings(to, &options)? {
         s3tc::encode(settings, &image()?)
+    } else if let Some(settings) = bc6h::settings(to, &options)? {
+        bc6h::encode(settings, &image()?)
     } else {
         let encoder = bc7::encoder(&options)?;
         let above = bc7::above(&options)?;
@@ -159,21 +168,24 @@ fn metric(options: &Options) -> Result<Metric, JsValue> {
     js::choice(&value, &name, &names)
 }
 
-/// The refusal to encode to the block format named `given`, which has no
-/// encoder.
-fn no_encoder(given: &str) -> JsValue {
-    let encoded: Vec<&str> = BLOCK_FORMATS
-        .iter()
-        .filter(|&&(_, (format, _))| takes(format).is_some())
-        .map(|&(name, _)| name)
-        .collect();
-    js::error(
-        "unsupported",
-        &format!(
-            "pnblock has no encoder for {given} blocks, but for {}",
-            encoded.join(", ")
-        ),
-    )
+#[wasm_bindgen]
+extern "C" {
+    /// `Float16Array`, which `js_sys` lacks, as some engines do. The check
+    /// for one needs no such global: without it, no value is one.
+    type Float16Array;
+}
+
+/// What the values of a typed array are.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Unsigned8,
+    Signed8,
+    /// Integers, or half floats as their bits: `decodeBlocks` gives BC6H's
+    /// so.
+    Unsigned16,
+    Signed16,
+    Float16,
+    Float32,
 }
 
 /// The typed array that a caller's pixels are in.
@@ -181,41 +193,57 @@ struct Values {
     bytes: Bytes,
     /// What it is, in an error's message.
     array: &'static str,
-    /// Whether its values are of 16 bits, and not 8.
-    wide: bool,
-    signed: bool,
+    kind: Kind,
 }
 
 impl Values {
     fn new(pixels: &JsValue) -> Result<Self, JsValue> {
         macro_rules! read {
-            ($($array:ident, $name:literal, $wide:literal, $signed:literal;)*) => {$(
+            ($($array:ident, $name:literal, $kind:ident;)*) => {$(
                 if let Some(array) = pixels.dyn_ref::<$array>() {
                     return Ok(Self {
                         bytes: Bytes::of(array),
                         array: $name,
-                        wide: $wide,
-                        signed: $signed,
+                        kind: Kind::$kind,
                     });
                 }
             )*};
         }
         read! {
-            Uint8Array, "a Uint8Array", false, false;
-            Uint8ClampedArray, "a Uint8ClampedArray", false, false;
-            Int8Array, "an Int8Array", false, true;
-            Uint16Array, "a Uint16Array", true, false;
-            Int16Array, "an Int16Array", true, true;
+            Uint8Array, "a Uint8Array", Unsigned8;
+            Uint8ClampedArray, "a Uint8ClampedArray", Unsigned8;
+            Int8Array, "an Int8Array", Signed8;
+            Uint16Array, "a Uint16Array", Unsigned16;
+            Int16Array, "an Int16Array", Signed16;
+            Float16Array, "a Float16Array", Float16;
+            Float32Array, "a Float32Array", Float32;
         }
         Err(js::type_error(
-            "pixels must be a Uint8Array, a Uint8ClampedArray, an Int8Array, a Uint16Array or an Int16Array",
+            "pixels must be a Uint8Array, a Uint8ClampedArray, an Int8Array, a Uint16Array, an Int16Array, a Float16Array or a Float32Array",
         ))
+    }
+}
+
+/// The kinds of value that blocks of `format` are encoded from, and the typed
+/// arrays that hold them, in an error's message.
+fn kinds(format: Format) -> (&'static [Kind], &'static str) {
+    use Kind::{Float16, Float32, Signed8, Signed16, Unsigned8, Unsigned16};
+    if format.is_float() {
+        let arrays = "a Uint16Array, a Float16Array or a Float32Array";
+        (&[Unsigned16, Float16, Float32], arrays)
+    } else if format.is_signed() {
+        (&[Signed8, Signed16], "an Int8Array or an Int16Array")
+    } else if format.channels() > 2 {
+        (&[Unsigned8], "a Uint8Array or a Uint8ClampedArray")
+    } else {
+        let arrays = "a Uint8Array, a Uint8ClampedArray or a Uint16Array";
+        (&[Unsigned8, Unsigned16], arrays)
     }
 }
 
 /// The pixel format of `pixels`, to encode to blocks of `to`, which the
 /// caller named `given`: the one that `options` name, or else RGBA for bytes
-/// and the block format's own channels for any other values.
+/// and for floats, and the block format's own channels for any other values.
 fn source(
     pixels: &Values,
     to: Format,
@@ -224,26 +252,22 @@ fn source(
 ) -> Result<PixelFormat, JsValue> {
     let refused = |message: String| Err(js::error("badPixelFormat", &message));
     let named = options.choice("pixelFormat", SOURCES)?;
-    let colors = to.channels() > 2;
-    if pixels.signed != to.is_signed() || (pixels.wide && colors) {
-        let arrays = if to.is_signed() {
-            "an Int8Array or an Int16Array"
-        } else if colors {
-            "a Uint8Array or a Uint8ClampedArray"
-        } else {
-            "a Uint8Array, a Uint8ClampedArray or a Uint16Array"
-        };
+    let (kinds, arrays) = kinds(to);
+    if !kinds.contains(&pixels.kind) {
         return refused(format!(
             "{given} blocks are encoded from {arrays}, not from {}",
             pixels.array
         ));
     }
-    let from = named.unwrap_or(match (pixels.wide, pixels.signed, to.channels()) {
-        (true, _, 1) => PixelFormat::R16,
-        (true, ..) => PixelFormat::Rg16,
-        (_, true, 1) => PixelFormat::R8,
-        (_, true, _) => PixelFormat::Rg8,
-        _ => PixelFormat::Rgba8,
+    let from = named.unwrap_or(match (pixels.kind, to.channels()) {
+        (Kind::Unsigned8, _) => PixelFormat::Rgba8,
+        (Kind::Signed8, 1) => PixelFormat::R8,
+        (Kind::Signed8, _) => PixelFormat::Rg8,
+        (Kind::Float32, _) => PixelFormat::Rgba32f,
+        (_, 1) => PixelFormat::R16,
+        (_, 2) => PixelFormat::Rg16,
+        // BC6H's, as numbers or as their bits.
+        _ => PixelFormat::Rgba16f,
     });
     if !to.encodes_from(from) {
         let known = SOURCES.iter().filter(|&&(_, from)| to.encodes_from(from));
@@ -254,14 +278,18 @@ fn source(
             known.join(", ")
         ));
     }
-    let wide = matches!(from, PixelFormat::R16 | PixelFormat::Rg16);
-    if wide != pixels.wide {
-        let array = match (wide, pixels.signed) {
-            (false, false) => "a Uint8Array",
-            (false, true) => "an Int8Array",
-            (true, false) => "a Uint16Array",
-            (true, true) => "an Int16Array",
-        };
+    let (kinds, array): (&[Kind], _) = match (from, to.is_signed()) {
+        (PixelFormat::Rgba32f, _) => (&[Kind::Float32], "a Float32Array"),
+        (PixelFormat::Rgba16f, _) => {
+            let arrays = "a Uint16Array or a Float16Array";
+            (&[Kind::Unsigned16, Kind::Float16], arrays)
+        }
+        (PixelFormat::R16 | PixelFormat::Rg16, false) => (&[Kind::Unsigned16], "a Uint16Array"),
+        (PixelFormat::R16 | PixelFormat::Rg16, true) => (&[Kind::Signed16], "an Int16Array"),
+        (_, false) => (&[Kind::Unsigned8], "a Uint8Array"),
+        (_, true) => (&[Kind::Signed8], "an Int8Array"),
+    };
+    if !kinds.contains(&pixels.kind) {
         return refused(format!(
             "{} pixels are read from {array}, not from {}",
             name(from),

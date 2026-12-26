@@ -44,7 +44,7 @@ test("each module exports what it should, and nothing else", () => {
   assert.deepEqual(Object.keys(pnblock).sort(), [...encoder, ...decoders].sort());
   const types = readFileSync(join(pkg, "decode.d.ts"), "utf8");
   assert.ok(types.includes("DecodedBlocks"));
-  assert.ok(!/Bc\d|BlockEncode|EncodedChannels|function encodeBlocks/.test(types));
+  assert.ok(!/Bc\d|BlockEncode|EncodedChannels|HalfFloatArray|function encodeBlocks/.test(types));
   assert.ok(!types.includes("function pnblock_start"));
 });
 
